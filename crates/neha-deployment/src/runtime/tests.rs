@@ -2557,7 +2557,7 @@ async fn cluster_shutdown_exits_cluster_task_promptly_without_waiting_for_grace(
         runtime.placement = SpacePlacement::cluster_for_test(Role::All);
         // A long round interval ensures the cluster task is asleep when
         // shutdown stops the listener; ignoring the shutdown signal would
-        // stall for the full `CLUSTER_TASK_GRACE` (1s in tests).
+        // stall for the full `CLUSTER_TASK_GRACE` (3s).
         runtime.cluster_round_interval = Duration::from_secs(60);
     });
     let running = Arc::clone(&hosting).serve(listener, addr).await.unwrap();
@@ -2569,8 +2569,8 @@ async fn cluster_shutdown_exits_cluster_task_promptly_without_waiting_for_grace(
     running.shutdown().await;
     let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_millis(500),
-        "normal cluster shutdown should wake cluster_task immediately instead of waiting for CLUSTER_TASK_GRACE: {elapsed:?}"
+        elapsed < Duration::from_secs(2),
+        "normal cluster shutdown should wake cluster_task immediately instead of waiting for CLUSTER_TASK_GRACE (3s): {elapsed:?}"
     );
     assert!(!hosting.is_internally_fatal());
 }

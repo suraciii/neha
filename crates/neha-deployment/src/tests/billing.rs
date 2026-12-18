@@ -875,9 +875,12 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
     assert_eq!(row["spent_micro_usd"], json!(3_060_000));
 
     // 7. Admin usage aggregates compute cost, sessions, days, and Computers.
+    // Query a 30-day rolling window rather than calendar `month` so a test
+    // that crosses UTC midnight on the last day of a month still includes the
+    // debits stamped with `now` above.
     let usage = fixture
         .get(
-            "/api/host/admin/usage?period=month",
+            "/api/host/admin/usage?period=30d",
             DOMAIN,
             Some(&root_cookie),
         )
@@ -931,7 +934,7 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
     // usage --kind` reports the same filtered values in text and JSON.
     let models_only = fixture
         .get(
-            "/api/host/admin/usage?period=month&kind=model",
+            "/api/host/admin/usage?period=30d&kind=model",
             DOMAIN,
             Some(&root_cookie),
         )
@@ -968,7 +971,7 @@ async fn hosted_compute_policy_debits_and_admin_breakdown() {
 
     let compute_only = fixture
         .get(
-            "/api/host/admin/usage?period=month&kind=compute",
+            "/api/host/admin/usage?period=30d&kind=compute",
             DOMAIN,
             Some(&root_cookie),
         )

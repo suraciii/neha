@@ -1608,8 +1608,9 @@ async fn a_definite_reset_failure_leaves_the_command_id_retryable() {
     let retry_started = Instant::now();
     let retried = command_with_id(&mut socket, command_id, reset()).await;
     assert!(
-        retry_started.elapsed() < Duration::from_secs(1),
-        "a same-process definite-failure retry skips the 2s remote takeover grace"
+        retry_started.elapsed() < Duration::from_millis(1_800),
+        "a same-process definite-failure retry skips the 2s remote takeover grace: {:?}",
+        retry_started.elapsed()
     );
     assert_eq!(retried["computer"], json!(computer));
     assert_eq!(

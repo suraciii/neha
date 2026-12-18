@@ -25,3 +25,53 @@ mod worker_bin;
 mod windows_machine;
 #[cfg(windows)]
 mod windows_shell;
+
+pub(crate) mod test_env {
+    use std::ffi::OsString;
+    use std::sync::OnceLock;
+    use tokio::sync::{Mutex, MutexGuard};
+
+    fn mutex() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    /// Serializes process-environment mutations across integration tests in
+    /// this binary and restores every touched variable on drop.
+    pub(crate) struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        pub(crate) async fn lock_async() -> Self {
+            Self {
+                _lock: mutex().lock().await,
+                saved: Vec::new(),
+            }
+        }
+
+        pub(crate) fn set(&mut self, key: &str, value: &str) {
+            if !self.saved.iter().any(|(saved, _)| saved == key) {
+                self.saved.push((key.to_owned(), std::env::var_os(key)));
+            }
+            // SAFETY: every env mutation in this test binary holds `_lock`
+            // and restores the original value in `Drop`.
+            unsafe { std::env::set_var(key, value) };
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..).rev() {
+                // SAFETY: `_lock` is still held until after `drop` finishes.
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(&key, value),
+                        None => std::env::remove_var(&key),
+                    }
+                }
+            }
+        }
+    }
+}

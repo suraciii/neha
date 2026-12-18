@@ -278,6 +278,365 @@ async fn gated_provider(
     (base, task, gates, recorded)
 }
 
+fn build_script_gates(
+    script: &[ScriptedReply],
+) -> (Vec<Gate>, Vec<Option<tokio::sync::watch::Receiver<bool>>>) {
+    let mut gates = Vec::new();
+    let mut waits = Vec::new();
+    for reply in script {
+        if matches!(
+            reply,
+            ScriptedReply::Hold { .. }
+                | ScriptedReply::HoldTool { .. }
+                | ScriptedReply::HoldStreamError { .. }
+                | ScriptedReply::HoldTools(_)
+        ) {
+            let (sender, receiver) = tokio::sync::watch::channel(false);
+            gates.push(Gate(std::sync::Arc::new(sender)));
+            waits.push(Some(receiver));
+        } else {
+            waits.push(None);
+        }
+    }
+    (gates, waits)
+}
+
+async fn render_scripted_reply(
+    reply: ScriptedReply,
+    index: usize,
+    wait: Option<tokio::sync::watch::Receiver<bool>>,
+) -> axum::response::Response {
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+
+    let body = match reply {
+        ScriptedReply::TooLarge => {
+            return Response::builder()
+                .status(axum::http::StatusCode::PAYLOAD_TOO_LARGE)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from("{\"error\":\"context length exceeded\"}"))
+                .unwrap();
+        }
+        ScriptedReply::BadRequest(body) => {
+            return Response::builder()
+                .status(axum::http::StatusCode::BAD_REQUEST)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap();
+        }
+        ScriptedReply::StreamError { code, message } => {
+            let error = json!({"error": {"code": code, "message": message}});
+            format!("data: {error}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::Text(text) => {
+            let chunk = json!({"choices":[{"delta":{"content":text}}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::Hold { text } => {
+            let gate = wait.expect("a Hold reply has a gate");
+            wait_for_gate(gate).await;
+            let chunk = json!({"choices":[{"delta":{"content":text}}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::HoldStreamError { code, message } => {
+            let gate = wait.expect("a Hold reply has a gate");
+            wait_for_gate(gate).await;
+            let error = json!({"error": {"code": code, "message": message}});
+            format!("data: {error}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::HoldTool { name, arguments } => {
+            let gate = wait.expect("a Hold reply has a gate");
+            wait_for_gate(gate).await;
+            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
+                "index": 0,
+                "id": format!("call-{index}"),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": serde_json::to_string(&arguments).unwrap(),
+                }
+            }]}}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::HoldTools(calls) => {
+            let gate = wait.expect("a Hold reply has a gate");
+            wait_for_gate(gate).await;
+            let tool_calls: Vec<Value> = calls
+                .iter()
+                .enumerate()
+                .map(|(position, (name, arguments))| {
+                    json!({
+                        "index": position,
+                        "id": format!("call-{index}-{position}"),
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": serde_json::to_string(arguments).unwrap(),
+                        }
+                    })
+                })
+                .collect();
+            let chunk = json!({"choices":[{"delta":{"tool_calls": tool_calls}}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::Tool { name, arguments } => {
+            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
+                "index": 0,
+                "id": format!("call-{index}"),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": serde_json::to_string(&arguments).unwrap(),
+                }
+            }]}}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::ToolWithUsage {
+            name,
+            arguments,
+            prompt,
+            completion,
+        } => {
+            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
+                "index": 0,
+                "id": format!("call-{index}"),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": serde_json::to_string(&arguments).unwrap(),
+                }
+            }]}}]});
+            let usage = json!({"choices":[],"usage":{
+                "prompt_tokens": prompt,
+                "completion_tokens": completion
+            }});
+            format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::ToolWithId {
+            id,
+            name,
+            arguments,
+        } => {
+            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
+                "index": 0,
+                "id": id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": serde_json::to_string(&arguments).unwrap(),
+                }
+            }]}}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::Tools(calls) => {
+            let tool_calls: Vec<Value> = calls
+                .iter()
+                .enumerate()
+                .map(|(position, (name, arguments))| {
+                    json!({
+                        "index": position,
+                        "id": format!("call-{index}-{position}"),
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": serde_json::to_string(arguments).unwrap(),
+                        }
+                    })
+                })
+                .collect();
+            let chunk = json!({"choices":[{"delta":{"tool_calls": tool_calls}}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::RawTool { name, arguments } => {
+            let chunk = json!({"choices":[{"delta":{"tool_calls":[{
+                "index": 0,
+                "id": format!("call-{index}"),
+                "type": "function",
+                "function": {"name": name, "arguments": arguments},
+            }]}}]});
+            format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::TruncatedToolWithUsage {
+            name,
+            arguments,
+            prompt,
+            completion,
+        } => {
+            let chunk = json!({"choices":[{
+                "delta": {"tool_calls":[{
+                    "index": 0,
+                    "id": format!("call-{index}"),
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": serde_json::to_string(&arguments).unwrap(),
+                    },
+                }]},
+                "finish_reason": "length",
+            }]});
+            let usage = json!({"choices":[],"usage":{
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+            }});
+            format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::StreamEndedUsage { text } => {
+            let chunk = json!({"choices":[{"delta":{"content":text}}]});
+            let usage = json!({"choices":[],"usage":{
+                "prompt_tokens": 40,
+                "completion_tokens": 12,
+            }});
+            format!("data: {chunk}\n\ndata: {usage}\n\n")
+        }
+        ScriptedReply::TextWithUsage {
+            text,
+            prompt,
+            completion,
+        } => {
+            let chunk = json!({"choices":[{"delta":{"content":text}}]});
+            let usage = json!({"choices":[],"usage":{
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+            }});
+            format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+        }
+        ScriptedReply::TruncatedTool { name, arguments } => {
+            let chunk = json!({"choices":[{
+                "delta": {"tool_calls":[{
+                    "index": 0,
+                    "id": format!("call-{index}"),
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": serde_json::to_string(&arguments).unwrap(),
+                    },
+                }]},
+                "finish_reason": "length",
+            }]});
+            let usage = json!({"choices":[],"usage":{
+                "prompt_tokens": 40,
+                "completion_tokens": 12,
+            }});
+            format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+        }
+    };
+    Response::builder()
+        .header(CONTENT_TYPE, "text/event-stream")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+fn is_subagent_request(body: &Value) -> bool {
+    body.get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| messages.first())
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .is_some_and(|content| content.contains("You work in the background for the parent Bot."))
+}
+
+/// A scripted Provider that keeps parent and Subagent replies on independent
+/// queues, so concurrent child turns can never steal a parent's gate or reply.
+async fn subagent_gated_provider(
+    parent_script: Vec<ScriptedReply>,
+    child_script: Vec<ScriptedReply>,
+) -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    Vec<Gate>,
+    Vec<Gate>,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+) {
+    let (base, task, parent_gates, child_gates, recorded, _parent_script) =
+        subagent_gated_provider_with_script(parent_script, child_script).await;
+    (base, task, parent_gates, child_gates, recorded)
+}
+
+/// Like [`subagent_gated_provider`], also exposing the mutable parent script
+/// for tests that fill in a spawned Subagent id after the first turn.
+async fn subagent_gated_provider_with_script(
+    parent_script: Vec<ScriptedReply>,
+    child_script: Vec<ScriptedReply>,
+) -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    Vec<Gate>,
+    Vec<Gate>,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    std::sync::Arc<std::sync::Mutex<Vec<ScriptedReply>>>,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Json;
+    use axum::Router;
+    use axum::routing::post;
+
+    let (parent_gates, parent_waits) = build_script_gates(&parent_script);
+    let (child_gates, child_waits) = build_script_gates(&child_script);
+    let parent_waits = Arc::new(parent_waits);
+    let child_waits = Arc::new(child_waits);
+    let parent_script = Arc::new(std::sync::Mutex::new(parent_script));
+    let returned_parent_script = Arc::clone(&parent_script);
+    let child_script = Arc::new(std::sync::Mutex::new(child_script));
+    let parent_requests = Arc::new(AtomicUsize::new(0));
+    let child_requests = Arc::new(AtomicUsize::new(0));
+    let total_requests = Arc::new(AtomicUsize::new(0));
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&recorded);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let parent_script = Arc::clone(&parent_script);
+            let child_script = Arc::clone(&child_script);
+            let parent_waits = Arc::clone(&parent_waits);
+            let child_waits = Arc::clone(&child_waits);
+            let parent_requests = Arc::clone(&parent_requests);
+            let child_requests = Arc::clone(&child_requests);
+            let total_requests = Arc::clone(&total_requests);
+            let seen = Arc::clone(&seen);
+            async move {
+                let subagent = is_subagent_request(&body);
+                seen.lock().unwrap().push(body);
+                let call_index = total_requests.fetch_add(1, Ordering::SeqCst);
+                let (reply, wait) = if subagent {
+                    let index = child_requests.fetch_add(1, Ordering::SeqCst);
+                    let guard = child_script.lock().unwrap();
+                    let chosen = index.min(guard.len().saturating_sub(1));
+                    (
+                        guard.get(chosen).cloned().expect("a child scripted reply"),
+                        child_waits.get(chosen).cloned().flatten(),
+                    )
+                } else {
+                    let index = parent_requests.fetch_add(1, Ordering::SeqCst);
+                    let guard = parent_script.lock().unwrap();
+                    let chosen = index.min(guard.len().saturating_sub(1));
+                    (
+                        guard.get(chosen).cloned().expect("a parent scripted reply"),
+                        parent_waits.get(chosen).cloned().flatten(),
+                    )
+                };
+                render_scripted_reply(reply, call_index, wait).await
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (
+        format!("http://{addr}/v1"),
+        task,
+        parent_gates,
+        child_gates,
+        recorded,
+        returned_parent_script,
+    )
+}
+
 /// A scripted Provider that also hands back its reply script.
 ///
 /// A test that learns an identifier from a tool result rewrites a later
@@ -296,28 +655,9 @@ async fn gated_provider_with_script(
 
     use axum::Json;
     use axum::Router;
-    use axum::body::Body;
-    use axum::http::header::CONTENT_TYPE;
-    use axum::response::Response;
     use axum::routing::post;
 
-    let mut gates = Vec::new();
-    let mut waits: Vec<Option<tokio::sync::watch::Receiver<bool>>> = Vec::new();
-    for reply in &script {
-        if matches!(
-            reply,
-            ScriptedReply::Hold { .. }
-                | ScriptedReply::HoldTool { .. }
-                | ScriptedReply::HoldStreamError { .. }
-                | ScriptedReply::HoldTools(_)
-        ) {
-            let (sender, receiver) = tokio::sync::watch::channel(false);
-            gates.push(Gate(Arc::new(sender)));
-            waits.push(Some(receiver));
-        } else {
-            waits.push(None);
-        }
-    }
+    let (gates, waits) = build_script_gates(&script);
     let waits = Arc::new(waits);
     let script = Arc::new(std::sync::Mutex::new(script));
     let returned_script = Arc::clone(&script);
@@ -341,221 +681,7 @@ async fn gated_provider_with_script(
                     .get(chosen)
                     .cloned()
                     .expect("a scripted reply");
-                let body = match reply {
-                    ScriptedReply::TooLarge => {
-                        return Response::builder()
-                            .status(axum::http::StatusCode::PAYLOAD_TOO_LARGE)
-                            .header(CONTENT_TYPE, "application/json")
-                            .body(Body::from("{\"error\":\"context length exceeded\"}"))
-                            .unwrap();
-                    }
-                    ScriptedReply::BadRequest(body) => {
-                        return Response::builder()
-                            .status(axum::http::StatusCode::BAD_REQUEST)
-                            .header(CONTENT_TYPE, "application/json")
-                            .body(Body::from(body))
-                            .unwrap();
-                    }
-                    ScriptedReply::StreamError { code, message } => {
-                        let error = json!({"error": {"code": code, "message": message}});
-                        format!("data: {error}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::Text(text) => {
-                        let chunk = json!({"choices":[{"delta":{"content":text}}]});
-                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::Hold { text } => {
-                        let gate = waits[chosen].clone().expect("a Hold reply has a gate");
-                        wait_for_gate(gate).await;
-                        let chunk = json!({"choices":[{"delta":{"content":text}}]});
-                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::HoldStreamError { code, message } => {
-                        let gate = waits[chosen].clone().expect("a Hold reply has a gate");
-                        wait_for_gate(gate).await;
-                        let error = json!({"error": {"code": code, "message": message}});
-                        format!("data: {error}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::HoldTool { name, arguments } => {
-                        let gate = waits[chosen].clone().expect("a Hold reply has a gate");
-                        wait_for_gate(gate).await;
-                        let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                            "index": 0,
-                            "id": format!("call-{index}"),
-                            "type": "function",
-                            "function": {
-                                "name": name,
-                                "arguments": serde_json::to_string(&arguments).unwrap(),
-                            }
-                        }]}}]});
-                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::HoldTools(calls) => {
-                        let gate = waits[chosen].clone().expect("a Hold reply has a gate");
-                        wait_for_gate(gate).await;
-                        let tool_calls: Vec<Value> = calls
-                            .iter()
-                            .enumerate()
-                            .map(|(position, (name, arguments))| {
-                                json!({
-                                    "index": position,
-                                    "id": format!("call-{index}-{position}"),
-                                    "type": "function",
-                                    "function": {
-                                        "name": name,
-                                        "arguments": serde_json::to_string(arguments).unwrap(),
-                                    }
-                                })
-                            })
-                            .collect();
-                        let chunk = json!({"choices":[{"delta":{"tool_calls": tool_calls}}]});
-                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::Tool { name, arguments } => {
-                        let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                            "index": 0,
-                            "id": format!("call-{index}"),
-                            "type": "function",
-                            "function": {
-                                "name": name,
-                                "arguments": serde_json::to_string(&arguments).unwrap(),
-                            }
-                        }]}}]});
-                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::ToolWithUsage {
-                        name,
-                        arguments,
-                        prompt,
-                        completion,
-                    } => {
-                        let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                            "index": 0,
-                            "id": format!("call-{index}"),
-                            "type": "function",
-                            "function": {
-                                "name": name,
-                                "arguments": serde_json::to_string(&arguments).unwrap(),
-                            }
-                        }]}}]});
-                        let usage = json!({"choices":[],"usage":{
-                            "prompt_tokens": prompt,
-                            "completion_tokens": completion
-                        }});
-                        format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::ToolWithId {
-                        id,
-                        name,
-                        arguments,
-                    } => {
-                        let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                            "index": 0,
-                            "id": id,
-                            "type": "function",
-                            "function": {
-                                "name": name,
-                                "arguments": serde_json::to_string(&arguments).unwrap(),
-                            }
-                        }]}}]});
-                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::Tools(calls) => {
-                        let tool_calls: Vec<Value> = calls
-                            .iter()
-                            .enumerate()
-                            .map(|(position, (name, arguments))| {
-                                json!({
-                                    "index": position,
-                                    "id": format!("call-{index}-{position}"),
-                                    "type": "function",
-                                    "function": {
-                                        "name": name,
-                                        "arguments": serde_json::to_string(arguments).unwrap(),
-                                    }
-                                })
-                            })
-                            .collect();
-                        let chunk = json!({"choices":[{"delta":{"tool_calls": tool_calls}}]});
-                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::RawTool { name, arguments } => {
-                        let chunk = json!({"choices":[{"delta":{"tool_calls":[{
-                            "index": 0,
-                            "id": format!("call-{index}"),
-                            "type": "function",
-                            "function": {"name": name, "arguments": arguments},
-                        }]}}]});
-                        format!("data: {chunk}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::TruncatedToolWithUsage {
-                        name,
-                        arguments,
-                        prompt,
-                        completion,
-                    } => {
-                        let chunk = json!({"choices":[{
-                            "delta": {"tool_calls":[{
-                                "index": 0,
-                                "id": format!("call-{index}"),
-                                "type": "function",
-                                "function": {
-                                    "name": name,
-                                    "arguments": serde_json::to_string(&arguments).unwrap(),
-                                },
-                            }]},
-                            "finish_reason": "length",
-                        }]});
-                        let usage = json!({"choices":[],"usage":{
-                            "prompt_tokens": prompt,
-                            "completion_tokens": completion,
-                        }});
-                        format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::StreamEndedUsage { text } => {
-                        let chunk = json!({"choices":[{"delta":{"content":text}}]});
-                        let usage = json!({"choices":[],"usage":{
-                            "prompt_tokens": 40,
-                            "completion_tokens": 12,
-                        }});
-                        format!("data: {chunk}\n\ndata: {usage}\n\n")
-                    }
-                    ScriptedReply::TextWithUsage {
-                        text,
-                        prompt,
-                        completion,
-                    } => {
-                        let chunk = json!({"choices":[{"delta":{"content":text}}]});
-                        let usage = json!({"choices":[],"usage":{
-                            "prompt_tokens": prompt,
-                            "completion_tokens": completion,
-                        }});
-                        format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
-                    }
-                    ScriptedReply::TruncatedTool { name, arguments } => {
-                        let chunk = json!({"choices":[{
-                            "delta": {"tool_calls":[{
-                                "index": 0,
-                                "id": format!("call-{index}"),
-                                "type": "function",
-                                "function": {
-                                    "name": name,
-                                    "arguments": serde_json::to_string(&arguments).unwrap(),
-                                },
-                            }]},
-                            "finish_reason": "length",
-                        }]});
-                        let usage = json!({"choices":[],"usage":{
-                            "prompt_tokens": 40,
-                            "completion_tokens": 12,
-                        }});
-                        format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
-                    }
-                };
-                Response::builder()
-                    .header(CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from(body))
-                    .unwrap()
+                render_scripted_reply(reply, index, waits.get(chosen).cloned().flatten()).await
             }
         }),
     );

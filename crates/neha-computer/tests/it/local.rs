@@ -482,13 +482,14 @@ async fn the_shell_does_not_see_the_space_environment() {
     let (_dir, runtime) = runtime();
     // The Space process holds a Provider key in this test; the shell
     // must not inherit it.
-    unsafe { std::env::set_var("NEHA_PROVIDER_KEY", "sk-must-not-leak") };
+    let mut env = crate::test_env::EnvGuard::lock_async().await;
+    env.set("NEHA_PROVIDER_KEY", "sk-must-not-leak");
     let result = runtime
         .execute(Action::Shell {
             command: "printenv NEHA_PROVIDER_KEY || true; echo done".to_owned(),
         })
         .await;
-    unsafe { std::env::remove_var("NEHA_PROVIDER_KEY") };
+    drop(env);
 
     assert!(!result.output.text.contains("sk-must-not-leak"));
     assert!(result.output.text.contains("done"));
@@ -1215,7 +1216,6 @@ async fn a_byte_read_of_a_file_that_grows_never_returns_more_than_one_file() {
         let path = path.clone();
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(5));
             let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&path) else {
                 return;
             };
@@ -1230,7 +1230,8 @@ async fn a_byte_read_of_a_file_that_grows_never_returns_more_than_one_file() {
         })
     };
     let mut refused = false;
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
         match runtime.read_bytes("growing.bin").await {
             Ok(bytes) => {
                 assert!(
@@ -1244,11 +1245,17 @@ async fn a_byte_read_of_a_file_that_grows_never_returns_more_than_one_file() {
                 break;
             }
         }
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
     stop.store(true, Ordering::Relaxed);
     writer.join().unwrap();
-    assert!(refused, "a file that grew past the limit is refused");
+    if !refused {
+        let error = runtime
+            .read_bytes("growing.bin")
+            .await
+            .expect_err("a file that grew past the limit is refused");
+        assert!(error.to_string().contains("larger than"), "{error}");
+    }
 }
 
 #[cfg(unix)]
@@ -2687,8 +2694,8 @@ async fn a_local_file_tool_refuses_the_computers_configuration_under_full_access
 #[tokio::test]
 async fn a_local_shell_keeps_host_path_home_and_hides_neha_daemon_variables() {
     const DAEMON_SECRET: &str = "NEHA_DAEMON_SECRET_LOCAL_TEST";
-    // SAFETY: uniquely named test env var removed before returning.
-    unsafe { std::env::set_var(DAEMON_SECRET, "must-not-leak") };
+    let mut env = crate::test_env::EnvGuard::lock_async().await;
+    env.set(DAEMON_SECRET, "must-not-leak");
     let directory = tempfile::tempdir().unwrap();
     let bot = directory.path().join("bot");
     std::fs::create_dir(&bot).unwrap();
@@ -2701,8 +2708,7 @@ async fn a_local_shell_keeps_host_path_home_and_hides_neha_daemon_variables() {
             command: command.to_owned(),
         })
         .await;
-    // SAFETY: remove the uniquely named test env var.
-    unsafe { std::env::remove_var(DAEMON_SECRET) };
+    drop(env);
 
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
     let text = &result.output.text;

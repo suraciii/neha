@@ -455,17 +455,20 @@ fn serve_on_with_environment(
     environment: &[(&str, &str)],
 ) -> (SpaceProcess, String, Option<String>) {
     let mut failures = String::new();
-    for attempt in 1..=3 {
+    for attempt in 1..=5 {
         match serve_once(home, port, path, environment) {
             Ok(space) => return space,
             Err(error) => {
                 eprintln!("neha serve failed on start {attempt}:\n{error}");
                 failures.push_str(&format!("start {attempt}:\n{error}\n"));
+                if port != 0 {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
         }
     }
 
-    panic!("neha serve did not start after 3 attempts:\n{failures}");
+    panic!("neha serve did not start after 5 attempts:\n{failures}");
 }
 
 /// Returns the loopback port a Space URL names.

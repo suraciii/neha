@@ -24,7 +24,7 @@ The Linux Tests job sets `NEXTEST_TEST_THREADS=8` while [nextest.toml](../.confi
 
 `just test` gives each test thread an 8 MiB stack through `RUST_MIN_STACK`, the same headroom the `neha` and `neha-worker` binaries give their runtime threads. A debug build keeps every async frame whole, so a deep command chain can outgrow the 2 MiB a thread gets by default; the gate must measure the code, not that default.
 
-Only `main` writes Cargo, pnpm, and N-1 chaos binary caches; pull-request and merge-group runs restore them read-only. This avoids pull-request-specific cache entries as concurrency rises and keeps total repository cache usage safely below the 10 GB eviction ceiling.
+Only `main` writes Cargo, pnpm, SeaweedFS image, and N-1 chaos binary caches; pull-request and merge-group runs restore them read-only. This avoids pull-request-specific cache entries as concurrency rises and keeps total repository cache usage safely below the 10 GB eviction ceiling.
 
 File-tool behavior uses the test-support file runtime, whose bubblewrap path does not exist: a file tool that wrongly starts a sandbox fails the test. Integration tests that construct a fenced runtime still require `NEHA_TEST_BWRAP=1` and a working bubblewrap installation.
 

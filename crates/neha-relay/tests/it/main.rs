@@ -691,8 +691,8 @@ async fn a_trickle_upload_is_cut_off_at_the_total_header_wait_ceiling() {
     let mut config = base_config();
     config.auth_mode = AuthMode::Off;
     config.token = None;
-    config.set_response_header_timeout_for_test(Duration::from_millis(350));
-    config.set_max_request_header_wait_for_test(Duration::from_millis(850));
+    config.set_response_header_timeout_for_test(Duration::from_millis(500));
+    config.set_max_request_header_wait_for_test(Duration::from_millis(900));
     let relay = start(config).await.expect("the relay starts");
     let dir = tempfile::tempdir().expect("tempdir");
     let mut client = spawn_client(
@@ -704,9 +704,10 @@ async fn a_trickle_upload_is_cut_off_at_the_total_header_wait_ceiling() {
     wait_status(&mut client.statuses, ClientStatus::Connected).await;
     let host = format!("{}.relay.test", client.slug);
 
-    // Chunks keep arriving every 100ms (renewing the 350ms stall timeout twice),
-    // yet the total 2.5s upload exceeds the 850ms ceiling and is cut off.
-    let payload = vec![b't'; 26 * 1024];
+    // Chunks keep arriving every 50ms (well inside the 500ms stall timeout so
+    // CI scheduler jitter cannot trip it early), yet the total upload exceeds
+    // the 900ms ceiling and is cut off.
+    let payload = vec![b't'; 40 * 1024];
     let started = tokio::time::Instant::now();
     let trickle = tokio::time::timeout(
         Duration::from_secs(5),
@@ -715,15 +716,16 @@ async fn a_trickle_upload_is_cut_off_at_the_total_header_wait_ceiling() {
             &host,
             &payload,
             1024,
-            Duration::from_millis(100),
+            Duration::from_millis(50),
         ),
     )
     .await
     .expect("the trickle upload is cut off promptly");
     assert_eq!(trickle.status, 504, "{:?}", trickle.body);
     assert!(
-        started.elapsed() >= Duration::from_millis(700),
-        "the stall timeout should renew before the total upload ceiling trips"
+        started.elapsed() >= Duration::from_millis(750),
+        "the stall timeout should renew before the total upload ceiling trips: {:?}",
+        started.elapsed()
     );
 
     client.task.abort();

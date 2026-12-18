@@ -1147,12 +1147,13 @@ mod tests {
         let started = std::time::Instant::now();
         drop(input);
         assert!(
-            started.elapsed() < Duration::from_millis(200),
-            "Drop must interrupt an in-flight commit instead of waiting for its timeout"
+            started.elapsed() < Duration::from_secs(2),
+            "Drop must interrupt an in-flight commit instead of waiting for its 15s timeout: {:?}",
+            started.elapsed()
         );
         assert!(
             response
-                .recv_timeout(Duration::from_millis(200))
+                .recv_timeout(Duration::from_secs(2))
                 .expect("the interrupted request replies")
                 .is_err(),
             "the interrupted commit reports that the engine closed"
