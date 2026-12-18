@@ -10,10 +10,11 @@ use neha::search::normalize_search_character;
 
 pub use neha::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
-    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, CORE_ENTITIES_SOT_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
-    RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
-    build_schema_version, parse_schema_build_label, schema_build_label,
+    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
+    CORE_ENTITIES_SOT_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
+    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION,
+    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error.
@@ -124,6 +125,29 @@ pub const V51_TABLES: [&str; 9] = [
     "boards",
     "board_grants",
     "standing_works",
+];
+
+/// The canonical config, security, preference, consent, screen, and active-run
+/// tables promoted out of `space_entities` in schema 52.
+pub const V52_TABLES: [&str; 18] = [
+    "space_settings",
+    "space_users",
+    "providers",
+    "models",
+    "approval_rules",
+    "skills",
+    "mcps",
+    "plugins",
+    "vault_entries",
+    "user_preferences",
+    "notification_mutes",
+    "first_use_consents",
+    "script_run_consents",
+    "owner_computer_consents",
+    "screen_generations",
+    "screen_moves",
+    "active_runs",
+    "active_run_entries",
 ];
 
 /// The projection table added by the additive schema 38 expansion.
@@ -449,14 +473,17 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS proj_questions (\
          question_id TEXT NOT NULL, message_id TEXT, run_id TEXT NOT NULL, \
          chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, \
-         step INTEGER NOT NULL, call TEXT NOT NULL, input_json TEXT NOT NULL, \
-         decision_json TEXT, answer_id TEXT, expired INTEGER NOT NULL, \
-         closed INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, \
+         step INTEGER NOT NULL, call TEXT NOT NULL, \
+         input_json TEXT NOT NULL, decision_json TEXT, answer_id TEXT, \
+         expired INTEGER NOT NULL, closed INTEGER NOT NULL, expires_at BIGINT, \
+         seq BIGINT NOT NULL, call_index INTEGER NOT NULL DEFAULT 0, \
+         answer_app_context_seq BIGINT, answer_app_context_json TEXT, \
          PRIMARY KEY (question_id))",
     "CREATE INDEX IF NOT EXISTS proj_questions_chat_seq \
       ON proj_questions(chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_questions_pending ON proj_questions(chat_id, expires_at) \
       WHERE decision_json IS NULL AND expired = 0 AND closed = 0",
+    "CREATE INDEX IF NOT EXISTS proj_questions_run ON proj_questions(run_id)",
     "CREATE TABLE IF NOT EXISTS proj_pages (\
          page_id TEXT NOT NULL, chat_id TEXT NOT NULL, owner_id TEXT NOT NULL, \
          bot_id TEXT NOT NULL, title TEXT NOT NULL, access TEXT NOT NULL, \
@@ -988,6 +1015,104 @@ const V51_SQLITE_SCHEMA: [&str; 24] = [
 /// so partial synthetic restore fixtures are handled safely.
 const VERSION_FIFTY_ONE_STATEMENTS: [&str; 0] = [];
 
+const V52_SQLITE_SCHEMA: [&str; 29] = [
+    "CREATE TABLE IF NOT EXISTS space_settings (\
+        singleton TEXT PRIMARY KEY, default_thinking TEXT, review_model_id TEXT, \
+        welcome_bot_setting INTEGER, standing_work_paused INTEGER NOT NULL, \
+        allow_personal_providers_setting INTEGER, desktop_quotas_json TEXT, \
+        user_order_json TEXT NOT NULL, computer_order_json TEXT NOT NULL, \
+        group_order_json TEXT NOT NULL, updated_seq BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS space_users (\
+        user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, role TEXT NOT NULL, \
+        authenticator INTEGER NOT NULL, updated_seq BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS providers (\
+        provider_id TEXT PRIMARY KEY, protocol TEXT NOT NULL, base_url TEXT NOT NULL, \
+        vendor TEXT, metadata_vendor TEXT, discovery_mode TEXT, owner_id TEXT, \
+        scope TEXT NOT NULL, name TEXT, enabled INTEGER)",
+    "CREATE TABLE IF NOT EXISTS models (\
+        model_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, \
+        context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, \
+        reads_images INTEGER NOT NULL, thinks INTEGER NOT NULL, tools INTEGER NOT NULL, \
+        thinking_json TEXT, thinking_levels_json TEXT NOT NULL, source_json TEXT, \
+        overrides_json TEXT, display_name TEXT, status TEXT, release_date TEXT, \
+        metadata_unavailable INTEGER, field_sources_json TEXT, pricing_json TEXT, \
+        scope TEXT NOT NULL, is_default INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS models_provider ON models(provider_id)",
+    "CREATE TABLE IF NOT EXISTS approval_rules (\
+        rule_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, user_id TEXT NOT NULL, \
+        effect TEXT NOT NULL, tool TEXT NOT NULL, command_prefix TEXT, path_prefix TEXT, \
+        server_id TEXT, skill_id TEXT, script TEXT, screen INTEGER NOT NULL, \
+        app_computer_id TEXT, computer_id TEXT, seq BIGINT NOT NULL, ordinal INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS approval_rules_ordinal ON approval_rules(ordinal ASC)",
+    "CREATE INDEX IF NOT EXISTS approval_rules_bot_user ON approval_rules(bot_id, user_id)",
+    "CREATE TABLE IF NOT EXISTS skills (\
+        skill_id TEXT PRIMARY KEY, library TEXT NOT NULL, bot_id TEXT, \
+        name TEXT NOT NULL, description TEXT NOT NULL, body TEXT NOT NULL, \
+        scripts_json TEXT NOT NULL, references_json TEXT NOT NULL, assets_json TEXT NOT NULL, \
+        by_user_id TEXT NOT NULL, plugin_id TEXT, seq BIGINT NOT NULL, ordinal INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS skills_ordinal ON skills(ordinal ASC)",
+    "CREATE INDEX IF NOT EXISTS skills_bot ON skills(bot_id) WHERE bot_id IS NOT NULL",
+    "CREATE TABLE IF NOT EXISTS mcps (\
+        server_id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT, command TEXT, \
+        args_json TEXT NOT NULL, env_json TEXT NOT NULL, cwd TEXT, \
+        data_cwd INTEGER NOT NULL, scope TEXT NOT NULL, user_id TEXT, \
+        by_user_id TEXT NOT NULL, plugin_id TEXT, headers_json TEXT NOT NULL, \
+        oauth_client_json TEXT, auth_required INTEGER NOT NULL, seq BIGINT NOT NULL, \
+        ordinal INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS mcps_ordinal ON mcps(ordinal ASC)",
+    "CREATE TABLE IF NOT EXISTS plugins (\
+        plugin_id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT, \
+        digest TEXT NOT NULL, commit_sha TEXT, source TEXT NOT NULL, \
+        source_identity TEXT, enabled INTEGER NOT NULL, servers_json TEXT NOT NULL, \
+        skills_json TEXT NOT NULL, skipped_json TEXT NOT NULL, seq BIGINT NOT NULL, \
+        ordinal INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS plugins_ordinal ON plugins(ordinal ASC)",
+    "CREATE TABLE IF NOT EXISTS vault_entries (\
+        entry_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, \
+        name TEXT NOT NULL, label TEXT NOT NULL, hint TEXT NOT NULL, \
+        bots_json TEXT NOT NULL, template TEXT, schema_json TEXT, values_json TEXT, \
+        ephemeral_run_id TEXT, sealed_id TEXT, seq BIGINT NOT NULL, \
+        ordinal INTEGER NOT NULL, last_used_at BIGINT, last_used_by_bot_id TEXT)",
+    "CREATE INDEX IF NOT EXISTS vault_entries_ordinal ON vault_entries(ordinal ASC)",
+    "CREATE INDEX IF NOT EXISTS vault_entries_owner ON vault_entries(owner_id)",
+    "CREATE TABLE IF NOT EXISTS user_preferences (\
+        user_id TEXT PRIMARY KEY, in_flight_mode TEXT, approval_mode TEXT, \
+        primary_bot_id TEXT, primary_bot_initialized INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS notification_mutes (\
+        user_id TEXT NOT NULL, scope_json TEXT NOT NULL, muted INTEGER NOT NULL, \
+        PRIMARY KEY(user_id, scope_json))",
+    "CREATE TABLE IF NOT EXISTS first_use_consents (\
+        bot_id TEXT NOT NULL, user_id TEXT NOT NULL, computer_id TEXT NOT NULL, \
+        PRIMARY KEY(bot_id, user_id, computer_id))",
+    "CREATE TABLE IF NOT EXISTS script_run_consents (\
+        bot_id TEXT NOT NULL, user_id TEXT NOT NULL, skill_id TEXT NOT NULL, \
+        script TEXT NOT NULL, PRIMARY KEY(bot_id, user_id, skill_id, script))",
+    "CREATE TABLE IF NOT EXISTS owner_computer_consents (\
+        owner_id TEXT NOT NULL, computer_id TEXT NOT NULL, \
+        PRIMARY KEY(owner_id, computer_id))",
+    "CREATE TABLE IF NOT EXISTS screen_generations (\
+        computer_id TEXT NOT NULL, bot_key TEXT NOT NULL, generation BIGINT NOT NULL, \
+        PRIMARY KEY(computer_id, bot_key))",
+    "CREATE TABLE IF NOT EXISTS screen_moves (\
+        bot_id TEXT PRIMARY KEY, from_computer_id TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS active_runs (\
+        run_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, \
+        status TEXT NOT NULL, state_json TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS active_runs_bot ON active_runs(bot_id)",
+    "CREATE INDEX IF NOT EXISTS active_runs_chat ON active_runs(chat_id)",
+    "CREATE TABLE IF NOT EXISTS active_run_entries (\
+        run_id TEXT NOT NULL, entry_kind TEXT NOT NULL, entry_key TEXT NOT NULL, \
+        data_json TEXT NOT NULL, PRIMARY KEY(run_id, entry_kind, entry_key))",
+];
+
+/// Version 52 promotes all remaining 31 entity kinds out of `space_entities`
+/// into 18 canonical relational tables and adds `call_index`,
+/// `answer_app_context_seq`, and `answer_app_context_json` to `proj_questions`.
+///
+/// Applied idempotently inside [`ensure_v52_schema`] from [`ensure_v37_columns`]
+/// so partial synthetic restore fixtures are handled safely.
+const VERSION_FIFTY_TWO_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -1047,6 +1172,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_NINE_STATEMENTS,
     &VERSION_FIFTY_STATEMENTS,
     &VERSION_FIFTY_ONE_STATEMENTS,
+    &VERSION_FIFTY_TWO_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1232,8 +1358,9 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v45_tables(connection).await?;
     ensure_v48_commands_column(connection).await?;
     ensure_v49_schema(connection).await?;
-    ensure_v50_schema(connection).await?;
-    ensure_v51_schema(connection).await?;
+    Box::pin(ensure_v50_schema(connection)).await?;
+    Box::pin(ensure_v51_schema(connection)).await?;
+    Box::pin(ensure_v52_schema(connection)).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1920,6 +2047,463 @@ async fn backfill_sqlite_v51_tables(connection: &mut SqliteConnection) -> Result
         "DELETE FROM space_entities \
          WHERE kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
     )
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// The 31 `space_entities.kind` values promoted into the 18 schema 52 canonical
+/// tables (and `proj_questions`). After schema 52 contract drains them,
+/// `space_entities` holds zero live kinds.
+pub(crate) const V52_RETIRED_KINDS_SQL: &str = "(\
+    'space_settings', 'user', 'provider', 'model', 'rule', 'skill', 'mcp_server', \
+    'plugin', 'vault_entry', 'vault_last_use', 'in_flight_mode', 'user_approval_mode', \
+    'primary_bot', 'primary_bot_initialized', 'notification_mute', 'first_use', \
+    'script_run', 'owner_computer', 'screen_generation', 'screen_move', 'active_run', \
+    'run_reply', 'run_steer', 'run_answer', 'reply_seq', 'wait_skip', 'local_run', \
+    'run_denied_calls', 'screen_run', 'app_control_run', 'question'\
+)";
+
+#[derive(Default)]
+struct UserPrefAccum {
+    in_flight_mode: Option<neha::record::InFlightMode>,
+    approval_mode: Option<neha::record::ApprovalMode>,
+    primary_bot: Option<neha::id::Id>,
+    primary_bot_initialized: bool,
+}
+
+/// Accumulates one Space's retired schema 52 `space_entities` rows and converts
+/// them into authoritative canonical `ProjectionMutation` writes. Shared by
+/// SQLite upgrade backfill and PostgreSQL `--expand` backfill / failover
+/// reconciliation so one authoritative mapping governs both dialects.
+#[derive(Default)]
+pub(crate) struct V52BackfillAccumulator {
+    mutations: Vec<crate::projection::ProjectionMutation>,
+    vault_entries: Vec<(u32, neha_record::state::VaultView)>,
+    vault_last_uses: std::collections::HashMap<neha::id::Id, (neha::time::Timestamp, neha::id::Id)>,
+    user_prefs: std::collections::BTreeMap<neha::id::Id, UserPrefAccum>,
+}
+
+impl V52BackfillAccumulator {
+    pub(crate) fn push_row(
+        &mut self,
+        kind: &str,
+        entity_id: &str,
+        dto_version: i64,
+        data_json: &str,
+        updated_seq: i64,
+    ) -> Result<(), SchemaError> {
+        use crate::projection::{
+            ActiveRunEntryRow, ActiveRunRow, ApprovalRuleRow, FirstUseConsentRow, McpRow, ModelRow,
+            NotificationMuteRow, OwnerComputerConsentRow, PluginRow, ProjectionMutation,
+            ProviderRow, QuestionRow, ScreenGenerationRow, ScreenMoveRow, ScriptRunConsentRow,
+            SkillRow, SpaceSettingsRow, SpaceUserRow,
+        };
+        use neha_record::entities::dto::{EntityKindName, EntityPayload};
+        use neha_record::state::{
+            McpServerView, ModelView, PluginView, ProviderView, RuleView, SkillView, UserView,
+            VaultView,
+        };
+
+        let row_err = |error: crate::projection::ProjectionMaterializeError| {
+            SchemaError::Database(error.to_string())
+        };
+        let seq = neha::seq::Seq::from_i64(updated_seq).ok_or_else(|| {
+            SchemaError::Database(format!(
+                "invalid updated_seq {updated_seq} for space_entities {kind} {entity_id}"
+            ))
+        })?;
+        let version = u16::try_from(dto_version).map_err(|_| {
+            SchemaError::Database(format!(
+                "invalid dto_version {dto_version} for space_entities {kind} {entity_id}"
+            ))
+        })?;
+        let kind_name = EntityKindName::parse(kind).ok_or_else(|| {
+            SchemaError::Database(format!(
+                "unknown space_entities kind {kind} for {entity_id}"
+            ))
+        })?;
+        // Route through the single authoritative `EntityPayload::decode`
+        // boundary so `dto_version`, identity (`entity_id`), and security
+        // invariants (such as required `VaultEntryDto.bots`) fail closed.
+        let payload = EntityPayload::decode(kind_name, entity_id, version, data_json)
+            .map_err(|error| SchemaError::Database(error.to_string()))?;
+
+        match payload {
+            EntityPayload::SpaceSettings(dto) => {
+                let row = SpaceSettingsRow::from_dto(&dto, seq).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::SpaceSettingsUpsert(Box::new(row)));
+            }
+            EntityPayload::User(dto) => {
+                let view = UserView::from(dto);
+                let row = SpaceUserRow::from_view(&view, seq).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::SpaceUserUpsert(Box::new(row)));
+            }
+            EntityPayload::Provider(dto) => {
+                let view = ProviderView::from(dto);
+                let row = ProviderRow::from_view(&view).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ProviderUpsert(Box::new(row)));
+            }
+            EntityPayload::Model(dto) => {
+                let view = ModelView::from(*dto);
+                let row = ModelRow::from_view(&view).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ModelUpsert(Box::new(row)));
+            }
+            EntityPayload::Rule(dto) => {
+                let ordinal = dto.ordinal;
+                let view = RuleView::from(dto);
+                let row = ApprovalRuleRow::from_view(&view, ordinal).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ApprovalRuleUpsert(Box::new(row)));
+            }
+            EntityPayload::Skill(dto) => {
+                let ordinal = dto.ordinal;
+                let view = SkillView::from(dto);
+                let row = SkillRow::from_view(&view, ordinal).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::SkillUpsert(Box::new(row)));
+            }
+            EntityPayload::McpServer(dto) => {
+                let ordinal = dto.ordinal;
+                let view = McpServerView::from(dto);
+                let row = McpRow::from_view(&view, ordinal).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::McpUpsert(Box::new(row)));
+            }
+            EntityPayload::Plugin(dto) => {
+                let ordinal = dto.ordinal;
+                let view = PluginView::from(dto);
+                let row = PluginRow::from_view(&view, ordinal).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::PluginUpsert(Box::new(row)));
+            }
+            EntityPayload::VaultEntry(dto) => {
+                let ordinal = dto.ordinal;
+                self.vault_entries.push((ordinal, VaultView::from(dto)));
+            }
+            EntityPayload::VaultLastUse(dto) => {
+                self.vault_last_uses.insert(dto.entry, (dto.at, dto.bot));
+            }
+            EntityPayload::InFlightMode(dto) => {
+                self.user_prefs.entry(dto.user).or_default().in_flight_mode = Some(dto.mode);
+            }
+            EntityPayload::UserApprovalMode(dto) => {
+                self.user_prefs.entry(dto.user).or_default().approval_mode = Some(dto.mode);
+            }
+            EntityPayload::PrimaryBot(dto) => {
+                self.user_prefs.entry(dto.user).or_default().primary_bot = Some(dto.bot);
+            }
+            EntityPayload::PrimaryBotInitialized(dto) => {
+                self.user_prefs
+                    .entry(dto.user)
+                    .or_default()
+                    .primary_bot_initialized = true;
+            }
+            EntityPayload::NotificationMute(dto) => {
+                let row = NotificationMuteRow::from_parts(dto.user, dto.scope, dto.muted)
+                    .map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::NotificationMuteUpsert(Box::new(row)));
+            }
+            EntityPayload::FirstUse(dto) => {
+                self.mutations
+                    .push(ProjectionMutation::FirstUseConsentUpsert(Box::new(
+                        FirstUseConsentRow::from_triple(dto.bot, dto.user, dto.computer),
+                    )));
+            }
+            EntityPayload::ScriptRun(dto) => {
+                self.mutations
+                    .push(ProjectionMutation::ScriptRunConsentUpsert(Box::new(
+                        ScriptRunConsentRow::from_parts(dto.bot, dto.user, dto.skill, dto.script),
+                    )));
+            }
+            EntityPayload::OwnerComputer(dto) => {
+                self.mutations
+                    .push(ProjectionMutation::OwnerComputerConsentUpsert(Box::new(
+                        OwnerComputerConsentRow::from_pair(dto.owner, dto.computer),
+                    )));
+            }
+            EntityPayload::ScreenGeneration(dto) => {
+                let row = ScreenGenerationRow::from_parts(dto.computer, dto.bot, dto.generation)
+                    .map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ScreenGenerationUpsert(Box::new(row)));
+            }
+            EntityPayload::ScreenMove(dto) => {
+                self.mutations
+                    .push(ProjectionMutation::ScreenMoveUpsert(Box::new(
+                        ScreenMoveRow::from_pair(dto.bot, dto.from_computer),
+                    )));
+            }
+            EntityPayload::ActiveRun(dto) => {
+                let row = ActiveRunRow::from_dto(&dto).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunUpsert(Box::new(row)));
+            }
+            EntityPayload::RunReply(dto) => {
+                let row = ActiveRunEntryRow::from_payload(
+                    dto.run,
+                    ActiveRunEntryRow::KIND_REPLY,
+                    dto.ordinal.to_string(),
+                    &dto,
+                )
+                .map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(row)));
+            }
+            EntityPayload::RunSteer(dto) => {
+                let row = ActiveRunEntryRow::from_payload(
+                    dto.run,
+                    ActiveRunEntryRow::KIND_STEER,
+                    dto.ordinal.to_string(),
+                    &dto,
+                )
+                .map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(row)));
+            }
+            EntityPayload::RunAnswer(dto) => {
+                let entry_key = ActiveRunEntryRow::answer_key(dto.step, &dto.call);
+                let row = ActiveRunEntryRow::from_payload(
+                    dto.run,
+                    ActiveRunEntryRow::KIND_ANSWER,
+                    entry_key,
+                    &dto,
+                )
+                .map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(row)));
+            }
+            EntityPayload::ReplySeq(dto) => {
+                let row = ActiveRunEntryRow::from_payload(
+                    dto.run,
+                    ActiveRunEntryRow::KIND_REPLY_SEQ,
+                    dto.step.to_string(),
+                    &dto,
+                )
+                .map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(row)));
+            }
+            EntityPayload::WaitSkip(dto) => {
+                let row = ActiveRunEntryRow::from_payload(
+                    dto.run,
+                    ActiveRunEntryRow::KIND_WAIT_SKIP,
+                    dto.ordinal.to_string(),
+                    &dto,
+                )
+                .map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(row)));
+            }
+            EntityPayload::LocalRun(dto) => {
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(
+                        ActiveRunEntryRow {
+                            run_id: dto.run.to_string(),
+                            entry_kind: ActiveRunEntryRow::KIND_LOCAL_RUN.to_owned(),
+                            entry_key: String::new(),
+                            data_json: "{}".to_owned(),
+                        },
+                    )));
+            }
+            EntityPayload::RunDeniedCalls(dto) => {
+                let row = ActiveRunEntryRow::from_payload(
+                    dto.run,
+                    ActiveRunEntryRow::KIND_RUN_DENIED_CALLS,
+                    String::new(),
+                    &dto.calls,
+                )
+                .map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(row)));
+            }
+            EntityPayload::ScreenRun(dto) => {
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(
+                        ActiveRunEntryRow {
+                            run_id: dto.run.to_string(),
+                            entry_kind: ActiveRunEntryRow::KIND_SCREEN_RUN.to_owned(),
+                            entry_key: String::new(),
+                            data_json: "{}".to_owned(),
+                        },
+                    )));
+            }
+            EntityPayload::AppControlRun(dto) => {
+                self.mutations
+                    .push(ProjectionMutation::ActiveRunEntryUpsert(Box::new(
+                        ActiveRunEntryRow {
+                            run_id: dto.run.to_string(),
+                            entry_kind: ActiveRunEntryRow::KIND_APP_CONTROL_RUN.to_owned(),
+                            entry_key: dto.computer.to_string(),
+                            data_json: "{}".to_owned(),
+                        },
+                    )));
+            }
+            EntityPayload::Question(dto) => {
+                let row = QuestionRow::from_dto(&dto).map_err(row_err)?;
+                self.mutations
+                    .push(ProjectionMutation::QuestionUpsert(Box::new(row)));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(
+        mut self,
+    ) -> Result<Vec<crate::projection::ProjectionMutation>, SchemaError> {
+        use crate::projection::{ProjectionMutation, UserPreferenceRow, VaultEntryRow};
+
+        let row_err = |error: crate::projection::ProjectionMaterializeError| {
+            SchemaError::Database(error.to_string())
+        };
+        for (ordinal, view) in self.vault_entries {
+            let last_use = self.vault_last_uses.get(&view.entry).copied();
+            let row = VaultEntryRow::from_view(&view, ordinal, last_use).map_err(row_err)?;
+            self.mutations
+                .push(ProjectionMutation::VaultEntryUpsert(Box::new(row)));
+        }
+        for (user, pref) in self.user_prefs {
+            let row = UserPreferenceRow::from_parts(
+                user,
+                pref.in_flight_mode,
+                pref.approval_mode,
+                pref.primary_bot,
+                pref.primary_bot_initialized,
+            )
+            .map_err(row_err)?;
+            self.mutations
+                .push(ProjectionMutation::UserPreferenceUpsert(Box::new(row)));
+        }
+        Ok(self.mutations)
+    }
+}
+
+/// Creates the 18 schema 52 canonical entity tables, adds `call_index`,
+/// `answer_app_context_seq`, and `answer_app_context_json` to `proj_questions`,
+/// and idempotently migrates all remaining 31 entity kinds out of
+/// `space_entities`.
+async fn ensure_v52_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_questions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_questions'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_questions > 0 {
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_questions')")
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        for (column, ddl) in [
+            (
+                "call_index",
+                "ALTER TABLE proj_questions ADD COLUMN call_index INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "answer_app_context_seq",
+                "ALTER TABLE proj_questions ADD COLUMN answer_app_context_seq BIGINT",
+            ),
+            (
+                "answer_app_context_json",
+                "ALTER TABLE proj_questions ADD COLUMN answer_app_context_json TEXT",
+            ),
+        ] {
+            if !columns.iter().any(|known| known == column) {
+                sqlx::query(ddl)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+            }
+        }
+        sqlx::query("CREATE INDEX IF NOT EXISTS proj_questions_run ON proj_questions(run_id)")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    let has_entities: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_entities > 0 {
+        for statement in V52_SQLITE_SCHEMA {
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+        Box::pin(backfill_sqlite_v52_tables(connection)).await?;
+    }
+    Ok(())
+}
+
+/// Migrates all remaining 31 entity kinds from `space_entities` into their
+/// canonical schema 52 tables (and `proj_questions`), then deletes the retired
+/// entity rows.
+async fn backfill_sqlite_v52_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let legacy_count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM space_entities WHERE kind IN {V52_RETIRED_KINDS_SQL}"
+    )))
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if legacy_count == 0 {
+        return Ok(());
+    }
+    let mut acc = V52BackfillAccumulator::default();
+    let mut cursor: Option<(String, String)> = None;
+    loop {
+        let rows: Vec<(String, String, i64, String, i64)> = match &cursor {
+            None => sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT kind, entity_id, dto_version, data_json, updated_seq FROM space_entities \
+                 WHERE kind IN {V52_RETIRED_KINDS_SQL} \
+                 ORDER BY kind ASC, entity_id ASC LIMIT 500"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?,
+            Some((last_kind, last_id)) => sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT kind, entity_id, dto_version, data_json, updated_seq FROM space_entities \
+                 WHERE kind IN {V52_RETIRED_KINDS_SQL} \
+                   AND (kind > ? OR (kind = ? AND entity_id > ?)) \
+                 ORDER BY kind ASC, entity_id ASC LIMIT 500"
+            )))
+            .bind(last_kind)
+            .bind(last_kind)
+            .bind(last_id)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?,
+        };
+        if rows.is_empty() {
+            break;
+        }
+        let mut next_cursor = None;
+        for (kind, entity_id, dto_version, data_json, updated_seq) in rows {
+            next_cursor = Some((kind.clone(), entity_id.clone()));
+            acc.push_row(&kind, &entity_id, dto_version, &data_json, updated_seq)?;
+        }
+        cursor = next_cursor;
+    }
+    let mutations = acc.finish()?;
+    if !mutations.is_empty() {
+        let mut exec = crate::db::DbExec::Sqlite(connection);
+        crate::projection::writer::write_projections(&mut exec, &mutations)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM space_entities WHERE kind IN {V52_RETIRED_KINDS_SQL}"
+    )))
     .execute(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;

@@ -1233,6 +1233,13 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
+    /// Reports whether this backend has contracted past schema 52 (Batch 2
+    /// config, security, preference, consent, screen, question, and active-run
+    /// canonical tables authoritative) and may stop dual-writing those kinds
+    /// into `space_entities`.
+    fn config_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Installs the Workspace archive idle-days and always-on policy.
     ///
     /// The default policy disables archiving (`idle_days == 0`), so a backend
@@ -2517,6 +2524,9 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     }
     fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).core_entities_sot_ready()
+    }
+    fn config_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        (**self).config_entities_sot_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         (**self).set_workspace_archive_policy(policy)

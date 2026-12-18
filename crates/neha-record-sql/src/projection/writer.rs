@@ -541,6 +541,42 @@ async fn delete_one(
                 .bind(*board_id);
             exec.execute(q).await?;
         }
+        ProjectionMutation::ActiveRunEntriesDelete { run_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM active_run_entries WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(*run_id)
+                .push(
+                    " AND entry_kind IN ('reply', 'steer', 'answer', 'reply_seq', \
+                     'wait_skip', 'local_run', 'run_denied_calls')",
+                );
+            exec.execute(q).await?;
+        }
+        ProjectionMutation::ActiveRunEntriesScopeDelete { scope } => {
+            for chunk in run_scope_chunks(exec.dialect(), scope) {
+                let mut q = exec.sql();
+                q.push("DELETE FROM active_run_entries WHERE ")
+                    .where_space()
+                    .push(
+                        "entry_kind IN ('reply', 'steer', 'answer', 'reply_seq', \
+                         'wait_skip', 'local_run', 'run_denied_calls') \
+                         AND run_id IN (SELECT run_id FROM active_runs WHERE ",
+                    )
+                    .where_space();
+                push_run_scope_predicate(&mut q, &chunk);
+                q.push(")");
+                exec.execute(q).await?;
+            }
+        }
+        ProjectionMutation::ActiveRunScopeDelete { scope } => {
+            for chunk in run_scope_chunks(exec.dialect(), scope) {
+                let mut q = exec.sql();
+                q.push("DELETE FROM active_runs WHERE ").where_space();
+                push_run_scope_predicate(&mut q, &chunk);
+                exec.execute(q).await?;
+            }
+        }
         ProjectionMutation::PageVersionsDelete(page) => {
             let mut q = exec.sql();
             q.push("DELETE FROM proj_page_versions WHERE ")

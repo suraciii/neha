@@ -10,7 +10,7 @@ use neha::vault::{VaultBots, VaultKind};
 use serde_json::{Value, json};
 use sqlx::{Connection as _, Row};
 
-use crate::projection::{HotProjectionRows, RunScope, StoredEntityRow};
+use crate::projection::{HotProjectionRows, RunScope};
 use crate::store::Projection as _;
 use neha_record::commit::CommitPlan;
 use neha_record::state::WakeupState;
@@ -271,6 +271,14 @@ fn standing(id: Id) -> StandingWorkView {
     }
 }
 
+fn dual_write_config() -> crate::entities::DualWriteOptions {
+    crate::entities::DualWriteOptions {
+        large_collections: false,
+        core_entities: false,
+        config_entities: true,
+    }
+}
+
 fn find<'a>(mutations: &'a [EntityMutation], kind: EntityKindName, id: &str) -> &'a EntityMutation {
     mutations
         .iter()
@@ -442,30 +450,27 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
         .unwrap();
 
     let row = crate::projection::ComputerRow::from_view(&replayed.computers[&id]).unwrap();
-    let settings = EntityPayload::SpaceSettings(SpaceSettingsDto {
-        singleton: (),
-        default_thinking: None,
-        review_model: None,
-        welcome_bot_setting: None,
-        standing_work_paused: false,
-        allow_personal_providers_setting: None,
-        desktop_quotas: None,
-        user_order: Vec::new(),
-        computer_order: vec![id],
-        group_order: Vec::new(),
-    })
-    .encode("singleton")
+    let settings_row = crate::projection::SpaceSettingsRow::from_dto(
+        &SpaceSettingsDto {
+            singleton: (),
+            default_thinking: None,
+            review_model: None,
+            welcome_bot_setting: None,
+            standing_work_paused: false,
+            allow_personal_providers_setting: None,
+            desktop_quotas: None,
+            user_order: Vec::new(),
+            computer_order: vec![id],
+            group_order: Vec::new(),
+        },
+        Seq::ZERO,
+    )
     .unwrap();
     let hydrated = super::hydrate_hot_state(
-        &[StoredEntityRow {
-            kind: EntityKindName::SpaceSettings.as_str().to_owned(),
-            entity_id: "singleton".to_owned(),
-            dto_version: ENTITY_DTO_VERSION.into(),
-            data_json: settings,
-            updated_seq: 0,
-        }],
+        &[],
         &HotProjectionRows {
             computers: vec![row],
+            space_settings: vec![settings_row],
             ..HotProjectionRows::default()
         },
     )
@@ -501,7 +506,13 @@ fn a_space_review_model_survives_materialization_and_hydration() {
     overlay.begin_event(seq(7));
     overlay.set_review_model(Some(model));
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
+    let mutations = EntityMaterializer::mutations_with_options(
+        &overlay.into_delta(),
+        &base,
+        &[],
+        dual_write_config(),
+    )
+    .unwrap();
     let saved = find(&mutations, EntityKindName::SpaceSettings, "singleton");
     let EntityChange::Upsert {
         data_json,
@@ -523,15 +534,13 @@ fn a_space_review_model_survives_materialization_and_hydration() {
     assert_eq!(dto.review_model, Some(model));
 
     // Hydration restores the choice that replay projects.
+    let settings_row = crate::projection::SpaceSettingsRow::from_dto(&dto, seq(7)).unwrap();
     let hydrated = super::hydrate_hot_state(
-        &[StoredEntityRow {
-            kind: EntityKindName::SpaceSettings.as_str().to_owned(),
-            entity_id: "singleton".to_owned(),
-            dto_version: ENTITY_DTO_VERSION.into(),
-            data_json: data_json.clone(),
-            updated_seq: 7,
-        }],
-        &HotProjectionRows::default(),
+        &[],
+        &HotProjectionRows {
+            space_settings: vec![settings_row],
+            ..HotProjectionRows::default()
+        },
     )
     .unwrap();
     assert_eq!(hydrated.review_model, Some(model));
@@ -545,13 +554,6 @@ fn a_space_review_model_survives_materialization_and_hydration() {
 #[test]
 fn a_local_execution_policy_survives_hydration() {
     let (owner, id) = (Id::new(), Id::new());
-    let row = |kind: EntityKindName, entity_id: String, payload: &Value| StoredEntityRow {
-        kind: kind.as_str().to_owned(),
-        entity_id,
-        dto_version: 1,
-        data_json: payload.to_string(),
-        updated_seq: 1,
-    };
     let dto: ComputerDto = serde_json::from_value(json!({
         "entity": "computer",
         "id": id,
@@ -563,13 +565,12 @@ fn a_local_execution_policy_survives_hydration() {
     }))
     .unwrap();
     let state = super::hydrate_hot_state(
-        &[row(
-            EntityKindName::SpaceSettings,
-            "singleton".to_owned(),
-            &json!({}),
-        )],
+        &[],
         &HotProjectionRows {
             computers: vec![crate::projection::ComputerRow::from_dto(&dto).unwrap()],
+            space_settings: vec![
+                crate::projection::SpaceSettingsRow::from_state(&State::default(), seq(1)).unwrap(),
+            ],
             ..HotProjectionRows::default()
         },
     )
@@ -600,13 +601,6 @@ fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached(
         "everyone": "read", "canvas": null, "deleted_bots": [], "failed": false,
         "description": null,
     });
-    let row = |kind: EntityKindName, entity_id: String, payload: &Value| StoredEntityRow {
-        kind: kind.as_str().to_owned(),
-        entity_id,
-        dto_version: 1,
-        data_json: payload.to_string(),
-        updated_seq: 1,
-    };
     let board_dto: BoardDto = serde_json::from_value(data.clone()).unwrap();
     let board_view = neha_record::state::BoardView::from(board_dto);
     let legacy_dto: BoardDto = serde_json::from_value(json!({
@@ -617,11 +611,7 @@ fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached(
     .unwrap();
     let legacy_view = neha_record::state::BoardView::from(legacy_dto);
     let state = super::hydrate_hot_state(
-        &[row(
-            EntityKindName::SpaceSettings,
-            "singleton".to_owned(),
-            &json!({}),
-        )],
+        &[],
         &HotProjectionRows {
             boards: vec![
                 crate::projection::BoardRow::from_view(&board_view, false).unwrap(),
@@ -635,6 +625,9 @@ fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached(
                     crate::projection::BoardGrantRow::from_view(board, grant, ordinal).unwrap()
                 })
                 .collect(),
+            space_settings: vec![
+                crate::projection::SpaceSettingsRow::from_state(&State::default(), seq(1)).unwrap(),
+            ],
             ..HotProjectionRows::default()
         },
     )
@@ -659,6 +652,7 @@ fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached(
         crate::entities::DualWriteOptions {
             large_collections: false,
             core_entities: true,
+            config_entities: false,
         },
     )
     .unwrap();
@@ -699,7 +693,13 @@ fn subagent_run_and_consumed_delivery_state_round_trip_through_materialization()
     overlay.insert_run(run.id, run.clone());
     overlay.reply_entry(run.id).push(reply);
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
+    let mutations = EntityMaterializer::mutations_with_options(
+        &overlay.into_delta(),
+        &base,
+        &[],
+        dual_write_config(),
+    )
+    .unwrap();
 
     let active = find(&mutations, EntityKindName::ActiveRun, &run.id.to_string());
     let EntityChange::Upsert { data_json, .. } = &active.change else {
@@ -1221,7 +1221,9 @@ fn materializer_coalesces_maps_and_rewrites_vec_suffix_ordinals() {
     overlay.insert_user(id, user(id));
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
+    let mutations =
+        EntityMaterializer::mutations_with_options(&delta, &base, &[], dual_write_config())
+            .unwrap();
     let mutation = find(&mutations, EntityKindName::User, &id.to_string());
     assert!(
         matches!(mutation.change, EntityChange::Upsert { updated_seq, .. } if updated_seq == seq(5))
@@ -1237,7 +1239,9 @@ fn materializer_coalesces_maps_and_rewrites_vec_suffix_ordinals() {
     overlay.remove_rule(&first.rule);
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
+    let mutations =
+        EntityMaterializer::mutations_with_options(&delta, &base, &[], dual_write_config())
+            .unwrap();
     assert!(matches!(
         find(&mutations, EntityKindName::Rule, &first.rule.to_string()).change,
         EntityChange::Delete { updated_seq } if updated_seq == seq(7)
@@ -1296,7 +1300,9 @@ fn vault_saved_replacement_ordinals_match_a_full_rebuild() {
         overlay.push_vault_entry(replacement.clone());
         overlay.commit_event();
         let delta = overlay.into_delta();
-        let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
+        let mutations =
+            EntityMaterializer::mutations_with_options(&delta, &base, &[], dual_write_config())
+                .unwrap();
         let actual = mutations
             .iter()
             .filter_map(|mutation| {
@@ -1328,8 +1334,13 @@ fn vault_saved_replacement_ordinals_match_a_full_rebuild() {
                 .push('!');
         }
         overlay.commit_event();
-        let mutations =
-            EntityMaterializer::mutations(&overlay.into_delta(), &rebuilt, &[]).unwrap();
+        let mutations = EntityMaterializer::mutations_with_options(
+            &overlay.into_delta(),
+            &rebuilt,
+            &[],
+            dual_write_config(),
+        )
+        .unwrap();
         let expected = mutations
             .iter()
             .filter_map(|mutation| {
@@ -1391,7 +1402,9 @@ fn active_run_screen_guard_fields_each_trigger_an_entity_update() {
             delta.runs.changes.is_empty(),
             "{touched} must not need a RunView touch"
         );
-        let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
+        let mutations =
+            EntityMaterializer::mutations_with_options(&delta, &base, &[], dual_write_config())
+                .unwrap();
         let mutation = find(&mutations, EntityKindName::ActiveRun, &run.id.to_string());
         let EntityChange::Upsert { data_json, .. } = &mutation.change else {
             panic!("the active Run must be rewritten");
@@ -1448,7 +1461,13 @@ fn vec_suffix_rewrite_uses_the_latest_point_touch_and_matches_incremental_writes
     batch.begin_event(seq(2));
     batch.skill_mut(&second.id).unwrap().name = "second-updated".to_owned();
     batch.commit_event();
-    let batch_mutations = EntityMaterializer::mutations(&batch.into_delta(), &base, &[]).unwrap();
+    let batch_mutations = EntityMaterializer::mutations_with_options(
+        &batch.into_delta(),
+        &base,
+        &[],
+        dual_write_config(),
+    )
+    .unwrap();
     let batch_row = find(
         &batch_mutations,
         EntityKindName::Skill,
@@ -1473,7 +1492,10 @@ fn vec_suffix_rewrite_uses_the_latest_point_touch_and_matches_incremental_writes
             overlay.commit_event();
             overlay.into_delta()
         };
-        incremental.extend(EntityMaterializer::mutations(&delta, &state, &[]).unwrap());
+        incremental.extend(
+            EntityMaterializer::mutations_with_options(&delta, &state, &[], dual_write_config())
+                .unwrap(),
+        );
         delta.apply_to(&mut state);
     }
     let incremental_row = incremental
@@ -1555,8 +1577,15 @@ fn batched_and_incremental_entity_rows_match_across_deletes_and_run_cascades() {
         apply_step(&mut batch, step);
         batch.commit_event();
     }
-    let batch_rows =
-        normalize(&EntityMaterializer::mutations(&batch.into_delta(), &base, &[]).unwrap());
+    let batch_rows = normalize(
+        &EntityMaterializer::mutations_with_options(
+            &batch.into_delta(),
+            &base,
+            &[],
+            dual_write_config(),
+        )
+        .unwrap(),
+    );
 
     let mut state = base.clone();
     let mut incremental = Vec::new();
@@ -1568,7 +1597,10 @@ fn batched_and_incremental_entity_rows_match_across_deletes_and_run_cascades() {
             overlay.commit_event();
             overlay.into_delta()
         };
-        incremental.extend(EntityMaterializer::mutations(&delta, &state, &[]).unwrap());
+        incremental.extend(
+            EntityMaterializer::mutations_with_options(&delta, &state, &[], dual_write_config())
+                .unwrap(),
+        );
         delta.apply_to(&mut state);
     }
     assert_eq!(batch_rows, normalize(&incremental));
@@ -1597,7 +1629,9 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
     overlay.insert_wait_skip(run.id, run.steps[0].skipped.clone());
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &empty_base, &[]).unwrap();
+    let mutations =
+        EntityMaterializer::mutations_with_options(&delta, &empty_base, &[], dual_write_config())
+            .unwrap();
     for (kind, id) in [
         (EntityKindName::ActiveRun, run.id.to_string()),
         (
@@ -1638,7 +1672,9 @@ fn materializer_expands_active_runs_and_cascades_finished_children() {
     overlay.retain_reply_seqs(|(known, _), _| *known != run.id);
     overlay.commit_event();
     let delta = overlay.into_delta();
-    let mutations = EntityMaterializer::mutations(&delta, &base, &[]).unwrap();
+    let mutations =
+        EntityMaterializer::mutations_with_options(&delta, &base, &[], dual_write_config())
+            .unwrap();
     assert!(mutations.iter().any(|mutation| {
         mutation.kind == EntityKindName::ActiveRun
             && mutation.entity_id == run.id.to_string()
@@ -1684,7 +1720,13 @@ fn a_bot_cascade_scopes_run_child_deletion_and_suppresses_per_id_deletes() {
         data: json!({"bot":bot,"deleted_by":owner,"groups":[]}),
     }];
     let scopes = crate::projection::run_scopes(&base.chats, &events).unwrap();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &scopes).unwrap();
+    let mutations = EntityMaterializer::mutations_with_options(
+        &overlay.into_delta(),
+        &base,
+        &scopes,
+        dual_write_config(),
+    )
+    .unwrap();
     assert_eq!(
         mutations
             .iter()
@@ -1857,7 +1899,13 @@ fn subagent_answers_reuse_the_unique_run_answer_identity() {
     overlay.insert_subagent_answer(key, "subagent".to_owned());
     overlay.commit_event();
 
-    let error = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap_err();
+    let error = EntityMaterializer::mutations_with_options(
+        &overlay.into_delta(),
+        &base,
+        &[],
+        dual_write_config(),
+    )
+    .unwrap_err();
     assert!(matches!(
         error,
         super::materialize::EntityMaterializeError::Duplicate { .. }
@@ -1906,8 +1954,13 @@ fn materializer_retains_only_pending_or_active_referenced_cards() {
     };
     question.expires_at = Some(Timestamp::UNIX_EPOCH);
     overlay.commit_event();
-    let mutations =
-        EntityMaterializer::mutations(&overlay.clone().into_delta(), &base, &[]).unwrap();
+    let mutations = EntityMaterializer::mutations_with_options(
+        &overlay.clone().into_delta(),
+        &base,
+        &[],
+        dual_write_config(),
+    )
+    .unwrap();
     assert!(matches!(
         find(
             &mutations,
@@ -1927,7 +1980,13 @@ fn materializer_retains_only_pending_or_active_referenced_cards() {
     };
     question.closed = true;
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
+    let mutations = EntityMaterializer::mutations_with_options(
+        &overlay.into_delta(),
+        &base,
+        &[],
+        dual_write_config(),
+    )
+    .unwrap();
     assert!(matches!(
         find(&mutations, EntityKindName::Question, &question_id.to_string()).change,
         EntityChange::Delete { updated_seq } if updated_seq == seq(11)
@@ -1943,7 +2002,13 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
     overlay.push_mcp(server.clone());
     overlay.push_mcp(server);
     overlay.commit_event();
-    let error = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap_err();
+    let error = EntityMaterializer::mutations_with_options(
+        &overlay.into_delta(),
+        &base,
+        &[],
+        dual_write_config(),
+    )
+    .unwrap_err();
     assert!(matches!(
         error,
         super::materialize::EntityMaterializeError::Duplicate { .. }
@@ -2003,6 +2068,7 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
         crate::entities::DualWriteOptions {
             large_collections: false,
             core_entities: true,
+            config_entities: false,
         },
     )
     .unwrap();
@@ -2114,13 +2180,6 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
 #[test]
 fn locked_bot_folders_survive_materialization_and_hydration() {
     let (owner, computer, bot) = (Id::new(), Id::new(), Id::new());
-    let row = |kind: EntityKindName, entity_id: String, payload: &Value| StoredEntityRow {
-        kind: kind.as_str().to_owned(),
-        entity_id,
-        dto_version: 1,
-        data_json: payload.to_string(),
-        updated_seq: 1,
-    };
     let computer_dto: ComputerDto = serde_json::from_value(json!({
         "entity": "computer",
         "id": computer,
@@ -2144,14 +2203,13 @@ fn locked_bot_folders_survive_materialization_and_hydration() {
     .unwrap();
     let bot_view = BotView::from(bot_dto);
     let state = super::hydrate_hot_state(
-        &[row(
-            EntityKindName::SpaceSettings,
-            "singleton".to_owned(),
-            &json!({}),
-        )],
+        &[],
         &HotProjectionRows {
             computers: vec![crate::projection::ComputerRow::from_dto(&computer_dto).unwrap()],
             bots: vec![crate::projection::BotRow::from_view(&bot_view).unwrap()],
+            space_settings: vec![
+                crate::projection::SpaceSettingsRow::from_state(&State::default(), seq(1)).unwrap(),
+            ],
             ..HotProjectionRows::default()
         },
     )
