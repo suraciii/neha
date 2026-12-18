@@ -1752,6 +1752,9 @@ async fn clear_deleted_channel_target(
     context: &CommandContext<'_>,
     bot: Id,
 ) -> Result<(), crate::store::StoreError> {
+    if let Some(channels) = context.channels {
+        return channels.clear_deleted_target(bot).await;
+    }
     let store = context.store.record();
     for row in store.channel_connections().await? {
         if row.target_bot_id != Some(bot) {
@@ -1760,9 +1763,6 @@ async fn clear_deleted_channel_target(
         store
             .update_channel_settings(row.id, Some(None), None)
             .await?;
-        if let Some(channels) = context.channels {
-            channels.clear_target(row.id);
-        }
     }
     Ok(())
 }

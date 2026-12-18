@@ -9,7 +9,7 @@ use crate::store::Store;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use neha::id::Id;
 use neha_channel::weixin::{WeixinClient, WeixinConfig};
@@ -108,6 +108,32 @@ pub struct ChannelConnection {
     pub updated_at: i64,
     /// The bot token, read from the sealed secret on open. Never serialized.
     pub token: Option<String>,
+}
+
+/// The kind of waiting card a connection actually received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeliveredCardKind {
+    /// An Approval that waits for allow or deny.
+    Approval,
+    /// A Question that waits for an answer.
+    Question,
+    /// A takeover request.
+    Takeover,
+    /// A Credential request.
+    Vault,
+}
+
+/// One waiting card this process successfully delivered to a connection.
+///
+/// The registry is process memory only: after a restart a card that was not
+/// redelivered cannot be answered with a bare reply, while its `#A`/`#Q` tag
+/// still addresses it through the Record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DeliveredCard {
+    /// What the card asks.
+    pub kind: DeliveredCardKind,
+    /// The Approval, Question, takeover request, or Credential request id.
+    pub id: Id,
 }
 
 impl ChannelConnection {
@@ -276,6 +302,10 @@ pub struct Channels {
     connections_loaded: AtomicBool,
     /// The typing ticket of each connection, fetched once and reused.
     typing_tickets: RwLock<HashMap<Id, String>>,
+    /// Waiting cards actually delivered to each connection in this process.
+    delivered: RwLock<HashMap<Id, Vec<DeliveredCard>>>,
+    /// One serial send queue per connection so messages keep their order.
+    send_locks: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     /// Serializes a QR confirmation against a disconnect or lifecycle end.
     /// Without it, two concurrent confirmations can both read the same old
     /// generation and leave the cache and the row naming different tokens.
@@ -313,6 +343,8 @@ impl Channels {
             loading: tokio::sync::Mutex::new(()),
             connections_loaded: AtomicBool::new(false),
             typing_tickets: RwLock::new(HashMap::new()),
+            delivered: RwLock::new(HashMap::new()),
+            send_locks: Mutex::new(HashMap::new()),
             lifecycle: tokio::sync::Mutex::new(()),
         };
         // A startup read that fails leaves the cache unloaded, not
@@ -468,7 +500,7 @@ impl Channels {
                 if let Ok(mut state) = self.state.write() {
                     state.connections.remove(&id);
                 }
-                self.forget_typing_ticket(id);
+                self.forget_connection_runtime(id);
             }
         }
         Ok(())
@@ -483,6 +515,65 @@ impl Channels {
             .read()
             .map(|state| state.connections.values().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Serializes outbound messages to one connection in arrival order.
+    ///
+    /// A multi-part Run result (text, File, Page image) and a waiting card
+    /// deliver under one guard, so a slow Page preview never lets a later
+    /// message overtake the image it belongs to.
+    pub(crate) async fn lock_send(&self, connection: Id) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self
+                .send_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(
+                locks
+                    .entry(connection)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        lock.lock_owned().await
+    }
+
+    /// Remembers the waiting cards one connection actually received.
+    pub fn record_delivered(&self, connection: Id, cards: &[DeliveredCard]) {
+        if cards.is_empty() {
+            return;
+        }
+        let Ok(mut delivered) = self.delivered.write() else {
+            return;
+        };
+        let entry = delivered.entry(connection).or_default();
+        for card in cards {
+            if !entry.contains(card) {
+                entry.push(*card);
+            }
+        }
+    }
+
+    /// Returns the waiting cards one connection actually received.
+    pub fn delivered_cards(&self, connection: Id) -> Vec<DeliveredCard> {
+        self.delivered
+            .read()
+            .ok()
+            .and_then(|delivered| delivered.get(&connection).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Drops delivered-card records that are no longer pending for the
+    /// connection, so the bounded list tracks only live cards.
+    pub fn retain_delivered(&self, connection: Id, keep: &[DeliveredCard]) {
+        let Ok(mut delivered) = self.delivered.write() else {
+            return;
+        };
+        if let Some(entry) = delivered.get_mut(&connection) {
+            entry.retain(|card| keep.contains(card));
+            if entry.is_empty() {
+                delivered.remove(&connection);
+            }
+        }
     }
 
     /// Returns the client for one connection, or an error when it has no token.
@@ -827,7 +918,7 @@ impl Channels {
         if let Ok(mut state) = self.state.write() {
             state.connections.insert(connection.id, connection.clone());
         }
-        self.forget_typing_ticket(connection.id);
+        self.forget_connection_runtime(connection.id);
         Ok(connection)
     }
 
@@ -876,18 +967,28 @@ impl Channels {
         Ok(updated.clone())
     }
 
-    /// Clears an explicit target Bot so the connection follows the User's
-    /// Primary Bot again.
+    /// Clears every explicit target that names one deleted Bot.
     ///
-    /// The caller writes the cleared row first; this mirrors it in memory so
-    /// the next delivery follows the Primary Bot without reopening the Space.
-    pub(crate) fn clear_target(&self, id: Id) {
-        if let Ok(mut state) = self.state.write()
-            && let Some(connection) = state.connections.get_mut(&id)
-        {
-            connection.target_bot_id = None;
-            connection.updated_at = now_micros();
+    /// The lifecycle lock serializes this with a concurrent PATCH, and the
+    /// database row and the cached connection change together, so the memory
+    /// target never points at a deleted Bot.
+    pub async fn clear_deleted_target(&self, bot: Id) -> Result<(), crate::store::StoreError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        for row in self.store.channel_connections().await? {
+            if row.target_bot_id != Some(bot) {
+                continue;
+            }
+            self.store
+                .update_channel_settings(row.id, Some(None), None)
+                .await?;
+            if let Ok(mut state) = self.state.write()
+                && let Some(connection) = state.connections.get_mut(&row.id)
+            {
+                connection.target_bot_id = None;
+                connection.updated_at = now_micros();
+            }
         }
+        Ok(())
     }
 
     /// Ends one User's connection and removes every credential it holds.
@@ -906,7 +1007,7 @@ impl Channels {
         if let Ok(mut state) = self.state.write() {
             state.connections.remove(&connection.id);
         }
-        self.forget_typing_ticket(connection.id);
+        self.forget_connection_runtime(connection.id);
         Ok(())
     }
 
@@ -939,7 +1040,7 @@ impl Channels {
             }
         }
         for id in cached.iter().chain(removed.iter()) {
-            self.forget_typing_ticket(*id);
+            self.forget_connection_runtime(*id);
         }
         for id in cached {
             if !removed.contains(&id) {
@@ -1056,7 +1157,7 @@ impl Channels {
         if let Ok(mut state) = self.state.write() {
             state.connections.remove(&id);
         }
-        self.forget_typing_ticket(id);
+        self.forget_connection_runtime(id);
     }
 
     /// Returns one connection's typing ticket, fetching and caching it once.
@@ -1084,9 +1185,17 @@ impl Channels {
         Some(ticket)
     }
 
-    fn forget_typing_ticket(&self, id: Id) {
+    /// Clears every process-local cache for one removed or reconnected
+    /// connection: its typing ticket, delivered waiting cards, and send lock.
+    fn forget_connection_runtime(&self, id: Id) {
         if let Ok(mut tickets) = self.typing_tickets.write() {
             tickets.remove(&id);
+        }
+        if let Ok(mut delivered) = self.delivered.write() {
+            delivered.remove(&id);
+        }
+        if let Ok(mut locks) = self.send_locks.lock() {
+            locks.remove(&id);
         }
     }
 
@@ -1551,7 +1660,7 @@ mod tests {
     async fn a_disabled_deployment_refuses_the_channel_write_paths() {
         let (_directory, store, secrets) = test_store().await;
         let channels = Channels::open_with_enabled(
-            store,
+            Arc::clone(&store),
             secrets,
             &crate::config::SecurityPolicy::default(),
             false,
@@ -1842,7 +1951,7 @@ mod tests {
         let row = stored_row(user, "active", 1);
         store.save_channel_connection(row.clone()).await.unwrap();
         let channels = Channels::open_with_enabled(
-            store,
+            Arc::clone(&store),
             secrets,
             &crate::config::SecurityPolicy::default(),
             true,
@@ -1856,12 +1965,26 @@ mod tests {
                 .is_some()
         );
 
-        channels.clear_target(row.id);
+        let target = channels
+            .connection(row.id)
+            .expect("the stored connection")
+            .target_bot_id
+            .expect("an explicit target");
+        channels
+            .clear_deleted_target(target)
+            .await
+            .expect("the deleted target clears");
         let cleared = channels
             .connection(row.id)
             .expect("clearing a target keeps the connection");
         assert_eq!(cleared.target_bot_id, None);
         assert!(cleared.follows_primary());
+        let stored = store
+            .channel_connection(row.id)
+            .await
+            .expect("the stored row")
+            .expect("the row survives");
+        assert_eq!(stored.target_bot_id, None);
     }
 
     #[tokio::test]

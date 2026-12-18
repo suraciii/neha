@@ -896,6 +896,8 @@ impl SpaceServer {
         });
         let closed = Arc::new(AtomicBool::new(false));
         let (stopping, _) = broadcast::channel(1);
+        let (channel_stopping, _) = broadcast::channel(4);
+        let (outbound_flushed, _) = tokio::sync::watch::channel(true);
         let runs = Arc::new(RunQueue::new());
         store.set_fatal_handler(Arc::new({
             let closed = Arc::clone(&closed);
@@ -1079,6 +1081,7 @@ impl SpaceServer {
                 bot_runtime: Arc::clone(&bot_runtime),
                 local_process_managers,
                 secrets: Arc::clone(&secrets),
+                channels: Some(Arc::clone(&channels)),
                 assist: crate::assist_llm::Assist::new(Arc::clone(&model)),
                 suggestions: crate::commands::suggestions::SuggestionCache::new(),
                 digests: crate::commands::attention::DigestCache::new(),
@@ -1133,6 +1136,8 @@ impl SpaceServer {
             storage,
             model,
             stopping,
+            channel_stopping,
+            outbound_flushed,
             tool_timeout,
             event_retention_policy,
             pairs: Mutex::new(PairLimiter::default()),
@@ -1228,6 +1233,42 @@ impl SpaceServer {
     /// Subscribes to the synchronous fatal/normal-close signal.
     pub(crate) fn subscribe_stopping(&self) -> broadcast::Receiver<()> {
         self.stopping.subscribe()
+    }
+
+    /// Subscribes to the channel outbound loop's flush-and-stop signal.
+    pub(crate) fn subscribe_channel_stopping(&self) -> broadcast::Receiver<()> {
+        self.channel_stopping.subscribe()
+    }
+
+    /// Asks the channel outbound loop to flush its buffered cards and stop.
+    pub(crate) fn stop_channel_outbound(&self) {
+        let _ = self.channel_stopping.send(());
+    }
+
+    /// Marks the outbound loop as holding buffered work at task start.
+    pub(crate) fn begin_outbound_flush(&self) {
+        self.outbound_flushed.send_replace(false);
+    }
+
+    /// Marks the outbound loop as drained, releasing any graceful stop waiter.
+    pub(crate) fn mark_outbound_flushed(&self) {
+        self.outbound_flushed.send_replace(true);
+    }
+
+    /// Waits for the outbound loop's flush, bounded so stop never hangs.
+    pub(crate) async fn wait_for_outbound_flush(&self, timeout: Duration) {
+        if *self.outbound_flushed.borrow() {
+            return;
+        }
+        let mut receiver = self.outbound_flushed.subscribe();
+        let _ = tokio::time::timeout(timeout, async {
+            while !*receiver.borrow() {
+                if receiver.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
     }
 
     /// Returns the shared Pod membership for PostgreSQL Spaces.
@@ -1531,6 +1572,7 @@ impl SpaceServer {
         self.session_liveness.clear();
         self.presence.clear();
         let _ = self.stopping.send(());
+        self.stop_channel_outbound();
     }
 
     /// Returns the router a listener serves.
@@ -3398,6 +3440,41 @@ mod space_options_tests {
             options.proxy.deployment(),
             DeploymentMode::from_env().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_graceful_stop_waits_for_the_channel_outbound_flush() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let server = Arc::new(
+            SpaceServer::open_with(SpaceOptions::from_env(home).unwrap())
+                .await
+                .unwrap(),
+        );
+        server.begin_outbound_flush();
+        let mut stopping = server.subscribe_channel_stopping();
+        let mut waiter = {
+            let server = Arc::clone(&server);
+            tokio::spawn(
+                async move { server.wait_for_outbound_flush(Duration::from_secs(2)).await },
+            )
+        };
+        server.close();
+        assert!(
+            stopping.recv().await.is_ok(),
+            "close tells the outbound loop to flush"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiter)
+                .await
+                .is_err(),
+            "shutdown waits until the outbound loop marks its flush done"
+        );
+        server.mark_outbound_flushed();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("the waiter is released")
+            .unwrap();
     }
 
     #[tokio::test]

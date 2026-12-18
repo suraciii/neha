@@ -179,6 +179,11 @@ pub struct SpaceServer {
     /// Tells every accepted socket that the Space is stopping, so its handler
     /// ends and the last handle to the server can drop.
     stopping: broadcast::Sender<()>,
+    /// Tells the channel outbound loop to flush its buffered cards and stop.
+    channel_stopping: broadcast::Sender<()>,
+    /// Whether the channel outbound loop has drained its buffers (or never
+    /// started), so a graceful stop waits for it before aborting tasks.
+    outbound_flushed: tokio::sync::watch::Sender<bool>,
     pub(crate) tool_timeout: Duration,
     /// Bounded `events` retention policy validated at Space startup.
     pub(crate) event_retention_policy: crate::config::EventRetentionPolicy,

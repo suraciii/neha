@@ -30,10 +30,13 @@ use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::blobs::BlobStream;
 use crate::channel::batch::{TerminalBatch, WaitingBatch, question_tag};
 use crate::channel::service::{ChannelConnection, ChannelStatus, SyncMode};
-use crate::channel::{LONG_RUN_US, PROACTIVE_WINDOW_US, TYPING_INTERVAL, now_micros};
+use crate::channel::{
+    DeliveredCard, DeliveredCardKind, LONG_RUN_US, PROACTIVE_WINDOW_US, TYPING_INTERVAL, now_micros,
+};
 use crate::error::ApiError;
 use crate::presence::NoticeKind;
 use crate::server::SpaceServer;
+use crate::state::waits::{ActiveWait, WaitSlots};
 use crate::state::{ContainerKind, FileView, MessageView, RunView, State, StateAccess};
 
 /// The largest File body one channel message carries.
@@ -68,6 +71,8 @@ const PAGE_SUMMARY_LIMIT: usize = 80;
 const PAGE_PREVIEW_LIMIT: u64 = 2 * 1024 * 1024;
 /// How often the outbound loop flushes due batches.
 const BATCH_TICK: Duration = Duration::from_millis(500);
+/// How long a stopping Space keeps flushing buffered cards.
+const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often the outbound loop checks the 24-hour window.
 const KEEPALIVE_TICK: Duration = Duration::from_secs(60);
 /// How long before the 24-hour window closes a reminder may start.
@@ -94,8 +99,11 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
     if !crate::channel::enabled_from_env() {
         return tokio::spawn(async {});
     }
+    server.begin_outbound_flush();
     tokio::spawn(async move {
+        let _flush_guard = OutboundFlushGuard(Arc::clone(&server));
         let mut receiver = server.events.subscribe();
+        let mut channel_stopping = server.subscribe_channel_stopping();
         let mut outbound = OutboundState::default();
         catch_up(&server, &mut cursor, &mut outbound).await;
         let mut typing = TypingState::default();
@@ -157,9 +165,39 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                 _ = keepalive_interval.tick() => {
                     keepalive_tick(&server, &outbound.keepalive, now_micros()).await;
                 }
+                _ = channel_stopping.recv() => {
+                    // The Space is closing: flush the buffered cards once
+                    // within a short budget before the task is torn down.
+                    let _ = tokio::time::timeout(
+                        SHUTDOWN_FLUSH_TIMEOUT,
+                        flush_on_shutdown(&server, &mut outbound),
+                    )
+                    .await;
+                    break;
+                }
             }
         }
     })
+}
+
+/// Marks the outbound loop drained when it ends for any reason.
+struct OutboundFlushGuard(Arc<SpaceServer>);
+
+impl Drop for OutboundFlushGuard {
+    fn drop(&mut self) {
+        self.0.mark_outbound_flushed();
+    }
+}
+
+/// Flushes every buffered waiting and terminal card while the Space stops.
+async fn flush_on_shutdown(server: &Arc<SpaceServer>, outbound: &mut OutboundState) {
+    let now = now_micros();
+    for (connection_id, entries) in outbound.waiting.drain_all() {
+        deliver_waiting_connection_waited(server, connection_id, entries, now).await;
+    }
+    for (connection_id, entries) in outbound.terminal.drain_all() {
+        deliver_terminal_connection_waited(server, connection_id, entries, now).await;
+    }
 }
 
 /// The buffered work one outbound task keeps across events.
@@ -256,6 +294,17 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
 /// and every other failure stay retryable. The token itself never enters a log
 /// or an error message.
 pub(crate) async fn send_text(
+    server: &std::sync::Arc<SpaceServer>,
+    connection: &crate::channel::service::ChannelConnection,
+    text: &str,
+) -> Result<(), ApiError> {
+    let _send = server.channels.lock_send(connection.id).await;
+    send_text_inner(server, connection, text).await
+}
+
+/// Sends one text reply while the caller already holds the connection's send
+/// guard, so a multi-part result stays in order.
+async fn send_text_inner(
     server: &std::sync::Arc<SpaceServer>,
     connection: &crate::channel::service::ChannelConnection,
     text: &str,
@@ -1073,10 +1122,14 @@ async fn deliver_result_task(
     expected: &ChannelConnection,
     delivery: ResultDelivery,
 ) {
+    // One result's text, File, and Page image stay one contiguous run in the
+    // WeChat conversation, serialized against every other message to this
+    // connection.
+    let _send = server.channels.lock_send(expected.id).await;
     let Some(connection) = result_connection(server, expected, &delivery).await else {
         return;
     };
-    if let Err(error) = send_text(server, &connection, &delivery.text).await {
+    if let Err(error) = send_text_inner(server, &connection, &delivery.text).await {
         tracing::warn!(
             target: "neha::channel",
             event = "channel.delivery_failed",
@@ -1334,7 +1387,7 @@ async fn deliver_file(
     }
     if file.size > MAX_MEDIA_BYTES {
         let hint = format!("文件「{}」超过 32 MiB，请打开 Neha 客户端查看。", file.name);
-        let _ = send_text(server, &connection, &hint).await;
+        let _ = send_text_inner(server, &connection, &hint).await;
         return;
     }
     let bytes = match read_file(server, &file.sha256, file.size).await {
@@ -1346,7 +1399,7 @@ async fn deliver_file(
                 return;
             };
             let hint = format!("文件「{}」超过 32 MiB，请打开 Neha 客户端查看。", file.name);
-            let _ = send_text(server, &current, &hint).await;
+            let _ = send_text_inner(server, &current, &hint).await;
             return;
         }
         FileBody::Failed => return,
@@ -1565,7 +1618,7 @@ async fn deliver_page(
     }
     if let Some(origin) = deep_link_origin(server) {
         let text = page_link_text(origin.trim_end_matches('/'), page);
-        if let Err(error) = send_text(server, &connection, &text).await {
+        if let Err(error) = send_text_inner(server, &connection, &text).await {
             tracing::warn!(
                 target: "neha::channel",
                 event = "channel.delivery_failed",
@@ -1620,7 +1673,7 @@ async fn deliver_page(
         return;
     }
     let text = page_fallback_text(&page.title, summary.as_deref());
-    if let Err(error) = send_text(server, &current, &text).await {
+    if let Err(error) = send_text_inner(server, &current, &text).await {
         tracing::warn!(
             target: "neha::channel",
             event = "channel.delivery_failed",
@@ -1727,12 +1780,15 @@ pub(crate) fn html_summary(html: &str, limit: usize) -> Option<String> {
         };
         let tag_end = tag_start + relative_end;
         let inner = lower[tag_start + 1..tag_end].trim_start();
+        let closes_tag = inner.starts_with('/');
         let name = inner
             .trim_start_matches('/')
             .split(|character: char| character.is_whitespace() || character == '/')
             .next()
             .unwrap_or_default();
-        if name == "script" || name == "style" {
+        // A closing tag is never an opening body: `</script>` must not start a
+        // second script scan that swallows the text after it.
+        if !closes_tag && (name == "script" || name == "style") {
             let closing = format!("</{name}");
             let Some(end_relative) = lower[tag_end + 1..].find(&closing) else {
                 break;
@@ -2086,6 +2142,16 @@ fn pending_card_allowed_with(
             if !view.pending() || view.acting != user {
                 return false;
             }
+            // The Run's one active wait is the authoritative proof that the
+            // Credential request still waits; a request whose wait moved on
+            // cannot be answered.
+            if state
+                .runs
+                .get(&run)
+                .is_none_or(|run| run.active_wait() != Some(ActiveWait::VaultRequest(*request)))
+            {
+                return false;
+            }
             state.credential_refusal(view, user).is_none()
         }
         PendingCard::Takeover { request, .. } => {
@@ -2325,6 +2391,26 @@ async fn deliver_waiting_connection(
     entries: Vec<WaitingEntry>,
     now: i64,
 ) {
+    deliver_waiting_connection_mode(server, connection_id, entries, now, true).await;
+}
+
+/// Graceful-stop variant: awaits the actual send inside the outbound task.
+async fn deliver_waiting_connection_waited(
+    server: &Arc<SpaceServer>,
+    connection_id: Id,
+    entries: Vec<WaitingEntry>,
+    now: i64,
+) {
+    deliver_waiting_connection_mode(server, connection_id, entries, now, false).await;
+}
+
+async fn deliver_waiting_connection_mode(
+    server: &Arc<SpaceServer>,
+    connection_id: Id,
+    entries: Vec<WaitingEntry>,
+    now: i64,
+    spawn: bool,
+) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
     }
@@ -2462,122 +2548,143 @@ async fn deliver_waiting_connection(
     }
     let server = Arc::clone(server);
     let connection = connection.clone();
-    tokio::spawn(async move {
-        let Some(current) = current_connection(&server, &connection).await else {
-            return;
+    if spawn {
+        tokio::spawn(deliver_waiting_task(server, connection, cards));
+    } else {
+        deliver_waiting_task(server, connection, cards).await;
+    }
+}
+
+/// Sends one connection's due waiting cards after re-checking live state.
+async fn deliver_waiting_task(
+    server: Arc<SpaceServer>,
+    connection: ChannelConnection,
+    cards: Vec<ReadyWaiting>,
+) {
+    let _send = server.channels.lock_send(connection.id).await;
+    let Some(current) = current_connection(&server, &connection).await else {
+        return;
+    };
+    // The four-second window and the send I/O can change the proactive
+    // matrix. Origin cards still answer through their connection; every
+    // other card re-runs the live matrix, and the text is rebuilt from the
+    // cards that survive it.
+    let mut live = Vec::new();
+    for mut entry in cards {
+        let origin = if entry.container == ContainerKind::Chat {
+            server
+                .store
+                .channel_run_origin(entry.run)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
         };
-        // The four-second window and the send I/O can change the proactive
-        // matrix. Origin cards still answer through their connection; every
-        // other card re-runs the live matrix, and the text is rebuilt from the
-        // cards that survive it.
-        let mut live = Vec::new();
-        for entry in cards {
-            let origin = if entry.container == ContainerKind::Chat {
+        let facts = load_card_facts(&server, &entry.card).await;
+        let (allowed, cross_bot, suppressed, muted) = {
+            let Ok(state) = server.state.read() else {
+                return;
+            };
+            let target_bot = current.target_bot(&state);
+            let cross_bot = entry.container == ContainerKind::Chat && target_bot != Some(entry.bot);
+            let muted = match entry.container {
+                ContainerKind::Chat => state.notification_muted(
+                    entry.user,
+                    NotificationScope::Bot { bot: entry.bot },
+                    Some(entry.bot),
+                ),
+                ContainerKind::Group => state.notification_muted(
+                    entry.user,
+                    NotificationScope::Group { group: entry.chat },
+                    Some(entry.bot),
+                ),
+                ContainerKind::Board => state.notification_muted(
+                    entry.user,
+                    NotificationScope::Board { board: entry.chat },
+                    Some(entry.bot),
+                ),
+            };
+            (
+                pending_card_allowed_with(
+                    &state,
+                    entry.chat,
+                    entry.run,
+                    &entry.card,
+                    entry.user,
+                    &facts,
+                ),
+                cross_bot,
                 server
-                    .store
-                    .channel_run_origin(entry.run)
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            let facts = load_card_facts(&server, &entry.card).await;
-            let (allowed, cross_bot, suppressed, muted) = {
-                let Ok(state) = server.state.read() else {
-                    return;
-                };
-                let target_bot = current.target_bot(&state);
-                let cross_bot =
-                    entry.container == ContainerKind::Chat && target_bot != Some(entry.bot);
-                let muted = match entry.container {
-                    ContainerKind::Chat => state.notification_muted(
-                        entry.user,
-                        NotificationScope::Bot { bot: entry.bot },
-                        Some(entry.bot),
-                    ),
-                    ContainerKind::Group => state.notification_muted(
-                        entry.user,
-                        NotificationScope::Group { group: entry.chat },
-                        Some(entry.bot),
-                    ),
-                    ContainerKind::Board => state.notification_muted(
-                        entry.user,
-                        NotificationScope::Board { board: entry.chat },
-                        Some(entry.bot),
-                    ),
-                };
-                (
-                    pending_card_allowed_with(
-                        &state,
-                        entry.chat,
-                        entry.run,
-                        &entry.card,
-                        entry.user,
-                        &facts,
-                    ),
-                    cross_bot,
-                    server
-                        .presence
-                        .suppresses(entry.user, NoticeKind::Waiting, entry.chat),
-                    muted,
-                )
-            };
-            if !allowed {
-                continue;
-            }
-            if origin == Some(current.id) {
-                if current.last_context_token.trim().is_empty() {
-                    continue;
-                }
-                live.push(entry);
-                continue;
-            }
-            if cross_bot {
-                continue;
-            }
-            let decision = delivery_decision(DeliveryInput {
-                origin: false,
-                kind: DeliveryKind::Waiting,
-                suppressed,
+                    .presence
+                    .suppresses(entry.user, NoticeKind::Waiting, entry.chat),
                 muted,
-                mode: current.sync_mode,
-                window_open: current.proactive_window_open(now_micros()),
-                active: current.status == ChannelStatus::Active,
-            });
-            if decision == Delivery::Skip {
+            )
+        };
+        if !allowed {
+            continue;
+        }
+        // The target Bot may have changed since the four-second window
+        // opened; every rendered card uses the live cross-Bot answer.
+        entry.cross_bot = cross_bot;
+        if origin == Some(current.id) {
+            if current.last_context_token.trim().is_empty() {
                 continue;
             }
             live.push(entry);
+            continue;
         }
-        if live.is_empty() {
-            return;
+        if cross_bot {
+            continue;
         }
-        let mut text = if live.len() == 1 {
-            single_waiting_text(&server, &live[0]).await
-        } else {
-            merged_waiting_text(&live)
-        };
-        if let Some(origin) = deep_link_origin(&server) {
-            text.push('\n');
-            text.push_str(&origin);
+        let decision = delivery_decision(DeliveryInput {
+            origin: false,
+            kind: DeliveryKind::Waiting,
+            suppressed,
+            muted,
+            mode: current.sync_mode,
+            window_open: current.proactive_window_open(now_micros()),
+            active: current.status == ChannelStatus::Active,
+        });
+        if decision == Delivery::Skip {
+            continue;
         }
-        match send_text(&server, &current, &text).await {
-            Ok(()) => tracing::debug!(
+        live.push(entry);
+    }
+    if live.is_empty() {
+        return;
+    }
+    let mut text = if live.len() == 1 {
+        single_waiting_text(&server, &live[0]).await
+    } else {
+        merged_waiting_text(&live)
+    };
+    if let Some(origin) = deep_link_origin(&server) {
+        text.push('\n');
+        text.push_str(&origin);
+    }
+    match send_text_inner(&server, &current, &text).await {
+        Ok(()) => {
+            // Only cards that actually left this process count as
+            // delivered; a bare reply never answers a card that is still
+            // waiting out its four-second window.
+            let delivered: Vec<DeliveredCard> = live.iter().map(delivered_card_for).collect();
+            server.channels.record_delivered(current.id, &delivered);
+            tracing::debug!(
                 target: "neha::channel",
                 event = "channel.delivery_sent",
                 notice = "waiting",
                 "a waiting card reached the phone"
-            ),
-            Err(error) => tracing::warn!(
-                target: "neha::channel",
-                event = "channel.delivery_failed",
-                notice = "waiting",
-                error = %error,
-                "a waiting card could not be sent"
-            ),
+            );
         }
-    });
+        Err(error) => tracing::warn!(
+            target: "neha::channel",
+            event = "channel.delivery_failed",
+            notice = "waiting",
+            error = %error,
+            "a waiting card could not be sent"
+        ),
+    }
 }
 
 /// Resolves one buffered card against current state and the connection's
@@ -2694,6 +2801,28 @@ fn ready_waiting(
         approval_tag: None,
         card,
     })
+}
+
+/// Maps one resolved waiting card to the delivered-card registry key.
+fn delivered_card_for(card: &ReadyWaiting) -> DeliveredCard {
+    match &card.card {
+        PendingCard::Approval { approval, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Approval,
+            id: *approval,
+        },
+        PendingCard::Question { question, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Question,
+            id: *question,
+        },
+        PendingCard::Credential { request, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Vault,
+            id: *request,
+        },
+        PendingCard::Takeover { request, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Takeover,
+            id: *request,
+        },
+    }
 }
 
 /// Renders one card that arrived alone in a connection's batch.
@@ -3267,6 +3396,26 @@ async fn deliver_terminal_connection(
     entries: Vec<TerminalEntry>,
     now: i64,
 ) {
+    deliver_terminal_connection_mode(server, connection_id, entries, now, true).await;
+}
+
+/// Graceful-stop variant: awaits the summary and send inside the outbound task.
+async fn deliver_terminal_connection_waited(
+    server: &Arc<SpaceServer>,
+    connection_id: Id,
+    entries: Vec<TerminalEntry>,
+    now: i64,
+) {
+    deliver_terminal_connection_mode(server, connection_id, entries, now, false).await;
+}
+
+async fn deliver_terminal_connection_mode(
+    server: &Arc<SpaceServer>,
+    connection_id: Id,
+    entries: Vec<TerminalEntry>,
+    now: i64,
+    spawn: bool,
+) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
     }
@@ -3301,13 +3450,17 @@ async fn deliver_terminal_connection(
     if live.is_empty() {
         return;
     }
-    // The assist call and the WeChat send leave the outbound loop; the task
-    // rechecks its connection and each Board's delivery conditions.
-    let server = Arc::clone(server);
-    let connection = connection.clone();
-    tokio::spawn(async move {
-        deliver_terminal_task(&server, &connection, owner, live).await;
-    });
+    if spawn {
+        // The assist call and the WeChat send leave the outbound loop; the
+        // task rechecks its connection and each Board's delivery conditions.
+        let server = Arc::clone(server);
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            deliver_terminal_task(&server, &connection, owner, live).await;
+        });
+    } else {
+        deliver_terminal_task(server, &connection, owner, live).await;
+    }
 }
 
 /// Rechecks one connection and the live entries after an asynchronous wait.
@@ -3584,8 +3737,20 @@ async fn terminal_batch_text(server: &SpaceServer, owner: Id, entries: &[Termina
         return terminal_fallback_text(entries);
     }
     let prompt = AssistPrompt::new(AssistKind::WechatBatch, TERMINAL_ASSIST_SYSTEM, input);
+    let prompt = match terminal_attribution_bot(entries) {
+        Some(bot) => prompt.with_attribution_bot(bot),
+        None => prompt,
+    };
     let summary = server.assist_complete(owner, prompt).await;
     terminal_summary_result(summary.as_deref(), entries)
+}
+
+/// The Bot a merged summary belongs to, when every entry that names one
+/// names the same Bot. A mixed batch keeps the default attribution.
+fn terminal_attribution_bot(entries: &[TerminalEntry]) -> Option<Id> {
+    let mut bots = entries.iter().map(|entry| entry.bot);
+    let first = bots.next()??;
+    bots.all(|bot| bot == Some(first)).then_some(first)
 }
 
 /// Picks the Model's valid summary or the deterministic fallback list.
@@ -3701,6 +3866,11 @@ async fn keepalive_tick(
             {
                 continue;
             }
+            // Without a context token every send would fail; skip it instead
+            // of warning once a minute for the whole 24-hour window.
+            if connection.last_context_token.trim().is_empty() {
+                continue;
+            }
             let Some(last) = connection.last_inbound_at else {
                 continue;
             };
@@ -3763,6 +3933,7 @@ async fn keepalive_tick(
                 current.user_id == connection.user_id
                     && current.status == ChannelStatus::Active
                     && current.sync_mode == SyncMode::Smart
+                    && !current.last_context_token.trim().is_empty()
                     && keepalive_window_due(now_micros(), current.last_inbound_at)
                     && !muted
                     && keepalive_has_work(&state, current.user_id, now_micros())
@@ -5214,6 +5385,38 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_summary_is_attributed_only_when_one_bot_owns_every_entry() {
+        let entry = |bot: Option<Id>| TerminalEntry {
+            board: Id::new(),
+            board_name: "Launch".to_owned(),
+            task: Id::new(),
+            title: "Ship v1".to_owned(),
+            outcome: TerminalOutcome::Completed,
+            reason: None,
+            bot,
+            transition_seq: 0,
+        };
+        let first = Id::new();
+        let second = Id::new();
+        assert_eq!(
+            terminal_attribution_bot(&[entry(Some(first)), entry(Some(first))]),
+            Some(first),
+            "one Bot owns every named entry"
+        );
+        assert_eq!(
+            terminal_attribution_bot(&[entry(Some(first)), entry(Some(second))]),
+            None,
+            "a mixed batch keeps the default attribution"
+        );
+        assert_eq!(terminal_attribution_bot(&[entry(None), entry(None)]), None);
+        assert_eq!(
+            terminal_attribution_bot(&[entry(Some(first)), entry(None)]),
+            None,
+            "an entry with an unknown Bot keeps the default attribution"
+        );
+    }
+
+    #[test]
     fn a_generated_terminal_summary_must_be_plain_and_short() {
         assert_eq!(
             valid_terminal_summary("  看板任务都已完成。 "),
@@ -5619,6 +5822,12 @@ mod tests {
         assert!(!html_summary(html, 80).unwrap().contains("color"));
         assert!(!html_summary(html, 80).unwrap().contains("secret"));
         assert_eq!(html_summary("<style>only style</style>", 80), None);
+        // A closing `</script>` tag never starts a second script scan that
+        // would swallow every word after the script body.
+        assert_eq!(
+            html_summary("<p>before</p><script>alert(1)</script><p>after</p>", 80),
+            Some("before after".to_owned())
+        );
         let long = format!("<p>{}</p>", "字".repeat(100));
         assert_eq!(html_summary(&long, 80).unwrap().chars().count(), 80);
     }

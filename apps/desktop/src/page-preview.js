@@ -4,12 +4,134 @@
 // asks it for pending previews, fetches each Page's HTML through the default
 // session (so the User's own cookie authorizes the read), renders it in a
 // hidden sandboxed Electron window, and POSTs the PNG back. The renderer runs
-// in a dedicated session that blocks every request except inline `data:` URLs,
+// in a dedicated session that serves the HTML from memory over a private
+// protocol with the same strict CSP as the Space, blocks every other request,
 // never gets Node or a preload bridge, and is always destroyed before a poll
 // continues.
 
 /** The in-memory Electron partition the preview renderer runs in. */
 const PARTITION = "neha-page-preview";
+/** The private in-memory scheme that carries one Page document. */
+const PREVIEW_SCHEME = "neha-preview";
+/** The host every preview document URL uses. */
+const PREVIEW_HOST = "page";
+/**
+ * The strict CSP the Space serves with Page content, repeated on every
+ * in-memory preview response. `sandbox` without `allow-modals` blocks native
+ * alert/confirm/prompt/print dialogs; `default-src 'none'` blocks external
+ * network and script loads.
+ */
+const PREVIEW_CSP =
+  "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/**
+ * HTML documents served by the private protocol, keyed by one render token.
+ *
+ * The Electron partition is shared by every poller in this process, so the
+ * protocol handler and this registry live at module scope; a restarted Local
+ * Space reuses the already-registered handler instead of registering it twice.
+ */
+const previewDocuments = new Map();
+let nextPreviewDocument = 0;
+/** Prepared preview sessions; Electron returns the same session for a partition. */
+const preparedPreviewSessions = new WeakMap();
+
+/** Serves one preview document from memory with the strict Page CSP. */
+function previewProtocolResponse(request) {
+  const url = typeof request?.url === "string" ? request.url : "";
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return new Response("not found", { status: 404 });
+  }
+  const token = decodeURIComponent(target.pathname.replace(/^\//, ""));
+  const html = target.hostname === PREVIEW_HOST ? previewDocuments.get(token) : undefined;
+  if (typeof html !== "string") {
+    return new Response("not found", { status: 404 });
+  }
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": PREVIEW_CSP,
+    },
+  });
+}
+
+/** Registers the protocol and fences on a fresh Electron session, once. */
+async function registerPreviewSession(created) {
+  // The HTML is served from memory, so a legal 2 MiB Page never hits
+  // Chromium's data: URL length limit, and the response carries the same
+  // strict CSP the Space sends with Page content. A session that already has
+  // the scheme handled keeps its existing handler.
+  const handled =
+    typeof created.protocol.isProtocolHandled === "function" &&
+    created.protocol.isProtocolHandled(PREVIEW_SCHEME);
+  if (!handled) {
+    created.protocol.handle(PREVIEW_SCHEME, previewProtocolResponse);
+  }
+  // Every network path points at an unreachable local proxy; the only document
+  // the renderer can load is the one served above. Await the proxy before any
+  // loadURL so the first document never races the network fence.
+  if (typeof created.setProxy === "function") {
+    try {
+      await created.setProxy({ proxyRules: "socks5://127.0.0.1:9" });
+    } catch {}
+  }
+  // The preview is untrusted Page HTML: grant it no device permissions.
+  if (typeof created.setPermissionRequestHandler === "function") {
+    created.setPermissionRequestHandler((_contents, _permission, callback) => {
+      callback(false);
+    });
+  }
+  if (typeof created.setPermissionCheckHandler === "function") {
+    created.setPermissionCheckHandler(() => false);
+  }
+  // Everything this renderer may load lives inline in the document served
+  // over the private protocol. Any attempt to reach the network, the
+  // filesystem, or another scheme is cancelled before it leaves the process.
+  created.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
+    const url = typeof details?.url === "string" ? details.url : "";
+    const allowed =
+      url.startsWith(`${PREVIEW_SCHEME}://${PREVIEW_HOST}/`) || url.startsWith("data:");
+    callback({ cancel: !allowed });
+  });
+  return created;
+}
+
+/**
+ * Prepares the shared preview session for one poller.
+ *
+ * Electron returns the same session for a partition within one process, so
+ * protocol registration, request interception, and permission fences run
+ * once; a restarted poller awaits the same prepared session and reuses the
+ * shared document registry.
+ */
+async function preparePreviewSession(session) {
+  if (typeof session?.fromPartition !== "function") {
+    throw new Error("the preview session is unavailable");
+  }
+  const created = session.fromPartition(PARTITION);
+  const existing = preparedPreviewSessions.get(created);
+  if (existing) return existing;
+  if (typeof created?.webRequest?.onBeforeRequest !== "function") {
+    throw new Error("the preview session cannot block network requests");
+  }
+  if (typeof created?.protocol?.handle !== "function") {
+    throw new Error("the preview session cannot serve the preview protocol");
+  }
+  const ready = registerPreviewSession(created);
+  preparedPreviewSessions.set(created, ready);
+  try {
+    return await ready;
+  } catch (error) {
+    if (preparedPreviewSessions.get(created) === ready) {
+      preparedPreviewSessions.delete(created);
+    }
+    throw error;
+  }
+}
 /** How often the poller asks the Local Space for pending previews. */
 const POLL_INTERVAL_MS = 1_000;
 /** How long one Page may take to fetch, render, and upload. */
@@ -44,29 +166,30 @@ function destroyWindow(window) {
 }
 
 /**
- * Rejects as soon as `signal` aborts, so a hung navigation or capture cannot
- * outlive the one-Page timeout.
- * @param {AbortSignal} signal
- */
-function abortPromise(signal) {
-  return new Promise((_, reject) => {
-    const fail = () => reject(new Error("the Page preview timed out"));
-    if (signal.aborted) {
-      fail();
-      return;
-    }
-    signal.addEventListener("abort", fail, { once: true });
-  });
-}
-
-/**
  * Runs one promise against the render deadline.
  * @param {Promise<any>} promise
  * @param {AbortSignal} signal
  */
 async function withAbort(promise, signal) {
+  // Attach a rejection handler before deciding the race: when the deadline
+  // already fired, or wins later, the losing promise must not surface as an
+  // unhandledRejection in the main process.
+  if (promise && typeof promise.catch === "function") promise.catch(() => {});
   if (signal.aborted) throw new Error("the Page preview timed out");
-  return Promise.race([promise, abortPromise(signal)]);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new Error("the Page preview timed out"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(promise).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /**
@@ -164,7 +287,6 @@ function createPagePreviewPoller(options = {}) {
   const height = options.height ?? VIEW_HEIGHT;
   const AbortControllerImpl = options.AbortController ?? globalThis.AbortController;
 
-  let previewSession = null;
   let running = false;
   let stopped = false;
   let interval = null;
@@ -172,36 +294,6 @@ function createPagePreviewPoller(options = {}) {
   let activeRender = null;
   /** Failure times by `page:version`, pruned as each backoff window passes. */
   const failures = new Map();
-
-  /** Creates and fences the one preview session on first use. */
-  function previewSessionFor() {
-    if (previewSession) return previewSession;
-    if (typeof session?.fromPartition !== "function") {
-      throw new Error("the preview session is unavailable");
-    }
-    const created = session.fromPartition(PARTITION);
-    if (typeof created?.webRequest?.onBeforeRequest !== "function") {
-      throw new Error("the preview session cannot block network requests");
-    }
-    // The preview is untrusted Page HTML: grant it no device permissions.
-    if (typeof created.setPermissionRequestHandler === "function") {
-      created.setPermissionRequestHandler((_contents, _permission, callback) => {
-        callback(false);
-      });
-    }
-    if (typeof created.setPermissionCheckHandler === "function") {
-      created.setPermissionCheckHandler(() => false);
-    }
-    // Everything this renderer may load lives inline in the data: document.
-    // Any attempt to reach the network, the filesystem, or another scheme is
-    // cancelled before it leaves the process.
-    created.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
-      const url = typeof details?.url === "string" ? details.url : "";
-      callback({ cancel: !url.startsWith("data:") });
-    });
-    previewSession = created;
-    return previewSession;
-  }
 
   /** Options every hidden preview window is built with. */
   function windowOptions(preview) {
@@ -279,15 +371,33 @@ function createPagePreviewPoller(options = {}) {
       throw new Error("the Page content is too large");
     }
     let hidden = null;
+    let documentToken = null;
     try {
-      const preview = previewSessionFor();
+      const preview = await withAbort(preparePreviewSession(session), signal);
       hidden = makeWindow(windowOptions(preview));
       if (!hidden || !hidden.webContents) {
         throw new Error("the Page preview window is unavailable");
       }
       const contents = hidden.webContents;
+      if (typeof contents.setAudioMuted === "function") {
+        contents.setAudioMuted(true);
+      }
+      // WebRTC's non-proxied UDP path is disabled per WebContents (Electron
+      // does not expose this policy on Session), before the first load.
+      if (typeof contents.setWebRTCIPHandlingPolicy === "function") {
+        contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+      }
       if (typeof contents.setWindowOpenHandler === "function") {
         contents.setWindowOpenHandler(() => ({ action: "deny" }));
+      }
+      // A Page never navigates away from its own document; external URI
+      // schemes and nested data: navigations are refused outright.
+      const blockNavigation = (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+      };
+      if (typeof contents.on === "function") {
+        contents.on("will-navigate", blockNavigation);
+        contents.on("will-redirect", blockNavigation);
       }
       const loaded = new Promise((resolve, reject) => {
         contents.once("did-finish-load", resolve);
@@ -303,8 +413,11 @@ function createPagePreviewPoller(options = {}) {
         );
       });
       loaded.catch(() => {});
-      const dataUrl = `data:text/html;charset=utf-8;base64,${Buffer.from(html, "utf8").toString("base64")}`;
-      const loading = contents.loadURL(dataUrl);
+      documentToken = `${item.page}:${item.version}:${++nextPreviewDocument}`;
+      previewDocuments.set(documentToken, html);
+      const documentUrl = `${PREVIEW_SCHEME}://${PREVIEW_HOST}/${encodeURIComponent(documentToken)}`;
+      const loading = contents.loadURL(documentUrl);
+      loading.catch(() => {});
       await withAbort(Promise.all([loading, loaded]), signal);
       await settle(settleMs, signal, timers);
       if (signal.aborted) throw new Error("the Page preview timed out");
@@ -332,6 +445,9 @@ function createPagePreviewPoller(options = {}) {
       }
       return png;
     } finally {
+      if (documentToken !== null) {
+        previewDocuments.delete(documentToken);
+      }
       destroyWindow(hidden);
     }
   }
@@ -497,10 +613,14 @@ module.exports = {
   MAX_PNG_BYTES,
   PARTITION,
   POLL_INTERVAL_MS,
+  PREVIEW_CSP,
+  PREVIEW_HOST,
+  PREVIEW_SCHEME,
   RENDER_TIMEOUT_MS,
   SETTLE_MS,
   VIEW_HEIGHT,
   VIEW_WIDTH,
   createPagePreviewPoller,
   startPagePreviews,
+  withAbort,
 };

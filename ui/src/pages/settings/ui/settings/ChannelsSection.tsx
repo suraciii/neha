@@ -107,7 +107,16 @@ function targetOf(connection: ChannelSummary): {
       hint: null,
     };
   }
-  if (connection.target_follows_primary === false && connection.target_bot_id !== null) {
+  if (connection.target_follows_primary === false) {
+    if (connection.target_bot_id === null) {
+      // A named override whose Bot is gone must still offer the way back to
+      // following the Primary Bot instead of trapping the stale choice.
+      return {
+        kind: "chosen",
+        text: t("settings.channels.target.missing"),
+        hint: t("settings.channels.target.missing.note"),
+      };
+    }
     return {
       kind: "chosen",
       text: t("settings.channels.target.chosen", { name }),

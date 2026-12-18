@@ -1743,6 +1743,94 @@ describe("ChatView", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("keeps live suggestions across a Bot refresh and reconnect without resending", async () => {
+    const [currentBot, setBot] = createSignal<Bot | null>({ ...bot });
+    const [revision, setRevision] = createSignal(1);
+    const command = vi.fn(async (name: string) => {
+      if (name === "chat_suggestions") {
+        return {
+          suggestions: [
+            "Plan the launch checklist",
+            "Tidy the local files",
+            "Set a weekly check-in",
+          ],
+          from_model: true,
+        };
+      }
+      return {};
+    });
+    const transport = {
+      command,
+      connectionRevision: () => revision(),
+      supportsChatSuggestions: () => true,
+    } as unknown as Commands;
+    const screen = view({
+      bot: currentBot,
+      models: modelChoices,
+      providers: modelProviders,
+      commands: transport,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Plan the launch checklist" })).toBeTruthy(),
+    );
+    expect(screen.container.querySelector(".chat__suggestions--live")).toBeTruthy();
+    const calls = () => command.mock.calls.filter(([name]) => name === "chat_suggestions").length;
+    expect(calls()).toBe(1);
+
+    // A refreshed Bot reference and a WS reconnect with the same answer must
+    // not flash the static copy back, drop the draft, or ask the Model again.
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "My unfinished message" } }));
+    flush(() => setBot({ ...bot, name: "Scout", description: "refreshed" }));
+    flush(() => setRevision(2));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls()).toBe(1);
+    expect(input.value).toBe("My unfinished message");
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual(["Plan the launch checklist", "Tidy the local files", "Set a weekly check-in"]);
+    expect(screen.container.querySelector(".chat__suggestions--live")).toBeTruthy();
+  });
+
+  it("keeps focus on the suggestion row when model suggestions replace the static copy", async () => {
+    let resolveAnswer: (value: unknown) => void = () => undefined;
+    const command = vi.fn((name: string) => {
+      if (name === "chat_suggestions") {
+        return new Promise((resolve) => {
+          resolveAnswer = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    const screen = view({
+      models: modelChoices,
+      providers: modelProviders,
+      commands: { command } as unknown as Commands,
+    });
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("chat_suggestions", { bot: "b1", locale: "en" }),
+    );
+    const firstStatic = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Help me pick the one thing to finish today.",
+    });
+    firstStatic.focus();
+    expect(document.activeElement).toBe(firstStatic);
+    resolveAnswer({
+      suggestions: ["Plan the launch checklist", "Tidy the local files", "Set a weekly check-in"],
+      from_model: true,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Plan the launch checklist" })).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.textContent).toContain("Plan the launch checklist"),
+    );
+  });
+
   it("keeps the static prompts when suggestions fail or are not model answers", async () => {
     const staticPrompts = [
       "Help me pick the one thing to finish today.",
