@@ -2,6 +2,7 @@
 
 mod admission;
 mod approvals;
+mod attention_digest;
 mod board_chain;
 mod bot_approval_tests;
 mod bot_error;

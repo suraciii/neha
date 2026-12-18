@@ -43,6 +43,7 @@ import { createComposer } from "./composer";
 import { createComputerInventory } from "./computerInventory";
 import { createConversationRuntime } from "./conversationRuntime";
 import { createDesktopNotifications } from "./desktopNotifications";
+import { createDigestRuntime, type DigestRuntime } from "./digest";
 import type { GroupEventHost } from "./groupEvents";
 import { createGroupRuntime } from "./groupRuntime";
 import { createNotificationMutes } from "./notifications";
@@ -60,7 +61,7 @@ import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
 import { createChatSelectors } from "./selectors";
 import { createStandingWorkRuntime } from "./standingRuntime";
-import type { AttentionIdentities, ChatState } from "./store";
+import type { AttentionIdentities, ChatState, DigestTrigger } from "./store";
 import { compareTimestamps, setDraft, setPreview, setWait } from "./store";
 import { createTakeoverRuntime } from "./takeoverRuntime";
 import { createVaultRuntime } from "./vaultRuntime";
@@ -281,6 +282,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshActive: (chat, generation) => refreshActive(chat, generation),
     queueCalibrate: () => record().queueCalibrate(),
   });
+  // The single Primary Bot digest card. It lives in ChatState and is created
+  // once the selectors below can count the waiting items; `sendMessage` and
+  // the record feed reach it through this holder.
+  let digestRuntime: DigestRuntime | null = null;
+  let digestSignature = "";
 
   // The Space's authoritative identity for one request: calibration writes the
   // whole table, a record event adds the one request the Space just sent, and
@@ -679,6 +685,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     ) {
       setStoppedActivity(null);
     }
+    if (chat !== null && text.trim() !== "") digestRuntime?.noteUserMessage(text);
     return composer.sendMessage(...args);
   };
 
@@ -1516,6 +1523,53 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     workingPredecessor,
   });
 
+  digestRuntime = createDigestRuntime({
+    commands,
+    chat: chatState,
+    updateChat,
+    accountId: () => account()?.id ?? null,
+    waitingCount: () => attentionEntries().length,
+    activeConversation,
+    refreshAttention: () => scheduler.queueAttentionRefresh(),
+  });
+  // One card refreshes in place when the backlog it describes moves; a card
+  // whose backlog fell below two leaves the view and the roster with no trace.
+  // The signature keeps an answer whose counts mismatch the page from looping
+  // a refresh on every answer.
+  createEffect(
+    () => {
+      const current = chatState.digest;
+      return current === null || !chatState.attentionLoaded
+        ? null
+        : {
+            current,
+            backlog: attentionEntries().length + chatState.recentOutcomes.length,
+            shown: current.waiting + current.unreadOutcomes,
+            tasks: chatState.recentOutcomes.map((outcome) => outcome.task).join(","),
+          };
+    },
+    (value) => {
+      if (value === null) {
+        digestSignature = "";
+        return;
+      }
+      const signature = `${value.backlog}|${value.tasks}`;
+      if (signature === digestSignature) return;
+      digestSignature = signature;
+      if (value.backlog < 2) {
+        updateChat({ digest: null });
+        return;
+      }
+      if (value.backlog !== value.shown) {
+        // Run after this effect so the refresh reads the store outside the
+        // tracking scope the diagnostics guard.
+        queueMicrotask(() => {
+          void digestRuntime?.refresh("refresh");
+        });
+      }
+    },
+  );
+
   // The shell's handles on the runtime: a sign-out resets what the page follows,
   // a Bot page closes its read generation, and the app's cleanup stops the
   // timers the runtime owns.
@@ -1527,6 +1581,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setProviderWriting(false);
     notifications.reset();
     presence.stop();
+    digestRuntime?.stop();
+    digestSignature = "";
+    updateChat({ digest: null, recentOutcomes: [] });
     mutesLoaded = false;
     invalidateBotReads();
     epochs.bumpSession();
@@ -1551,6 +1608,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function dispose(): void {
     presence.stop();
+    digestRuntime?.dispose();
     vault.reset();
     runRuntime.dispose();
     commands.onConnectionChange = null;
@@ -1632,7 +1690,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrate,
     refreshAfterResume,
     loadMutes: notifications.loadMutes,
-    startPresence: () => presence.start(),
+    startPresence: () => {
+      presence.start();
+      digestRuntime?.start();
+    },
     setStandingSupported: (supported: boolean) => {
       setChatState((draft) => {
         draft.standing.supported = supported;
@@ -1660,6 +1721,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     attentionUnsupported: () => scheduler.attentionUnsupported(),
     refreshAttention: () => scheduler.queueAttentionRefresh(),
     attentionEntries,
+    digestAck: () => digestRuntime?.ack() ?? Promise.resolve(),
+    digestDismiss: () => digestRuntime?.dismiss(),
+    digestRefresh: (trigger: DigestTrigger | "refresh" = "refresh") =>
+      digestRuntime?.refresh(trigger) ?? Promise.resolve(),
+    digestToggleCollapsed: () => digestRuntime?.toggleCollapsed(),
     backToList,
     busyChat,
     canStop,

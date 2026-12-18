@@ -11,28 +11,109 @@
 //! [`State::credential_refusal`] beside [`State::vault_requests_for`], and
 //! takeover requests use [`State::takeover_refusal`]. This module only joins
 //! those answers into one list.
+//!
+//! The same projection also names the caller's recent unread Board Task
+//! outcomes and carries the Primary Bot digest card. Both read the caller's
+//! digest watermark and the Space's process-start baseline from process-local
+//! memory: no Event and no table backs them. A restart forgets what was marked
+//! seen but keeps every outcome that existed before the new process started
+//! hidden, so only results completed in the new process appear.
+
+use std::collections::HashMap;
 
 use neha::id::Id;
-use neha::record::{RunStatus, RunWaitReason, TakeoverAnswer};
+use neha::record::{
+    Author, PageCardReference, RunStatus, RunWaitReason, TakeoverAnswer, TaskState,
+};
+use neha::seq::Seq;
 use neha::time::Timestamp;
+use serde_json::json;
 
+use crate::assist_llm::{AssistKind, AssistPrompt};
+use crate::commands::channel_outbound::short_field;
 use crate::commands::responses::{
     ApprovalCard, ApprovalCardFull, ApprovalScopeDisplay, AttentionConversationKind, AttentionItem,
-    AttentionKind, AttentionListResult, VaultRequest,
+    AttentionKind, AttentionListResult, BoardTaskOutcome, DigestAckResult, DigestSnapshotResult,
+    DigestSummarySource, OutcomeFile, OutcomePage, VaultRequest,
 };
+use crate::commands::{CommandContext, Outcome, json_error, store_error};
+use crate::error::ApiError;
+use crate::identity::Account;
 use crate::state::waits::{ActiveWait, WaitSlots};
 use crate::state::{ApprovalView, ContainerKind, State, StateAccess, VaultRequestView};
+use crate::store::RecordBackend as _;
+use crate::store::read::MessagePageQuery;
+
+/// The most recent unread Board Task results one attention answer lists.
+const MAX_RECENT_OUTCOMES: usize = 8;
+/// The most Messages one outcome's Thread read inspects.
+const OUTCOME_THREAD_LIMIT: usize = 128;
+/// The longest Task title, Board name, or Thread message an outcome carries.
+const OUTCOME_TITLE_CHARS: usize = 80;
+/// The longest result hint an outcome carries.
+const OUTCOME_HINT_CHARS: usize = 160;
+/// The most Files one outcome names.
+const MAX_OUTCOME_FILES: usize = 3;
+/// The most Pages one outcome names.
+const MAX_OUTCOME_PAGES: usize = 2;
+/// The largest summary the digest accepts from the assist Model.
+const DIGEST_SUMMARY_CHARS: usize = 240;
+/// The largest redacted digest input one assist call may carry.
+const MAX_DIGEST_ASSIST_BYTES: usize = 8 * 1024;
+/// The static prompt prefix for the Primary Bot digest summary.
+const DIGEST_ASSIST_SYSTEM: &str = "用中文 2-3 句人话向用户简报待办与看板任务进展：先说你不在时积压了几项、等待处理几项，再概括完成与失败的任务；无 Markdown、无内部黑话、不编造。";
+
+/// Builds the full answer of `attention_list`, reading SQL-loaded waiting rows
+/// and each recent outcome's Thread from the record.
+pub(crate) async fn attention_list_command(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let pending_approvals = context
+        .store
+        .reader()
+        .pending_approvals(None, false)
+        .await
+        .map_err(store_error)?;
+    let pending_requests = context
+        .store
+        .reader()
+        .pending_vault_requests(Some(account.id), None, false)
+        .await
+        .map_err(store_error)?;
+    let watermark = context.presence.digest_watermark(account.id);
+    let floor = context.presence.digest_floor(account.id);
+    let candidates = outcome_candidates(context, account.id, floor).await?;
+    let outcomes = enrich_outcomes(context, account.id, candidates).await;
+    let result = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
+        AttentionListResult {
+            items,
+            recent_outcomes: (!outcomes.is_empty()).then_some(outcomes),
+            digest_seen_at: watermark.map(|seen| seen.at),
+        }
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
 
 /// Returns every request that waits for `account`, oldest first, using
 /// SQL-loaded pending Approval and Vault request rows instead of Hot
 /// `State::approvals` / `State::vault_requests`.
-#[must_use]
-pub(crate) fn attention_list_with(
+fn waiting_items(
     state: &State,
     account: Id,
     pending_approvals: &[ApprovalView],
     pending_requests: &[VaultRequestView],
-) -> AttentionListResult {
+) -> Vec<AttentionItem> {
     let mut items = Vec::new();
     approvals(state, account, pending_approvals, &mut items);
     questions(state, account, &mut items);
@@ -44,7 +125,543 @@ pub(crate) fn attention_list_with(
             .then_with(|| left.id.cmp(&right.id))
     });
 
-    AttentionListResult { items }
+    items
+}
+
+/// Returns every request that waits for `account`, oldest first.
+///
+/// This test helper reads the Hot projections; the command path loads the
+/// pending rows from SQL instead.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn attention_list_with(
+    state: &State,
+    account: Id,
+    pending_approvals: &[ApprovalView],
+    pending_requests: &[VaultRequestView],
+) -> AttentionListResult {
+    AttentionListResult {
+        items: waiting_items(state, account, pending_approvals, pending_requests),
+        recent_outcomes: None,
+        digest_seen_at: None,
+    }
+}
+
+/// One recent terminal Board Task before its Thread is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OutcomeCandidate {
+    /// The Board or Group that holds the Task.
+    pub board: Id,
+    /// The name a reader shows for that Board or Group.
+    pub board_name: String,
+    /// The Task.
+    pub task: Id,
+    /// The Message that headed its Thread.
+    pub root_message: Id,
+    /// The Task's Thread.
+    pub thread: Id,
+    /// Whether it finished or failed.
+    pub state: TaskState,
+    /// When it was created, the fallback time before its Thread is read.
+    pub created: Timestamp,
+    /// The record position that last changed it.
+    pub changed_seq: Seq,
+}
+
+/// Returns the recent unread terminal Board Task outcomes for `account`,
+/// newest first, reading Task rows from the projection and container names
+/// from live state.
+///
+/// Only a Completed or Failed Task the account owns, on a Board or Group the
+/// account still reads, enters. An archived or deleted Board drops its
+/// outcomes, and a Task whose last change is at or before `floor` was already
+/// seen: the floor is the caller's digest watermark, or the Space process's
+/// start cursor when the caller has no watermark yet. The list is bounded to
+/// [`MAX_RECENT_OUTCOMES`].
+pub(crate) async fn outcome_candidates(
+    context: &CommandContext<'_>,
+    account: Id,
+    floor: Option<Seq>,
+) -> Result<Vec<OutcomeCandidate>, ApiError> {
+    let groups = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut groups = Vec::new();
+        for board in state.boards.values() {
+            if !board.archived && state.reads_conversation(board.board, account) {
+                groups.push(board.board);
+            }
+        }
+        for group in state.groups.keys() {
+            if state.reads_conversation(*group, account) {
+                groups.push(*group);
+            }
+        }
+        groups.sort_unstable();
+        groups.dedup();
+        groups
+    };
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tasks = context
+        .store
+        .reader()
+        .tasks_for_groups(&groups, false)
+        .await
+        .map_err(store_error)?;
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let mut candidates = Vec::new();
+    for task in tasks {
+        if task.owner != account {
+            continue;
+        }
+        if !matches!(task.state, TaskState::Completed | TaskState::Failed) {
+            continue;
+        }
+        if floor.is_some_and(|seen| task.changed_seq <= seen) {
+            continue;
+        }
+        if !state.reads_conversation(task.group, account) {
+            continue;
+        }
+        let board_name = match state.boards.get(&task.group) {
+            Some(board) => {
+                if board.archived {
+                    continue;
+                }
+                board.name.clone()
+            }
+            None => match state.groups.get(&task.group) {
+                Some(group) => group.name.clone(),
+                None => continue,
+            },
+        };
+        candidates.push(OutcomeCandidate {
+            board: task.group,
+            board_name,
+            task: task.task,
+            root_message: task.root_message,
+            thread: task.thread,
+            state: task.state,
+            created: task.created,
+            changed_seq: task.changed_seq,
+        });
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .changed_seq
+            .cmp(&left.changed_seq)
+            .then_with(|| right.task.cmp(&left.task))
+    });
+    candidates.truncate(MAX_RECENT_OUTCOMES);
+    Ok(candidates)
+}
+
+/// Reads each candidate's Thread from the record and builds its outcome.
+///
+/// A failed read degrades the outcome to its state and creation time: the
+/// digest still names what finished without failing the whole attention read.
+async fn enrich_outcomes(
+    context: &CommandContext<'_>,
+    account: Id,
+    candidates: Vec<OutcomeCandidate>,
+) -> Vec<BoardTaskOutcome> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let reader = context.store.reader();
+    let mut board_files: HashMap<Id, HashMap<Id, String>> = HashMap::new();
+    let mut page_titles: HashMap<Id, String> = HashMap::new();
+    let mut outcomes = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let page = reader
+            .message_page(MessagePageQuery {
+                chat: candidate.board,
+                thread: Some(candidate.thread),
+                roots_only: false,
+                after: None,
+                before: None,
+                message: None,
+                limit: OUTCOME_THREAD_LIMIT,
+            })
+            .await
+            .ok();
+        let messages = page.map(|page| page.messages).unwrap_or_default();
+        let title = messages
+            .iter()
+            .find(|message| message.id == candidate.root_message)
+            .and_then(|message| short_field(&message.text, OUTCOME_TITLE_CHARS));
+        let result_hint = messages
+            .iter()
+            .rev()
+            .filter(|message| matches!(message.author, Author::Bot(_)))
+            .find_map(|message| short_field(&message.text, OUTCOME_HINT_CHARS));
+        let at = messages
+            .last()
+            .map_or(candidate.created, |message| message.at);
+
+        let mut file_ids: Vec<Id> = Vec::new();
+        let mut pages: Vec<OutcomePage> = Vec::new();
+        for message in messages.iter().rev() {
+            if let Some(file) = message.file
+                && !file_ids.contains(&file)
+                && file_ids.len() < MAX_OUTCOME_FILES
+            {
+                file_ids.push(file);
+            }
+            if pages.len() < MAX_OUTCOME_PAGES
+                && let Some(card) = &message.card
+                && card.kind == neha::record::PAGE_CARD_KIND
+                && let Some(input) = &card.input
+                && let Ok(reference) = serde_json::from_value::<PageCardReference>(input.clone())
+                && !pages.iter().any(|known| known.id == reference.page)
+                && page_readable(context, account, reference.page).await
+            {
+                let title =
+                    resolve_page_title(context, &reader, &mut page_titles, reference.page).await;
+                pages.push(OutcomePage {
+                    id: reference.page,
+                    title,
+                });
+            }
+        }
+        let files = if file_ids.is_empty() {
+            Vec::new()
+        } else {
+            let names = board_files.entry(candidate.board).or_default();
+            if names.is_empty()
+                && let Ok(list) = reader.files_page(candidate.board, None, 64).await
+            {
+                for file in list {
+                    names.insert(file.id, file.name);
+                }
+            }
+            file_ids
+                .into_iter()
+                .map(|id| OutcomeFile {
+                    id,
+                    name: names.get(&id).cloned(),
+                })
+                .collect()
+        };
+        outcomes.push(BoardTaskOutcome {
+            board: candidate.board,
+            board_name: candidate.board_name,
+            task: candidate.task,
+            thread: candidate.thread,
+            title,
+            state: candidate.state,
+            result_hint,
+            files,
+            pages,
+            at,
+            seq: candidate.changed_seq,
+        });
+    }
+    outcomes
+}
+
+/// Whether the account may still read one Page a Thread delivered.
+async fn page_readable(context: &CommandContext<'_>, account: Id, page: Id) -> bool {
+    let Ok(Some(view)) = context.store.reader().page_by_id(page).await else {
+        return false;
+    };
+    context
+        .state
+        .read()
+        .is_ok_and(|state| state.can_read_page(&view.access, view.owner, view.chat, account))
+}
+
+/// Reads a Page's current title, from Hot state first and the projection
+/// second.
+async fn resolve_page_title(
+    context: &CommandContext<'_>,
+    reader: &crate::store::StoreReader,
+    cache: &mut HashMap<Id, String>,
+    page: Id,
+) -> Option<String> {
+    if let Some(title) = cache.get(&page) {
+        return Some(title.clone());
+    }
+    let hot = context.state.read().ok().and_then(|state| {
+        state
+            .pages
+            .get(&page)
+            .map(|record| record.view.title.clone())
+    });
+    let title = match hot {
+        Some(title) => Some(title),
+        None => reader
+            .page_by_id(page)
+            .await
+            .ok()
+            .flatten()
+            .map(|page| page.title),
+    };
+    if let Some(title) = title.clone() {
+        cache.insert(page, title);
+    }
+    title.and_then(|title| short_field(&title, OUTCOME_TITLE_CHARS))
+}
+
+/// The counts of waiting requests by kind, for the digest card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WaitingCounts {
+    approval: u32,
+    question: u32,
+    credential: u32,
+    takeover: u32,
+}
+
+impl WaitingCounts {
+    fn of(items: &[AttentionItem]) -> Self {
+        let mut counts = Self::default();
+        for item in items {
+            match item.kind {
+                AttentionKind::Approval => counts.approval = counts.approval.saturating_add(1),
+                AttentionKind::Question => counts.question = counts.question.saturating_add(1),
+                AttentionKind::Credential => {
+                    counts.credential = counts.credential.saturating_add(1);
+                }
+                AttentionKind::Takeover => counts.takeover = counts.takeover.saturating_add(1),
+            }
+        }
+        counts
+    }
+}
+
+/// Reads the caller's Primary Bot digest snapshot.
+///
+/// Fewer than two waiting requests and unread outcomes reads no Model and
+/// answers no summary. At least two asks the shared read-only assist helper
+/// for a short summary and falls back to a deterministic summary on any
+/// failure. The fingerprint covers the redacted input, so a client knows when
+/// its one card describes a different backlog.
+pub(crate) async fn digest_snapshot(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let pending_approvals = context
+        .store
+        .reader()
+        .pending_approvals(None, false)
+        .await
+        .map_err(store_error)?;
+    let pending_requests = context
+        .store
+        .reader()
+        .pending_vault_requests(Some(account.id), None, false)
+        .await
+        .map_err(store_error)?;
+    let floor = context.presence.digest_floor(account.id);
+    let candidates = outcome_candidates(context, account.id, floor).await?;
+    let items = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        waiting_items(&state, account.id, &pending_approvals, &pending_requests)
+    };
+    let waiting = u32::try_from(items.len()).unwrap_or(u32::MAX);
+    let counts = WaitingCounts::of(&items);
+    let outcomes = enrich_outcomes(context, account.id, candidates).await;
+    let unread_outcomes = u32::try_from(outcomes.len()).unwrap_or(u32::MAX);
+    let backlog = waiting.saturating_add(unread_outcomes);
+    let result = if backlog < 2 {
+        DigestSnapshotResult {
+            waiting,
+            unread_outcomes,
+            backlog,
+            summary: None,
+            summary_source: None,
+            fingerprint: None,
+        }
+    } else {
+        let input = digest_assist_input(counts, &outcomes);
+        let fingerprint = digest_fingerprint(&input);
+        let (summary, summary_source) = if input.len() > MAX_DIGEST_ASSIST_BYTES {
+            (
+                digest_fallback_summary(waiting, &outcomes),
+                DigestSummarySource::Fallback,
+            )
+        } else {
+            let prompt = AssistPrompt::new(AssistKind::Digest, DIGEST_ASSIST_SYSTEM, input);
+            let output = context.plane.assist_complete(account.id, prompt).await;
+            digest_summary_result(output.as_deref(), waiting, &outcomes)
+        };
+        DigestSnapshotResult {
+            waiting,
+            unread_outcomes,
+            backlog,
+            summary: Some(summary),
+            summary_source: Some(summary_source),
+            fingerprint: Some(fingerprint),
+        }
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Marks every recent Board Task result the caller's digest lists as seen.
+///
+/// The watermark is the record's current end cursor, so a Task that changes
+/// after this answer stays unread. It lives in process memory and records no
+/// event; calling it again with no newer outcome only advances the wall time,
+/// and a restart forgets it (the next process's baseline keeps older outcomes
+/// hidden).
+pub(crate) async fn digest_ack(
+    context: &CommandContext<'_>,
+    account: &Account,
+) -> Result<Outcome, ApiError> {
+    let seq = context
+        .store
+        .record()
+        .last_seq()
+        .await
+        .map_err(store_error)?;
+    let watermark = context
+        .presence
+        .mark_digest_seen(account.id, seq, Timestamp::now());
+    let result = DigestAckResult {
+        seen_at: watermark.at,
+    };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Builds the redacted JSON input of the digest summary.
+///
+/// Only waiting counts by kind, bounded Board names, bounded Task titles, and
+/// terminal states enter. A failure reason, a Thread message, a File name, a
+/// Page title, a Chat body, and a Vault value never reach the assist Model.
+fn digest_assist_input(counts: WaitingCounts, outcomes: &[BoardTaskOutcome]) -> String {
+    let tasks = outcomes
+        .iter()
+        .map(|outcome| {
+            json!({
+                "board": short_field(&outcome.board_name, OUTCOME_TITLE_CHARS)
+                    .unwrap_or_else(|| "Board".to_owned()),
+                "task": outcome
+                    .title
+                    .as_deref()
+                    .and_then(|title| short_field(title, OUTCOME_TITLE_CHARS))
+                    .unwrap_or_else(|| "Task".to_owned()),
+                "state": match outcome.state {
+                    TaskState::Failed => "failed",
+                    _ => "completed",
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&json!({
+        "waiting": {
+            "approval": counts.approval,
+            "question": counts.question,
+            "credential": counts.credential,
+            "takeover": counts.takeover,
+        },
+        "tasks": tasks,
+    }))
+    .unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Returns the hex fingerprint of one redacted digest input.
+fn digest_fingerprint(input: &str) -> String {
+    let bytes = crate::assist_llm::fingerprint(AssistKind::Digest, DIGEST_ASSIST_SYSTEM, input);
+    let mut digest = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(digest, "{byte:02x}");
+    }
+    digest
+}
+
+/// Picks the Model's valid summary or the deterministic summary.
+fn digest_summary_result(
+    output: Option<&str>,
+    waiting: u32,
+    outcomes: &[BoardTaskOutcome],
+) -> (String, DigestSummarySource) {
+    match output.and_then(valid_digest_summary) {
+        Some(summary) => (summary, DigestSummarySource::Model),
+        None => (
+            digest_fallback_summary(waiting, outcomes),
+            DigestSummarySource::Fallback,
+        ),
+    }
+}
+
+/// Accepts a generated summary only when it is short, non-empty, and plain
+/// text without a code fence.
+fn valid_digest_summary(output: &str) -> Option<String> {
+    let trimmed = output.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("```")
+        || trimmed.chars().count() > DIGEST_SUMMARY_CHARS
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// The deterministic two-sentence digest summary.
+fn digest_fallback_summary(waiting: u32, outcomes: &[BoardTaskOutcome]) -> String {
+    let completed = outcomes
+        .iter()
+        .filter(|outcome| outcome.state == TaskState::Completed)
+        .count();
+    let failed = outcomes
+        .iter()
+        .filter(|outcome| outcome.state == TaskState::Failed)
+        .count();
+    let backlog = waiting.saturating_add(u32::try_from(outcomes.len()).unwrap_or(u32::MAX));
+    let mut parts = Vec::new();
+    if waiting > 0 {
+        parts.push(format!("{waiting} 项等你处理"));
+    }
+    if completed > 0 {
+        parts.push(format!("{completed} 项任务已完成"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} 项任务失败"));
+    }
+    let mut summary = format!("目前有 {backlog} 项进展：{}。", parts.join("，"));
+    let named = outcomes
+        .iter()
+        .take(3)
+        .map(|outcome| {
+            let title = outcome
+                .title
+                .clone()
+                .unwrap_or_else(|| outcome.board_name.clone());
+            let word = if outcome.state == TaskState::Failed {
+                "失败"
+            } else {
+                "完成"
+            };
+            format!("{title}（{word}）")
+        })
+        .collect::<Vec<_>>();
+    if named.is_empty() {
+        summary.push_str("打开待办可以逐项处理。");
+    } else {
+        summary.push_str(&format!("最近的结果：{}。", named.join("、")));
+    }
+    summary
 }
 
 /// Returns every request that waits for `account`, oldest first.

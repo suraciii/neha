@@ -9,6 +9,7 @@ import type { JSX } from "@solidjs/web";
 import type { Accessor, Setter } from "solid-js";
 import type {
   Account,
+  BoardTaskOutcome,
   BoardView,
   Bot,
   CatalogPreview,
@@ -30,7 +31,7 @@ import type {
 import type { ProviderPreviewInput } from "@/shared/ui/ProviderConnectForm";
 import type { BotPanelEntry } from "./panels";
 import type { ChatRuntime } from "./runtime";
-import type { ChatSetter, ChatState } from "./store";
+import type { ChatSetter, ChatState, DigestCardState } from "./store";
 
 // The thread a Search result or a Board opens inside its Group.
 export interface ChatThreadRequest {
@@ -95,6 +96,9 @@ export interface ChatShellPorts {
     onOpenPlugins: () => void;
     onOpenModelsSettings: () => void;
     onOpenApprovalsSettings: () => void;
+    // Opens the Space's on-demand waiting sheet from the Primary Bot's one
+    // digest card.
+    onOpenAttentionSheet: () => void;
   };
 }
 
@@ -157,6 +161,13 @@ export interface ChatPageSurface {
     mounted: ChatRuntime["panes"];
     leaving: ChatRuntime["leavingChat"];
     finishRetire: ChatRuntime["finishChatRetire"];
+  };
+
+  digest: {
+    card: Accessor<DigestCardState | null>;
+    outcomes: Accessor<BoardTaskOutcome[]>;
+    toggle: () => void;
+    dismiss: () => void;
   };
 
   actions: {
@@ -289,6 +300,12 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       mounted: runtime.panes,
       leaving: runtime.leavingChat,
       finishRetire: runtime.finishChatRetire,
+    },
+    digest: {
+      card: () => deps.chat.digest,
+      outcomes: () => deps.chat.recentOutcomes,
+      toggle: () => runtime.digestToggleCollapsed(),
+      dismiss: () => runtime.digestDismiss(),
     },
     actions: {
       send: runtime.sendMessage,

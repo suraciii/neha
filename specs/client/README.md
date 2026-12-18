@@ -23,6 +23,7 @@ Neha serves one web client over HTTP and WebSocket from Control Plane and Space 
 - **Browser session and DOM isolation**: Host Session tokens stay strictly in `HttpOnly` cookies, never JavaScript state, storage, or URLs. Untrusted HTML and Bot Markdown are sanitized, and Sandboxed Pages run without Space or network access.
 - **Capability-driven views**: Clients read Control Plane and Space bootstrap capabilities instead of guessing deployment topology from hostnames, and never leak sibling Space metadata or host paths.
 - **Content-free push notifications**: Web Push is opt-in and sends content-free notices that open the destination without exposing work content on lock screens.
+- **On-demand waiting sheet**: Waiting requests and unseen finished Tasks across Chats, Groups, and Boards stay out of permanent navigation. A compact roster entry appears only while items wait, and the sheet answers them in place.
 - **Background surfaces stay read-only**: A background terminal is a read-only snapshot, never a second command surface. Its read visibility and stop authority belong to [Computer](../computer/README.md).
 
 ## User stories

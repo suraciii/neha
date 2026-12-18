@@ -9,6 +9,7 @@ import type {
   ApprovalMode,
   AttentionItem,
   BoardLibraryResult,
+  BoardTaskOutcome,
   BoardView,
   Bot,
   BotAccess,
@@ -29,6 +30,7 @@ import type {
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
+  DigestSnapshotResult,
   DirectoryEntryView,
   EffectiveReviewModel,
   EventKind,
@@ -1255,6 +1257,28 @@ function groupRole(group: Group): GroupRole | null {
   return member?.role ?? group.everyone ?? null;
 }
 
+// How many requests wait for the caller in the fake Space, for the digest
+// snapshot. It follows the same pending rules `attention_list` applies.
+function fakeWaitingCount(): number {
+  let count = 0;
+  for (const question of space.questions) {
+    if (!question.decision && !question.expired && question.closed !== true) count += 1;
+  }
+  for (const approval of space.approvals) {
+    if (approval.decided == null && approval.expired !== true) count += 1;
+  }
+  for (const card of space.groupApprovals) {
+    if (!("conversation" in card) && card.decided == null && card.expired !== true) count += 1;
+  }
+  for (const request of space.vaultRequests) {
+    if (!request.saved && !request.declined && request.expired !== true) count += 1;
+  }
+  for (const wait of Object.values(space.waiting)) {
+    if (wait && wait.reason === "takeover" && wait.answer !== "not_now") count += 1;
+  }
+  return count;
+}
+
 function requireGroupPost(group: Group): void {
   if (!readsGroup(group)) throw refuseCommand("not_found", "no such Group");
   const role = groupRole(group);
@@ -1634,6 +1658,14 @@ export const space = {
   }>,
   boards: [] as BoardView[],
   tasks: [] as TaskView[],
+  // The recent unread Board Task outcomes attention_list answers, and what the
+  // digest snapshot reads. Tests set the outcomes and may override any snapshot
+  // field; a call with fewer than two items answers no summary.
+  recentOutcomes: [] as BoardTaskOutcome[],
+  digestSeenAt: null as string | null,
+  digestSnapshot: null as Partial<DigestSnapshotResult> | null,
+  digestCalls: 0,
+  digestAcks: 0,
   groupMessages: [] as Message[],
   groupApprovals: [] as GroupApproval[],
   groupCreates: [] as {
@@ -2093,6 +2125,11 @@ export const space = {
     space.reviewModelEffective = null;
     space.reviewModelAvailable = null;
     space.reviewModelSets = [];
+    space.recentOutcomes = [];
+    space.digestSeenAt = null;
+    space.digestSnapshot = null;
+    space.digestCalls = 0;
+    space.digestAcks = 0;
     space.omitReviewModelFields = false;
     space.helloRelease = null;
     space.outdatedRelease = null;
@@ -3024,7 +3061,37 @@ export class FakeCommands {
             wait: { ...wait },
           });
         }
-        return { items } satisfies CommandResultMap["attention_list"];
+        return {
+          items,
+          recent_outcomes: space.recentOutcomes,
+          digest_seen_at: space.digestSeenAt,
+        } satisfies CommandResultMap["attention_list"];
+      }
+      case "digest_snapshot": {
+        space.digestCalls += 1;
+        const waiting = fakeWaitingCount();
+        const unread = space.recentOutcomes.length;
+        const backlog = waiting + unread;
+        const base: DigestSnapshotResult = {
+          waiting,
+          unread_outcomes: unread,
+          backlog,
+          summary: backlog >= 2 ? `目前有 ${backlog} 项待处理进展。` : null,
+          summary_source: backlog >= 2 ? "fallback" : null,
+          fingerprint:
+            backlog >= 2
+              ? `fake-${backlog}-${space.recentOutcomes.map((outcome) => outcome.task).join("-")}`
+              : null,
+        };
+        return { ...base, ...space.digestSnapshot } satisfies CommandResultMap["digest_snapshot"];
+      }
+      case "digest_ack": {
+        space.digestAcks += 1;
+        space.digestSeenAt = "2026-01-01T00:00:00.000Z";
+        space.recentOutcomes = [];
+        return {
+          seen_at: space.digestSeenAt,
+        } satisfies CommandResultMap["digest_ack"];
       }
       case "provider_list":
         return space.providers.map(providerEntry) satisfies CommandResultMap["provider_list"];

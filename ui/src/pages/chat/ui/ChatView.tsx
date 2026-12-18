@@ -51,6 +51,7 @@ import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
 import ChatScreen from "./chat/ChatScreen";
 import Composer from "./chat/Composer";
+import DigestCard from "./chat/DigestCard";
 import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
@@ -1019,6 +1020,18 @@ export default function ChatView(props: ChatViewProps) {
           }
         }}
       />
+      <Show when={props.digest}>
+        {(digest) => (
+          <DigestCard
+            digest={digest()}
+            outcomes={props.digestOutcomes ?? []}
+            onToggle={() => props.onDigestToggle?.()}
+            onDismiss={() => props.onDigestDismiss?.()}
+            onOpenSheet={() => props.onDigestOpenSheet?.()}
+            onOpenPage={showPage}
+          />
+        )}
+      </Show>
     </>
   );
 

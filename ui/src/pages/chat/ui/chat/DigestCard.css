@@ -1,0 +1,95 @@
+@layer pages {
+  /* The Primary Bot's one digest card sits between the stream and the
+     composer, in the same reading column. It is a single raised surface with
+     flat hairline rows inside; nothing is nested as a second card. */
+  .digest-card {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: min(calc(100% - 2 * var(--gutter-page)), var(--measure-read));
+    margin: 0 auto var(--gap-item);
+    border-radius: var(--r-lg);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  .digest-card__head {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
+  }
+
+  .digest-card__mark {
+    display: inline-flex;
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .digest-card__title {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .digest-card__count {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .digest-card__fold,
+  .digest-card__dismiss {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .digest-card__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    padding: var(--sp-3) var(--sp-4) var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+
+  .digest-card__body[hidden] {
+    display: none;
+  }
+
+  .digest-card__summary {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .digest-card__deliverables {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gap-cluster);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .digest-card__deliverable {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .digest-card__entry {
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .digest-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gap-cluster);
+  }
+}

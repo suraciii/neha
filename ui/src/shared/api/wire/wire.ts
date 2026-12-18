@@ -867,7 +867,17 @@ export type {
 export type ChannelSyncMode = "smart" | "wechat_only";
 
 // The command answers, generated from the Rust response types.
-import type { ComputerCapability, MessagePage, VaultRequest } from "@/generated/commands";
+import type {
+  BoardTaskOutcome,
+  ComputerCapability,
+  DigestAckResult,
+  DigestSnapshotResult,
+  DigestSummarySource,
+  MessagePage,
+  OutcomeFile,
+  OutcomePage,
+  VaultRequest,
+} from "@/generated/commands";
 
 // Normalizes a `chat_read` / `conversation_read` response across paginated and
 // legacy array shapes so callers always work with one typed page.
@@ -887,6 +897,7 @@ export type {
   AttentionItem,
   AttentionKind,
   AttentionListResult,
+  BoardTaskOutcome,
   BotCreateResult,
   BotListEntry,
   BotMoveResult,
@@ -896,6 +907,9 @@ export type {
   ChatOpenResult,
   CommandResultMap,
   ComputerCapability,
+  DigestAckResult,
+  DigestSnapshotResult,
+  DigestSummarySource,
   EffectiveReviewModel,
   InstalledPackage,
   McpAppCallResult,
@@ -907,6 +921,8 @@ export type {
   MemoryListResult as MemoryList,
   MessagePage,
   NotificationListResult as NotificationList,
+  OutcomeFile,
+  OutcomePage,
   PreviewModel,
   ProviderPreviewResult,
   ProviderTestResult,
