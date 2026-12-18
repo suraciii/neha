@@ -2864,7 +2864,7 @@ async fn a_subagent_lane_with_unstartable_work_parks_and_retires() {
     // origin whose Local Computer is offline, which is the remaining case the
     // queue cannot start; the lane must park instead of waking itself.
     neha_space::test_support::server::append_for_test(
-        &server,
+        server,
         neha_space::AppendRequest::new(
             Id::new(),
             "test:subagent-lane".to_owned(),
@@ -2964,7 +2964,7 @@ async fn a_subagent_lane_with_unstartable_work_parks_and_retires() {
     assert_eq!(running.subagent_lanes_for_test(), 1);
 
     neha_space::test_support::server::append_for_test(
-        &server,
+        server,
         neha_space::AppendRequest::new(
             Id::new(),
             "test:subagent-lane:end".to_owned(),

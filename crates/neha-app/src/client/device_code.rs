@@ -130,12 +130,9 @@ pub enum PairingPoll {
 /// whatever origin the answer names. The system's certificate store is the
 /// only trust anchor, so a self-signed Space is refused.
 fn remote_pairing_client(space_url: &str) -> Result<reqwest::Client> {
-    neha_computer::daemon::resolve_localhost_subdomain(
-        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
-        space_url,
-    )
-    .build()
-    .context("cannot build the pairing HTTP client")
+    super::no_redirect_http_builder(space_url)
+        .build()
+        .context("cannot build the pairing HTTP client")
 }
 
 /// Whether a pairing-code exchange may use the environment's proxy.
@@ -149,14 +146,14 @@ fn pairing_code_uses_proxy(space_url: &str) -> bool {
 
 /// The HTTP client for a pairing-code exchange.
 fn pairing_code_client(space_url: &str) -> Result<reqwest::Client> {
-    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let builder = super::no_redirect_http_builder(space_url);
     let builder = if pairing_code_uses_proxy(space_url) {
         builder
     } else {
         builder.no_proxy()
     };
 
-    neha_computer::daemon::resolve_localhost_subdomain(builder, space_url)
+    builder
         .build()
         .context("cannot build the pairing HTTP client")
 }

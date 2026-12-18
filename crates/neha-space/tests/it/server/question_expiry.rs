@@ -1060,7 +1060,8 @@ async fn start_handoff_on(
     // The source must consume its held reply before the target's first Provider
     // request, or the two runs would race through the script.
     wait_for_requests(&fixture.recorded, source_request_start + 2).await;
-    let response = reqwest::Client::new()
+    let response = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/messages", fixture.running.url()))
         .bearer_auth(bot_token)
         .json(&json!({"chat": group, "to": target, "text": "Continue this work"}))

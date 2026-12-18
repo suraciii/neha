@@ -552,7 +552,8 @@ async fn the_server_checks_host_and_origin() {
         assert!(response.contains("403"), "{bad}: {response}");
     }
 
-    let browser = reqwest::Client::new()
+    let browser = crate::server::http_client()
+        .clone()
         .get(format!("{}/healthz", running.url()))
         .header("origin", "http://evil.example")
         .send()
@@ -562,7 +563,8 @@ async fn the_server_checks_host_and_origin() {
 
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
-    let native = reqwest::Client::new()
+    let native = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/me", running.url()))
         .bearer_auth(token)
         .header("origin", "http://evil.example")

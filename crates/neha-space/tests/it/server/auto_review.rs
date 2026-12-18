@@ -2120,7 +2120,7 @@ async fn a_draining_computer_refuses_its_tool_but_lets_its_mcp_write_through() {
     )
     .await;
     let worker = neha_space::test_support::server::worker_runtime(
-        &neha_space::test_support::server::server_for_test(&running),
+        neha_space::test_support::server::server_for_test(&running),
     )
     .expect("the fixture runs Workers");
     // The first shell is in flight when the drain starts; its result still

@@ -268,7 +268,34 @@ test:
     export TMPDIR="$tmp"
     export RUST_MIN_STACK=8388608
     cargo nextest run --locked --workspace --all-features
-    cargo test --locked --workspace --all-features --doc
+    # Only pay the rustdoc --test pass across 29 crates when at least one
+    # runnable Rust doc test may exist (fail-closed on block/attr/indented docs).
+    if python3 -c 'import pathlib, re, sys
+    skip = {"text","plain","json","toml","yaml","yml","sh","bash","zsh","sql","console","ignore","mermaid","html","css","js","ts","tsx","markdown","md","diff","xml","http","ini","dockerfile"}
+    doc_line = re.compile(r"^\s*//[/!](.*)$")
+    fence_pat = re.compile(r"^\s*(?:[>\-\*]\s*)*(`{3,}|~{3,})(.*)$")
+    indented_code = re.compile(r"^\s*//[/!] {5,}\S")
+    block_or_attr = re.compile(r"^\s*(?:/\*[*!]|#!?\[doc\s*=)")
+    for p in pathlib.Path("crates").rglob("*.rs"):
+        in_fence = None
+        for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if block_or_attr.match(line): sys.exit(0)
+            dm = doc_line.match(line)
+            if not dm: in_fence = None; continue
+            fm = fence_pat.match(dm.group(1))
+            if fm:
+                marker, info = fm.group(1), fm.group(2)
+                if in_fence is not None:
+                    if marker[0] == in_fence[0] and len(marker) >= len(in_fence) and not info.strip(): in_fence = None
+                else:
+                    in_fence = marker
+                    tags = {t.strip().lower() for t in info.replace(",", " ").split() if t.strip()}
+                    if not (tags & skip): sys.exit(0)
+            elif in_fence is None and indented_code.match(line):
+                sys.exit(0)
+    sys.exit(1)'; then
+        cargo test --locked --workspace --all-features --doc
+    fi
     leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' -print)"
     if [ -n "$leaked" ]; then
         printf 'workspace tests leaked temporary paths:\n%s\n' "$leaked" >&2

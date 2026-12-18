@@ -81,8 +81,8 @@ pub struct CatalogStore {
     security: SecurityPolicy,
     cache: CatalogCache,
     config: CatalogConfig,
-    /// The Hosting-owned pool, or `None` for an independent standalone store.
-    http: Option<Arc<reqwest::Client>>,
+    /// The Hosting-owned lazy pool, or `None` for an independent standalone store.
+    http: Option<Arc<OnceLock<Arc<reqwest::Client>>>>,
     /// The loaded catalog and its cache metadata, filled on first use.
     loaded: Mutex<Option<Arc<Loaded>>>,
     /// Serializes fetches so two callers never write the cache at once.
@@ -136,8 +136,28 @@ impl CatalogStore {
         cache: CatalogCache,
         http: Arc<reqwest::Client>,
     ) -> Self {
+        let slot = OnceLock::new();
+        let _ = slot.set(http);
         Self {
             security: SecurityPolicy::default(),
+            cache,
+            config: config.clone(),
+            http: Some(Arc::new(slot)),
+            loaded: Mutex::new(None),
+            fetching: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Opens the catalog with an explicit cache and a lazily initialized shared pool.
+    #[must_use]
+    pub fn with_cache_and_lazy_http(
+        config: &CatalogConfig,
+        cache: CatalogCache,
+        http: Arc<OnceLock<Arc<reqwest::Client>>>,
+        security: SecurityPolicy,
+    ) -> Self {
+        Self {
+            security,
             cache,
             config: config.clone(),
             http: Some(http),
@@ -149,7 +169,14 @@ impl CatalogStore {
     /// Returns the injected pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
-        self.http.as_ref()
+        self.http.as_ref().map(|slot| {
+            slot.get_or_init(|| {
+                Arc::new(
+                    build_http_client(&self.security)
+                        .expect("catalog HTTP pool validated by caller"),
+                )
+            })
+        })
     }
 
     /// Returns the catalog, preferring the cache over the seed once.
@@ -194,7 +221,19 @@ impl CatalogStore {
             .and_then(|metadata| metadata.etag.clone());
 
         let client = match &self.http {
-            Some(client) => Arc::clone(client),
+            Some(slot) => {
+                if let Some(client) = slot.get() {
+                    Arc::clone(client)
+                } else {
+                    let built = Arc::new(build_http_client(&self.security).map_err(|source| {
+                        CatalogError::Fetch {
+                            url: self.config.url.clone(),
+                            source,
+                        }
+                    })?);
+                    Arc::clone(slot.get_or_init(|| built))
+                }
+            }
             None => Arc::new(build_http_client(&self.security).map_err(|source| {
                 CatalogError::Fetch {
                     url: self.config.url.clone(),

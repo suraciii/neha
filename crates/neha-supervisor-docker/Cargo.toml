@@ -45,6 +45,7 @@ rustix = { workspace = true, features = ["process"] }
 name = "neha-supervisor-docker"
 path = "src/bin/neha-supervisor-docker.rs"
 required-features = ["bin"]
+test = false
 doc = false
 
 # The binary's process-level tests need the `bin` feature that builds it.

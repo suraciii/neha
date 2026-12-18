@@ -47,7 +47,8 @@ fn test_home(root: &std::path::Path) -> Home {
 
 /// Returns the account `/api/me` answers with for one token.
 async fn me(running: &Running, token: &str) -> Value {
-    reqwest::Client::new()
+    crate::server::http_client()
+        .clone()
         .get(format!("{}/api/me", running.url()))
         .bearer_auth(token)
         .send()
@@ -605,7 +606,8 @@ async fn group_fixture_with_presence(
     use base64::Engine as _;
     let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7_u8; 32]);
     let poll = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([9_u8; 32]);
-    let response = reqwest::Client::new()
+    let response = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computers/pair", running.url()))
         .json(&json!({
             "machine": "laptop",
@@ -780,7 +782,8 @@ async fn group_upload(
     name: &str,
     bytes: &[u8],
 ) -> reqwest::Response {
-    reqwest::Client::new()
+    crate::server::http_client()
+        .clone()
         .post(format!(
             "{}/api/chats/{}/files",
             fixture.running.url(),
@@ -795,7 +798,8 @@ async fn group_upload(
 }
 
 async fn bot_handoff(fixture: &GroupFixture, token: &str, to: Id, text: &str) -> reqwest::Response {
-    reqwest::Client::new()
+    crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/messages", fixture.running.url()))
         .bearer_auth(token)
         .json(&json!({"chat": fixture.group, "to": to, "text": text}))
@@ -835,7 +839,8 @@ async fn group_handoff(
     text: &str,
     command: Id,
 ) -> (reqwest::StatusCode, Value) {
-    let response = reqwest::Client::new()
+    let response = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/messages", fixture.running.url()))
         .bearer_auth(token)
         .json(&json!({
@@ -901,7 +906,8 @@ async fn delete_upload(
     name: &str,
     bytes: &[u8],
 ) -> Value {
-    let response = reqwest::Client::new()
+    let response = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/chats/{chat}/files", fixture.running.url()))
         .query(&[("name", name), ("media_type", "text/plain")])
         .bearer_auth(token)
@@ -914,7 +920,8 @@ async fn delete_upload(
 }
 
 async fn delete_download(running: &Running, token: &str, file: Id) -> reqwest::StatusCode {
-    reqwest::Client::new()
+    crate::server::http_client()
+        .clone()
         .get(format!("{}/api/files/{file}", running.url()))
         .bearer_auth(token)
         .send()
@@ -924,7 +931,8 @@ async fn delete_download(running: &Running, token: &str, file: Id) -> reqwest::S
 }
 
 async fn delete_page_content(running: &Running, token: &str, page: Id) -> reqwest::StatusCode {
-    reqwest::Client::new()
+    crate::server::http_client()
+        .clone()
         .get(format!("{}/api/pages/{page}/content", running.url()))
         .bearer_auth(token)
         .send()

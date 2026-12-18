@@ -118,6 +118,7 @@ impl SingleFixture {
             .set_desktop_local_auth_for_test(desktop_local_auth);
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only(std::iter::empty())
             .build()
             .expect("a client");
         Self {
@@ -679,7 +680,10 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             .status,
         "active"
     );
-    let config = reqwest::Client::new()
+    let config = reqwest::Client::builder()
+        .tls_certs_only(std::iter::empty())
+        .build()
+        .expect("a loopback client")
         .get(format!("http://{address}/api/host/config"))
         .header(reqwest::header::HOST, authority)
         .send()

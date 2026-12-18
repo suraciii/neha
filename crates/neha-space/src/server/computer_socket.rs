@@ -2231,7 +2231,7 @@ mod tests {
             false,
         );
         assert!(matches!(
-            stamp_current_grants(&server, computer, 18, &mut shell),
+            stamp_current_grants(server, computer, 18, &mut shell),
             FrameStamp::Send
         ));
         let HostFrame::Action { access, .. } = &shell else {
@@ -2247,7 +2247,7 @@ mod tests {
             false,
         );
         assert!(matches!(
-            stamp_current_grants(&server, computer, 19, &mut native_shell),
+            stamp_current_grants(server, computer, 19, &mut native_shell),
             FrameStamp::Send
         ));
         let HostFrame::Action { access, .. } = &native_shell else {
@@ -2264,7 +2264,7 @@ mod tests {
             true,
         );
         assert!(matches!(
-            stamp_current_grants(&server, computer, 18, &mut read),
+            stamp_current_grants(server, computer, 18, &mut read),
             FrameStamp::Send
         ));
         let HostFrame::Action { access, .. } = &read else {
@@ -2308,7 +2308,7 @@ mod tests {
         .join()
         .expect_err("the writer panicked while holding the lock");
 
-        restate_controls(&server, &link, computer).await;
+        restate_controls(server, &link, computer).await;
         assert!(
             sent.try_recv().is_err(),
             "a poisoned projection must restate no ControlMode"
@@ -2318,7 +2318,6 @@ mod tests {
             "no notice was attempted, so the refusal did not close the channel"
         );
 
-        drop(server);
         running.shutdown().await;
     }
 }

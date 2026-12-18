@@ -981,7 +981,7 @@ async fn an_invalid_huge_path_is_recorded_bounded() {
 async fn a_windows_local_ticket_computer_sends_powershell_prompt_and_tools_to_the_model() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
-    let http = reqwest::Client::new();
+    let http = crate::server::http_client().clone();
     let issued: Value = http
         .post(format!("{}/api/computer/ticket", running.url()))
         .bearer_auth(&token)

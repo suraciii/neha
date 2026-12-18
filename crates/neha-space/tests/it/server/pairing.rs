@@ -779,8 +779,33 @@ async fn pairing_start_validates_its_fields_and_limits_each_source() {
 
     // One source may wait with a bounded number of pairings; the next start
     // from the same source is refused instead of recycling another waiter.
-    let first = pair_machine(&running).await;
-    let second = pair_machine(&running).await;
+    let longest_machine = "m".repeat(MAX_PAIRING_FIELD_BYTES);
+    let longest_workspace = format!("/{}", "w".repeat(MAX_PAIRING_FIELD_BYTES - 1));
+    assert_eq!(longest_workspace.len(), MAX_PAIRING_FIELD_BYTES);
+    let started = pair_start(
+        &running,
+        &pair_body(
+            &longest_machine,
+            &longest_workspace,
+            &machine_token(),
+            &machine_poll(),
+        ),
+    )
+    .await;
+    assert_eq!(started.status(), reqwest::StatusCode::OK);
+    let started: Value = started.json().await.unwrap();
+    assert_eq!(started["expires_in"], json!(PAIRING_TTL_SECS));
+    assert_eq!(started["interval"], json!(PAIRING_POLL_SECS));
+    let first_device = started["device"].as_str().unwrap().to_owned();
+
+    // A poll whose values cannot be one this Space issued is refused before
+    // any lookup, with the same answer as an unknown pairing.
+    let unknown = poll_pairing(&running, "not-a-device", &machine_poll()).await;
+    assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
+    let short = poll_pairing(&running, &first_device, "AAAA").await;
+    assert_eq!(short.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let (second_device, _code) = pair_machine(&running).await;
     let refused = pair_start(
         &running,
         &pair_body(
@@ -794,7 +819,7 @@ async fn pairing_start_validates_its_fields_and_limits_each_source() {
     assert_eq!(refused.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
     let refused: Value = refused.json().await.unwrap();
     assert_eq!(refused["code"], "rate_limited");
-    for (device, _code) in [first, second] {
+    for device in [first_device, second_device] {
         let pending: Value = poll_pairing(&running, &device, &machine_poll())
             .await
             .json()
@@ -870,7 +895,7 @@ async fn pairing_start_ignores_an_untrusted_forwarded_address() {
     )
     .await
     .unwrap();
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let start = |forwarded: &'static str| {
         let client = client.clone();
         let url = format!("{}/api/computers/pair", running.url());
@@ -932,7 +957,7 @@ async fn a_trusted_loopback_proxy_names_the_forwarded_client() {
         )
         .await
         .unwrap();
-        let client = reqwest::Client::new();
+        let client = crate::server::http_client().clone();
         let start = |forwarded: &'static str| {
             let client = client.clone();
             let url = format!("{}/api/computers/pair", running.url());
@@ -986,41 +1011,11 @@ async fn a_trusted_loopback_proxy_names_the_forwarded_client() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn pairing_start_announces_the_poll_timing() {
-    let (_dir, running, _invite) = running().await;
-    let started: Value = pair_start(
-        &running,
-        &pair_body(
-            "laptop",
-            MACHINE_WORKSPACE,
-            &machine_token(),
-            &machine_poll(),
-        ),
-    )
-    .await
-    .json()
-    .await
-    .unwrap();
-    assert_eq!(started["expires_in"], json!(PAIRING_TTL_SECS));
-    assert_eq!(started["interval"], json!(PAIRING_POLL_SECS));
-
-    // A poll whose values cannot be one this Space issued is refused before
-    // any lookup, with the same answer as an unknown pairing.
-    let unknown = poll_pairing(&running, "not-a-device", &machine_poll()).await;
-    assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
-    let device = started["device"].as_str().unwrap();
-    let short = poll_pairing(&running, device, "AAAA").await;
-    assert_eq!(short.status(), reqwest::StatusCode::NOT_FOUND);
-
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_proxied_request_cannot_use_the_local_ticket_routes() {
     let (_dir, running, invite) = running().await;
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap().to_owned();
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
 
     let issued = client
         .post(format!("{}/api/computer/ticket", running.url()))
@@ -1070,7 +1065,8 @@ async fn a_public_host_cannot_use_the_local_ticket_route_without_forwarding() {
     // The request comes from loopback and carries no forwarding marker, but
     // its Host is the public authority: a same-host proxy must not expose the
     // ticket route this way.
-    let refused = reqwest::Client::new()
+    let refused = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/ticket", running.url()))
         .header("host", "space.example.com")
         .bearer_auth(&token)
@@ -1086,23 +1082,6 @@ async fn a_public_host_cannot_use_the_local_ticket_route_without_forwarding() {
         "the refusal states the local rule: {body}"
     );
 
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn pairing_start_accepts_the_longest_fields() {
-    let (_dir, running, _invite) = running().await;
-    let machine = "m".repeat(MAX_PAIRING_FIELD_BYTES);
-    let workspace = format!("/{}", "w".repeat(MAX_PAIRING_FIELD_BYTES - 1));
-    assert_eq!(workspace.len(), MAX_PAIRING_FIELD_BYTES);
-
-    let started = pair_start(
-        &running,
-        &pair_body(&machine, &workspace, &machine_token(), &machine_poll()),
-    )
-    .await;
-
-    assert_eq!(started.status(), reqwest::StatusCode::OK);
     running.shutdown().await;
 }
 

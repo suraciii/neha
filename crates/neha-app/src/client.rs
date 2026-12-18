@@ -549,6 +549,30 @@ pub struct PairedComputer {
     pub credential: String,
 }
 
+/// Starts a no-redirect HTTP client builder targeting `url`, pinning
+/// `*.localhost` to loopback and skipping native TLS root loading when `url` is
+/// plain `http://` on a loopback host with no ambient HTTP proxy (redirects are
+/// disabled so TLS can never be negotiated).
+pub(crate) fn no_redirect_http_builder(url: &str) -> reqwest::ClientBuilder {
+    let builder = neha_computer::daemon::resolve_localhost_subdomain(
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
+        url,
+    );
+    let plain_loopback = reqwest::Url::parse(url).is_ok_and(|parsed| {
+        parsed.scheme() == "http"
+            && parsed
+                .host_str()
+                .is_some_and(neha_computer::daemon::is_loopback_host)
+    });
+    let has_http_proxy =
+        std::env::var_os("HTTP_PROXY").is_some() || std::env::var_os("http_proxy").is_some();
+    if plain_loopback && !has_http_proxy {
+        builder.tls_certs_only(std::iter::empty())
+    } else {
+        builder
+    }
+}
+
 /// Returns the HTTP client for local pairing exchanges.
 ///
 /// Both exchanges carry secrets: the one-use ticket, and the machine's new
@@ -557,14 +581,10 @@ pub struct PairedComputer {
 /// machine, so a system proxy must not see the exchange either, and `*.localhost`
 /// origins pin directly to loopback without relying on OS DNS.
 fn local_pairing_client(space_url: &str) -> Result<reqwest::Client> {
-    neha_computer::daemon::resolve_localhost_subdomain(
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy(),
-        space_url,
-    )
-    .build()
-    .context("cannot build the pairing HTTP client")
+    no_redirect_http_builder(space_url)
+        .no_proxy()
+        .build()
+        .context("cannot build the pairing HTTP client")
 }
 
 /// The build facts a diagnostics report carries.

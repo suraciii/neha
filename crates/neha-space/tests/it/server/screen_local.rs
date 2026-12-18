@@ -74,191 +74,130 @@ async fn local_bot(socket: &mut Socket, computer: Id, name: &str) -> (Id, Id) {
 }
 
 // A viewer learns once what its daemon can receive: text input, the horizontal
-// wheel axis, and the platform it runs on. A read-only Local screen reports no
-// Vault fill even when its daemon takes text, because the viewer cannot control
-// that screen to type into it.
+// wheel axis, Vault fill (only when controllable and accepting text), and the
+// platform it runs on. An old daemon (pre-CONTROL_INPUT_VERSION) has those
+// capabilities clamped even when it claims them, without dropping its channel.
 #[tokio::test]
 async fn a_viewer_learns_what_its_daemons_channel_can_receive() {
     let (_dir, running, invite) = running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
-    let mut device = raw_computer(&running, &machine).await;
-    let hello = json!({
-        "type": "hello",
-        "version": CHANNEL_VERSION,
-        "computer": computer,
-        "workspace": MACHINE_WORKSPACE,
-        "sandbox": true,
-        "supports_screen": true,
-        "supports_local_viewing": true,
-        "supports_local_control": false,
-        "supports_text_input": true,
-        "supports_horizontal_wheel": true,
-        "os": "linux",
-        "permissions": [],
-    });
-    device
-        .send(Message::Text(hello.to_string().into()))
-        .await
-        .unwrap();
-    wait_online(&mut socket, computer).await;
 
-    let mut viewer = open_viewer(&running, bot, &owner).await;
-    next_screen_open(&mut device).await;
-    assert_eq!(
-        next_viewer_capabilities(&mut viewer).await,
-        json!({
-            "type": "capabilities",
-            "text": true,
-            "wheel_x": true,
-            "vault_fill": false,
-            "os": "linux",
-        })
-    );
+    let cases = [
+        (
+            "read-only local screen with text reports no vault fill",
+            json!({
+                "type": "hello",
+                "version": CHANNEL_VERSION,
+                "computer": computer,
+                "workspace": MACHINE_WORKSPACE,
+                "sandbox": true,
+                "supports_screen": true,
+                "supports_local_viewing": true,
+                "supports_local_control": false,
+                "supports_text_input": true,
+                "supports_horizontal_wheel": true,
+                "os": "linux",
+                "permissions": [],
+            }),
+            json!({
+                "type": "capabilities",
+                "text": true,
+                "wheel_x": true,
+                "vault_fill": false,
+                "os": "linux",
+            }),
+        ),
+        (
+            "controllable local screen with text reports vault fill",
+            json!({
+                "type": "hello",
+                "version": CHANNEL_VERSION,
+                "computer": computer,
+                "workspace": MACHINE_WORKSPACE,
+                "sandbox": true,
+                "supports_screen": true,
+                "supports_local_viewing": true,
+                "supports_local_control": true,
+                "supports_text_input": true,
+                "supports_horizontal_wheel": true,
+                "os": "linux",
+                "permissions": [],
+            }),
+            json!({
+                "type": "capabilities",
+                "text": true,
+                "wheel_x": true,
+                "vault_fill": true,
+                "os": "linux",
+            }),
+        ),
+        (
+            "daemon without control capabilities reports none",
+            json!({
+                "type": "hello",
+                "version": neha_computer::channel::CONTROL_INPUT_VERSION - 1,
+                "computer": computer,
+                "workspace": MACHINE_WORKSPACE,
+                "sandbox": true,
+                "supports_screen": true,
+                "supports_local_viewing": true,
+                "supports_local_control": true,
+                "permissions": [],
+            }),
+            json!({
+                "type": "capabilities",
+                "text": false,
+                "wheel_x": false,
+                "vault_fill": false,
+            }),
+        ),
+        (
+            "old daemon claiming control capabilities is clamped without dropping channel",
+            json!({
+                "type": "hello",
+                "version": neha_computer::channel::CONTROL_INPUT_VERSION - 1,
+                "computer": computer,
+                "workspace": MACHINE_WORKSPACE,
+                "sandbox": true,
+                "supports_screen": true,
+                "supports_local_viewing": true,
+                "supports_local_control": true,
+                "supports_text_input": true,
+                "supports_horizontal_wheel": true,
+                "permissions": [],
+            }),
+            json!({
+                "type": "capabilities",
+                "text": false,
+                "wheel_x": false,
+                "vault_fill": false,
+            }),
+        ),
+    ];
 
-    viewer.close(None).await.ok();
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
+    for (case, hello, expected) in cases {
+        let mut device = raw_computer(&running, &machine).await;
+        device
+            .send(Message::Text(hello.to_string().into()))
+            .await
+            .unwrap();
+        wait_online(&mut socket, computer).await;
 
-// A controllable Local screen whose daemon accepts text reports the Vault fill
-// capability truthfully.
-#[tokio::test]
-async fn a_controllable_local_daemon_with_text_reports_vault_fill() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, owner) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
-    let mut device = raw_computer(&running, &machine).await;
-    let hello = json!({
-        "type": "hello",
-        "version": CHANNEL_VERSION,
-        "computer": computer,
-        "workspace": MACHINE_WORKSPACE,
-        "sandbox": true,
-        "supports_screen": true,
-        "supports_local_viewing": true,
-        "supports_local_control": true,
-        "supports_text_input": true,
-        "supports_horizontal_wheel": true,
-        "os": "linux",
-        "permissions": [],
-    });
-    device
-        .send(Message::Text(hello.to_string().into()))
-        .await
-        .unwrap();
-    wait_online(&mut socket, computer).await;
+        let mut viewer = open_viewer(&running, bot, &owner).await;
+        next_screen_open(&mut device).await;
+        assert_eq!(
+            next_viewer_capabilities(&mut viewer).await,
+            expected,
+            "{case}"
+        );
 
-    let mut viewer = open_viewer(&running, bot, &owner).await;
-    next_screen_open(&mut device).await;
-    assert_eq!(
-        next_viewer_capabilities(&mut viewer).await,
-        json!({
-            "type": "capabilities",
-            "text": true,
-            "wheel_x": true,
-            "vault_fill": true,
-            "os": "linux",
-        })
-    );
+        viewer.close(None).await.ok();
+        device.close(None).await.ok();
+        wait_offline(&mut socket, computer).await;
+    }
 
-    viewer.close(None).await.ok();
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-// A daemon that declared neither text input nor the horizontal wheel axis, and
-// named no platform, is reported exactly that way: a Vault fill cannot ride on
-// a text event the daemon does not take.
-#[tokio::test]
-async fn a_daemon_without_control_capabilities_reports_no_text_or_horizontal_wheel() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, owner) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
-    let mut device = raw_computer(&running, &machine).await;
-    let hello = json!({
-        "type": "hello",
-        "version": neha_computer::channel::CONTROL_INPUT_VERSION - 1,
-        "computer": computer,
-        "workspace": MACHINE_WORKSPACE,
-        "sandbox": true,
-        "supports_screen": true,
-        "supports_local_viewing": true,
-        "supports_local_control": true,
-        "permissions": [],
-    });
-    device
-        .send(Message::Text(hello.to_string().into()))
-        .await
-        .unwrap();
-    wait_online(&mut socket, computer).await;
-
-    let mut viewer = open_viewer(&running, bot, &owner).await;
-    next_screen_open(&mut device).await;
-    assert_eq!(
-        next_viewer_capabilities(&mut viewer).await,
-        json!({
-            "type": "capabilities",
-            "text": false,
-            "wheel_x": false,
-            "vault_fill": false,
-        })
-    );
-
-    viewer.close(None).await.ok();
-    device.close(None).await.ok();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-// A v19 greeting cannot carry text or horizontal wheel input even when it
-// claims both: the Space clamps the recorded capabilities, keeps the channel
-// alive, and advertises only what the negotiated version can decode.
-#[tokio::test]
-async fn an_old_daemon_claiming_control_capabilities_is_clamped_without_dropping_its_channel() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, owner) = admin(&running, &invite).await;
-    let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
-    let mut device = raw_computer(&running, &machine).await;
-    let hello = json!({
-        "type": "hello",
-        "version": neha_computer::channel::CONTROL_INPUT_VERSION - 1,
-        "computer": computer,
-        "workspace": MACHINE_WORKSPACE,
-        "sandbox": true,
-        "supports_screen": true,
-        "supports_local_viewing": true,
-        "supports_local_control": true,
-        "supports_text_input": true,
-        "supports_horizontal_wheel": true,
-        "permissions": [],
-    });
-    device
-        .send(Message::Text(hello.to_string().into()))
-        .await
-        .unwrap();
-    wait_online(&mut socket, computer).await;
-
-    let mut viewer = open_viewer(&running, bot, &owner).await;
-    next_screen_open(&mut device).await;
-    assert_eq!(
-        next_viewer_capabilities(&mut viewer).await,
-        json!({
-            "type": "capabilities",
-            "text": false,
-            "wheel_x": false,
-            "vault_fill": false,
-        })
-    );
-
-    viewer.close(None).await.ok();
-    device.close(None).await.ok();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

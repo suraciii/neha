@@ -630,8 +630,9 @@ async fn a_timed_out_command_gets_term_then_kill() {
         .map(|(_, at)| *at)
         .expect("the timeout sent KILL");
     assert!(
-        kill.duration_since(term) >= Duration::from_secs(2),
-        "KILL came before the two-second grace: {:?}",
+        kill.duration_since(term) >= crate::exec::INTERRUPT_GRACE,
+        "KILL came before the interrupt grace ({:?}): {:?}",
+        crate::exec::INTERRUPT_GRACE,
         kill.duration_since(term)
     );
 }
@@ -697,7 +698,7 @@ async fn a_cancelled_command_still_gets_term_then_kill() {
         .find(|(name, _)| name.contains("KILL"))
         .map(|(_, at)| *at)
         .expect("a cancelled command sends KILL");
-    assert!(kill.duration_since(term) >= Duration::from_secs(2));
+    assert!(kill.duration_since(term) >= crate::exec::INTERRUPT_GRACE);
 }
 
 #[tokio::test]
@@ -1512,12 +1513,13 @@ async fn concurrent_cancelled_timeout_cleanups_wait_for_the_last_kill_before_dis
         .expect("action B reached timeout cleanup");
     assert_eq!(server.connections(), 1, "both actions share one connection");
 
-    // Cancel A first and B 600ms later; A's detached cleanup finishes before
-    // B's grace expires, so the transport must stay open until BOTH send KILL.
+    // Cancel A first and B partway through the grace; A's detached cleanup
+    // finishes before B's grace expires, so the transport must stay open until
+    // BOTH send KILL.
     action_a.abort();
     let _ = action_a.await;
     assert!(!fixture.pool.has_cached_connection_for_test(computer));
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(crate::exec::INTERRUPT_GRACE / 3).await;
     action_b.abort();
     let _ = action_b.await;
 

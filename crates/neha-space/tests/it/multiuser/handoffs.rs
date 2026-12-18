@@ -28,7 +28,8 @@ async fn a_handoff_takes_the_source_gate_after_admitting_the_target() {
     let group = fixture.group;
     let command = Id::new();
     let handoff = tokio::spawn(async move {
-        let response = reqwest::Client::new()
+        let response = crate::server::http_client()
+            .clone()
             .post(format!("{url}/api/bot/messages"))
             .bearer_auth(source_token)
             .json(&json!({

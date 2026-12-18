@@ -158,7 +158,7 @@ async fn a_failed_import_does_not_generate_a_replacement_vapid_key() {
         .as_str()
         .unwrap()
         .to_owned();
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let status = client
         .get(format!("{}/api/push", running.url()))
         .bearer_auth(&token)
@@ -251,7 +251,7 @@ async fn committed_import_residue_is_cleaned_without_resurrecting_a_subscription
         .as_str()
         .unwrap()
         .to_owned();
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let removed = client
         .delete(format!("{}/api/push/subscriptions", running.url()))
         .bearer_auth(&token)
@@ -279,7 +279,7 @@ async fn committed_import_residue_is_cleaned_without_resurrecting_a_subscription
     restarted.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_hosted_space_uses_its_real_id_as_the_secret_scope() {
     let directory = tempfile::tempdir().unwrap();
     let home = test_home(directory.path());
@@ -291,7 +291,7 @@ async fn a_hosted_space_uses_its_real_id_as_the_secret_scope() {
     store.close().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_local_scope_cannot_be_reopened_as_a_hosted_space() {
     let directory = tempfile::tempdir().unwrap();
     let home = test_home(directory.path());
@@ -367,7 +367,8 @@ async fn a_marker_read_failure_freezes_secret_operations_until_restart() {
         .as_str()
         .unwrap()
         .to_owned();
-    let status = reqwest::Client::new()
+    let status = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/push", running.url()))
         .bearer_auth(&token)
         .send()
@@ -433,7 +434,8 @@ async fn a_symlinked_legacy_vapid_key_fails_without_a_marker_or_replacement() {
         .as_str()
         .unwrap()
         .to_owned();
-    let status = reqwest::Client::new()
+    let status = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/push", running.url()))
         .bearer_auth(&token)
         .send()
@@ -883,7 +885,8 @@ async fn provider_mcp_and_push_state_survive_a_real_restart_without_files() {
     )
     .await
     .unwrap();
-    let status_before = reqwest::Client::new()
+    let status_before = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/push", running.url()))
         .bearer_auth(&token)
         .send()
@@ -897,7 +900,8 @@ async fn provider_mcp_and_push_state_survive_a_real_restart_without_files() {
     headers.lock().unwrap().clear();
 
     let restarted = crate::start(test_home(directory.path()), 0).await.unwrap();
-    let status_after = reqwest::Client::new()
+    let status_after = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/push", restarted.url()))
         .bearer_auth(&token)
         .send()

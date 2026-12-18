@@ -26,7 +26,8 @@ fn owner_of(running: &Running, bot: Id) -> Id {
 
 /// Reads one pull endpoint.
 async fn pull(running: &Running, token: &str, path: &str) -> reqwest::Response {
-    reqwest::Client::new()
+    crate::server::http_client()
+        .clone()
         .get(format!("{}{path}", running.url()))
         .bearer_auth(token)
         .send()

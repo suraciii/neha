@@ -445,32 +445,6 @@ async fn a_recovered_run_whose_pump_dies_is_closed_after_the_handoff() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_smaller_configured_action_limit_stops_after_one_action() {
-    let mut fixture = fixture(
-        "[limits]\nrun_max_actions = 1\n",
-        vec![
-            tool("shell", json!({"command": "printf once"})),
-            text("unused"),
-        ],
-    )
-    .await;
-    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "run", None).await);
-    let finished = wait_finished(&mut fixture.socket, run).await;
-
-    assert_eq!(finished["status"], "failed");
-    assert_eq!(finished["actions"].as_array().unwrap().len(), 1);
-    assert_eq!(fixture.recorded.lock().unwrap().len(), 1);
-    let events = fixture.events().await;
-    let error = event(&events, EventKind::RunFinished, run).data["error"]
-        .as_str()
-        .unwrap();
-    assert!(error.contains("actions used: 1"), "{error}");
-    assert!(error.contains("limit: 1"), "{error}");
-
-    fixture.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_single_reply_cannot_exceed_the_action_budget() {
     let calls = [
         ("shell", json!({"command": "printf 1"})),

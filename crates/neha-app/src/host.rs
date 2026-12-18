@@ -3203,12 +3203,9 @@ struct HostClient;
 
 impl HostClient {
     fn build(url: &str) -> reqwest::Client {
-        neha_computer::daemon::resolve_localhost_subdomain(
-            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
-            url,
-        )
-        .build()
-        .expect("a deployment HTTP client")
+        crate::client::no_redirect_http_builder(url)
+            .build()
+            .expect("a deployment HTTP client")
     }
 
     fn get(self, url: impl AsRef<str>) -> reqwest::RequestBuilder {

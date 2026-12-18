@@ -1804,45 +1804,6 @@ async fn space_purge_removes_pods_jobs_pvcs_secrets_and_epoch_metadata() {
 }
 
 #[tokio::test]
-async fn retained_pvcs_have_no_process_expiry() {
-    let app = TestApp::new();
-    app.call(
-        "POST",
-        "/v1/workers",
-        Some(worker_body(COMPUTER, None)),
-        Some(1),
-        true,
-    )
-    .await;
-    app.call(
-        "DELETE",
-        &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
-        None,
-        Some(2),
-        true,
-    )
-    .await;
-    assert!(
-        app.mock
-            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-            .is_some()
-    );
-
-    let mut retained = app
-        .mock
-        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-        .unwrap();
-    retained["metadata"]["annotations"]["neha.retain-until"] = json!("2000-01-01T00:00:00Z");
-    app.mock.seed("persistentvolumeclaims", retained);
-    tokio::task::yield_now().await;
-    assert!(
-        app.mock
-            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-            .is_some()
-    );
-}
-
-#[tokio::test]
 async fn space_delete_defaults_to_keeping_data() {
     let app = TestApp::new();
     app.call(

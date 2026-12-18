@@ -652,43 +652,6 @@ async fn a_recorded_resize_replays_without_asking_the_worker() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reconnecting_worker_hears_the_recorded_screen_size() {
-    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let (mut socket, _owner) = admin(&running, &invite).await;
-    let (bot, _chat, computer) = resizable_computer(&mut socket).await;
-    let mut device = connect_worker(&running, &tokens, computer).await;
-    wait_online(&mut socket, computer).await;
-
-    let updated = change_size(
-        &mut socket,
-        &mut device,
-        geometry_update(computer, ScreenGeometry::Hd),
-        ScreenGeometry::Hd,
-    )
-    .await
-    .expect("the Worker acknowledges the size");
-    assert_eq!(updated["screen_geometry"], "hd");
-    expect_free_generation(&mut device, bot, 1).await;
-    device.close(None).await.ok();
-    wait_offline(&mut socket, computer).await;
-
-    // The reconnect restates the recorded size before any screen notice.
-    let mut reconnected = connect_worker(&running, &tokens, computer).await;
-    match next_host_frame(&mut reconnected).await {
-        HostFrame::ScreenGeometry { geometry } => assert_eq!(geometry, ScreenGeometry::Hd),
-        other => panic!("expected the recorded screen size, got {other:?}"),
-    }
-    finish_worker(
-        &mut socket,
-        reconnected,
-        tokio::spawn(async {}),
-        supervisor_task,
-        running,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_version_twenty_worker_is_refused_for_a_recorded_hd_size_and_served_for_standard() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;

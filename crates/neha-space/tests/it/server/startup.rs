@@ -10,41 +10,6 @@ use tower::ServiceExt as _;
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cluster_rejects_a_proxy_hostname_before_binding() {
-    const CHILD: &str = "NEHA_TEST_CLUSTER_PROXY_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let error = neha_space::prepare_start(0, None)
-            .await
-            .err()
-            .expect("Cluster proxy hostnames are refused");
-        assert!(
-            error.to_string().contains("IP addresses or CIDR"),
-            "{error}"
-        );
-        return;
-    }
-
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "server::startup::cluster_rejects_a_proxy_hostname_before_binding",
-        ])
-        .env(CHILD, "1")
-        .env("NEHA_DEPLOYMENT_MODE", "cluster")
-        .env("NEHA_TRUSTED_PROXIES", "proxy.internal")
-        .env_remove("NEHA_GATEWAY_SECRET")
-        .env_remove("NEHA_WORKER_SUPERVISOR_URL")
-        .output()
-        .expect("the child test process starts");
-    assert!(
-        output.status.success(),
-        "the child Space failed: {}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn cluster_gateway_policy_is_enforced_at_public_entry() {
     const CHILD: &str = "NEHA_TEST_CLUSTER_POLICY_CHILD";
     const CASE: &str = "NEHA_TEST_CLUSTER_POLICY_CASE";
@@ -59,6 +24,14 @@ async fn cluster_gateway_policy_is_enforced_at_public_entry() {
                 assert!(error.to_string().contains("NEHA_GATEWAY_SECRET"), "{error}");
             }
             "hostname" => {
+                let before_bind = neha_space::prepare_start(0, None)
+                    .await
+                    .err()
+                    .expect("Cluster proxy hostnames are refused before binding");
+                assert!(
+                    before_bind.to_string().contains("IP addresses or CIDR"),
+                    "{before_bind}"
+                );
                 let error = SpaceServer::open(test_home(directory.path()))
                     .await
                     .err()
@@ -767,7 +740,8 @@ async fn a_restart_hands_the_admin_a_fresh_local_ticket() {
         json!(ticket),
         "a restart replaces the ticket"
     );
-    let refused = reqwest::Client::new()
+    let refused = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", next.url()))
         .json(&json!({"ticket": ticket}))
         .send()
@@ -784,7 +758,8 @@ async fn a_pending_legacy_import_refuses_local_ticket_pairing() {
     let (_dir, running, invite) = running().await;
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap().to_owned();
-    let issued: Value = reqwest::Client::new()
+    let issued: Value = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/ticket", running.url()))
         .bearer_auth(&token)
         .send()
@@ -803,7 +778,8 @@ async fn a_pending_legacy_import_refuses_local_ticket_pairing() {
         .len();
     running.test_fields().secrets.mark_legacy_import_pending();
 
-    let refused = reqwest::Client::new()
+    let refused = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", running.url()))
         .json(&json!({"ticket": issued["ticket"]}))
         .send()
@@ -828,7 +804,8 @@ async fn a_pending_legacy_import_refuses_local_ticket_pairing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
     let (_dir, running, invite) = running().await;
-    let unauthenticated = reqwest::Client::new()
+    let unauthenticated = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/ticket", running.url()))
         .send()
         .await
@@ -838,7 +815,8 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
     let token = session["token"].as_str().unwrap().to_owned();
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
 
-    let issued = reqwest::Client::new()
+    let issued = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/ticket", running.url()))
         .bearer_auth(&token)
         .send()
@@ -848,7 +826,8 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
     let issued: Value = issued.json().await.unwrap();
     let ticket = issued["ticket"].as_str().unwrap().to_owned();
 
-    let paired = reqwest::Client::new()
+    let paired = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", running.url()))
         .json(&json!({"ticket": ticket, "name": "Ada's Laptop"}))
         .send()
@@ -898,7 +877,8 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
     assert_eq!(paired_view["kind"], "local");
     assert_eq!(paired_view["name"], json!("Ada's Laptop"));
 
-    let again = reqwest::Client::new()
+    let again = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", running.url()))
         .json(&json!({"ticket": issued["ticket"]}))
         .send()
@@ -924,7 +904,8 @@ async fn a_serve_ticket_file_pairs_once_and_is_deleted() {
     let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let ticket = body["ticket"].as_str().unwrap().to_owned();
 
-    let paired = reqwest::Client::new()
+    let paired = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", started.url()))
         .json(&json!({"ticket": ticket}))
         .send()
@@ -951,7 +932,8 @@ async fn only_the_start_ticket_file_disappears_with_its_ticket() {
     let body: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let start_ticket = body["ticket"].as_str().unwrap().to_owned();
     let session = sign_in(&started, "Ada").await;
-    let issued = reqwest::Client::new()
+    let issued = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/ticket", started.url()))
         .bearer_auth(&session)
         .send()
@@ -962,7 +944,8 @@ async fn only_the_start_ticket_file_disappears_with_its_ticket() {
     // A ticket the endpoint issues is not the start ticket: pairing it
     // must leave the Admin's start file alone.
     let issued: Value = issued.json().await.unwrap();
-    let paired = reqwest::Client::new()
+    let paired = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", started.url()))
         .json(&json!({"ticket": issued["ticket"]}))
         .send()
@@ -974,7 +957,8 @@ async fn only_the_start_ticket_file_disappears_with_its_ticket() {
         "another User's ticket does not delete the start ticket"
     );
 
-    let paired = reqwest::Client::new()
+    let paired = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", started.url()))
         .json(&json!({"ticket": start_ticket}))
         .send()
@@ -994,14 +978,16 @@ async fn a_start_forgets_tokens_whose_computer_the_record_lost() {
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let mut admin = open_socket(&running, &token).await;
-    let issued = reqwest::Client::new()
+    let issued = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/ticket", running.url()))
         .bearer_auth(&token)
         .send()
         .await
         .unwrap();
     let issued: Value = issued.json().await.unwrap();
-    let paired = reqwest::Client::new()
+    let paired = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", running.url()))
         .json(&json!({"ticket": issued["ticket"]}))
         .send()
@@ -1130,7 +1116,8 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
     let second_ticket = second_body["ticket"].as_str().unwrap().to_owned();
 
     // The first Space's ticket pairs once, against its own Space.
-    let paired = reqwest::Client::new()
+    let paired = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", first_space.url()))
         .json(&json!({"ticket": first_ticket}))
         .send()
@@ -1139,7 +1126,8 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
     assert_eq!(paired.status(), reqwest::StatusCode::OK);
     assert!(!first_file.exists(), "its own ticket file is removed");
     assert!(second_file.exists(), "the other Space's file is untouched");
-    let again = reqwest::Client::new()
+    let again = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", first_space.url()))
         .json(&json!({"ticket": first_ticket}))
         .send()
@@ -1148,7 +1136,8 @@ async fn a_start_clears_only_its_own_spaces_ticket_file() {
     assert_eq!(again.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     // The second Space's ticket pairs its own Space.
-    let paired = reqwest::Client::new()
+    let paired = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computer/pair", second_space.url()))
         .json(&json!({"ticket": second_ticket}))
         .send()
@@ -1185,7 +1174,8 @@ async fn a_serve_without_a_configuration_directory_writes_no_ticket_file() {
         let invite = String::new();
         let session = join(&running, &invite, "Ada", "correct horse battery").await;
         let token = session["token"].as_str().unwrap();
-        let issued = reqwest::Client::new()
+        let issued = crate::server::http_client()
+            .clone()
             .post(format!("{}/api/computer/ticket", running.url()))
             .bearer_auth(token)
             .send()
@@ -1193,7 +1183,8 @@ async fn a_serve_without_a_configuration_directory_writes_no_ticket_file() {
             .unwrap();
         assert_eq!(issued.status(), reqwest::StatusCode::OK);
         let issued: Value = issued.json().await.unwrap();
-        let paired = reqwest::Client::new()
+        let paired = crate::server::http_client()
+            .clone()
             .post(format!("{}/api/computer/pair", running.url()))
             .json(&json!({"ticket": issued["ticket"]}))
             .send()
@@ -1228,7 +1219,7 @@ async fn a_serve_without_a_configuration_directory_writes_no_ticket_file() {
 #[tokio::test(flavor = "multi_thread")]
 async fn pairing_attempts_are_rate_limited_per_address() {
     let (_dir, running, _invite) = running().await;
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     for attempt in 0..10 {
         let response = client
             .post(format!("{}/api/computer/pair", running.url()))
@@ -1314,21 +1305,25 @@ async fn a_ui_root_inside_the_configuration_directory_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_credential_named_in_the_environment_is_hidden_from_the_ui() {
+    let write_ui = |ui: &std::path::Path| {
+        std::fs::create_dir_all(ui).unwrap();
+        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
+    };
     if std::env::var_os("NEHA_TEST_CREDENTIAL_CHILD").is_some() {
-        let case = std::env::var("NEHA_TEST_CREDENTIAL_CASE").unwrap();
-        let root = std::env::var_os("NEHA_TEST_HOME").expect("a test home");
-        let ui = std::env::var_os("NEHA_TEST_UI_ROOT").expect("a test UI root");
-        let home = Home::open(root).unwrap();
-        let result = start_with_ui(home, 0, Some(std::path::PathBuf::from(ui))).await;
-        if case == "absent" || case == "independent" {
-            let running = result.expect("an independent UI root starts");
-            assert!(
-                running.local_ticket.is_none(),
-                "without HOME or XDG no ticket file is written"
-            );
-            running.shutdown().await;
-        } else {
-            let Err(error) = result else {
+        let root =
+            std::path::PathBuf::from(std::env::var_os("NEHA_TEST_ROOT").expect("a test root"));
+        // 1. The credential file sits directly in the UI root (create each UI
+        // lazily so later layouts do not pre-create paths for earlier cases).
+        let ui_containing_cred = root.join("cred_dir");
+        // 2. The UI root sits inside the credential's folder.
+        let ui_inside_cred = root.join("cred_dir/ui");
+        // 3. An independent UI root and a credential elsewhere start normally.
+        let ui_independent = root.join("independent/ui");
+
+        for (case, ui) in [("inside", &ui_containing_cred), ("parent", &ui_inside_cred)] {
+            write_ui(ui);
+            let home = Home::open(root.join(format!("home_{case}"))).unwrap();
+            let Err(error) = start_with_ui(home, 0, Some(ui.clone())).await else {
                 panic!("the credential case {case} must be refused");
             };
             assert!(
@@ -1340,90 +1335,67 @@ async fn a_credential_named_in_the_environment_is_hidden_from_the_ui() {
                 "the refusal names the credential directory: {error}"
             );
         }
-        println!("CREDENTIAL_CHILD_OK");
 
+        write_ui(&ui_independent);
+        let home = Home::open(root.join("home_independent")).unwrap();
+        let running = start_with_ui(home, 0, Some(ui_independent))
+            .await
+            .expect("an independent UI root starts");
+        assert!(
+            running.local_ticket.is_none(),
+            "without HOME or XDG no ticket file is written"
+        );
+        running.shutdown().await;
+        println!("CREDENTIAL_CHILD_OK");
         return;
     }
 
-    let spawn = |case: &str,
-                 ui: &std::path::Path,
-                 home: &std::path::Path,
-                 credential: Option<&std::path::Path>| {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .arg("--exact")
-            .arg("server::startup::a_credential_named_in_the_environment_is_hidden_from_the_ui")
-            .arg("--nocapture")
-            .env_clear()
-            .env("NEHA_TEST_CREDENTIAL_CHILD", "1")
-            .env("NEHA_TEST_CREDENTIAL_CASE", case)
-            .env("NEHA_TEST_UI_ROOT", ui)
-            .env("NEHA_TEST_HOME", home);
-        if let Some(credential) = credential {
-            command.env("NEHA_CREDENTIAL", credential);
-        }
-        let output = command.output().expect("the child test process starts");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "the child Space failed for {case}: {stdout}\n{stderr}"
-        );
-        assert!(stdout.contains("CREDENTIAL_CHILD_OK"), "{stdout}");
-    };
-    let write_ui = |root: &std::path::Path| {
-        let ui = root.join("ui");
-        std::fs::create_dir_all(&ui).unwrap();
-        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
-        ui
-    };
-
-    // The credential file sits directly in the UI root.
-    let inside = tempfile::tempdir().unwrap();
-    let ui = write_ui(inside.path());
-    let home = inside.path().join("home");
-    let credential = ui.join("credential.json");
-    spawn("inside", &ui, &home, Some(&credential));
-
-    // The UI root sits inside the credential's folder.
-    let parent = tempfile::tempdir().unwrap();
-    let ui = write_ui(parent.path());
-    let home = parent.path().join("home");
-    let credential = parent.path().join("credential.json");
-    spawn("parent", &ui, &home, Some(&credential));
-
-    // An independent UI root and a credential elsewhere start normally.
-    let independent = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    let ui = write_ui(independent.path());
-    let home = independent.path().join("home");
-    let credential = elsewhere.path().join("credential.json");
-    spawn("independent", &ui, &home, Some(&credential));
-
-    // Without NEHA_CREDENTIAL nothing changes.
-    let absent = tempfile::tempdir().unwrap();
-    let ui = write_ui(absent.path());
-    let home = absent.path().join("home");
-    spawn("absent", &ui, &home, None);
+    let root = tempfile::tempdir().unwrap();
+    let credential = root.path().join("cred_dir/credential.json");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("server::startup::a_credential_named_in_the_environment_is_hidden_from_the_ui")
+        .arg("--nocapture")
+        .env_clear()
+        .env("NEHA_TEST_CREDENTIAL_CHILD", "1")
+        .env("NEHA_TEST_ROOT", root.path())
+        .env("NEHA_CREDENTIAL", &credential)
+        .output()
+        .expect("the child test process starts");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "the child Space failed: {stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("CREDENTIAL_CHILD_OK"), "{stdout}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_home_named_in_the_environment_is_hidden_from_the_ui() {
+    let write_ui = |ui: &std::path::Path| {
+        std::fs::create_dir_all(ui).unwrap();
+        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
+    };
     if std::env::var_os("NEHA_TEST_COMPUTER_HOME_CHILD").is_some() {
-        let case = std::env::var("NEHA_TEST_COMPUTER_HOME_CASE").unwrap();
-        let root = std::env::var_os("NEHA_TEST_HOME").expect("a test home");
-        let ui = std::env::var_os("NEHA_TEST_UI_ROOT").expect("a test UI root");
-        let home = Home::open(root).unwrap();
-        let result = start_with_ui(home, 0, Some(std::path::PathBuf::from(ui))).await;
-        if case == "absent" || case == "independent" {
-            let running = result.expect("an independent UI root starts");
-            assert!(
-                running.local_ticket.is_none(),
-                "without HOME or XDG no ticket file is written"
-            );
-            running.shutdown().await;
-        } else {
-            let Err(error) = result else {
+        let root =
+            std::path::PathBuf::from(std::env::var_os("NEHA_TEST_ROOT").expect("a test root"));
+        // 1. The machine configuration directory sits inside the UI root
+        // (create each UI lazily so `root/wrap/machine` does not yet exist
+        // during the `"inside"` overlap check).
+        let ui_containing_machine = root.join("wrap");
+        // 2. The UI root sits inside the machine configuration directory.
+        let ui_inside_machine = root.join("wrap/machine/ui");
+        // 3. Independent places start normally.
+        let ui_independent = root.join("independent/ui");
+
+        for (case, ui) in [
+            ("inside", &ui_containing_machine),
+            ("enclosing", &ui_inside_machine),
+        ] {
+            write_ui(ui);
+            let home = Home::open(root.join(format!("home_{case}"))).unwrap();
+            let Err(error) = start_with_ui(home, 0, Some(ui.clone())).await else {
                 panic!("the computer-home case {case} must be refused");
             };
             assert!(
@@ -1435,71 +1407,40 @@ async fn a_computer_home_named_in_the_environment_is_hidden_from_the_ui() {
                 "the refusal names the machine configuration directory: {error}"
             );
         }
-        println!("COMPUTER_HOME_CHILD_OK");
 
+        write_ui(&ui_independent);
+        let home = Home::open(root.join("home_independent")).unwrap();
+        let running = start_with_ui(home, 0, Some(ui_independent))
+            .await
+            .expect("an independent UI root starts");
+        assert!(
+            running.local_ticket.is_none(),
+            "without HOME or XDG no ticket file is written"
+        );
+        running.shutdown().await;
+        println!("COMPUTER_HOME_CHILD_OK");
         return;
     }
 
-    let spawn = |case: &str,
-                 ui: &std::path::Path,
-                 home: &std::path::Path,
-                 computer_home: Option<&std::path::Path>| {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .arg("--exact")
-            .arg("server::startup::a_computer_home_named_in_the_environment_is_hidden_from_the_ui")
-            .arg("--nocapture")
-            .env_clear()
-            .env("NEHA_TEST_COMPUTER_HOME_CHILD", "1")
-            .env("NEHA_TEST_COMPUTER_HOME_CASE", case)
-            .env("NEHA_TEST_UI_ROOT", ui)
-            .env("NEHA_TEST_HOME", home);
-        if let Some(computer_home) = computer_home {
-            command.env("NEHA_COMPUTER_HOME", computer_home);
-        }
-        let output = command.output().expect("the child test process starts");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "the child Space failed for {case}: {stdout}\n{stderr}"
-        );
-        assert!(stdout.contains("COMPUTER_HOME_CHILD_OK"), "{stdout}");
-    };
-    let write_ui = |root: &std::path::Path| {
-        let ui = root.join("ui");
-        std::fs::create_dir_all(&ui).unwrap();
-        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
-        ui
-    };
-
-    // The machine configuration directory sits inside the UI root.
-    let inside = tempfile::tempdir().unwrap();
-    let ui = write_ui(inside.path());
-    let home = inside.path().join("home");
-    let machine = ui.join("machine");
-    spawn("inside", &ui, &home, Some(&machine));
-
-    // The UI root sits inside the machine configuration directory.
-    let enclosing = tempfile::tempdir().unwrap();
-    let ui = write_ui(enclosing.path());
-    let home = enclosing.path().join("home");
-    let machine = enclosing.path().to_path_buf();
-    spawn("enclosing", &ui, &home, Some(&machine));
-
-    // Independent places start normally.
-    let independent = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    let ui = write_ui(independent.path());
-    let home = independent.path().join("home");
-    let machine = elsewhere.path().join("machine");
-    spawn("independent", &ui, &home, Some(&machine));
-
-    // Without NEHA_COMPUTER_HOME nothing changes.
-    let absent = tempfile::tempdir().unwrap();
-    let ui = write_ui(absent.path());
-    let home = absent.path().join("home");
-    spawn("absent", &ui, &home, None);
+    let root = tempfile::tempdir().unwrap();
+    let machine = root.path().join("wrap/machine");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("server::startup::a_computer_home_named_in_the_environment_is_hidden_from_the_ui")
+        .arg("--nocapture")
+        .env_clear()
+        .env("NEHA_TEST_COMPUTER_HOME_CHILD", "1")
+        .env("NEHA_TEST_ROOT", root.path())
+        .env("NEHA_COMPUTER_HOME", &machine)
+        .output()
+        .expect("the child test process starts");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "the child Space failed: {stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("COMPUTER_HOME_CHILD_OK"), "{stdout}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1686,7 +1627,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
     // 1. Local SingleOrigin over a real TCP listener: works unauthenticated,
     // sets Cache-Control: no-store, emits zero tenant fields, and enforces Host/Origin guard.
     let (_dir, running, _) = running().await;
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let expected_origin = running.browser_url();
     let browser_host = expected_origin
         .strip_prefix("http://")

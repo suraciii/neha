@@ -3727,7 +3727,7 @@ async fn owner_account(running: &neha_space::Running) -> Id {
 /// Returns the Space's worker manager, so a test can cause demand directly.
 fn worker_manager(running: &neha_space::Running) -> Arc<neha_space::workers::WorkerRuntime> {
     let server = neha_space::test_support::server::server_for_test(running);
-    neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers")
+    neha_space::test_support::server::worker_runtime(server).expect("the Space runs workers")
 }
 
 /// Inserts one Hosted Computer into the projection the manager reads.
@@ -5199,7 +5199,7 @@ async fn a_draining_computer_stops_a_reconnecting_worker() {
 
     // The refused channel opened no billing session, so nothing was billed.
     let server = neha_space::test_support::server::server_for_test(&running);
-    let meter = neha_space::test_support::server::compute_meter(&server).expect("compute meter");
+    let meter = neha_space::test_support::server::compute_meter(server).expect("compute meter");
     assert!(
         meter.awake_since(computer).is_none(),
         "a draining reconnect opened a billing session"
@@ -5726,7 +5726,8 @@ async fn connect_local_channel(
 async fn pair_local_computer(running: &neha_space::Running, socket: &mut Socket) -> (Id, Socket) {
     let machine = URL_SAFE_NO_PAD.encode([7_u8; 32]);
     let poll_secret = URL_SAFE_NO_PAD.encode([9_u8; 32]);
-    let started = reqwest::Client::new()
+    let started = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computers/pair", running.url()))
         .json(&json!({
             "machine": "laptop",
@@ -5745,7 +5746,8 @@ async fn pair_local_computer(running: &neha_space::Running, socket: &mut Socket)
     let computer: Id = serde_json::from_value(added["id"].clone()).unwrap();
     assert_eq!(added["kind"], "local");
 
-    let approved = reqwest::Client::new()
+    let approved = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/computers/pair/{device}", running.url()))
         .json(&json!({"secret": poll_secret}))
         .send()

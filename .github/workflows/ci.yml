@@ -594,10 +594,13 @@ jobs:
           # its key, and changing them here must not miss the cache saved on main.
           NEXTEST_PROFILE: ci
           # Heavy multi-node PostgreSQL and Chromium suites are capped by
-          # test-groups in .config/nextest.toml, so the rest of the workspace
-          # can safely run at 8 concurrent tests on the 4-vCPU runner.
+          # test-groups in .config/nextest.toml, and per-pool Postgres
+          # connections are capped to 5 so 6 concurrent postgres-heavy suites
+          # stay safely below Postgres's 100-connection default while the rest
+          # of the workspace runs at 8 concurrent tests on the 4-vCPU runner.
           NEXTEST_TEST_THREADS: '8'
           RUST_TEST_THREADS: '8'
+          NEHA_PG_MAX_CONNECTIONS: '5'
           TMPDIR: ${{ runner.temp }}/ramtmp
         run: just verify "$RUNNER_TEMP/verification" test
 

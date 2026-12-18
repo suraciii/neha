@@ -200,6 +200,19 @@ async fn a_bot_forgets_the_note_its_owner_asks_it_to() {
 
     let first = send(&mut socket, chat, "remember that the build uses nix").await;
     assert_eq!(first["status"], "succeeded");
+    let first_run: Id = serde_json::from_value(first["run"].clone()).unwrap();
+    // The answer is the exact text the Model read on its next step.
+    let first_answer = {
+        let requests = recorded.lock().unwrap();
+        requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .and_then(|message| message["content"].as_str())
+            .expect("the Model read the memory answer")
+            .to_owned()
+    };
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     let entries = listed["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
@@ -226,10 +239,20 @@ async fn a_bot_forgets_the_note_its_owner_asks_it_to() {
     // no longer shows it.
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     assert!(listed["entries"].as_array().unwrap().is_empty(), "{listed}");
-    // A reader that names the memory capability reads the removal; the
-    // browser-shaped socket the admin used names none and skips it.
+    // A reader that names the memory capability reads the answer and removal;
+    // the browser-shaped socket the admin used names none and skips them.
     let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
+    let answered = events
+        .iter()
+        .find(|event| {
+            event.kind == neha::record::EventKind::MemoryAnswered
+                && event.data["run"] == json!(first_run)
+        })
+        .expect("the record keeps the memory answer");
+    assert_eq!(answered.data["step"], json!(1));
+    assert_eq!(answered.data["call"], json!("call-0"));
+    assert_eq!(answered.data["answer"], json!(first_answer));
     assert!(
         events.iter().any(|event| {
             event.kind == neha::record::EventKind::MemoryRemoved
@@ -245,104 +268,14 @@ async fn a_bot_forgets_the_note_its_owner_asks_it_to() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_memory_tool_answer_is_recorded_with_its_run_step_and_call() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, recorded) = gated_provider(vec![
-        tool(
-            "remember",
-            json!({"kind": "note", "scope": "owner", "text": "the build uses nix"}),
-        ),
-        text("Noted."),
-    ])
-    .await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
-
-    let first = send(&mut socket, chat, "remember that the build uses nix").await;
-    assert_eq!(first["status"], "succeeded");
-    let run: Id = serde_json::from_value(first["run"].clone()).unwrap();
-    // The answer is the exact text the Model read on its next step.
-    let answer = {
-        let requests = recorded.lock().unwrap();
-        requests[1]["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|message| message["role"] == "tool")
-            .and_then(|message| message["content"].as_str())
-            .expect("the Model read the memory answer")
-            .to_owned()
-    };
-
-    let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
-    let (_cursor, events) = snapshot_events(&mut reader).await;
-    let answered = events
-        .iter()
-        .find(|event| event.kind == neha::record::EventKind::MemoryAnswered)
-        .expect("the record keeps the memory answer");
-    assert_eq!(answered.data["run"], json!(run));
-    assert_eq!(answered.data["step"], json!(1));
-    assert_eq!(answered.data["call"], json!("call-0"));
-    assert_eq!(answered.data["answer"], json!(answer));
-
-    reader.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_memory_call_records_the_refusal_as_its_answer() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
-    // The tool arguments miss the text the tool needs, so the loop refuses the
-    // call before it runs; the refusal is still the memory tool's answer.
+    // Case 1: missing required text argument. Case 2: credential in note text
+    // is refused and points at the Vault without leaking the secret.
     let (base, provider_task, _gates, recorded) = gated_provider(vec![
         tool("remember", json!({"kind": "note", "scope": "owner"})),
         text("Noted."),
-    ])
-    .await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
-
-    let first = send(&mut socket, chat, "remember that the build uses nix").await;
-    assert_eq!(first["status"], "succeeded");
-    let answer = {
-        let requests = recorded.lock().unwrap();
-        requests[1]["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|message| message["role"] == "tool")
-            .and_then(|message| message["content"].as_str())
-            .expect("the Model read the refusal")
-            .to_owned()
-    };
-
-    let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
-    let (_cursor, events) = snapshot_events(&mut reader).await;
-    let answered = events
-        .iter()
-        .find(|event| event.kind == neha::record::EventKind::MemoryAnswered)
-        .expect("the record keeps the refusal");
-    assert_eq!(answered.data["call"], json!("call-0"));
-    assert_eq!(answered.data["answer"], json!(answer));
-    assert!(
-        answered.data["answer"].as_str().unwrap().contains("text"),
-        "the answer is the tool's refusal: {}",
-        answered.data["answer"]
-    );
-
-    reader.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_remember_call_refuses_a_credential_and_points_at_the_vault() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, recorded) = gated_provider(vec![
         tool(
             "remember",
             json!({"kind": "note", "text": "deploy key sk-proj-Abc123defGHI456jkl"}),
@@ -352,9 +285,9 @@ async fn a_remember_call_refuses_a_credential_and_points_at_the_vault() {
     .await;
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
 
-    let first = send(&mut socket, chat, "remember the deploy key").await;
+    let first = send(&mut socket, chat, "remember that the build uses nix").await;
     assert_eq!(first["status"], "succeeded");
-    let answer = {
+    let missing_text_answer = {
         let requests = recorded.lock().unwrap();
         requests[1]["messages"]
             .as_array()
@@ -365,30 +298,50 @@ async fn a_remember_call_refuses_a_credential_and_points_at_the_vault() {
             .expect("the Model read the refusal")
             .to_owned()
     };
-    assert!(answer.contains("Vault"), "{answer}");
-    assert!(!answer.contains("sk-proj-Abc123defGHI456jkl"), "{answer}");
 
-    let events = running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
+    let second = send(&mut socket, chat, "remember the deploy key").await;
+    assert_eq!(second["status"], "succeeded");
+    let credential_answer = {
+        let requests = recorded.lock().unwrap();
+        requests[3]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| message["role"] == "tool")
+            .and_then(|message| message["content"].as_str())
+            .expect("the Model read the credential refusal")
+            .to_owned()
+    };
+    assert!(credential_answer.contains("Vault"), "{credential_answer}");
+    assert!(
+        !credential_answer.contains("sk-proj-Abc123defGHI456jkl"),
+        "{credential_answer}"
+    );
+
+    let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let (_cursor, events) = snapshot_events(&mut reader).await;
     assert!(
         events
             .iter()
             .all(|event| event.kind != neha::record::EventKind::MemoryAdded),
-        "a refused note writes no entry"
+        "refused notes write no entry"
     );
+    let answers: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == neha::record::EventKind::MemoryAnswered)
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0].data["call"], json!("call-0"));
+    assert_eq!(answers[0].data["answer"], json!(missing_text_answer));
     assert!(
-        events.iter().any(|event| {
-            event.kind == neha::record::EventKind::MemoryAnswered
-                && event.data["answer"] == json!(answer)
-        }),
-        "the refusal is recorded as the memory tool's answer"
+        answers[0].data["answer"].as_str().unwrap().contains("text"),
+        "the answer is the tool's refusal: {}",
+        answers[0].data["answer"]
     );
+    assert_eq!(answers[1].data["answer"], json!(credential_answer));
 
+    reader.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;

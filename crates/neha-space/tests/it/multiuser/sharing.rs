@@ -466,7 +466,8 @@ async fn a_bot_owner_shares_it_with_a_member() {
         .is_empty()
     );
 
-    let uploaded = reqwest::Client::new()
+    let uploaded = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/chats/{member_chat}/files", running.url()))
         .query(&[("name", "notes.txt"), ("media_type", "text/plain")])
         .bearer_auth(&member_token)
@@ -652,7 +653,8 @@ async fn a_bot_owner_shares_it_with_a_member() {
     )
     .await;
     assert!(search_kind(&bot_only, "bot").is_none());
-    let download = reqwest::Client::new()
+    let download = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/files/{file}", running.url()))
         .bearer_auth(&member_token)
         .send()
@@ -1074,7 +1076,8 @@ async fn a_group_file_uploads_sends_lists_and_searches_only_for_members() {
     assert_eq!(groups["results"][0]["id"], fixture.group.to_string());
     assert!(search_kind(&group_search(&mut outsider, "Launch", false).await, "group").is_none());
     assert!(search_kind(&group_search(&mut outsider, "report", true).await, "file").is_none());
-    let download = reqwest::Client::new()
+    let download = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/files/{file}", fixture.running.url()))
         .bearer_auth(&fixture.member_token)
         .send()
@@ -1335,7 +1338,8 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
 
     // A Page authored in the private Chat is shared before the Bot is deleted.
     let (page_token, page_run) = delete_bot_token(&fixture, bot, private_chat, Id::new());
-    let saved: Value = reqwest::Client::new()
+    let saved: Value = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/pages", fixture.running.url()))
         .query(&[
             ("command", Id::new().to_string()),
@@ -1373,7 +1377,8 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
 
     // The Group keeps an ordinary Bot Message and a File across deletion.
     let (history_token, history_run) = delete_bot_token(&fixture, bot, fixture.group, Id::new());
-    let bot_file: Value = reqwest::Client::new()
+    let bot_file: Value = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/files", fixture.running.url()))
         .query(&[("name", "bot.txt"), ("media_type", "text/plain")])
         .bearer_auth(&history_token)
@@ -1384,7 +1389,8 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         .json()
         .await
         .unwrap();
-    let posted: Value = reqwest::Client::new()
+    let posted: Value = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/messages", fixture.running.url()))
         .bearer_auth(&history_token)
         .json(&json!({"chat": fixture.group, "text": "bot history", "file": bot_file["id"]}))
@@ -1606,7 +1612,8 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
 
     // A token saved before deletion cannot append a late Bot Message or Page.
     let seq_before = events.next;
-    let late_message = reqwest::Client::new()
+    let late_message = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/messages", fixture.running.url()))
         .bearer_auth(&history_token)
         .json(&json!({"chat": fixture.group, "file": bot_file["id"]}))
@@ -1614,7 +1621,8 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         .await
         .unwrap();
     assert_eq!(late_message.status(), reqwest::StatusCode::UNAUTHORIZED);
-    let late_page = reqwest::Client::new()
+    let late_page = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/pages", fixture.running.url()))
         .bearer_auth(&page_token)
         .body("<h1>late</h1>")

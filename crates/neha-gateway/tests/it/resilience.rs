@@ -91,7 +91,7 @@ async fn a_stalled_directory_refresh_times_out_releases_the_lock_and_recovers() 
     let gateway = serve_with_directory(config, listener, directory.clone())
         .await
         .unwrap();
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
 
     // Age the initial snapshot past the readiness grace so /readyz can only
     // recover through a successful refresh.
@@ -158,7 +158,7 @@ async fn a_panicking_refresh_task_wakes_wait_fatal_and_fails_healthz() {
     let mut gateway = serve_with_directory(config, listener, directory.clone())
         .await
         .unwrap();
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     assert_eq!(
         probe(&client, gateway.addr, "/healthz").await,
         StatusCode::OK

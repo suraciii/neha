@@ -9,6 +9,12 @@ publish.workspace = true
 [package.metadata.arch]
 layer = "app"
 
+[[bin]]
+name = "neha-wire"
+path = "src/main.rs"
+test = false
+doc = false
+
 [dependencies]
 neha = { path = "../neha" }
 neha-host-api = { path = "../neha-host-api" }

@@ -260,7 +260,10 @@ pub(crate) struct PolledAuth {
 pub struct Channels {
     store: Arc<dyn crate::store::RecordBackend>,
     secrets: Arc<Secrets>,
-    http: Option<reqwest::Client>,
+    security: crate::config::SecurityPolicy,
+    /// Built on first channel request so Spaces without external channels do
+    /// not initialize TLS root stores at startup.
+    http: std::sync::OnceLock<Option<reqwest::Client>>,
     enabled: bool,
     state: RwLock<ChannelState>,
     /// Serializes on-demand loads after a startup connection-row read failed.
@@ -300,22 +303,11 @@ impl Channels {
         security: &crate::config::SecurityPolicy,
         enabled: bool,
     ) -> Arc<Self> {
-        let http = match super::http::build_http_client(security) {
-            Ok(http) => Some(http),
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::channel",
-                    event = "channel.http_unavailable",
-                    error = %error,
-                    "the channel HTTP pool could not be built"
-                );
-                None
-            }
-        };
         let channels = Self {
             store,
             secrets,
-            http,
+            security: security.clone(),
+            http: std::sync::OnceLock::new(),
             enabled,
             state: RwLock::new(ChannelState::default()),
             loading: tokio::sync::Mutex::new(()),
@@ -523,9 +515,24 @@ impl Channels {
     /// A test build admits a loopback mock; the production path only admits a
     /// public HTTPS host, and both paths enforce the same URL policy.
     fn client_with(&self, config: WeixinConfig) -> Result<WeixinClient, ChannelError> {
-        let http = self.http.clone().ok_or_else(|| {
-            ChannelError::Config("the channel egress pool is unavailable".to_owned())
-        })?;
+        let http = self
+            .http
+            .get_or_init(|| match super::http::build_http_client(&self.security) {
+                Ok(http) => Some(http),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.http_unavailable",
+                        error = %error,
+                        "the channel HTTP pool could not be built"
+                    );
+                    None
+                }
+            })
+            .clone()
+            .ok_or_else(|| {
+                ChannelError::Config("the channel egress pool is unavailable".to_owned())
+            })?;
         #[cfg(any(test, feature = "test-support"))]
         {
             WeixinClient::with_loopback(config, http)

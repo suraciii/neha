@@ -90,7 +90,7 @@ fn reserve_refused(address: SocketAddr) -> std::io::Result<socket2::Socket> {
 }
 
 async fn get_response(gateway: SocketAddr, host: &str, path: &str) -> (StatusCode, String) {
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{gateway}{path}"))
         .header("host", host)
         .send()
@@ -150,7 +150,7 @@ async fn a_bodyless_421_validates_the_owner_and_retries_once() {
         vec![placement(SPACE.parse().unwrap(), Some(old.addr))],
     );
     let (gateway, _directory, _roots) = gateway(vec![], snapshot).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let response = client
         .get(format!("http://{}/api/socket?x=1&x=2", gateway.addr))
         .header("host", "Space.Neha.Example:7337")
@@ -248,7 +248,7 @@ async fn a_forged_owner_address_is_never_contacted() {
         vec![node(owner.addr, false), node(new_owner.addr, false)],
         vec![placement(id, Some(new_owner.addr))],
     ));
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -290,7 +290,7 @@ async fn a_streamed_post_body_is_not_replayed_after_421() {
         vec![placement(SPACE.parse().unwrap(), Some(old.addr))],
     );
     let (gateway, _directory, _roots) = gateway(vec![], snapshot).await;
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .post(format!("http://{}/api/chats/chat/files", gateway.addr))
         .header("host", "space.neha.example")
         .body(vec![7_u8; 1024 * 1024])
@@ -339,7 +339,7 @@ async fn expect_continue_can_retry_before_the_body_is_sent() {
         vec![placement(SPACE.parse().unwrap(), Some(old.addr))],
     );
     let (gateway, _directory, _roots) = gateway(vec![], snapshot).await;
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .post(format!("http://{}/api/chats/chat/files", gateway.addr))
         .header("host", "space.neha.example")
         .header("expect", "100-continue")
@@ -389,7 +389,7 @@ async fn expect_continue_retry_does_not_require_a_second_backend_handshake() {
         vec![placement(SPACE.parse().unwrap(), Some(old.addr))],
     );
     let (gateway, _directory, _roots) = gateway(vec![], snapshot).await;
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .post(format!("http://{}/api/chats/chat/files", gateway.addr))
         .header("host", "space.neha.example")
         .header("expect", "100-continue")
@@ -497,7 +497,7 @@ async fn root_requests_rotate_and_unknown_subdomains_expire_on_refresh() {
         snapshot(vec![node(space.addr, false)], Vec::new()),
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     for expected in ["first", "second", "first", "second"] {
         let text = client
             .get(format!("http://{}/", gateway.addr))
@@ -553,7 +553,7 @@ async fn an_unplaced_single_origin_default_is_unavailable() {
         vec![placement(SPACE.parse().unwrap(), None)],
     );
     let (gateway, _directory, _roots) = single_space_gateway(vec![host], snapshot).await;
-    let status = reqwest::Client::new()
+    let status = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", DOMAIN)
         .send()
@@ -595,7 +595,7 @@ async fn a_single_origin_owner_move_retries_the_default_with_the_validated_owner
     );
     let host = server(Router::new().fallback(|| async { "host" })).await;
     let (gateway, _directory, _roots) = single_space_gateway(vec![host], snapshot).await;
-    let text = reqwest::Client::new()
+    let text = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", DOMAIN)
         .send()
@@ -654,7 +654,7 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
     .await;
     let target = format!("/internal/spaces/{SPACE}/freeze");
     let signature = GatewaySignature::new(SECRET).sign("POST", &target, "gateway.internal:7337");
-    let status = reqwest::Client::new()
+    let status = crate::http_client()
         .post(format!("http://{}{target}", gateway.addr))
         .header("host", "gateway.internal:7337")
         .header("x-neha-gateway-signature", signature)
@@ -666,7 +666,7 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
     let total = *first_count.lock().unwrap() + *second_count.lock().unwrap();
     assert_eq!(total, 0, "cold control must not wake or forward");
 
-    let status = reqwest::Client::new()
+    let status = crate::http_client()
         .post(format!("http://{}{target}", gateway.addr))
         .header("host", "gateway.internal:7337")
         .send()
@@ -675,7 +675,7 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
         .status();
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    reqwest::Client::new()
+    crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -693,7 +693,7 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
     );
 
     // A successful cold wake caches the owner so the next request skips wake.
-    let status = reqwest::Client::new()
+    let status = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -856,7 +856,7 @@ async fn internal_control_by_id_refreshes_missing_nodes_for_a_disabled_space() {
         Duration::from_secs(300),
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let target = format!("/internal/spaces/{disabled}/freeze");
     let signed = GatewaySignature::new(SECRET).sign("POST", &target, "gateway.internal:7337");
     let status = client
@@ -930,7 +930,7 @@ async fn a_connection_failure_refreshes_once_and_retries_only_a_changed_owner() 
         vec![placement(id, Some(dead_addr))],
     );
     let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let reads = directory.reads();
 
     let response = client
@@ -991,7 +991,7 @@ async fn a_connection_failure_refreshes_to_a_cold_space_and_wakes_once() {
         vec![placement(id, Some(dead_addr))],
     );
     let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     // Prime the address cache with the dead owner so the measured request
     // still exercises the connection-failure refresh before waking cold.
     let priming = client
@@ -1058,7 +1058,7 @@ async fn a_connection_retry_keeps_the_single_421_retry() {
     ];
     let initial = snapshot(nodes.clone(), vec![placement(id, Some(dead_addr))]);
     let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     // Prime the address cache with the dead owner so the measured request
     // fails over through the connection retry before its single 421 retry.
     let priming = client
@@ -1109,7 +1109,7 @@ async fn a_connection_retry_does_not_replay_a_forged_421_owner() {
     );
     let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::ZERO);
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     // Prime the address cache with the dead owner so the measured request
     // still starts with a connection failure before the replayed 421.
     let priming = client
@@ -1187,7 +1187,7 @@ async fn a_connection_retry_replays_expect_continue_without_a_second_handshake()
         vec![placement(id, Some(dead_addr))],
     );
     let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     // Prime the address cache with the dead owner so the measured request
     // replays the 100-continue body after a connection refresh.
     let priming = client
@@ -1243,7 +1243,7 @@ async fn an_owner_http_error_does_not_refresh_or_replay() {
         vec![placement(id, Some(owner.addr))],
     );
     let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let reads = directory.reads();
     // Prime the address cache while the owner still answers HTTP errors;
     // neither that response nor the measured one may refresh the directory.
@@ -1282,7 +1282,7 @@ async fn unknown_subdomain_limits_use_the_forwarded_client_address() {
         std::time::Duration::from_secs(300),
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     for client_ip in ["203.0.113.1", "203.0.113.1", "203.0.113.2", "203.0.113.2"] {
         let status = client
             .get(format!("http://{}/", gateway.addr))
@@ -1310,7 +1310,7 @@ async fn unknown_subdomain_limits_use_the_forwarded_client_address() {
 async fn a_subdomain_miss_refreshes_before_it_returns_not_found() {
     let backend = server(Router::new().fallback(|| async { "new space" })).await;
     let (gateway, directory, _roots) = gateway(vec![], snapshot(Vec::new(), Vec::new())).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let status = client
         .get(format!("http://{}/", gateway.addr))
         .header("host", "space.neha.example")
@@ -1341,7 +1341,7 @@ async fn a_subdomain_miss_refreshes_before_it_returns_not_found() {
 async fn an_unknown_subdomain_is_negatively_cached_until_refresh_finds_it() {
     let backend = server(Router::new().fallback(|| async { "new space" })).await;
     let (gateway, directory, _roots) = gateway(vec![], snapshot(Vec::new(), Vec::new())).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     for _ in 0..2 {
         let status = client
             .get(format!("http://{}/", gateway.addr))
@@ -1546,7 +1546,7 @@ async fn single_origin_cold_default_serves_the_space_oauth_client_metadata() {
         vec![placement(id, None)],
     );
     let (gateway, _directory, _roots) = single_space_gateway(vec![host], initial).await;
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!(
             "http://{gateway}{metadata_path}",
             gateway = gateway.addr
@@ -1668,7 +1668,7 @@ async fn slow_membership_refresh_is_single_flight_and_cooled_down() {
     // waiter that queries again after the slow read can never be hidden by the
     // cooldown window.
     gateway.set_owner_refresh_cooldown_for_test(Duration::ZERO);
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let requests: Vec<_> = (0..4)
         .map(|_| {
             let client = client.clone();
@@ -1910,7 +1910,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
         std::time::Duration::from_secs(300),
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let signature = GatewaySignature::new(SECRET);
     for id in [disabled, deleted] {
         let target = format!("/internal/spaces/{id}/freeze");
@@ -2021,7 +2021,7 @@ async fn cold_internal_activation_forwards_the_original_request_once() {
         std::time::Duration::from_secs(300),
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let signature = GatewaySignature::new(SECRET);
     for action in ["wake", "unfreeze"] {
         let target = format!("/internal/spaces/{id}/{action}");
@@ -2059,7 +2059,7 @@ async fn a_three_second_directory_pause_still_serves_the_cached_snapshot() {
     let (gateway, _directory, _roots) = gateway(vec![], snapshot).await;
     gateway.pause_refresh_for_test();
     gateway.age_snapshot_for_test(std::time::Duration::from_secs(3));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let response = client
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
@@ -2132,7 +2132,7 @@ async fn a_stalled_space_upstream_times_out_with_504_without_retrying() {
     );
     let (gateway, directory, _roots) =
         gateway_with_response_header_timeout(Vec::new(), initial, Duration::from_millis(150)).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let request = |client: &reqwest::Client| {
         let client = client.clone();
         let gateway_addr = gateway.addr;
@@ -2263,7 +2263,7 @@ async fn a_stalled_root_upstream_times_out_with_504() {
 
     let response = tokio::time::timeout(
         Duration::from_secs(5),
-        reqwest::Client::new()
+        crate::http_client()
             .get(format!("http://{}/", gateway.addr))
             .header("host", DOMAIN)
             .send(),
@@ -2328,7 +2328,7 @@ async fn active_streaming_uploads_and_responses_outlive_the_response_header_time
             step + 1,
         ))
     });
-    let upload = reqwest::Client::new()
+    let upload = crate::http_client()
         .post(format!("http://{}/upload", gateway.addr))
         .header("host", "space.neha.example")
         .body(reqwest::Body::wrap_stream(upload_stream))
@@ -2338,7 +2338,7 @@ async fn active_streaming_uploads_and_responses_outlive_the_response_header_time
     assert_eq!(upload.status(), StatusCode::OK);
     assert_eq!(upload.text().await.unwrap(), "9216");
 
-    let download = reqwest::Client::new()
+    let download = crate::http_client()
         .get(format!("http://{}/download", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -2397,7 +2397,7 @@ async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
     );
     let (gateway, directory, _roots) = gateway(vec![], initial).await;
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     // Warm the address cache, then verify only the single 421 refresh reads
     // the directory for this Space while the other three share its cooldown.
     let warm = client
@@ -2524,7 +2524,7 @@ async fn a_cold_wake_that_misdirects_retries_another_node() {
     let (gateway, _directory, _roots) =
         gateway(vec![], snapshot(nodes, vec![placement(id, None)])).await;
 
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -2570,7 +2570,7 @@ async fn a_root_connect_failure_retries_only_a_replayable_request() {
 
     gateway.set_root_connect_retry_delay_for_test(Duration::from_millis(300));
     let started = std::time::Instant::now();
-    let status = reqwest::Client::new()
+    let status = crate::http_client()
         .get(format!("http://{}/", gateway.addr))
         .header("host", DOMAIN)
         .send()
@@ -2586,7 +2586,7 @@ async fn a_root_connect_failure_retries_only_a_replayable_request() {
     // A body means the first attempt may have reached the Host: never replay.
     gateway.set_root_connect_retry_delay_for_test(Duration::from_secs(10));
     let started = std::time::Instant::now();
-    let status = reqwest::Client::new()
+    let status = crate::http_client()
         .post(format!("http://{}/api/host", gateway.addr))
         .header("host", DOMAIN)
         .body("payload")
@@ -2605,7 +2605,7 @@ async fn a_root_connect_failure_retries_only_a_replayable_request() {
 #[tokio::test(flavor = "multi_thread")]
 async fn readyz_reports_draining_while_healthz_stays_ok() {
     let (gateway, _directory, _roots) = gateway(vec![], snapshot(Vec::new(), Vec::new())).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let gateway_addr = gateway.addr;
     let ready = move |path: &'static str| {
         let client = client.clone();
@@ -2842,7 +2842,7 @@ async fn a_failed_directory_refresh_is_shared_by_concurrent_421s() {
     let reads = directory.reads.load(Ordering::SeqCst);
     assert_eq!(reads, 1, "the Gateway starts from one successful read");
 
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let responses = futures_util::future::join_all((0..4).map(|_| {
         client
             .get(format!("http://{}/api/me", gateway.addr))
@@ -2981,7 +2981,7 @@ async fn simultaneous_max_surge_drains_across_three_pods_produce_zero_502s() {
     let (gateway, directory, _roots) = gateway(vec![], initial).await;
     // Use a long cooldown so any global cooldown across Pods/Spaces would fail.
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     // Warm every address cache with the initial owner so each measured drain
     // starts from a stale placement while the directory has already moved on.
     for host in [
@@ -3139,7 +3139,7 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         .await
         .unwrap();
     failover_gw.set_root_connect_retry_delay_for_test(Duration::from_millis(5));
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{}/api/host/config", failover_gw.addr))
         .header("host", DOMAIN)
         .send()
@@ -3200,7 +3200,7 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         .await
         .unwrap();
     keepalive_gw.set_root_connect_retry_delay_for_test(Duration::from_millis(5));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
 
     let warm = client
         .get(format!("http://{}/api/host/config", keepalive_gw.addr))
@@ -3278,7 +3278,7 @@ async fn cold_wake_on_single_replica_replacement_reaches_new_pod() {
     let gateway = neha_gateway::serve_with_directory(config, gw_listener, directory)
         .await
         .unwrap();
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -3343,7 +3343,7 @@ async fn root_delete_does_not_retry_after_connection_closed_before_response() {
         .await
         .unwrap();
     gateway.set_root_connect_retry_delay_for_test(Duration::from_millis(5));
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .delete(format!("http://{}/api/host/sessions/s1", gateway.addr))
         .header("host", DOMAIN)
         .send()
@@ -3618,7 +3618,7 @@ async fn start_cooldown_race() -> (CooldownRace, TestServer, TestServer) {
     );
     let (gateway, directory, _roots) = gateway(vec![], initial).await;
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let warm = client
         .get(format!("http://{}/warm", gateway.addr))
         .header("host", "space.neha.example")
@@ -3677,7 +3677,7 @@ async fn a_deleted_space_inside_misdirected_cooldown_returns_404_without_waking(
     let initial = snapshot(nodes.clone(), vec![placement(id, Some(owner.addr))]);
     let (gateway, directory, _roots) = gateway(vec![], initial).await;
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let warm = client
         .get(format!("http://{}/warm", gateway.addr))
         .header("host", "space.neha.example")
@@ -3793,7 +3793,7 @@ async fn an_address_absence_does_not_poison_an_internal_id_cooldown() {
     )
     .await;
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let warm = client
         .get(format!("http://{}/warm", gateway.addr))
         .header("host", "space.neha.example")
@@ -3929,7 +3929,7 @@ async fn an_inactive_id_refresh_does_not_revive_a_public_address_inside_cooldown
     )
     .await;
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let addr = gateway.addr;
     let internal_host = "gateway.internal:7337";
     let signed_post = |client: reqwest::Client, target: String, signature: &str| {
@@ -4100,7 +4100,7 @@ async fn a_reused_address_does_not_inherit_the_old_space_cooldown_absence() {
             .await
             .unwrap();
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let addr = gateway.addr;
     // Phase 1: the old Space answers 421 and its Address refresh finds no
     // active Space, recording a selector-scoped `not_found` cooldown.
@@ -4187,7 +4187,7 @@ async fn a_cold_wake_for_a_deleted_space_returns_404_without_waking_another_pod(
         neha_gateway::serve_with_directory(base_config(Vec::new()), listener, directory.clone())
             .await
             .unwrap();
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -4357,7 +4357,7 @@ async fn a_deleted_space_is_not_resurrected_by_a_concurrent_owner_refresh_reuse(
     directory.remove("space");
     directory.set_nodes(vec![node(wake_backend.addr, false)]);
     directory.arm_gate();
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let request = || {
         let client = client.clone();
         let addr = gateway.addr;
@@ -4436,7 +4436,7 @@ async fn an_owner_refresh_cooldown_does_not_hide_an_invalidated_live_space() {
         .await
         .unwrap();
     gateway.set_owner_refresh_cooldown_for_test(Duration::from_secs(300));
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     let internal_host = "gateway.internal:7337";
 
     // Prime Space B's by-id cache with the old owner; its address entry stays empty.

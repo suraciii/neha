@@ -20,9 +20,17 @@ use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Sig};
 use super::pool::{SshEvictor, SshLease, connection_failure_text};
 
 /// How long a remote command gets between `TERM` and `KILL`.
+#[cfg(not(test))]
 const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+/// Shortened in unit tests so timeout-escalation cases run without burning two
+/// wall-clock seconds each while exercising the exact same `TERM` -> `KILL` path.
+#[cfg(test)]
+pub(crate) const INTERRUPT_GRACE: Duration = Duration::from_millis(200);
 /// How long one channel cleanup step after a timeout may take.
+#[cfg(not(test))]
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const CLEANUP_TIMEOUT: Duration = Duration::from_millis(800);
 
 /// Awaits one channel cleanup step no longer than [`CLEANUP_TIMEOUT`].
 ///
