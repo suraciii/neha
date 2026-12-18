@@ -2507,9 +2507,11 @@ pub mod test_support {
         crate::screens::pause_resume_free_for_test(bot)
     }
 
-    /// The server one test Space runs, for a task that outlives the borrow.
-    pub fn server_for_test(running: &super::Running) -> Arc<super::SpaceServer> {
-        Arc::clone(&running.server)
+    /// Borrows the server one test Space runs, so a test cannot accidentally
+    /// hold a cloned `Arc` across `running.shutdown().await` and trigger the
+    /// two-second shutdown wait.
+    pub fn server_for_test(running: &super::Running) -> &Arc<super::SpaceServer> {
+        &running.server
     }
 
     /// Seeds one active channel connection targeting one Bot.

@@ -5,7 +5,7 @@ use super::*;
 #[tokio::test(flavor = "multi_thread")]
 async fn every_response_carries_a_request_id_and_a_traceparent() {
     let (_dir, running, _invite) = running().await;
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let first = client
         .get(format!("{}/healthz", running.url()))
         .send()
@@ -105,7 +105,7 @@ async fn every_response_carries_a_request_id_and_a_traceparent() {
 #[tokio::test(flavor = "multi_thread")]
 async fn metrics_are_token_protected_and_readyz_turns_503_when_closed() {
     let (_dir, running, _invite) = running().await;
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let url = running.url();
 
     // A disabled endpoint must not reveal that the route exists, whatever the
@@ -256,7 +256,7 @@ async fn metrics_are_token_protected_and_readyz_turns_503_when_closed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn diagnostics_answers_the_admin_and_refuses_a_member() {
     let (_dir, running, invite) = running().await;
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let (account, token) = admin(&running, &invite).await;
     let _ = account;
 

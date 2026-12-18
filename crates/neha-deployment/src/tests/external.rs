@@ -99,6 +99,7 @@ async fn uninitialized_fixture_with(auth: AuthConfig) -> Fixture {
     .expect("the deployment starts");
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .tls_certs_only(std::iter::empty())
         .build()
         .expect("a client");
 

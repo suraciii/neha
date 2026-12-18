@@ -184,6 +184,7 @@ impl Node {
         .expect("Cluster Hosting starts");
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only(std::iter::empty())
             .build()
             .unwrap();
         Self {
@@ -2112,6 +2113,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .tls_certs_only(std::iter::empty())
         .build()
         .unwrap();
     for (path, expected) in [("/", "Host shell"), ("/assets/app.js", "host asset")] {

@@ -20,6 +20,7 @@ gateway = ["dep:neha-gateway", "neha-gateway/postgres"]
 [[bin]]
 name = "neha"
 path = "src/main.rs"
+test = false
 doc = false
 
 [[test]]

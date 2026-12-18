@@ -520,7 +520,8 @@ async fn a_board_reader_learns_a_page_left_the_board_live() {
     )
     .await["board"]);
     let (page_token, page_run) = delete_bot_token(&fixture, bot, board, Id::new());
-    let saved: Value = reqwest::Client::new()
+    let saved: Value = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/pages", fixture.running.url()))
         .query(&[
             ("command", Id::new().to_string()),
@@ -621,7 +622,7 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             acting: fixture.member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
         });
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let url = format!("{}/api/bot/files/{file_id}", fixture.running.url());
     let ok = client.get(&url).bearer_auth(&token).send().await.unwrap();
     assert_eq!(
@@ -1055,7 +1056,8 @@ async fn member_leave_deletes_solo_board_and_its_pages_while_keeping_shared_boar
         let url = format!("{}/api/bot/pages", running.url());
         let title = title.to_owned();
         async move {
-            let saved: Value = reqwest::Client::new()
+            let saved: Value = crate::server::http_client()
+                .clone()
                 .post(url)
                 .query(&[("command", Id::new().to_string()), ("title", title)])
                 .bearer_auth(&token)

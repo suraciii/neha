@@ -56,7 +56,7 @@ async fn a_file_download_negotiates_cache_without_reading_missing_bytes() {
     .unwrap();
     let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
     let url = format!("{}/api/files/{file}", running.url());
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
 
     let response = client.get(&url).bearer_auth(&token).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
@@ -185,7 +185,7 @@ async fn inline_download_only_accepts_safe_raster_images() {
     .unwrap();
     let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
     let url = format!("{}/api/files/{file}", running.url());
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
 
     let attachment = client.get(&url).bearer_auth(&token).send().await.unwrap();
     assert_eq!(
@@ -266,7 +266,8 @@ async fn a_paused_upload_neither_blocks_group_messages_nor_outlives_membership()
     let start_upload = |body: &'static str, token: String| {
         let url = format!("{}/api/chats/{group}/files", running.url());
         tokio::spawn(async move {
-            reqwest::Client::new()
+            crate::server::http_client()
+                .clone()
                 .post(url)
                 .query(&[("name", "notes.txt"), ("media_type", "text/plain")])
                 .bearer_auth(token)
@@ -343,7 +344,8 @@ async fn a_paused_upload_neither_blocks_group_messages_nor_outlives_membership()
     assert_eq!(file_list(&mut socket, group).await, vec![first.clone()]);
 
     // Revocation wins over a validator the member already has.
-    let downloaded = reqwest::Client::new()
+    let downloaded = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/files/{file}", running.url()))
         .bearer_auth(&member_token)
         .header(
@@ -379,7 +381,8 @@ async fn a_browser_uploads_with_its_session_cookie() {
         let cookie = cookie.clone();
         let url = running.browser_url();
         async move {
-            reqwest::Client::new()
+            crate::server::http_client()
+                .clone()
                 .post(format!("{url}/api/chats/{chat}/files"))
                 .query(&[("name", "notes.txt"), ("media_type", "text/plain")])
                 .header("cookie", cookie)
@@ -396,7 +399,8 @@ async fn a_browser_uploads_with_its_session_cookie() {
     let file: Value = accepted.json().await.unwrap();
     let id: Id = serde_json::from_value(file["id"].clone()).unwrap();
 
-    let download = reqwest::Client::new()
+    let download = crate::server::http_client()
+        .clone()
         .get(format!("{page}/api/files/{id}"))
         .header("cookie", cookie.clone())
         .header("origin", page.clone())
@@ -414,7 +418,8 @@ async fn a_browser_uploads_with_its_session_cookie() {
     running.test_fields().secrets.mark_legacy_import_pending();
     let frozen = upload(page.clone()).await;
     assert_eq!(frozen.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
-    let still = reqwest::Client::new()
+    let still = crate::server::http_client()
+        .clone()
         .get(format!("{page}/api/files/{id}"))
         .header("cookie", cookie.clone())
         .header("origin", page.clone())
@@ -571,7 +576,7 @@ async fn a_file_stays_with_the_account_of_its_chat() {
     let file: Id = serde_json::from_value(mine["id"].clone()).unwrap();
 
     // Without a session neither route answers.
-    let anonymous = reqwest::Client::new();
+    let anonymous = crate::server::http_client().clone();
     let route = format!("{}/api/chats/{chat}/files", running.url());
     let upload_anon = anonymous
         .post(&route)
@@ -613,7 +618,8 @@ async fn a_file_stays_with_the_account_of_its_chat() {
     )
     .await;
     assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
-    let foreign = reqwest::Client::new()
+    let foreign = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/files/{file}", running.url()))
         .bearer_auth(&grace)
         .header(reqwest::header::IF_NONE_MATCH, format!("\"{ABC}\""))
@@ -816,7 +822,8 @@ async fn a_file_at_the_size_limit_is_kept_and_one_byte_more_is_refused() {
         let body: Value = refused.json().await.unwrap();
         assert_eq!(body["code"], "invalid_argument");
     }
-    let missing_type = reqwest::Client::new()
+    let missing_type = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/chats/{chat}/files", running.url()))
         .query(&[("name", "notes.txt")])
         .bearer_auth(&token)
@@ -863,7 +870,7 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
         chat,
         std::time::Instant::now() + std::time::Duration::from_secs(60),
     );
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let uploaded: Value = client
         .post(format!("{}/api/bot/files", running.url()))
         .query(&[("name", "bot.txt"), ("media_type", "text/plain")])
@@ -1027,7 +1034,7 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
         })
     };
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let command_id = Id::new();
     let saved: Value = client
         .post(format!("{}/api/bot/pages", running.url()))
@@ -1134,7 +1141,8 @@ async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
         neha_space::commands::test_support::pause_bot_page_save_for_test(page_command);
     let url = running.url();
     let request = tokio::spawn(async move {
-        reqwest::Client::new()
+        crate::server::http_client()
+            .clone()
             .post(format!("{url}/api/bot/pages"))
             .query(&[
                 ("command", page_command.to_string()),
@@ -1195,7 +1203,7 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
         })
     };
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let uploaded: Value = client
         .post(format!("{}/api/bot/files", running.url()))
         .query(&[("name", "out.txt"), ("media_type", "text/plain")])
@@ -1552,7 +1560,7 @@ async fn a_subagent_run_token_can_read_files_but_never_writes_to_the_chat() {
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
         })
     };
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
 
     // The File read stays available: the token reaches the route and the
     // unknown File is a plain 404, not a refusal.

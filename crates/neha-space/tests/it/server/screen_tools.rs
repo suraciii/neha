@@ -59,7 +59,7 @@ async fn a_drain_between_batch_steps_stops_the_rest_of_the_batch() {
     .await;
 
     let worker = neha_space::test_support::server::worker_runtime(
-        &neha_space::test_support::server::server_for_test(&running),
+        neha_space::test_support::server::server_for_test(&running),
     )
     .expect("the fixture runs Workers");
     // Hold the Computer's lifecycle lock so the drain manager cannot end the
@@ -282,7 +282,7 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
     let token = sign_in(&running, "Ada").await;
     let action: Id = serde_json::from_value(finished.data["action"].clone()).unwrap();
     let url = format!("{}/api/runs/{run}/actions/{action}/image", running.url());
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let active = client.get(&url).bearer_auth(&token).send().await.unwrap();
     assert_eq!(active.status(), reqwest::StatusCode::OK);
     assert_eq!(active.bytes().await.unwrap().as_ref(), picture.as_slice());
@@ -294,7 +294,8 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
     let image_url = url.clone();
     let image_token = token.clone();
     let reading = tokio::spawn(async move {
-        reqwest::Client::new()
+        crate::server::http_client()
+            .clone()
             .get(image_url)
             .bearer_auth(image_token)
             .send()

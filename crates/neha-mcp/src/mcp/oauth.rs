@@ -397,7 +397,7 @@ pub struct RefreshRequest<'a> {
 pub struct OAuthClient {
     /// The one connection pool every request of a sign-in shares, built on
     /// first use so a Space that never signs in does not build a TLS pool.
-    http: OnceLock<std::sync::Arc<reqwest::Client>>,
+    http: std::sync::Arc<OnceLock<std::sync::Arc<reqwest::Client>>>,
     /// The outbound address policy this deployment enforces on OAuth endpoints.
     security: SecurityPolicy,
     /// The public clients registered for one issuer and redirect URI.
@@ -491,7 +491,7 @@ impl OAuthClient {
     #[must_use]
     pub fn with_policy(security: SecurityPolicy) -> Self {
         Self {
-            http: OnceLock::new(),
+            http: std::sync::Arc::new(OnceLock::new()),
             security,
             registrations: Mutex::new(RegistrationCache::new()),
             nonces: crate::auth_state::local(),
@@ -504,7 +504,21 @@ impl OAuthClient {
         let cell = OnceLock::new();
         let _ = cell.set(http);
         Self {
-            http: cell,
+            http: std::sync::Arc::new(cell),
+            security,
+            registrations: Mutex::new(RegistrationCache::new()),
+            nonces: crate::auth_state::local(),
+        }
+    }
+
+    /// Builds OAuth state around a lazily initialized shared connection pool.
+    #[must_use]
+    pub fn with_lazy_http(
+        http: std::sync::Arc<OnceLock<std::sync::Arc<reqwest::Client>>>,
+        security: SecurityPolicy,
+    ) -> Self {
+        Self {
+            http,
             security,
             registrations: Mutex::new(RegistrationCache::new()),
             nonces: crate::auth_state::local(),

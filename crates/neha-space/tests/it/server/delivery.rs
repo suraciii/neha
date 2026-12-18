@@ -313,7 +313,7 @@ async fn push_subscriptions_are_stored_and_the_legacy_mute_routes_are_gone() {
     let (_dir, running, invite) = running().await;
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let status = client
         .get(format!("{}/api/push", running.url()))
         .bearer_auth(token)

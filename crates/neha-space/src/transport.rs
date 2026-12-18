@@ -5,7 +5,7 @@
 //! Supervisor calls each retain the exact client builder their standalone path
 //! used before hosting shared them.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use reqwest::Client;
 
@@ -29,29 +29,30 @@ pub enum SharedTransportError {
 }
 
 /// The HTTP pools one Hosting instance shares with every Space it opens.
+///
+/// Each pool is built lazily on first use so a Hosting instance (and tests) do
+/// not load system TLS roots four times upfront for pools that are never used.
 pub struct SharedTransport {
+    security: SecurityPolicy,
     model: Arc<ModelClient>,
-    catalog: Arc<Client>,
-    oauth: Arc<Client>,
-    push: Arc<Client>,
-    worker: Arc<Client>,
+    catalog: Arc<OnceLock<Arc<Client>>>,
+    oauth: Arc<OnceLock<Arc<Client>>>,
+    push: Arc<OnceLock<Arc<Client>>>,
+    worker: OnceLock<Arc<Client>>,
 }
 
 impl SharedTransport {
-    /// Builds each pool once under the deployment's egress policy.
+    /// Validates the deployment's egress policy and prepares lazy shared pools.
     pub fn new(security: SecurityPolicy) -> Result<Self, SharedTransportError> {
         let model = Arc::new(ModelClient::new(security.clone())?);
-        let catalog = Arc::new(build_catalog_http_client(&security)?);
-        let oauth = Arc::new(neha_mcp::oauth::build_http_client(&security));
-        let push = Arc::new(crate::push::build_http_client());
-        let worker = Arc::new(build_worker_http_client().map_err(SharedTransportError::Worker)?);
 
         Ok(Self {
+            security,
             model,
-            catalog,
-            oauth,
-            push,
-            worker,
+            catalog: Arc::new(OnceLock::new()),
+            oauth: Arc::new(OnceLock::new()),
+            push: Arc::new(OnceLock::new()),
+            worker: OnceLock::new(),
         })
     }
 
@@ -60,25 +61,61 @@ impl SharedTransport {
         Arc::clone(&self.model)
     }
 
-    /// Returns the catalog pool, which keeps the Model egress policy.
-    pub(crate) fn catalog_http(&self) -> Arc<Client> {
+    fn catalog_pool(&self) -> &Arc<Client> {
+        self.catalog.get_or_init(|| {
+            Arc::new(
+                build_catalog_http_client(&self.security)
+                    .expect("catalog HTTP pool validated by SharedTransport::new"),
+            )
+        })
+    }
+
+    /// Returns the lazy shared catalog pool slot.
+    pub(crate) fn catalog_http_slot(&self) -> Arc<OnceLock<Arc<Client>>> {
         Arc::clone(&self.catalog)
     }
 
-    /// Returns the OAuth pool, including its loopback and timeout policy.
-    pub(crate) fn oauth_http(&self) -> Arc<Client> {
+    /// Returns the lazy shared OAuth pool slot.
+    pub(crate) fn oauth_http_slot(&self) -> Arc<OnceLock<Arc<Client>>> {
         Arc::clone(&self.oauth)
     }
 
-    /// Returns the Web Push pool with its public-address resolver.
-    pub(crate) fn push_http(&self) -> Arc<Client> {
+    /// Returns the lazy shared Web Push pool slot.
+    pub(crate) fn push_http_slot(&self) -> Arc<OnceLock<Arc<Client>>> {
         Arc::clone(&self.push)
+    }
+
+    /// Returns the catalog pool, which keeps the Model egress policy.
+    #[cfg(test)]
+    pub(crate) fn catalog_http(&self) -> Arc<Client> {
+        Arc::clone(self.catalog_pool())
+    }
+
+    /// Returns the OAuth pool, including its loopback and timeout policy.
+    #[cfg(test)]
+    pub(crate) fn oauth_http(&self) -> Arc<Client> {
+        Arc::clone(
+            self.oauth
+                .get_or_init(|| Arc::new(neha_mcp::oauth::build_http_client(&self.security))),
+        )
+    }
+
+    /// Returns the Web Push pool with its public-address resolver.
+    #[cfg(test)]
+    pub(crate) fn push_http(&self) -> Arc<Client> {
+        Arc::clone(
+            self.push
+                .get_or_init(|| Arc::new(crate::push::build_http_client())),
+        )
     }
 
     /// Returns the Worker Supervisor pool with its own timeout.
     #[doc(hidden)]
     pub fn worker_http(&self) -> Arc<Client> {
-        Arc::clone(&self.worker)
+        Arc::clone(
+            self.worker
+                .get_or_init(|| Arc::new(build_worker_http_client().expect("worker HTTP pool"))),
+        )
     }
 
     /// Returns the Model pool for strict-policy tests.
@@ -90,7 +127,7 @@ impl SharedTransport {
     /// Returns the catalog pool for strict-policy tests.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn catalog_http_for_test(&self) -> &Arc<Client> {
-        &self.catalog
+        self.catalog_pool()
     }
 }
 
@@ -102,12 +139,16 @@ mod tests {
     fn policies_that_differ_never_share_a_pool() {
         let transport = SharedTransport::new(crate::config::SecurityPolicy::default())
             .expect("the shared HTTP pools");
+        let catalog = transport.catalog_http();
+        let oauth = transport.oauth_http();
+        let push = transport.push_http();
+        let worker = transport.worker_http();
         let pools = [
             transport.model.http_for_test(),
-            &transport.catalog,
-            &transport.oauth,
-            &transport.push,
-            &transport.worker,
+            &catalog,
+            &oauth,
+            &push,
+            &worker,
         ];
         for (index, first) in pools.iter().enumerate() {
             for second in &pools[index + 1..] {

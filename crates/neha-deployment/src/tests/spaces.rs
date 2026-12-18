@@ -534,7 +534,10 @@ async fn a_stable_localhost_subdomain_origin_serves_config() {
     )
     .await
     .expect("the stable Local origin starts");
-    let response = reqwest::Client::new()
+    let response = reqwest::Client::builder()
+        .tls_certs_only(std::iter::empty())
+        .build()
+        .expect("a loopback client")
         .get(format!("http://127.0.0.1:{port}/api/host/config"))
         .header(reqwest::header::HOST, format!("{host}:{port}"))
         .send()
@@ -575,7 +578,10 @@ async fn the_single_origin_space_invite_page_serves_the_space_client() {
     )
     .await
     .expect("the deployment starts");
-    let page = reqwest::Client::new()
+    let page = reqwest::Client::builder()
+        .tls_certs_only(std::iter::empty())
+        .build()
+        .expect("a loopback client")
         .get(format!("{base}/space-invite"))
         .header(reqwest::header::HOST, DOMAIN)
         .send()

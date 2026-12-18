@@ -1307,7 +1307,7 @@ async fn space_usage_attributes_computers_to_their_owner() {
     let theirs: Id = serde_json::from_value(theirs["id"].clone()).unwrap();
 
     let server = neha_space::test_support::server::server_for_test(&running);
-    let ledger = neha_space::test_support::server::store(&server);
+    let ledger = neha_space::test_support::server::store(server);
     let now = clock.now();
     for (computer_id, computer_name, owner_user_id) in [
         (mine, "Mine", Some(owner_id)),

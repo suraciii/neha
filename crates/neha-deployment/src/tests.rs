@@ -559,6 +559,7 @@ impl Fixture {
         };
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only(std::iter::empty())
             .build()
             .expect("a client");
 

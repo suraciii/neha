@@ -279,9 +279,23 @@ pub struct ModelClient {
     /// initialize TLS roots and connection pools at startup.
     http: OnceLock<Result<Arc<reqwest::Client>, String>>,
     deployment_http: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    /// Plain-HTTP loopback pool without native TLS root loading, used in tests
+    /// for `http://127.0.0.1` / `http://[::1]` / `http://localhost` when no
+    /// proxy is configured. Fails closed on HTTPS because its root store is empty.
+    #[cfg(any(test, feature = "test-support"))]
+    loopback_http: OnceLock<Result<Arc<reqwest::Client>, String>>,
     unrestricted: bool,
     policy: RetryPolicy,
     security: neha_net::net::SecurityPolicy,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn is_loopback_http(parsed: &reqwest::Url) -> bool {
+    parsed.scheme() == "http"
+        && matches!(
+            parsed.host_str(),
+            Some("127.0.0.1" | "::1" | "[::1]" | "localhost")
+        )
 }
 
 fn base_http_builder() -> reqwest::ClientBuilder {
@@ -306,6 +320,8 @@ impl ModelClient {
         Ok(Self {
             http: OnceLock::new(),
             deployment_http: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            loopback_http: OnceLock::new(),
             unrestricted,
             policy: RetryPolicy::default(),
             security,
@@ -347,6 +363,21 @@ impl ModelClient {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn loopback_http(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
+        let cell = self.loopback_http.get_or_init(|| {
+            base_http_builder()
+                .tls_certs_only(std::iter::empty())
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        cell.as_ref().map_err(|detail| ModelError::Transport {
+            kind: TransportKind::Other,
+            detail: detail.clone(),
+        })
+    }
+
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn http_for_test(&self) -> &Arc<reqwest::Client> {
@@ -373,6 +404,10 @@ impl ModelClient {
             detail: "the Provider address is not a valid URL".to_owned(),
         })?;
         if scope == ProviderScope::Deployment {
+            #[cfg(any(test, feature = "test-support"))]
+            if is_loopback_http(&parsed) && self.security.outbound_proxy.is_none() {
+                return Ok(self.loopback_http()?.post(url));
+            }
             return Ok(self.deployment_http()?.post(url));
         }
         if !private_endpoints_for_test()
@@ -387,6 +422,11 @@ impl ModelClient {
                 detail: "the Provider address is not allowed by the deployment's outbound policy"
                     .to_owned(),
             });
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.unrestricted && self.security.outbound_proxy.is_none() && is_loopback_http(&parsed)
+        {
+            return Ok(self.loopback_http()?.post(url));
         }
         Ok(self.tenant_http()?.post(url))
     }

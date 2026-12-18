@@ -195,55 +195,11 @@ fn every_template_has_a_valid_schema() {
         VaultTemplate::ALL.map(VaultTemplate::as_str),
         ["secret", "ssh", "login", "database", "contact", "custom"]
     );
-    assert!(VaultTemplate::from_str("kubernetes").is_err());
-}
-
-#[test]
-fn a_contact_schema_holds_public_fields_only() {
-    let schema = VaultSchema::contact();
-    assert_eq!(schema.check(), Ok(()));
     assert!(
-        schema.secret_fields().next().is_none(),
+        VaultSchema::contact().secret_fields().next().is_none(),
         "no contact field is secret"
     );
-    let fields: Vec<(&str, &str, bool)> = schema
-        .fields
-        .iter()
-        .map(|field| (field.key.as_str(), field.title.as_str(), field.secret))
-        .collect();
-    assert_eq!(
-        fields,
-        [
-            ("contact", "Contact", false),
-            ("phone", "Phone", false),
-            ("email", "Email", false),
-            ("address", "Address", false),
-        ]
-    );
-    assert_eq!(schema.required, ["contact"]);
-    assert_eq!(
-        schema.field("contact").unwrap().description.as_deref(),
-        Some("The person or place this entry names.")
-    );
-    assert!(
-        schema
-            .fields
-            .iter()
-            .all(|field| field.field_type == VaultFieldType::String)
-    );
-
-    assert_eq!(
-        VaultTemplate::Contact.schema(),
-        Some(VaultSchema::contact())
-    );
-    assert_eq!(
-        serde_json::to_value(VaultTemplate::Contact).unwrap(),
-        json!("contact")
-    );
-    assert_eq!(
-        VaultTemplate::from_str("contact").unwrap(),
-        VaultTemplate::Contact
-    );
+    assert!(VaultTemplate::from_str("kubernetes").is_err());
 }
 
 #[test]

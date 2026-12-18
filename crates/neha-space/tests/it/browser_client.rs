@@ -8,7 +8,8 @@ fn browser_authority(running: &Running) -> String {
 }
 
 fn browser_get(running: &Running, path: &str) -> reqwest::RequestBuilder {
-    reqwest::Client::new()
+    crate::server::http_client()
+        .clone()
         .get(format!("{}{path}", running.url()))
         .header("host", browser_authority(running))
 }
@@ -115,7 +116,8 @@ async fn the_host_guard_covers_served_pages() {
     let home = Home::open(dir.path().join("home")).unwrap();
     let running = start_with_ui(home, 0, Some(ui)).await.unwrap();
 
-    let response = reqwest::Client::new()
+    let response = crate::server::http_client()
+        .clone()
         .get(format!("{}/", running.url()))
         .header("host", "evil.example")
         .send()
@@ -241,7 +243,8 @@ async fn space_local_auth_routes_are_absent() {
         "/api/devices/login",
         "/api/devices/login/device",
     ] {
-        let response = reqwest::Client::new()
+        let response = crate::server::http_client()
+            .clone()
             .post(format!("{}{path}", running.url()))
             .json(&json!({}))
             .send()

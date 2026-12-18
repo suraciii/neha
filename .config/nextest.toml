@@ -8,9 +8,9 @@
 # runner and push cold CDP/IBus startup past their readiness bounds.
 hosted-browser = { max-threads = 1 }
 # Multi-node PostgreSQL integration and migration tests each open several pools.
-# Capping only those heavy suites keeps the shared CI Postgres safely below its
-# 100-connection limit while the other ~7,200 tests run at full 8-thread width.
-postgres-heavy = { max-threads = 3 }
+# CI caps per-pool connections via NEHA_PG_MAX_CONNECTIONS=5 so up to six heavy
+# PostgreSQL suites can overlap safely below Postgres's 100-connection default.
+postgres-heavy = { max-threads = 6 }
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }

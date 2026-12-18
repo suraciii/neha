@@ -630,7 +630,8 @@ async fn a_viewer_closes_when_its_sign_in_ends() {
     next_screen_open(&mut device).await;
 
     // The client signs out, which ends the session the watch was opened with.
-    let out = reqwest::Client::new()
+    let out = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/logout", running.url()))
         .bearer_auth(&account_token)
         .json(&json!({"all": false}))
@@ -1049,7 +1050,7 @@ async fn a_cached_pull_failure_does_not_end_a_new_watch() {
     // failure is cached before the watch.
     let server = neha_space::test_support::server::server_for_test(&running);
     let worker =
-        neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers");
+        neha_space::test_support::server::worker_runtime(server).expect("the Space runs workers");
     worker.wake(computer).await.unwrap();
     wait_for_worker_requests(&tokens, computer, 1).await;
 

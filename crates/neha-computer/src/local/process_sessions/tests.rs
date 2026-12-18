@@ -2020,7 +2020,7 @@ async fn a_terminal_session_reads_input_and_stops_on_interrupt() {
                 command: "read line; echo got:$line; sleep 30",
                 cwd: None,
                 pty: true,
-                wait: Duration::from_secs(5),
+                wait: Duration::from_millis(50),
                 env: &[],
                 secret_files: &[],
                 background: false,

@@ -80,13 +80,17 @@ use neha_space::{
 
 use crate::next_frame;
 
-/// One process-wide HTTP client for test helpers.
+/// One process-wide loopback HTTP client for test helpers.
 ///
-/// Building a `reqwest::Client` initializes the TLS provider and certificate
-/// roots; reusing one client keeps that cost out of every request helper.
+/// Using an empty root cert store skips loading and parsing `/etc/ssl/certs`
+/// (~150 root CAs) on Linux while still failing closed on any HTTPS request.
 pub(crate) fn http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> =
-        std::sync::LazyLock::new(reqwest::Client::new);
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .tls_certs_only(std::iter::empty())
+            .build()
+            .expect("loopback HTTP client")
+    });
     &CLIENT
 }
 
@@ -4580,7 +4584,7 @@ async fn connect_worker_version(
     // with no demand as before.
     let server = neha_space::test_support::server::server_for_test(running);
     let worker =
-        neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers");
+        neha_space::test_support::server::worker_runtime(server).expect("the Space runs workers");
     worker.wake(computer).await.unwrap();
     let mut token = None;
     for _ in 0..500 {

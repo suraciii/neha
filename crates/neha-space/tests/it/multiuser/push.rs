@@ -981,7 +981,8 @@ async fn delivery_mention_push_payload_names_the_sender_without_message_text() {
         .as_bytes()
         .to_vec();
     let auth: [u8; 16] = rand::random();
-    let subscribed = reqwest::Client::new()
+    let subscribed = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/push/subscriptions", fixture.running.url()))
         .bearer_auth(&fixture.owner_token)
         .json(&serde_json::json!({

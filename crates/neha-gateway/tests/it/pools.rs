@@ -126,7 +126,7 @@ fn signed_internal(target: &str) -> String {
 }
 
 async fn post_internal(gateway: SocketAddr, target: &str) -> (StatusCode, String) {
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .post(format!("http://{gateway}{target}"))
         .header("host", INTERNAL_HOST)
         .header("x-neha-gateway-signature", signed_internal(target))
@@ -147,7 +147,7 @@ async fn post_host_control(
     secret: &[u8],
 ) -> StatusCode {
     let signature = GatewaySignature::new(secret).sign("POST", target, host);
-    reqwest::Client::new()
+    crate::http_client()
         .post(format!("http://{gateway}{target}"))
         .header("host", host)
         .header("x-neha-gateway-signature", signature)
@@ -242,7 +242,7 @@ async fn compute_pool_isolation_never_contacts_foreign_pool_nodes() {
     let mut config = base_config(Vec::new());
     config.local_compute_pools = vec!["pool-a".to_owned()];
     let (gateway, directory) = gateway_with_config(config, snapshot).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
 
     let response = client
         .get(format!("http://{}/api/a", gateway.addr))
@@ -313,7 +313,7 @@ async fn an_owner_from_another_local_pool_is_never_contacted() {
     config.local_compute_pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
     let (gateway, _directory) = gateway_with_config(config, snapshot).await;
 
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -364,7 +364,7 @@ async fn an_owner_addr_header_from_another_pool_is_rejected() {
     config.local_compute_pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
     let (gateway, _directory) = gateway_with_config(config, snapshot).await;
 
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
@@ -449,7 +449,7 @@ async fn cross_pool_https_http_websocket_and_loop_protection() {
         Some(tls_client_config()),
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     // An Edge Gateway whose local pool is empty stays ready while it forwards.
     let response = client
         .get(format!("http://{}/readyz", edge.addr))
@@ -866,7 +866,7 @@ async fn unreachable_and_unmapped_remote_pools_fail_closed() {
         vec![PoolGatewayUrl::parse(&format!("https://127.0.0.1:{}", dead_addr.port())).unwrap()],
     )]);
     let (gateway, _directory) = gateway_with_config(config, snapshot).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
 
     let response = client
         .get(format!("http://{}/api/me", gateway.addr))
@@ -893,7 +893,7 @@ async fn unreachable_and_unmapped_remote_pools_fail_closed() {
     let mut config = base_config(Vec::new());
     config.local_compute_pools = vec!["pool-a".to_owned()];
     let (gateway, _directory) = gateway_with_config(config, snapshot_c).await;
-    let response = reqwest::Client::new()
+    let response = crate::http_client()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "other.neha.example")
         .send()
@@ -1030,7 +1030,7 @@ async fn single_origin_remote_default_shell_never_falls_back_to_the_host_root() 
         vec![PoolGatewayUrl::parse(&format!("http://{}", remote.addr())).unwrap()],
     )]);
     let (edge, _directory) = gateway_with_config(edge_config, snapshot.clone()).await;
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
 
     // The browser shell and static assets belong to the remote default Space,
     // so they must cross the pool boundary instead of becoming the Host shell.

@@ -31,6 +31,7 @@ test-support = ["client", "server"]
 name = "neha-relay"
 path = "src/bin/neha-relay.rs"
 required-features = ["server"]
+test = false
 
 [[test]]
 name = "it"

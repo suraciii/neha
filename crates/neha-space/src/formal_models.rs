@@ -235,8 +235,9 @@ impl ClusterState {
     fn step_all(
         &self,
         coverage: &mut ClusterCoverage,
-    ) -> Result<Vec<(ClusterAction, Self)>, String> {
-        let mut nexts = Vec::new();
+        nexts: &mut Vec<(ClusterAction, Self)>,
+    ) -> Result<(), String> {
+        nexts.clear();
 
         let pod_count = if self.pod_rejoined {
             REJOIN_POD + 1
@@ -501,9 +502,69 @@ impl ClusterState {
             }
         }
 
-        Ok(nexts)
+        Ok(())
+    }
+
+    /// Lossless 35-bit encoding used for fast BFS visited-set membership.
+    #[inline]
+    fn pack(&self) -> u64 {
+        let mut bits = 0u64;
+        let mut shift = 0u32;
+        macro_rules! push {
+            ($val:expr, $width:expr) => {{
+                let v = u64::from($val);
+                debug_assert!(
+                    v < (1u64 << $width),
+                    "value {v} overflows {}-bit slot",
+                    $width
+                );
+                bits |= v << shift;
+                shift += $width;
+            }};
+        }
+        for i in 0..POD_SLOTS {
+            push!(u8::from(self.pod_hb_fresh[i]), 1);
+            push!(u8::from(self.pod_watchdog_fenced[i]), 1);
+            push!(self.pod_held_token[i], 2);
+            push!(u8::from(self.pod_local_stopped[i]), 1);
+            push!(self.pod_inflight_tx_token[i], 2);
+        }
+        push!(u8::from(self.pod_rejoined), 1);
+        push!(self.pg_owner.map_or(0u8, |o| o + 1), 2);
+        push!(self.pg_token, 2);
+        push!(self.last_committed_token, 2);
+        push!(self.sup_cm_epoch, 2);
+        push!(u8::from(self.sup_purged), 1);
+        push!(self.sup_pvc_epoch, 2);
+        push!(self.sup_worker_epoch, 2);
+        debug_assert!(shift <= 64);
+        bits
     }
 }
+
+#[derive(Default)]
+struct FastU64Hasher(u64);
+
+impl std::hash::Hasher for FastU64Hasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.wrapping_mul(0x517c_c1b7_2722_0a95) ^ u64::from(byte);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value.wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type FastU64BuildHasher = std::hash::BuildHasherDefault<FastU64Hasher>;
 
 fn format_cluster_trace(
     parents: &HashMap<ClusterState, (ClusterState, ClusterAction)>,
@@ -522,43 +583,72 @@ fn format_cluster_trace(
     out
 }
 
+/// Re-runs BFS with parent pointers only on the failure path so the happy-path
+/// exhaustive check avoids maintaining a full `HashMap` of every visited state.
+fn reconstruct_cluster_trace(target: ClusterState) -> String {
+    let init = ClusterState::initial();
+    if target == init {
+        return String::new();
+    }
+    let mut visited: HashSet<u64, FastU64BuildHasher> =
+        HashSet::with_hasher(FastU64BuildHasher::default());
+    let mut parents: HashMap<ClusterState, (ClusterState, ClusterAction)> = HashMap::new();
+    let mut queue: VecDeque<ClusterState> = VecDeque::new();
+    let mut nexts = Vec::with_capacity(32);
+    let mut coverage = ClusterCoverage::default();
+    visited.insert(init.pack());
+    queue.push_back(init);
+    while let Some(state) = queue.pop_front() {
+        if state.step_all(&mut coverage, &mut nexts).is_err() {
+            break;
+        }
+        for &(action, next) in &nexts {
+            if visited.insert(next.pack()) {
+                parents.insert(next, (state, action));
+                if next == target {
+                    return format_cluster_trace(&parents, target);
+                }
+                queue.push_back(next);
+            }
+        }
+    }
+    format_cluster_trace(&parents, target)
+}
+
 #[test]
 fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
     let init = ClusterState::initial();
-    let mut visited: HashSet<ClusterState> = HashSet::new();
-    let mut parents: HashMap<ClusterState, (ClusterState, ClusterAction)> = HashMap::new();
-    let mut queue: VecDeque<ClusterState> = VecDeque::new();
+    let mut visited: HashSet<u64, FastU64BuildHasher> =
+        HashSet::with_capacity_and_hasher(262_144, FastU64BuildHasher::default());
+    let mut queue: VecDeque<ClusterState> = VecDeque::with_capacity(65_536);
+    let mut nexts: Vec<(ClusterAction, ClusterState)> = Vec::with_capacity(32);
     let mut coverage = ClusterCoverage::default();
 
-    visited.insert(init);
+    visited.insert(init.pack());
     queue.push_back(init);
 
     while let Some(state) = queue.pop_front() {
         if let Err(reason) = state.check_state_invariants() {
             panic!(
                 "Cluster invariant violated: {reason}\nstate={state:?}\ntrace:\n{}",
-                format_cluster_trace(&parents, state)
+                reconstruct_cluster_trace(state)
             );
         }
-        let nexts = match state.step_all(&mut coverage) {
-            Ok(nexts) => nexts,
-            Err(reason) => {
-                panic!(
-                    "Cluster transition invariant violated: {reason}\nfrom={state:?}\ntrace:\n{}",
-                    format_cluster_trace(&parents, state)
-                );
-            }
-        };
-        for (action, next) in nexts {
+        if let Err(reason) = state.step_all(&mut coverage, &mut nexts) {
+            panic!(
+                "Cluster transition invariant violated: {reason}\nfrom={state:?}\ntrace:\n{}",
+                reconstruct_cluster_trace(state)
+            );
+        }
+        for &(action, next) in &nexts {
             if let Err(reason) = next.check_state_invariants() {
                 panic!(
                     "Cluster post-transition invariant violated after {action:?}: {reason}\n\
                      next={next:?}\ntrace:\n{}",
-                    format_cluster_trace(&parents, state)
+                    reconstruct_cluster_trace(state)
                 );
             }
-            if visited.insert(next) {
-                parents.insert(next, (state, action));
+            if visited.insert(next.pack()) {
                 queue.push_back(next);
             }
         }

@@ -2278,7 +2278,8 @@ async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
         .collect();
     let vault_pct = percent_encoded(vault_secret).to_ascii_lowercase();
 
-    let refused_page = reqwest::Client::new()
+    let refused_page = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/pages", running.url()))
         .query(&[
             ("command", Id::new().to_string()),
@@ -2295,7 +2296,8 @@ async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
         "arbitrary %xx-encoded NEHA_BOT_TOKEN must be refused on bot page save"
     );
 
-    let page_resp: serde_json::Value = reqwest::Client::new()
+    let page_resp: serde_json::Value = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/pages", running.url()))
         .query(&[
             ("command", Id::new().to_string()),
@@ -2335,7 +2337,8 @@ async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
         .expect("second action carries NEHA_BOT_TOKEN");
     corrupt_named_generation(&running, page_entry).await;
 
-    let failed_page = reqwest::Client::new()
+    let failed_page = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/pages", running.url()))
         .query(&[
             ("command", Id::new().to_string()),
@@ -2352,7 +2355,8 @@ async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
         "unreadable delivered Vault entry must fail closed on bot page create"
     );
 
-    let failed_message = reqwest::Client::new()
+    let failed_message = crate::server::http_client()
+        .clone()
         .post(format!("{}/api/bot/messages", running.url()))
         .bearer_auth(&bot_token2)
         .json(&json!({"text": "unverified message"}))
@@ -2391,7 +2395,8 @@ async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
     assert!(recorded_output.contains("[redacted]"), "{recorded_output}");
 
     // Download the saved Page HTML and confirm zero secret bytes survived.
-    let page_html = reqwest::Client::new()
+    let page_html = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/pages/{page_id}/content", running.url()))
         .bearer_auth(&local.token)
         .send()

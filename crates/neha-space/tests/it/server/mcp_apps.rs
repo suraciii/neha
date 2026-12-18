@@ -8,7 +8,8 @@ async fn the_card_sandbox_proxy_serves_the_fixed_relay_page() {
 
     // The route needs no session: a Card's sandbox is loaded as a frame's
     // document by a page of this Space, and it carries nothing secret.
-    let response = reqwest::Client::new()
+    let response = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/mcp/card/sandbox", running.url()))
         .send()
         .await
@@ -138,7 +139,8 @@ async fn the_card_sandbox_proxy_carries_the_cards_frame_sources() {
     // The embedding page names the Card's effective policy, percent-
     // encoded, and the proxy rebuilds only its frame-src: every other
     // directive stays inherited, never copied from the query.
-    let response = reqwest::Client::new()
+    let response = crate::server::http_client()
+        .clone()
         .get(format!("{}/api/mcp/card/sandbox", running.url()))
         .query(&[(
             "csp",
@@ -174,7 +176,7 @@ async fn the_card_sandbox_proxy_carries_the_cards_frame_sources() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_card_sandbox_proxy_falls_back_to_no_frame_source() {
     let (_dir, running, _invite) = running().await;
-    let client = reqwest::Client::new();
+    let client = crate::server::http_client().clone();
     let none = format!("{}; frame-src 'none'", test_support::CARD_SANDBOX_CSP);
     let many_sources = {
         let sources: Vec<String> = (0..=test_support::MAX_FRAME_SOURCES)

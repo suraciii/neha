@@ -56,7 +56,7 @@ async fn a_fifty_mib_upload_keeps_gateway_rss_bounded() {
         .parse()
         .unwrap();
     let pid = child.id().unwrap();
-    let client = reqwest::Client::new();
+    let client = crate::http_client();
     client
         .post(format!("http://{addr}/api/chats/chat/files"))
         .header("host", "space.neha.example")

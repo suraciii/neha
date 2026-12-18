@@ -271,7 +271,9 @@ pub(crate) struct Push {
     store: tokio::sync::Mutex<Store>,
     /// Serializes on-demand loads after a startup read failed.
     loading: tokio::sync::Mutex<()>,
-    /// Whether the stored subscription set and the VAPID key have been loaded.
+    /// Whether the stored subscription set has been loaded.
+    subscriptions_loaded: AtomicBool,
+    /// Whether both the stored subscription set and the VAPID key have been loaded.
     loaded: AtomicBool,
     /// A pending legacy import keeps push off until the operator repairs the
     /// legacy files and the Space restarts.
@@ -282,7 +284,7 @@ pub(crate) struct Push {
     contact: String,
     /// Built on first delivery so a Space that never pushes does not build a
     /// TLS connection pool at startup.
-    client: OnceLock<Arc<reqwest::Client>>,
+    client: Arc<OnceLock<Arc<reqwest::Client>>>,
     address_policy: AddressPolicy,
     /// Consecutive delivery failures by endpoint. This is deliberately not in
     /// `Store`: a restart forgets cooldowns and never creates a retry queue.
@@ -310,33 +312,38 @@ impl Push {
         secrets: Arc<Secrets>,
         contact: String,
     ) -> Arc<Self> {
-        Self::open_with(database, secrets, contact, None).await
+        Self::open_with(database, secrets, contact, Arc::new(OnceLock::new())).await
     }
 
     /// Loads this Space's push state around an existing connection pool.
+    #[cfg(test)]
     pub(crate) async fn with_http(
         database: Arc<dyn crate::store::RecordBackend>,
         secrets: Arc<Secrets>,
         contact: String,
         client: Arc<reqwest::Client>,
     ) -> Arc<Self> {
-        Self::open_with(database, secrets, contact, Some(client)).await
+        let cell = OnceLock::new();
+        let _ = cell.set(client);
+        Self::open_with(database, secrets, contact, Arc::new(cell)).await
+    }
+
+    /// Loads this Space's push state around a lazily initialized shared pool.
+    pub(crate) async fn with_lazy_http(
+        database: Arc<dyn crate::store::RecordBackend>,
+        secrets: Arc<Secrets>,
+        contact: String,
+        client: Arc<OnceLock<Arc<reqwest::Client>>>,
+    ) -> Arc<Self> {
+        Self::open_with(database, secrets, contact, client).await
     }
 
     async fn open_with(
         database: Arc<dyn crate::store::RecordBackend>,
         secrets: Arc<Secrets>,
         contact: String,
-        client: Option<Arc<reqwest::Client>>,
+        client: Arc<OnceLock<Arc<reqwest::Client>>>,
     ) -> Arc<Self> {
-        let client = match client {
-            Some(client) => {
-                let cell = OnceLock::new();
-                let _ = cell.set(client);
-                cell
-            }
-            None => OnceLock::new(),
-        };
         let legacy_pending = secrets.legacy_import_pending();
         if legacy_pending {
             tracing::warn!(
@@ -351,6 +358,7 @@ impl Push {
             secrets,
             store: tokio::sync::Mutex::new(Store::default()),
             loading: tokio::sync::Mutex::new(()),
+            subscriptions_loaded: AtomicBool::new(false),
             loaded: AtomicBool::new(false),
             legacy_pending,
             vapid: Mutex::new(None),
@@ -362,10 +370,35 @@ impl Push {
             #[cfg(feature = "test-support")]
             fail_account_cleanup: AtomicBool::new(false),
         };
-        if !legacy_pending {
-            push.ensure_loaded().await;
-        }
+        push.ensure_subscriptions_loaded().await;
         Arc::new(push)
+    }
+
+    /// Loads only the stored subscription rows, deferring VAPID key generation
+    /// until push status, subscription writes, or an actual delivery needs it.
+    async fn ensure_subscriptions_loaded(&self) {
+        if self.legacy_pending || self.subscriptions_loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let _loading = self.loading.lock().await;
+        if self.legacy_pending || self.subscriptions_loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let store = match self.load_subscriptions().await {
+            Ok(store) => store,
+            Err(reason) => {
+                tracing::warn!(
+                    target: "neha::push",
+                    event = "push.disabled",
+                    reason,
+                    error_kind = "database",
+                    "web push stays unavailable until a later load succeeds"
+                );
+                return;
+            }
+        };
+        *self.store.lock().await = store;
+        self.subscriptions_loaded.store(true, Ordering::Release);
     }
 
     /// Loads the stored subscription set and the VAPID key together.
@@ -382,18 +415,22 @@ impl Push {
         if self.legacy_pending || self.loaded.load(Ordering::Acquire) {
             return;
         }
-        let store = match self.load_subscriptions().await {
-            Ok(store) => store,
-            Err(reason) => {
-                tracing::warn!(
-                    target: "neha::push",
-                    event = "push.disabled",
-                    reason,
-                    error_kind = "database",
-                    "web push stays unavailable until a later load succeeds"
-                );
-                return;
+        let loaded_store = if !self.subscriptions_loaded.load(Ordering::Acquire) {
+            match self.load_subscriptions().await {
+                Ok(store) => Some(store),
+                Err(reason) => {
+                    tracing::warn!(
+                        target: "neha::push",
+                        event = "push.disabled",
+                        reason,
+                        error_kind = "database",
+                        "web push stays unavailable until a later load succeeds"
+                    );
+                    return;
+                }
             }
+        } else {
+            None
         };
         let (key, public) = match self.secrets.vapid_private_key().await {
             Ok(key) => match vapid_public(&key) {
@@ -430,7 +467,10 @@ impl Push {
                 return;
             }
         };
-        *self.store.lock().await = store;
+        if let Some(store) = loaded_store {
+            *self.store.lock().await = store;
+            self.subscriptions_loaded.store(true, Ordering::Release);
+        }
         *self.vapid.lock().expect("push vapid lock") = Some(VapidKey { key, public });
         self.loaded.store(true, Ordering::Release);
     }
@@ -571,8 +611,8 @@ impl Push {
         account: Id,
         endpoint: &str,
     ) -> Result<(), SubscribeError> {
-        self.ensure_loaded().await;
-        self.writable()?;
+        self.ensure_subscriptions_loaded().await;
+        self.subscriptions_writable()?;
         let mut store = self.store.lock().await;
         let mut next = store.clone();
         next.subscriptions.retain(|subscription| {
@@ -594,8 +634,8 @@ impl Push {
         if self.fail_account_cleanup.load(Ordering::Relaxed) {
             return Err(SubscribeError::Store);
         }
-        self.ensure_loaded().await;
-        self.writable()?;
+        self.ensure_subscriptions_loaded().await;
+        self.subscriptions_writable()?;
         let mut store = self.store.lock().await;
         let mut next = store.clone();
         let removed: Vec<String> = next
@@ -636,12 +676,20 @@ impl Push {
     #[cfg(feature = "test-support")]
     #[allow(dead_code)]
     pub(crate) async fn has_account_subscription_for_test(&self, account: Id) -> bool {
+        self.ensure_subscriptions_loaded().await;
         self.store
             .lock()
             .await
             .subscriptions
             .iter()
             .any(|row| row.account == account)
+    }
+
+    fn subscriptions_writable(&self) -> Result<(), SubscribeError> {
+        if self.legacy_pending || !self.subscriptions_loaded.load(Ordering::Acquire) {
+            return Err(SubscribeError::Store);
+        }
+        Ok(())
     }
 
     fn writable(&self) -> Result<(), SubscribeError> {
@@ -653,6 +701,12 @@ impl Push {
 
     /// Builds one batch's notifications from one projection snapshot.
     async fn notices_batch(&self, context: &PushContext, events: &[Event]) -> Vec<Notice> {
+        self.ensure_subscriptions_loaded().await;
+        if !self.subscriptions_loaded.load(Ordering::Acquire)
+            || self.store.lock().await.subscriptions.is_empty()
+        {
+            return Vec::new();
+        }
         self.ensure_loaded().await;
         if !self.loaded.load(Ordering::Acquire) {
             return Vec::new();
@@ -733,22 +787,25 @@ impl Push {
         notice: &Notice,
         live: &std::collections::HashSet<Id>,
     ) -> Option<(Vec<Subscription>, Vec<u8>)> {
-        self.ensure_loaded().await;
-        let store = self.store.lock().await;
-        let subscriptions: Vec<Subscription> = store
-            .subscriptions
-            .iter()
-            .filter(|subscription| {
-                subscription.account == notice.account
-                    && subscription
-                        .session
-                        .is_some_and(|session| live.contains(&session))
-            })
-            .cloned()
-            .collect();
+        self.ensure_subscriptions_loaded().await;
+        let subscriptions: Vec<Subscription> = {
+            let store = self.store.lock().await;
+            store
+                .subscriptions
+                .iter()
+                .filter(|subscription| {
+                    subscription.account == notice.account
+                        && subscription
+                            .session
+                            .is_some_and(|session| live.contains(&session))
+                })
+                .cloned()
+                .collect()
+        };
         if subscriptions.is_empty() {
             return None;
         }
+        self.ensure_loaded().await;
         let payload = serde_json::to_vec(&Payload {
             kind: notice.kind,
             title: &notice.title,
@@ -806,6 +863,7 @@ impl Push {
                 retry_ms: u64::try_from(retry.as_millis()).unwrap_or(u64::MAX),
             };
         }
+        self.ensure_loaded().await;
         let Some(key) = self
             .vapid
             .lock()

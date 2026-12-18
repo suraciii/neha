@@ -375,11 +375,11 @@ async fn open_services(
         .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
     let push = match shared {
         Some(shared) => {
-            crate::push::Push::with_http(
+            crate::push::Push::with_lazy_http(
                 record,
                 Arc::clone(&secrets),
                 push_contact,
-                shared.push_http(),
+                shared.push_http_slot(),
             )
             .await
         }
@@ -764,10 +764,11 @@ impl SpaceServer {
             DeploymentMode::Standalone | DeploymentMode::Cluster => CatalogCache::Memory,
         };
         let catalog = std::sync::Arc::new(match shared.as_ref() {
-            Some(shared) => CatalogStore::with_cache_and_http(
+            Some(shared) => CatalogStore::with_cache_and_lazy_http(
                 &config.catalog,
                 catalog_cache,
-                shared.catalog_http(),
+                shared.catalog_http_slot(),
+                policy.security.clone(),
             ),
             None => {
                 CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security.clone())
@@ -1085,8 +1086,8 @@ impl SpaceServer {
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 oauth: match shared.as_ref() {
-                    Some(shared) => crate::oauth::OAuthClient::with_http(
-                        shared.oauth_http(),
+                    Some(shared) => crate::oauth::OAuthClient::with_lazy_http(
+                        shared.oauth_http_slot(),
                         policy.security.clone(),
                     ),
                     None => crate::oauth::OAuthClient::with_policy(policy.security.clone()),

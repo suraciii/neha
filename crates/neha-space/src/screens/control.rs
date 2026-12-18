@@ -3095,7 +3095,7 @@ mod operation_tests {
 
         let before = server.store.last_seq().await.expect("record cursor");
         assert_eq!(
-            claim_control_with_pause(&server, &first.session, account, |_| async {}).await,
+            claim_control_with_pause(server, &first.session, account, |_| async {}).await,
             ClaimOutcome::Claimed
         );
         assert!(server.screens.controls(&first.session));
@@ -3105,31 +3105,31 @@ mod operation_tests {
             "the claim is recorded before the live lease moves"
         );
         assert_eq!(
-            claim_control_with_pause(&server, &first.session, account, |_| async {}).await,
+            claim_control_with_pause(server, &first.session, account, |_| async {}).await,
             ClaimOutcome::AlreadyHeld
         );
         let other_account = Id::new();
         let other = server.screens.open(computer, bot, other_account);
         assert_eq!(
-            claim_control_with_pause(&server, &other.session, other_account, |_| async {}).await,
+            claim_control_with_pause(server, &other.session, other_account, |_| async {}).await,
             ClaimOutcome::Refused(ControlRefusal::Taken)
         );
         assert_eq!(
-            release_control(&server, &first.session).await,
+            release_control(server, &first.session).await,
             ReleaseOutcome::Released
         );
         assert!(!server.screens.controls(&first.session));
         assert_eq!(
-            release_control(&server, &first.session).await,
+            release_control(server, &first.session).await,
             ReleaseOutcome::AlreadyFree
         );
         assert_eq!(
-            inherit_control_with_pause(&server, &first.session, |_| async {}).await,
+            inherit_control_with_pause(server, &first.session, |_| async {}).await,
             InheritOutcome::NotInherited
         );
 
         assert_eq!(
-            claim_control_with_pause(&server, &first.session, account, |_| async {}).await,
+            claim_control_with_pause(server, &first.session, account, |_| async {}).await,
             ClaimOutcome::Claimed
         );
         server
@@ -3139,16 +3139,15 @@ mod operation_tests {
         let second = server.screens.open(computer, bot, account);
         assert!(second.inherited_control);
         assert_eq!(
-            inherit_control_with_pause(&server, &second.session, |_| async {}).await,
+            inherit_control_with_pause(server, &second.session, |_| async {}).await,
             InheritOutcome::Inherited
         );
         assert!(server.screens.controls(&second.session));
         assert_eq!(
-            release_control(&server, &second.session).await,
+            release_control(server, &second.session).await,
             ReleaseOutcome::Released
         );
 
-        drop(server);
         running.shutdown().await;
     }
 
@@ -3182,14 +3181,14 @@ mod operation_tests {
             "the picture queue is full before the takeover"
         );
         assert_eq!(
-            claim_control_with_pause(&server, &first.session, account, |_| async {}).await,
+            claim_control_with_pause(server, &first.session, account, |_| async {}).await,
             ClaimOutcome::Claimed
         );
         let before = server.store.last_seq().await.expect("record cursor");
 
         let second = server.screens.open(computer, bot, account);
         assert_eq!(
-            claim_control_with_pause(&server, &second.session, account, |_| async {}).await,
+            claim_control_with_pause(server, &second.session, account, |_| async {}).await,
             ClaimOutcome::TakenOver
         );
         assert!(server.screens.controls(&second.session));
@@ -3211,7 +3210,7 @@ mod operation_tests {
             "a takeover records no new control event"
         );
         assert_eq!(
-            release_control(&server, &first.session).await,
+            release_control(server, &first.session).await,
             ReleaseOutcome::AlreadyFree,
             "the replaced session cannot unlock the control that took over"
         );
@@ -3219,12 +3218,11 @@ mod operation_tests {
 
         let other = server.screens.open(computer, bot, Id::new());
         assert_eq!(
-            claim_control_with_pause(&server, &other.session, other.account, |_| async {}).await,
+            claim_control_with_pause(server, &other.session, other.account, |_| async {}).await,
             ClaimOutcome::Refused(ControlRefusal::Taken),
             "another account is still refused"
         );
 
-        drop(server);
         running.shutdown().await;
     }
 }
