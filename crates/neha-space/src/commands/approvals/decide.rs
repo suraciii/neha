@@ -604,7 +604,26 @@ fn check_lasting_grant(
             "this approval was recorded before raw scopes; allow this action once",
         ));
     }
-    if view.server.is_none() {
+    // A Space MCP server's card is judged by the server's own access. A
+    // Computer MCP card names a synthetic server id with no Space record (or
+    // a `computer:` lasting scope), and a built-in card names none, so both
+    // still need the Bot on the Computer the card was written for.
+    let computer_target = match view.server {
+        None => true,
+        Some(server) => {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.mcp(server).is_none()
+                || matches!(
+                    view.lasting_scope.as_ref(),
+                    Some(ApprovalScope::Server { server: name })
+                        if name.strip_prefix("computer:").is_some()
+                )
+        }
+    };
+    if computer_target {
         let state = context
             .state
             .read()
@@ -771,14 +790,7 @@ fn lasting_consequences(
         }
     } else if let Some(rule) = lasting_rule {
         let derived = recorded_derived_rule(view, path_style)?;
-        ensure_lasting_target_exists(
-            context.state,
-            view.bot,
-            view.acting,
-            derived.server,
-            derived.skill,
-            derived.script.as_deref(),
-        )?;
+        ensure_lasting_target_exists(context, view, &derived)?;
         result["rule"] = json!(rule);
         // The ask rule the User just answered is obsolete only when the
         // derived allow rule covers everything the ask rule covered; a
@@ -940,31 +952,61 @@ fn decision_draft(
 
 /// Refuses a lasting rule whose package component left while the card waited.
 fn ensure_lasting_target_exists(
-    state: crate::state::StateRef<'_>,
-    bot: Id,
-    acting: Id,
-    server: Option<Id>,
-    skill: Option<Id>,
-    script: Option<&str>,
+    context: &CommandContext<'_>,
+    view: &ApprovalView,
+    derived: &DerivedRule,
 ) -> Result<(), ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    if let Some(server) = server
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if let Some(server) = derived.server
         && !state
-            .mcps_of(bot, acting)
+            .mcps_of(view.bot, view.acting)
             .iter()
             .any(|known| known.server == server)
     {
-        return Err(ApiError::invalid_argument(
-            "the approved MCP server is no longer available to this Bot",
-        ));
+        // A Computer MCP server has no Space record: the card's synthetic id
+        // is valid only while its Computer is still known and reports that
+        // server, or while its `computer:<name>` lasting scope still names a
+        // configured server of the same Computer.
+        let known = state.computers.contains_key(&view.computer)
+            && context
+                .links
+                .mcp_servers(view.computer)
+                .iter()
+                .any(|known| {
+                    neha::computer::computer_mcp_server_id(view.computer, &known.name) == server
+                });
+        let scoped = state.computers.contains_key(&view.computer)
+            && matches!(
+                view.lasting_scope.as_ref(),
+                Some(ApprovalScope::Server { server: name })
+                    if name.strip_prefix("computer:").is_some_and(|name| {
+                        neha::computer::computer_mcp_server_id(view.computer, name) == server
+                            && context
+                                .links
+                                .mcp_servers(view.computer)
+                                .iter()
+                                .any(|known| known.name == name)
+                    })
+            );
+        if !known && !scoped {
+            return Err(ApiError::invalid_argument(
+                "the approved MCP server is no longer available to this Bot",
+            ));
+        }
     }
-    if let Some(skill) = skill {
+    if let Some(skill) = derived.skill {
         let known = state
-            .skills_of(bot)
+            .skills_of(view.bot)
             .into_iter()
             .find(|known| known.id == skill);
         if known.as_ref().is_none_or(|known| {
-            script.is_some_and(|script| !known.scripts.iter().any(|known| known.name == script))
+            derived
+                .script
+                .as_deref()
+                .is_some_and(|script| !known.scripts.iter().any(|known| known.name == script))
         }) {
             return Err(ApiError::invalid_argument(
                 "the approved Skill or script is no longer available to this Bot",

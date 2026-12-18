@@ -1676,6 +1676,12 @@ pub const PERMISSION_REQUEST_VERSION: u32 = 22;
 /// a Space Vault credential; the frames therefore carry no credential, env, or
 /// secret field at all.
 pub const COMPUTER_MCP_VERSION: u32 = 23;
+/// The longest startup window a Computer-local MCP server configuration may
+/// ask for, in seconds.
+///
+/// The daemon enforces each server's own `startup_timeout_secs`; the Space
+/// waits just past this maximum for a full on-demand cold start.
+pub const COMPUTER_MCP_MAX_STARTUP_TIMEOUT_SECS: u64 = 300;
 /// The channel version that first carries a Local Computer's native execution.
 ///
 /// A version 19 Local daemon reports `sandbox: false` and `read_isolation:

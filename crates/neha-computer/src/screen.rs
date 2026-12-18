@@ -13,6 +13,7 @@
 // A Hosted desktop does not run on Windows: the Xvnc path there is compiled
 // only so the crate and its channel types stay cross-platform.
 #![cfg_attr(windows, allow(dead_code))]
+#![cfg_attr(not(target_os = "linux"), allow(unused_mut))]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2322,6 +2323,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use super::{DesktopSettings, Desktops, ScreenAddress, ScreenError, one_component};
+    #[cfg(unix)]
     use neha::record::ScreenGeometry;
 
     /// A block of display numbers the host is not using, reserved for one

@@ -27,6 +27,9 @@ where
     // Computer runs it; every other card names the one the action runs on.
     if let Some(server) = data.server
         && state.mcp(&server).is_none()
+        // A Computer MCP card names its Computer's synthetic server id; it has
+        // no Space MCP record and is checked against the Computer at dispatch.
+        && !neha::computer::is_computer_mcp_server(server)
     {
         return Err("an approval must name a connected server".to_owned());
     }

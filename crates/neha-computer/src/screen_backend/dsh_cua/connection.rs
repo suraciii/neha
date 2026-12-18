@@ -358,6 +358,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SharedConnection<S> {
 
     /// Whether the underlying connection is still open.
     #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) async fn is_open(&self) -> bool {
         self.inner.lock().await.is_some()
     }

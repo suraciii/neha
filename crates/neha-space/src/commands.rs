@@ -1330,7 +1330,22 @@ async fn execute_inner(
                     value["skill_name"] = json!(state.skill(skill).map(|view| view.name.clone()));
                 }
                 if let Some(server) = rule.server {
-                    value["server_name"] = json!(state.mcp(server).map(|view| view.name.clone()));
+                    let name = state.mcp(server).map(|view| view.name.clone()).or_else(|| {
+                        // A Computer MCP server has no Space record; its
+                        // synthetic id is shown by the name the Computer still
+                        // reports, exactly as the model sees it.
+                        let computer = rule.computer?;
+                        context
+                            .links
+                            .mcp_servers(computer)
+                            .into_iter()
+                            .find(|known| {
+                                neha::computer::computer_mcp_server_id(computer, &known.name)
+                                    == server
+                            })
+                            .map(|known| format!("computer:{}", known.name))
+                    });
+                    value["server_name"] = json!(name);
                 }
                 shown.push(value);
             }

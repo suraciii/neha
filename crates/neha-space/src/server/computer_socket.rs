@@ -789,6 +789,7 @@ fn screen_declaration(
     supports_local_viewing: bool,
     supports_local_control: bool,
     supports_app_control: bool,
+    has_app_driver: bool,
     supports_text_input: bool,
     supports_horizontal_wheel: bool,
     supports_app_scroll_target: bool,
@@ -804,7 +805,8 @@ fn screen_declaration(
         available: supports_screen,
         local_viewing: supports_local_viewing,
         local_control: supports_local_control,
-        apps: supports_app_control,
+        apps: supports_app_control && has_app_driver,
+        has_app_driver,
         supports_text_input: control_input && supports_text_input,
         supports_horizontal_wheel: control_input && supports_horizontal_wheel,
         supports_app_scroll_target,
@@ -923,7 +925,7 @@ async fn handle_computer_socket(
                             permissions,
                             origin,
                             connection,
-                            app_control_driver: _,
+                            app_control_driver,
                             mcp_servers,
                             mcp_error,
                         }) => Some((
@@ -945,6 +947,7 @@ async fn handle_computer_socket(
                                 supports_local_viewing,
                                 supports_local_control,
                                 supports_app_control,
+                                !app_control_driver.is_none(),
                                 supports_text_input,
                                 supports_horizontal_wheel,
                                 supports_app_scroll_target,
@@ -1161,7 +1164,7 @@ async fn handle_computer_socket(
         Some(generation.clone()),
     );
     link.set_mcp_servers(mcp_servers);
-    link.set_mcp_error(mcp_error);
+    link.set_mcp_error(crate::computer_link::bounded_mcp_error(mcp_error));
     link.set_reported_workspace(reported_workspace);
     // The connection generation switches with the published link and under
     // the gate the final authentication passed: everything the previous
@@ -2404,6 +2407,7 @@ mod version_tests {
             true,
             true,
             true,
+            true,
             false,
             Some(neha_computer::channel::PlatformOs::Linux),
             vec![],
@@ -2415,6 +2419,7 @@ mod version_tests {
         let current = screen_declaration(
             CONTROL_INPUT_VERSION,
             Some(true),
+            true,
             true,
             true,
             true,

@@ -19,7 +19,7 @@ use neha_record::state::State;
 use neha_record::store::{MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, ReasoningRow};
 use neha_vault::{
     SecretSet, SecretString, VaultSelection, VaultValueRef, open_stored_vault_value,
-    scrub_field_values,
+    scrub_field_values, secret_scrubber_selection,
 };
 
 /// The note a guarded action's successful result carries when its output is
@@ -285,6 +285,38 @@ pub async fn redaction_values(
     values.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
     values.dedup_by(|left, right| left.as_str() == right.as_str());
     Some(values)
+}
+
+/// Compiles the scrubber one Computer MCP discovery failure must pass through.
+///
+/// Discovery text is the daemon's raw failure, which may carry Vault values,
+/// the Run token, or the machine owner's paths. The set matches the one the
+/// Runtime uses for Computer MCP answers: every Vault value this Computer was
+/// exposed to plus the Run token. `None` means the Space cannot name every
+/// value, so the caller withholds the text instead of scrubbing part of it.
+#[allow(clippy::too_many_arguments)]
+pub async fn computer_mcp_discovery_scrubber(
+    state: neha_record::state::StateRef<'_>,
+    store: &dyn neha_record::store::RecordBackend,
+    secrets: Option<&dyn BotSecrets>,
+    acting: Id,
+    bot: Id,
+    run: Option<Id>,
+    computer: Id,
+    token: Option<&str>,
+) -> Option<Scrubbed> {
+    let Some(secrets) = secrets else {
+        return Some(Scrubbed::from_secret_values(token, &[]));
+    };
+    let selection = secret_scrubber_selection(store, state, secrets, acting, bot, run)
+        .await
+        .ok()?;
+    if !selection.unreadable.is_empty() {
+        return None;
+    }
+    let values =
+        redaction_values(state, store, Some(secrets), acting, computer, &selection).await?;
+    Some(Scrubbed::from_secret_values(token, &values))
 }
 
 /// The entries of this run's User this Computer was exposed to before.

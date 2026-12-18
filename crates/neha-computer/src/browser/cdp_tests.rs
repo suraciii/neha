@@ -964,3 +964,56 @@ async fn a_write_timeout_poisons_the_pipe_so_the_browser_restarts() {
         "the daemon restarts the browser after an incomplete send"
     );
 }
+
+#[tokio::test]
+async fn a_transient_isolated_world_timeout_keeps_polling_until_the_page_loads() {
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&attempts);
+    let mock = spawn_mock(
+        one_page(),
+        Arc::new(move |method, params| match method {
+            "Page.createIsolatedWorld" => {
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    // No answer within the poll budget: a timeout while the
+                    // page is still changing frame.
+                    Err((0, "no reply".to_owned()))
+                } else {
+                    Ok(json!({"executionContextId": 7}))
+                }
+            }
+            "Runtime.evaluate" => {
+                let expression = params
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if expression.contains("document.readyState") {
+                    Ok(json!({"result": {"value": {
+                        "ready": "complete",
+                        "url": "https://example.com/after-timeout",
+                        "title": "Loaded"
+                    }}}))
+                } else {
+                    Ok(json!({"result": {"value": true}}))
+                }
+            }
+            _ => Ok(json!({})),
+        }),
+    )
+    .await;
+    let mut session = mock.session();
+    let (url, title, loaded) = session
+        .wait_for_load(None)
+        .await
+        .expect("a transient timeout is not browser unavailability");
+    assert!(
+        loaded,
+        "the wait kept polling until the document was complete"
+    );
+    assert_eq!(url, "https://example.com/after-timeout");
+    assert_eq!(title, "Loaded");
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        2,
+        "the timed-out world creation was retried"
+    );
+}

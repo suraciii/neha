@@ -446,6 +446,7 @@ fn record_mcp_task_reaped() {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn mcp_task_counts_for_test() -> (usize, usize) {
     (
         MCP_TASKS_SPAWNED.load(Ordering::SeqCst),
@@ -454,6 +455,7 @@ pub(super) fn mcp_task_counts_for_test() -> (usize, usize) {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn reset_mcp_task_counts_for_test() {
     MCP_TASKS_SPAWNED.store(0, Ordering::SeqCst);
     MCP_TASKS_REAPED.store(0, Ordering::SeqCst);
@@ -5165,6 +5167,7 @@ for line in sys.stdin:
 
 #[cfg(test)]
 mod working_dir_tests {
+    #[cfg(unix)]
     use std::path::PathBuf;
     use std::sync::Mutex;
 

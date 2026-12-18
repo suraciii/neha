@@ -9,6 +9,9 @@
 //! the returned `sessionId`. It keeps no event buffer: every event is dropped
 //! as soon as it is parsed, so an event flood cannot grow memory.
 
+#![cfg_attr(not(unix), allow(dead_code))]
+
+#[cfg(unix)]
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -306,6 +309,7 @@ impl BrowserPipes {
     /// # Errors
     ///
     /// Returns a readable error when the descriptors cannot join the reactor.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     pub fn into_pipe(mut self) -> Result<CdpPipe, String> {
         #[cfg(unix)]
         {
