@@ -253,6 +253,7 @@ impl CommandPlane {
     /// Builds the context one command uses for a connection.
     pub(crate) fn context(&self, connection: Id) -> CommandContext<'_> {
         CommandContext {
+            plane: self,
             store: &self.store,
             state: &self.state,
             runtime: &self.runtime,
@@ -294,7 +295,6 @@ impl CommandPlane {
             authority: self.authority.as_ref(),
             directory: self.directory.as_ref(),
             space_id: &self.space_id,
-            plane: self,
             models: self.models.as_ref(),
             quota_reservations: &self.quota_reservations,
         }

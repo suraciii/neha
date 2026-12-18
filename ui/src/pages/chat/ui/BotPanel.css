@@ -230,6 +230,7 @@
     border-color: var(--line-strong);
     background: var(--raised);
     outline: none;
+    box-shadow: none;
   }
 
   /* The optional one-line description sits between the identity and the
@@ -336,6 +337,7 @@
     padding: 0;
     border: 0;
     outline: 0;
+    box-shadow: none;
     background: transparent;
     color: var(--ink);
     font: inherit;
@@ -972,9 +974,17 @@
     background: var(--accent-soft);
   }
 
-  .bot-model__row:has(.bot-model__radio:focus-visible) {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    .bot-model__row:has(.bot-model__radio:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .bot-model__row:has(.bot-model__radio:focus-visible) {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 
   .bot-model__radio {
@@ -1129,9 +1139,17 @@
     background: var(--accent-soft);
   }
 
-  .bot-model__level-row:has(.bot-model__radio:focus-visible) {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    .bot-model__level-row:has(.bot-model__radio:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .bot-model__level-row:has(.bot-model__radio:focus-visible) {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 
   .bot-model__level-row .icon {

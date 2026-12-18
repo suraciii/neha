@@ -233,24 +233,6 @@ export default function Combobox(props: ComboboxProps) {
     }
   }
 
-  // The filter field is the combobox that owns the virtual focus. SearchInput
-  // predates these attributes, so they are kept in sync on its input element.
-  createEffect(
-    () => [inputEl(), listboxId(), props.describedBy, activeId(), filtered().length > 0] as const,
-    ([input, controls, describedBy, active, hasOptions]) => {
-      if (!input) return;
-      input.setAttribute("role", "combobox");
-      input.setAttribute("aria-autocomplete", "list");
-      input.setAttribute("aria-expanded", "true");
-      if (hasOptions) input.setAttribute("aria-controls", controls);
-      else input.removeAttribute("aria-controls");
-      if (describedBy) input.setAttribute("aria-describedby", describedBy);
-      else input.removeAttribute("aria-describedby");
-      if (active) input.setAttribute("aria-activedescendant", active);
-      else input.removeAttribute("aria-activedescendant");
-    },
-  );
-
   // Opening lands the keyboard in the filter field once the portal is mounted.
   createEffect(
     () => open(),
@@ -382,6 +364,12 @@ export default function Combobox(props: ComboboxProps) {
             ariaLabel={props.searchPlaceholder ?? props.label}
             clearLabel={props.clearLabel}
             disabled={props.disabled}
+            role="combobox"
+            ariaExpanded={true}
+            ariaControls={filtered().length > 0 ? listboxId() : undefined}
+            ariaActiveDescendant={activeId()}
+            ariaAutocomplete="list"
+            ariaDescribedBy={props.describedBy}
           />
           <Show
             when={filtered().length > 0}

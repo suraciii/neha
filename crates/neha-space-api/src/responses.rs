@@ -168,6 +168,8 @@ macro_rules! with_command_results {
             "subagent_stop" => $crate::responses::SubagentStopResult,
             "attention_list" => $crate::responses::AttentionListResult,
             "chat_suggestions" => $crate::responses::ChatSuggestionsResult,
+            "digest_snapshot" => $crate::responses::DigestSnapshotResult,
+            "digest_ack" => $crate::responses::DigestAckResult,
             "approval_list" => ::std::vec::Vec<$crate::responses::ApprovalCard>,
             "approval_decide" => $crate::responses::ApprovalDecisionResult,
             "question_decide" => $crate::responses::QuestionDecideResult,
@@ -1388,6 +1390,124 @@ pub struct AttentionItem {
 pub struct AttentionListResult {
     /// Every request that waits for the caller, oldest first.
     pub items: Vec<AttentionItem>,
+    /// The recent Board Task results the caller has not marked seen, newest
+    /// first. A reader written before the field treats the answer as having
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recent_outcomes: Option<Vec<BoardTaskOutcome>>,
+    /// When the caller last marked every recent Board Task result seen, when
+    /// this Space process holds such a watermark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub digest_seen_at: Option<Timestamp>,
+}
+
+/// One File a recently finished Board Task delivered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct OutcomeFile {
+    /// The File.
+    pub id: Id,
+    /// Its name, when the projection still holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub name: Option<String>,
+}
+
+/// One Page a recently finished Board Task delivered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct OutcomePage {
+    /// The Page.
+    pub id: Id,
+    /// Its title, when the projection still holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+}
+
+/// One Board Task that recently reached a terminal state for the caller.
+///
+/// Only a finished or failed Task owned by the caller enters the list, and
+/// only while the caller may still read its Board. The digest watermark drops
+/// an outcome once the caller marks the backlog seen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BoardTaskOutcome {
+    /// The Board or Group that holds the Task.
+    pub board: Id,
+    /// The name a reader shows for that Board or Group.
+    pub board_name: String,
+    /// The Task.
+    pub task: Id,
+    /// The Task's Thread, so a Group Task opens its Group thread directly.
+    pub thread: Id,
+    /// The Task's title, from the Message that headed its Thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    /// Whether it finished or failed.
+    pub state: TaskState,
+    /// The last thing the Task's Bot said in its Thread, bounded for reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub result_hint: Option<String>,
+    /// The Files its Thread delivered, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<OutcomeFile>,
+    /// The Pages its Thread delivered, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<OutcomePage>,
+    /// When its Thread last spoke, or when the Task was created.
+    pub at: Timestamp,
+    /// The record position that last changed the Task; the digest watermark
+    /// compares against it.
+    pub seq: Seq,
+}
+
+/// Where a digest summary came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum DigestSummarySource {
+    /// The shared read-only assist Model wrote it.
+    Model,
+    /// The Space wrote the deterministic fallback.
+    Fallback,
+}
+
+/// The answer of `digest_snapshot`: what the Primary Bot digest card shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct DigestSnapshotResult {
+    /// How many requests wait for the caller.
+    pub waiting: u32,
+    /// How many recent Board Task results the caller has not marked seen.
+    pub unread_outcomes: u32,
+    /// `waiting` plus `unread_outcomes`: the backlog the digest names.
+    pub backlog: u32,
+    /// A short summary, present only when `backlog` is at least two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub summary: Option<String>,
+    /// Where the summary came from, present with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub summary_source: Option<DigestSummarySource>,
+    /// The backlog fingerprint: it changes when the summary describes
+    /// different items, so a client refreshes one card in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub fingerprint: Option<String>,
+}
+
+/// The answer of `digest_ack`: the watermark the Space now holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct DigestAckResult {
+    /// When the caller marked the backlog seen.
+    pub seen_at: Timestamp,
 }
 
 /// The starting suggestions for an empty Chat with one Bot.
@@ -4019,6 +4139,14 @@ mod tests {
                     result_type("chat_suggestions").expect("the map answers chat_suggestions");
                     "chat_suggestions"
                 }
+                CommandCall::DigestSnapshot => {
+                    result_type("digest_snapshot").expect("the map answers digest_snapshot");
+                    "digest_snapshot"
+                }
+                CommandCall::DigestAck => {
+                    result_type("digest_ack").expect("the map answers digest_ack");
+                    "digest_ack"
+                }
                 CommandCall::ApprovalList { .. } => {
                     result_type("approval_list").expect("the map answers approval_list");
                     "approval_list"
@@ -4304,6 +4432,8 @@ mod tests {
             (&CommandCall::GroupList, "group_list"),
             (&CommandCall::BoardList { archived: false }, "board_list"),
             (&CommandCall::AttentionList, "attention_list"),
+            (&CommandCall::DigestSnapshot, "digest_snapshot"),
+            (&CommandCall::DigestAck, "digest_ack"),
             (&CommandCall::McpList, "mcp_list"),
             (&CommandCall::PluginList, "plugin_list"),
             (&CommandCall::UserList, "user_list"),

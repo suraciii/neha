@@ -258,9 +258,18 @@
     -webkit-touch-callout: none;
   }
 
-  .roster__row:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    .roster__row:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .roster__row:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 
   /* The quiet row action is a sibling of the row button, never a nested

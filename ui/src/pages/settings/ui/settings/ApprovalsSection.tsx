@@ -22,6 +22,7 @@ import DetailRow from "@/shared/ui/DetailRow";
 import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Radio from "@/shared/ui/Radio";
 import type { SettingsReadStatus } from "../../model/store";
 import "./SettingsGroup.css";
@@ -123,6 +124,7 @@ export default function ApprovalsSection(props: {
   const [policyError, setPolicyError] = createSignal<MessageKey | null>(null);
   const [removingRule, setRemovingRule] = createSignal<string | null>(null);
   const [ruleError, setRuleError] = createSignal<MessageKey | null>(null);
+  const [armedRule, setArmedRule] = createSignal<string | null>(null);
 
   let approvalGroup: HTMLDivElement | undefined;
 
@@ -223,6 +225,7 @@ export default function ApprovalsSection(props: {
         setPolicyError(null);
         setRemovingRule(null);
         setRuleError(null);
+        setArmedRule(null);
       }
     },
   );
@@ -389,12 +392,14 @@ export default function ApprovalsSection(props: {
     } finally {
       setRemovingRule(null);
     }
-    if (!removed) setRuleError("settings.approvals.rules.removeError");
+    if (removed) setArmedRule(null);
+    else setRuleError("settings.approvals.rules.removeError");
   }
 
   function ruleRow(rule: Rule) {
     const pending = () => removingRule() === rule.rule;
     const computer = () => computerLabel(rule);
+    let removeButton: HTMLButtonElement | undefined;
     return (
       <div class="row" aria-busy={pending() ? "true" : undefined}>
         <span class={`chip chip--${rule.effect}`}>{t(`bot.rules.effect.${rule.effect}`)}</span>
@@ -419,12 +424,30 @@ export default function ApprovalsSection(props: {
             <span class="row__meta">{t("settings.approvals.rules.removing")}</span>
           </Show>
         </span>
-        <IconButton
-          icon="x"
+        <Show when={armedRule() !== rule.rule}>
+          <IconButton
+            ref={(element) => {
+              removeButton = element;
+            }}
+            icon="x"
+            label={removeLabel(rule)}
+            class="row__remove"
+            disabled={props.busy || pending()}
+            onClick={() => setArmedRule(rule.rule)}
+          />
+        </Show>
+        <InlineConfirm
+          armed={armedRule() === rule.rule}
+          hiddenTrigger
           label={removeLabel(rule)}
-          class="row__remove"
+          confirmLabel={t("settings.approvals.rules.remove")}
+          hint={t("settings.approvals.rules.removeHint")}
           disabled={props.busy || pending()}
-          onClick={() => void remove(rule)}
+          working={pending()}
+          fallback={() => removeButton}
+          onArm={() => setArmedRule(rule.rule)}
+          onCancel={() => setArmedRule(null)}
+          onConfirm={() => remove(rule)}
         />
       </div>
     );

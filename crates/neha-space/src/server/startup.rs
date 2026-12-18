@@ -1088,7 +1088,11 @@ impl SpaceServer {
                 links,
                 ssh,
                 screens: Arc::new(crate::screens::Screens::with_state(state)),
-                presence: crate::presence::Presence::with_clock(presence_clock),
+                presence: {
+                    let presence = crate::presence::Presence::with_clock(presence_clock);
+                    presence.anchor_digest_baseline(initial_seq);
+                    presence
+                },
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
                 locks: Arc::new(crate::commands::Locks::default()),
                 deployment: deployment_mode,

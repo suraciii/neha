@@ -4,6 +4,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { canManageTask, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./TaskCard.css";
@@ -65,9 +66,9 @@ export default function TaskCard(props: TaskCardProps) {
   return (
     <article class="task-card" data-task={props.task.task}>
       <header class="task-card__head">
-        <span class={`task-card__state task-card__state--${props.task.state} badge`}>
+        <Badge class={`task-card__state task-card__state--${props.task.state}`}>
           {t(`task.state.${props.task.state}` as MessageKey)}
-        </span>
+        </Badge>
         <Show when={props.onOpen} fallback={<h3 class="task-card__title">{title()}</h3>}>
           <button class="task-card__title" type="button" onClick={() => props.onOpen?.(props.task)}>
             {title()}
@@ -98,7 +99,7 @@ export default function TaskCard(props: TaskCardProps) {
           <Show when={props.task.tags.length > 0} fallback={<span>{t("task.noTags")}</span>}>
             <span class="task-card__tags">
               <For each={props.task.tags}>
-                {(tag) => <span class="task-card__tag badge">{tag}</span>}
+                {(tag) => <Badge class="task-card__tag">{tag}</Badge>}
               </For>
             </span>
           </Show>

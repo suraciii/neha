@@ -65,8 +65,9 @@
     resize: vertical;
   }
 
+  /* The shared keyboard ring comes from the reset's :focus-visible default;
+     the field only deepens its edge to ink on the same stop. */
   .input:focus-visible {
-    outline-offset: 0;
     border-color: var(--ink);
   }
 

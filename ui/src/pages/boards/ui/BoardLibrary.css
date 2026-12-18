@@ -134,9 +134,10 @@
     border-bottom: 1px solid var(--line);
   }
 
+  /* The File a Search result landed on: a quiet fill marks the row without
+     claiming keyboard focus, which belongs to --focus-ring alone. */
   .board-library__file.is-focused {
-    outline: 2px solid var(--control-line);
-    outline-offset: 4px;
+    background: var(--accent-wash);
   }
 
   .board-library__file-main {

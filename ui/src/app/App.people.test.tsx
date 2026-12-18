@@ -342,11 +342,15 @@ describe("Settings Members and Invitations", () => {
       press(view, "Create invitation");
       await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
 
-      press(view, "Copy link");
+      flush(() =>
+        fireEvent.click(within(view.baseElement).getByRole("button", { name: "Copy link" })),
+      );
       await waitFor(() =>
         expect(writeText).toHaveBeenCalledWith(`${location.origin}/space-invite#secret1`),
       );
-      await waitFor(() => expect(button(view, "Link copied")).toBeTruthy());
+      await waitFor(() =>
+        expect(within(view.baseElement).getByRole("button", { name: "Link copied" })).toBeTruthy(),
+      );
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }

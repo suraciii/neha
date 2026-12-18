@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type Account,
   type AuthenticatorSetup,
@@ -13,6 +13,7 @@ import {
 import { createResendCooldown } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { passkeySupported } from "@/shared/lib/webauthn";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
@@ -23,6 +24,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import { LoadingState } from "@/shared/ui/Spinner";
 import AccountAuthenticator from "./AccountAuthenticator";
 import AccountPasskeys from "./AccountPasskeys";
@@ -52,6 +54,14 @@ function sessionLabel(session: Session): string {
 // states microseconds since the epoch.
 function sessionStamp(microseconds: number): string {
   return dateTimeLabel(new Date(Math.floor(microseconds / 1_000)).toISOString());
+}
+
+// The Settings dialog's head protocol, matched structurally by SettingsDialog:
+// a pane subview names its own title and the Back that leaves it.
+export interface AccountSectionHead {
+  title: string;
+  backLabel: string;
+  onBack: () => void;
 }
 
 export default function AccountSection(props: {
@@ -89,6 +99,9 @@ export default function AccountSection(props: {
   onEnterDeviceCode: () => void;
   // A shell request to open the Connect phone dialog when this pane is shown.
   autoOpenPhoneConnect?: boolean;
+  // Settings owns one modal: the phone pairing becomes a pane subview there,
+  // replacing the Account body and declaring its title and Back.
+  onHead?: (head: AccountSectionHead | null) => void;
   onSignOutEverywhere: () => Promise<boolean>;
   onChangePassword: (current: string, next: string) => Promise<boolean>;
 }) {
@@ -114,6 +127,67 @@ export default function AccountSection(props: {
     (props.surface ?? "local-space") === "local-space" && isLocalLoopbackOnly(props.deployment);
   const showInlineCredentials = () => !localLoopbackSpace();
   const soloLocal = () => props.soloLocal === true;
+  // In Settings the phone pairing is a pane subview: it replaces the Account
+  // body, declares the head's title and Back, and owns one Escape step. The
+  // Console page and the standalone section keep the modal dialog.
+  const [phoneOpen, setPhoneOpen] = createSignal(false);
+  let accountRoot: HTMLElement | undefined;
+  const inlinePhone = () => props.onHead !== undefined;
+  const phoneConnectAvailable = () => props.deployment?.connect_enabled === true;
+  const phonePaneOpen = () =>
+    inlinePhone() && props.shown && phoneOpen() && phoneConnectAvailable();
+  function closePhone() {
+    setPhoneOpen(false);
+    queueMicrotask(() => {
+      accountRoot?.querySelector<HTMLElement>("[data-phone-connect-open]")?.focus();
+    });
+  }
+  // The shell's "Connect phone…" request opens the subview when the Account
+  // pane shows; the standalone modal keeps its own autoOpen.
+  createEffect(
+    () =>
+      [
+        props.autoOpenPhoneConnect === true,
+        props.shown,
+        inlinePhone(),
+        phoneConnectAvailable(),
+      ] as const,
+    ([wanted, shown, inline, available]) => {
+      if (wanted && shown && inline && available) setPhoneOpen(true);
+    },
+  );
+  // Leaving the Account pane, or losing the Connect phone entry, forgets the
+  // subview, so the next visit starts at the Account list.
+  createEffect(
+    () => props.shown && phoneConnectAvailable(),
+    (ready) => {
+      if (!ready) setPhoneOpen(false);
+    },
+  );
+  createEffect(
+    () => ({
+      head: props.onHead,
+      open: phonePaneOpen(),
+      title: t("settings.account.phone.title"),
+      backLabel: t("settings.account.phone.close"),
+    }),
+    ({ head, open, title, backLabel }) => {
+      if (head === undefined) return;
+      if (!open) {
+        head(null);
+        return;
+      }
+      head({ title, backLabel, onBack: closePhone });
+    },
+  );
+  onCleanup(() => props.onHead?.(null));
+  createEffect(
+    () => phonePaneOpen(),
+    (open) => {
+      if (!open) return;
+      return openShortcutLayer({ id: "phone-connect", close: closePhone });
+    },
+  );
   const [hostIdentity, setHostIdentity] = createSignal<
     (HostAccount & { has_authenticator: boolean; has_password?: boolean }) | null
   >(null);
@@ -552,7 +626,19 @@ export default function AccountSection(props: {
       <h3 id="settings-account-devices" class="settings-account__group-title">
         {t("settings.account.group.devices")}
       </h3>
-      <PhoneConnectSection deployment={props.deployment} autoOpen={props.autoOpenPhoneConnect} />
+      <PhoneConnectSection
+        deployment={props.deployment}
+        autoOpen={inlinePhone() ? undefined : props.autoOpenPhoneConnect}
+        inline={inlinePhone()}
+        open={inlinePhone() ? false : undefined}
+        onOpenChange={
+          inlinePhone()
+            ? (open) => {
+                if (open) setPhoneOpen(true);
+              }
+            : undefined
+        }
+      />
       <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
     </section>
   );
@@ -643,32 +729,35 @@ export default function AccountSection(props: {
                   </p>
                   <Show when={needsCurrentPassword()}>
                     <Field label={t("settings.account.password.current")}>
-                      <Input
+                      <PasswordInput
                         name="current_password"
-                        type="password"
                         autocomplete="current-password"
                         value={currentPassword()}
                         onInput={(event) => setCurrentPassword(event.currentTarget.value)}
+                        showLabel={t("common.showSecret")}
+                        hideLabel={t("common.hideSecret")}
                       />
                     </Field>
                   </Show>
                   <div class="field-row">
                     <Field label={t("settings.account.password.new")}>
-                      <Input
+                      <PasswordInput
                         name="new_password"
-                        type="password"
                         autocomplete="new-password"
                         value={newPassword()}
                         onInput={(event) => setNewPassword(event.currentTarget.value)}
+                        showLabel={t("common.showSecret")}
+                        hideLabel={t("common.hideSecret")}
                       />
                     </Field>
                     <Field label={t("settings.account.password.again")}>
-                      <Input
+                      <PasswordInput
                         name="new_password_again"
-                        type="password"
                         autocomplete="new-password"
                         value={againPassword()}
                         onInput={(event) => setAgainPassword(event.currentTarget.value)}
+                        showLabel={t("common.showSecret")}
+                        hideLabel={t("common.hideSecret")}
                       />
                     </Field>
                   </div>
@@ -712,328 +801,363 @@ export default function AccountSection(props: {
 
   return (
     <Show when={props.shown}>
-      <section class="settings-section settings-account">
-        <Show when={!props.hideTitle}>
-          <h2 class="settings-section__title">{t("settings.section.account")}</h2>
-        </Show>
-        <p class="settings-section__meta">
-          {props.account.display_name} · {props.identity || roleLabel(props.account.role)}
-        </p>
-        <Show when={props.operator && !isLocalDeployment(props.deployment)}>
-          <Badge tone="subtle">{t("settings.members.operator")}</Badge>
-        </Show>
+      <Show
+        when={phonePaneOpen()}
+        fallback={
+          <section
+            ref={(element) => {
+              accountRoot = element;
+            }}
+            class="settings-section settings-account"
+          >
+            <Show when={!props.hideTitle}>
+              <h2 class="settings-section__title">{t("settings.section.account")}</h2>
+            </Show>
+            <p class="settings-section__meta">
+              {props.account.display_name} · {props.identity || roleLabel(props.account.role)}
+            </p>
+            <Show when={props.operator && !isLocalDeployment(props.deployment)}>
+              <Badge tone="subtle">{t("settings.members.operator")}</Badge>
+            </Show>
 
-        <Show when={soloLocal()}>{devicesGroup()}</Show>
+            <Show when={soloLocal()}>{devicesGroup()}</Show>
 
-        <Show when={!soloLocal() && hasSignInGroup()}>
-          <section class="settings-account__group" aria-labelledby="settings-account-signin">
-            <h3 id="settings-account-signin" class="settings-account__group-title">
-              {t("settings.account.group.signin")}
-            </h3>
+            <Show when={!soloLocal() && hasSignInGroup()}>
+              <section class="settings-account__group" aria-labelledby="settings-account-signin">
+                <h3 id="settings-account-signin" class="settings-account__group-title">
+                  {t("settings.account.group.signin")}
+                </h3>
 
-            <Show when={showingVerifyEmail()}>
-              <div class="panel__form">
-                <h4 class="panel__subtitle">{t("console.verify.title")}</h4>
-                <p class="panel__note">{hostIdentity()?.email}</p>
-                <Show
-                  when={verifyRequested()}
-                  fallback={
-                    <>
-                      <p class="panel__note">
-                        {props.deployment?.initial_credit_enabled
-                          ? t("console.verify.hint_credit")
-                          : t("console.verify.hint")}
-                      </p>
-                      <Button
-                        variant="quiet"
-                        disabled={verifyBusy() || verifyCooldown.active()}
-                        onClick={() => void requestEmailVerification()}
-                      >
-                        {t("console.verify.send")}
-                      </Button>
-                    </>
-                  }
-                >
-                  <p class="panel__note" role="status">
-                    {t("console.verify.code_hint")}
-                  </p>
-                  <Field label={t("console.verify.code")}>
-                    <Input
-                      inputmode="numeric"
-                      autocomplete="one-time-code"
-                      pattern="[0-9]{6}"
-                      maxlength={6}
-                      value={verifyCode()}
-                      onInput={(event) =>
-                        setVerifyCode(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
+                <Show when={showingVerifyEmail()}>
+                  <div class="panel__form">
+                    <h4 class="panel__subtitle">{t("console.verify.title")}</h4>
+                    <p class="panel__note">{hostIdentity()?.email}</p>
+                    <Show
+                      when={verifyRequested()}
+                      fallback={
+                        <>
+                          <p class="panel__note">
+                            {props.deployment?.initial_credit_enabled
+                              ? t("console.verify.hint_credit")
+                              : t("console.verify.hint")}
+                          </p>
+                          <Button
+                            variant="quiet"
+                            disabled={verifyBusy() || verifyCooldown.active()}
+                            onClick={() => void requestEmailVerification()}
+                          >
+                            {t("console.verify.send")}
+                          </Button>
+                        </>
                       }
-                    />
-                  </Field>
-                  <div class="row__actions">
-                    <Button
-                      variant="quiet"
-                      disabled={verifyBusy() || verifyCooldown.active()}
-                      onClick={() => void requestEmailVerification()}
                     >
-                      {verifyCooldown.active()
-                        ? `${t("console.verify.resend")} (${verifyCooldown.remaining()}s)`
-                        : t("console.verify.resend")}
-                    </Button>
-                    <Button
-                      variant="primary"
-                      disabled={verifyBusy() || verifyCode().trim() === ""}
-                      onClick={() => void confirmEmailVerification()}
-                    >
-                      {t("console.verify.action")}
-                    </Button>
+                      <p class="panel__note" role="status">
+                        {t("console.verify.code_hint")}
+                      </p>
+                      <Field label={t("console.verify.code")}>
+                        <Input
+                          inputmode="numeric"
+                          autocomplete="one-time-code"
+                          pattern="[0-9]{6}"
+                          maxlength={6}
+                          value={verifyCode()}
+                          onInput={(event) =>
+                            setVerifyCode(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
+                          }
+                        />
+                      </Field>
+                      <div class="row__actions">
+                        <Button
+                          variant="quiet"
+                          disabled={verifyBusy() || verifyCooldown.active()}
+                          onClick={() => void requestEmailVerification()}
+                        >
+                          {verifyCooldown.active()
+                            ? `${t("console.verify.resend")} (${verifyCooldown.remaining()}s)`
+                            : t("console.verify.resend")}
+                        </Button>
+                        <Button
+                          variant="primary"
+                          disabled={verifyBusy() || verifyCode().trim() === ""}
+                          onClick={() => void confirmEmailVerification()}
+                        >
+                          {t("console.verify.action")}
+                        </Button>
+                      </div>
+                    </Show>
+                    <Show when={verifyError()}>
+                      <Banner tone="error">{verifyError()}</Banner>
+                    </Show>
                   </div>
                 </Show>
-                <Show when={verifyError()}>
-                  <Banner tone="error">{verifyError()}</Banner>
+
+                <Show when={canChangeEmail()}>
+                  <form
+                    class="panel__form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (emailCodeSent()) void confirmEmailChange();
+                      else void requestEmailChange();
+                    }}
+                  >
+                    <h4 class="panel__subtitle">{t("settings.account.email.title")}</h4>
+                    <p class="panel__note">{t("settings.account.email.hint")}</p>
+                    <p class="panel__note">{hostIdentity()?.email}</p>
+                    <Show when={emailNote()}>
+                      <p class="panel__note" role="status">
+                        {emailNote()}
+                      </p>
+                    </Show>
+                    <Show when={!emailChangeOpen()}>
+                      <div class="panel__foot panel__foot--end">
+                        <Button variant="quiet" disabled={emailBusy()} onClick={openEmailChange}>
+                          {t("settings.account.email.action")}
+                        </Button>
+                      </div>
+                    </Show>
+                    <Show when={emailChangeOpen()}>
+                      <Field label={t("settings.account.email.new")}>
+                        <Input
+                          name="new_email"
+                          type="email"
+                          autocomplete="email"
+                          value={newEmail()}
+                          onInput={(event) => {
+                            setNewEmail(event.currentTarget.value);
+                            setEmailError(null);
+                            // The code was sent to the address the User just left
+                            // behind, so an edited address starts the request again.
+                            if (emailCodeSent()) {
+                              setEmailCodeSent(false);
+                              setEmailCode("");
+                            }
+                            emailCooldown.reset();
+                          }}
+                        />
+                      </Field>
+                      <Show when={needsCurrentPassword()}>
+                        <Field label={t("settings.account.password.current")}>
+                          <PasswordInput
+                            name="email_password"
+                            autocomplete="current-password"
+                            value={emailPassword()}
+                            onInput={(event) => setEmailPassword(event.currentTarget.value)}
+                            showLabel={t("common.showSecret")}
+                            hideLabel={t("common.hideSecret")}
+                          />
+                        </Field>
+                      </Show>
+                      <Show when={hostIdentity()?.has_authenticator}>
+                        <Field
+                          label={t("settings.account.email.authenticator")}
+                          hint={
+                            emailCodeSent() && emailTotp().length !== 6
+                              ? t("settings.account.email.authenticator_resend_hint")
+                              : undefined
+                          }
+                        >
+                          <Input
+                            name="email_totp"
+                            inputmode="numeric"
+                            autocomplete="one-time-code"
+                            pattern="[0-9]{6}"
+                            maxlength={6}
+                            value={emailTotp()}
+                            onInput={(event) =>
+                              setEmailTotp(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
+                            }
+                          />
+                        </Field>
+                      </Show>
+                      <Show when={emailError()}>
+                        <Banner tone="error">{emailError()}</Banner>
+                      </Show>
+                      <Show when={emailCodeSent()}>
+                        <p class="panel__note" role="status">
+                          {t("settings.account.email.code_hint")}
+                        </p>
+                        <Field label={t("settings.account.email.code")}>
+                          <Input
+                            name="email_code"
+                            inputmode="numeric"
+                            autocomplete="one-time-code"
+                            pattern="[0-9]{6}"
+                            maxlength={6}
+                            value={emailCode()}
+                            onInput={(event) =>
+                              setEmailCode(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
+                            }
+                          />
+                        </Field>
+                        <div class="panel__foot panel__foot--end">
+                          <Button
+                            variant="quiet"
+                            disabled={emailBusy()}
+                            onClick={cancelEmailChange}
+                          >
+                            {t("common.cancel")}
+                          </Button>
+                          <Button
+                            variant="quiet"
+                            disabled={!emailResendReady()}
+                            onClick={() => void resendEmailCode()}
+                          >
+                            {emailCooldown.active()
+                              ? `${t("settings.account.email.send")} (${emailCooldown.remaining()}s)`
+                              : t("settings.account.email.send")}
+                          </Button>
+                          <Button variant="primary" type="submit" disabled={!emailConfirmReady()}>
+                            {emailBusy()
+                              ? t("common.working")
+                              : t("settings.account.email.confirm")}
+                          </Button>
+                        </div>
+                      </Show>
+                      <Show when={!emailCodeSent()}>
+                        <div class="panel__foot panel__foot--end">
+                          <Button
+                            variant="quiet"
+                            disabled={emailBusy()}
+                            onClick={cancelEmailChange}
+                          >
+                            {t("common.cancel")}
+                          </Button>
+                          <Button variant="primary" type="submit" disabled={!emailRequestReady()}>
+                            {emailBusy()
+                              ? t("common.working")
+                              : props.deployment?.email_delivery
+                                ? t("settings.account.email.send")
+                                : t("settings.account.email.action")}
+                          </Button>
+                        </div>
+                      </Show>
+                    </Show>
+                  </form>
+                </Show>
+
+                {credentialFactors()}
+              </section>
+            </Show>
+
+            <section class="settings-account__group" aria-labelledby="settings-account-sessions">
+              <div class="settings-account__sessions-head">
+                <h3 id="settings-account-sessions" class="settings-account__group-title">
+                  {t("settings.account.sessions")}
+                </h3>
+                <Show when={canRevokeOthers()}>
+                  <InlineConfirm
+                    armed={armedOthers()}
+                    label={t("settings.account.signOut.others")}
+                    actionVariant="ghost"
+                    actionSize="sm"
+                    confirmLabel={t("settings.account.signOut.others.confirm")}
+                    hint={t("settings.account.signOut.others.hint")}
+                    disabled={props.busy}
+                    onArm={() => {
+                      setArmedSignOutEverywhere(false);
+                      setArmedOthers(true);
+                    }}
+                    onCancel={() => setArmedOthers(false)}
+                    onConfirm={revokeOthers}
+                  />
                 </Show>
               </div>
-            </Show>
-
-            <Show when={canChangeEmail()}>
-              <form
+              <div
                 class="panel__form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (emailCodeSent()) void confirmEmailChange();
-                  else void requestEmailChange();
-                }}
-              >
-                <h4 class="panel__subtitle">{t("settings.account.email.title")}</h4>
-                <p class="panel__note">{t("settings.account.email.hint")}</p>
-                <p class="panel__note">{hostIdentity()?.email}</p>
-                <Show when={emailNote()}>
-                  <p class="panel__note" role="status">
-                    {emailNote()}
-                  </p>
-                </Show>
-                <Show when={!emailChangeOpen()}>
-                  <div class="panel__foot panel__foot--end">
-                    <Button variant="quiet" disabled={emailBusy()} onClick={openEmailChange}>
-                      {t("settings.account.email.action")}
-                    </Button>
-                  </div>
-                </Show>
-                <Show when={emailChangeOpen()}>
-                  <Field label={t("settings.account.email.new")}>
-                    <Input
-                      name="new_email"
-                      type="email"
-                      autocomplete="email"
-                      value={newEmail()}
-                      onInput={(event) => {
-                        setNewEmail(event.currentTarget.value);
-                        setEmailError(null);
-                        // The code was sent to the address the User just left
-                        // behind, so an edited address starts the request again.
-                        if (emailCodeSent()) {
-                          setEmailCodeSent(false);
-                          setEmailCode("");
-                        }
-                        emailCooldown.reset();
-                      }}
-                    />
-                  </Field>
-                  <Show when={needsCurrentPassword()}>
-                    <Field label={t("settings.account.password.current")}>
-                      <Input
-                        name="email_password"
-                        type="password"
-                        autocomplete="current-password"
-                        value={emailPassword()}
-                        onInput={(event) => setEmailPassword(event.currentTarget.value)}
-                      />
-                    </Field>
-                  </Show>
-                  <Show when={hostIdentity()?.has_authenticator}>
-                    <Field
-                      label={t("settings.account.email.authenticator")}
-                      hint={
-                        emailCodeSent() && emailTotp().length !== 6
-                          ? t("settings.account.email.authenticator_resend_hint")
-                          : undefined
-                      }
-                    >
-                      <Input
-                        name="email_totp"
-                        inputmode="numeric"
-                        autocomplete="one-time-code"
-                        pattern="[0-9]{6}"
-                        maxlength={6}
-                        value={emailTotp()}
-                        onInput={(event) =>
-                          setEmailTotp(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
-                        }
-                      />
-                    </Field>
-                  </Show>
-                  <Show when={emailError()}>
-                    <Banner tone="error">{emailError()}</Banner>
-                  </Show>
-                  <Show when={emailCodeSent()}>
-                    <p class="panel__note" role="status">
-                      {t("settings.account.email.code_hint")}
-                    </p>
-                    <Field label={t("settings.account.email.code")}>
-                      <Input
-                        name="email_code"
-                        inputmode="numeric"
-                        autocomplete="one-time-code"
-                        pattern="[0-9]{6}"
-                        maxlength={6}
-                        value={emailCode()}
-                        onInput={(event) =>
-                          setEmailCode(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
-                        }
-                      />
-                    </Field>
-                    <div class="panel__foot panel__foot--end">
-                      <Button variant="quiet" disabled={emailBusy()} onClick={cancelEmailChange}>
-                        {t("common.cancel")}
-                      </Button>
-                      <Button
-                        variant="quiet"
-                        disabled={!emailResendReady()}
-                        onClick={() => void resendEmailCode()}
-                      >
-                        {emailCooldown.active()
-                          ? `${t("settings.account.email.send")} (${emailCooldown.remaining()}s)`
-                          : t("settings.account.email.send")}
-                      </Button>
-                      <Button variant="primary" type="submit" disabled={!emailConfirmReady()}>
-                        {emailBusy() ? t("common.working") : t("settings.account.email.confirm")}
-                      </Button>
-                    </div>
-                  </Show>
-                  <Show when={!emailCodeSent()}>
-                    <div class="panel__foot panel__foot--end">
-                      <Button variant="quiet" disabled={emailBusy()} onClick={cancelEmailChange}>
-                        {t("common.cancel")}
-                      </Button>
-                      <Button variant="primary" type="submit" disabled={!emailRequestReady()}>
-                        {emailBusy()
-                          ? t("common.working")
-                          : props.deployment?.email_delivery
-                            ? t("settings.account.email.send")
-                            : t("settings.account.email.action")}
-                      </Button>
-                    </div>
-                  </Show>
-                </Show>
-              </form>
-            </Show>
-
-            {credentialFactors()}
-          </section>
-        </Show>
-
-        <section class="settings-account__group" aria-labelledby="settings-account-sessions">
-          <div class="settings-account__sessions-head">
-            <h3 id="settings-account-sessions" class="settings-account__group-title">
-              {t("settings.account.sessions")}
-            </h3>
-            <Show when={canRevokeOthers()}>
-              <InlineConfirm
-                armed={armedOthers()}
-                label={t("settings.account.signOut.others")}
-                actionVariant="ghost"
-                actionSize="sm"
-                confirmLabel={t("settings.account.signOut.others.confirm")}
-                hint={t("settings.account.signOut.others.hint")}
-                disabled={props.busy}
-                onArm={() => {
-                  setArmedSignOutEverywhere(false);
-                  setArmedOthers(true);
-                }}
-                onCancel={() => setArmedOthers(false)}
-                onConfirm={revokeOthers}
-              />
-            </Show>
-          </div>
-          <div
-            class="panel__form"
-            aria-busy={
-              props.sessionsStatus === "idle" || props.sessionsStatus === "loading"
-                ? "true"
-                : "false"
-            }
-          >
-            <Show when={props.sessionsStatus === "idle" || props.sessionsStatus === "loading"}>
-              <LoadingState label={t("settings.account.sessions.loading")} />
-            </Show>
-            <Show when={props.sessionsStatus === "error"}>
-              <Banner
-                tone="error"
-                action={
-                  <Button disabled={props.busy} onClick={() => void props.onRefreshSessions()}>
-                    {t("settings.account.sessions.retry")}
-                  </Button>
+                aria-busy={
+                  props.sessionsStatus === "idle" || props.sessionsStatus === "loading"
+                    ? "true"
+                    : "false"
                 }
               >
-                {t("settings.account.sessions.error")}
-              </Banner>
-            </Show>
-            <Show when={props.sessionsStatus === "ready"}>
-              <Show
-                when={props.sessions.length > 0}
-                fallback={
-                  <EmptyState
-                    align="start"
-                    size="sm"
-                    title={t("settings.account.sessions.empty")}
-                  />
-                }
-              >
-                <div class="rows" id="settings-account-sessions-list">
-                  <For each={props.sessions.filter((session) => session.current)}>{sessionRow}</For>
-                  <For
-                    each={
-                      otherSessionsOpen() || !currentSession()
-                        ? otherSessions()
-                        : otherSessions().slice(0, 3)
+                <Show when={props.sessionsStatus === "idle" || props.sessionsStatus === "loading"}>
+                  <LoadingState label={t("settings.account.sessions.loading")} />
+                </Show>
+                <Show when={props.sessionsStatus === "error"}>
+                  <Banner
+                    tone="error"
+                    action={
+                      <Button disabled={props.busy} onClick={() => void props.onRefreshSessions()}>
+                        {t("settings.account.sessions.retry")}
+                      </Button>
                     }
                   >
-                    {sessionRow}
-                  </For>
-                </div>
-                <Show when={currentSession() && otherSessions().length > 3}>
-                  <Button
-                    variant="ghost"
-                    iconEnd={otherSessionsOpen() ? "chevron-up" : "chevron-down"}
-                    ariaExpanded={otherSessionsOpen()}
-                    ariaControls="settings-account-sessions-list"
-                    onClick={() => setOtherSessionsOpen(!otherSessionsOpen())}
-                  >
-                    {otherSessionsOpen()
-                      ? t("settings.account.sessions.less")
-                      : t("settings.account.sessions.more", {
-                          count: otherSessions().length - 3,
-                        })}
-                  </Button>
+                    {t("settings.account.sessions.error")}
+                  </Banner>
                 </Show>
-              </Show>
+                <Show when={props.sessionsStatus === "ready"}>
+                  <Show
+                    when={props.sessions.length > 0}
+                    fallback={
+                      <EmptyState
+                        align="start"
+                        size="sm"
+                        title={t("settings.account.sessions.empty")}
+                      />
+                    }
+                  >
+                    <div class="rows" id="settings-account-sessions-list">
+                      <For each={props.sessions.filter((session) => session.current)}>
+                        {sessionRow}
+                      </For>
+                      <For
+                        each={
+                          otherSessionsOpen() || !currentSession()
+                            ? otherSessions()
+                            : otherSessions().slice(0, 3)
+                        }
+                      >
+                        {sessionRow}
+                      </For>
+                    </div>
+                    <Show when={currentSession() && otherSessions().length > 3}>
+                      <Button
+                        variant="ghost"
+                        iconEnd={otherSessionsOpen() ? "chevron-up" : "chevron-down"}
+                        ariaExpanded={otherSessionsOpen()}
+                        ariaControls="settings-account-sessions-list"
+                        onClick={() => setOtherSessionsOpen(!otherSessionsOpen())}
+                      >
+                        {otherSessionsOpen()
+                          ? t("settings.account.sessions.less")
+                          : t("settings.account.sessions.more", {
+                              count: otherSessions().length - 3,
+                            })}
+                      </Button>
+                    </Show>
+                  </Show>
+                </Show>
+                <div class="panel__foot panel__foot--end">{signOutControls()}</div>
+              </div>
+            </section>
+
+            <Show when={!soloLocal()}>{devicesGroup()}</Show>
+
+            <Show when={soloLocal()}>
+              <section
+                class="settings-account__group"
+                aria-label={t("settings.account.loginMethods")}
+              >
+                <Disclosure
+                  title={t("settings.account.loginMethods")}
+                  class="settings-account__login-methods"
+                >
+                  {credentialFactors()}
+                </Disclosure>
+              </section>
             </Show>
-            <div class="panel__foot panel__foot--end">{signOutControls()}</div>
-          </div>
-        </section>
-
-        <Show when={!soloLocal()}>{devicesGroup()}</Show>
-
-        <Show when={soloLocal()}>
-          <section class="settings-account__group" aria-label={t("settings.account.loginMethods")}>
-            <Disclosure
-              title={t("settings.account.loginMethods")}
-              class="settings-account__login-methods"
-            >
-              {credentialFactors()}
-            </Disclosure>
           </section>
-        </Show>
-      </section>
+        }
+      >
+        <PhoneConnectSection
+          deployment={props.deployment}
+          inline
+          open
+          onOpenChange={(open) => {
+            if (!open) closePhone();
+          }}
+        />
+      </Show>
     </Show>
   );
 }

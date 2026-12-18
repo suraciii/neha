@@ -1838,6 +1838,8 @@ mod tests {
             "missing-v48",
             "missing-v49",
             "missing-v50",
+            "missing-v51",
+            "missing-v52",
             "missing-v14",
             "missing-v15",
             "missing-v16",
@@ -1865,7 +1867,7 @@ mod tests {
                         .unwrap();
                 }
                 "missing-v37" | "missing-v38" | "missing-v40" | "missing-v44" | "missing-v45"
-                | "missing-v50" | "missing-v51" => {
+                | "missing-v50" | "missing-v51" | "missing-v52" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
                         .execute(&mut *transaction)
@@ -1879,6 +1881,7 @@ mod tests {
                         "missing-v45" => &V45_TABLES,
                         "missing-v50" => &neha_space::schema::V50_TABLES,
                         "missing-v51" => &neha_space::schema::V51_TABLES,
+                        "missing-v52" => &neha_space::schema::V52_TABLES,
                         _ => unreachable!(),
                     };
                     for table in tables {
@@ -2834,10 +2837,30 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-            assert!(count > 0, "migrated schema 48 source left {table} empty");
+            if table == "space_entities" {
+                assert_eq!(
+                    count, 0,
+                    "contracted schema 52 target must leave space_entities empty"
+                );
+            } else {
+                assert!(count > 0, "migrated schema 51 source left {table} empty");
+                assert!(
+                    migrated.contains(&format!("{table}: 0 -> {count}")),
+                    "a schema 51 source lacking v52 tables must rebuild {table} on target: {migrated}"
+                );
+            }
+        }
+        for canonical in ["space_users", "space_settings"] {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {canonical} WHERE space_id = $1"
+            )))
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
             assert!(
-                migrated.contains(&format!("{table}: 0 -> {count}")),
-                "a schema 48 source lacking v49 projection columns must rebuild {table} on target: {migrated}"
+                count > 0,
+                "migrated schema 51 source left canonical {canonical} empty"
             );
         }
         let mut tx = target.admin.begin().await.unwrap();
@@ -3101,13 +3124,39 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(sentinel_rows, 0, "{case} copied an untrusted cache row");
+            let sentinel_users: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM space_users WHERE space_id = $1 AND user_id = $2",
+            )
+            .bind(*seed.space.as_uuid())
+            .bind(sentinel.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(sentinel_users, 0, "{case} copied an untrusted user row");
             let entities: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
                     .bind(*seed.space.as_uuid())
                     .fetch_one(&target.admin)
                     .await
                     .unwrap();
-            assert_eq!(entities, 2, "{case} did not rebuild the authoritative user");
+            assert_eq!(
+                entities, 0,
+                "{case} must leave space_entities empty on a contracted schema 52 target"
+            );
+            let users: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
+                    .bind(*seed.space.as_uuid())
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(users, 1, "{case} did not rebuild the authoritative user");
+            let settings: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE space_id = $1")
+                    .bind(*seed.space.as_uuid())
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(settings, 1, "{case} did not rebuild space_settings");
             let reasoning: String = sqlx::query_scalar(
                 "SELECT text FROM run_reasoning WHERE space_id = $1 AND run = $2 AND step = 1",
             )
@@ -3244,7 +3293,8 @@ mod tests {
             .await
             .unwrap()
             .to_string();
-        assert!(migrated.contains("space_entities: 0 -> 1"), "{migrated}");
+        assert!(migrated.contains("space_entities: 0 -> 0"), "{migrated}");
+        assert!(migrated.contains("space_settings: 0 -> 1"), "{migrated}");
         assert!(migrated.contains("proj_files: 0 -> 0"), "{migrated}");
         assert!(migrated.contains("proj_file_scopes: 0 -> 0"), "{migrated}");
         let scoped: i64 =
@@ -3304,15 +3354,15 @@ mod tests {
         .unwrap();
         source.close().await.unwrap();
         sqlx::query(
-            "CREATE FUNCTION tamper_entity() RETURNS trigger LANGUAGE plpgsql AS \
-             $$ BEGIN NEW.data_json = '{\"tampered\":true}'; RETURN NEW; END $$",
+            "CREATE FUNCTION tamper_reasoning() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN NEW.text = 'tampered'; RETURN NEW; END $$",
         )
         .execute(&target.admin)
         .await
         .unwrap();
         sqlx::query(
-            "CREATE TRIGGER tamper_entity BEFORE INSERT ON space_entities \
-             FOR EACH ROW EXECUTE FUNCTION tamper_entity()",
+            "CREATE TRIGGER tamper_reasoning BEFORE INSERT ON run_reasoning \
+             FOR EACH ROW EXECUTE FUNCTION tamper_reasoning()",
         )
         .execute(&target.admin)
         .await
@@ -3324,10 +3374,17 @@ mod tests {
         assert!(
             refused
                 .to_string()
-                .contains("space_entities checksum differs"),
+                .contains("run_reasoning checksum differs"),
             "{refused}"
         );
-        for table in ["events", "accounts", "space_entities", "run_reasoning"] {
+        for table in [
+            "events",
+            "accounts",
+            "space_entities",
+            "space_users",
+            "space_settings",
+            "run_reasoning",
+        ] {
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
                     .fetch_one(&target.admin)
@@ -3336,6 +3393,91 @@ mod tests {
             assert_eq!(count, 0, "checksum mismatch left rows in {table}");
         }
         target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunked_migration_commits_multiple_batches_and_cleans_up_on_error() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL chunked migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite_rw(&database).await;
+        // Seed 600 rows (> COPY_BATCH_ROWS = 500) so copy_table_chunked commits
+        // across at least two separate PostgreSQL transactions.
+        for step in 1..=600_i64 {
+            sqlx::query(
+                "INSERT INTO run_reasoning \
+                 (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+                 VALUES ('chunked-run', ?, 'reasoning', 'reasoning', 9, 0, 0)",
+            )
+            .bind(step)
+            .execute(&mut source)
+            .await
+            .unwrap();
+        }
+        source.close().await.unwrap();
+
+        let ok_target = TestTarget::initialized(&url).await;
+        let summary = run_migration(&seed.root, &ok_target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(summary.contains("run_reasoning: 600 -> 600"), "{summary}");
+        let copied: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM run_reasoning WHERE space_id = $1 AND run = 'chunked-run'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&ok_target.admin)
+        .await
+        .unwrap();
+        assert_eq!(copied, 600);
+        ok_target.cleanup().await;
+
+        // Fail during the second chunk (step 550) after chunk 1 (500 rows) has
+        // already committed; error cleanup must purge every committed Space row.
+        let fail_target = TestTarget::initialized(&url).await;
+        sqlx::query(
+            "CREATE FUNCTION fail_second_chunk() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN IF NEW.step = 550 THEN RAISE EXCEPTION 'injected chunk 2 failure'; END IF; RETURN NEW; END $$",
+        )
+        .execute(&fail_target.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_second_chunk BEFORE INSERT ON run_reasoning \
+             FOR EACH ROW EXECUTE FUNCTION fail_second_chunk()",
+        )
+        .execute(&fail_target.admin)
+        .await
+        .unwrap();
+        let err = run_migration(&seed.root, &fail_target, false, false)
+            .await
+            .err()
+            .expect("second-chunk failure must return an error");
+        assert!(
+            err.to_string().contains("injected chunk 2 failure"),
+            "{err}"
+        );
+        for table in [
+            "events",
+            "accounts",
+            "space_users",
+            "space_settings",
+            "run_reasoning",
+        ] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&fail_target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0, "chunked cleanup left leaked rows in {table}");
+        }
+        fail_target.cleanup().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

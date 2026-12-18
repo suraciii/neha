@@ -1,7 +1,13 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CatalogVendor, Model, ModelOverrides, Provider } from "@/shared/api";
+import type {
+  CatalogVendor,
+  Model,
+  ModelOverrides,
+  Provider,
+  SpaceCreditSummary,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
@@ -416,6 +422,72 @@ describe("the default Model card", () => {
 
     view.setBusy(false);
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("fills the credit meter by the spent share and marks an exhausted grant", () => {
+    const credit = (overrides: Partial<SpaceCreditSummary> = {}): SpaceCreditSummary => ({
+      granted_micro_usd: 100_000_000,
+      spent_micro_usd: 25_000_000,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 25_000_000,
+      remaining_micro_usd: 75_000_000,
+      low_credit: false,
+      exhausted: false,
+      suspended: false,
+      global_paused: false,
+      ...overrides,
+    });
+    const view = renderSection({ deploymentCredit: credit() });
+    const meter = view.container.querySelector<HTMLElement>(".model-credit__meter");
+    if (!meter) throw new Error("no deployment credit meter");
+    // The bar grows with spend: a quarter spent is a quarter filled.
+    expect(meter.getAttribute("role")).toBe("progressbar");
+    expect(meter.getAttribute("aria-label")).toBe("Deployment credit balance");
+    expect(meter.getAttribute("aria-valuemin")).toBe("0");
+    expect(meter.getAttribute("aria-valuemax")).toBe("100000000");
+    expect(meter.getAttribute("aria-valuenow")).toBe("25000000");
+    expect(meter.getAttribute("aria-valuetext")).toBe("$25.00 spent of $100.00 granted");
+    expect(meter.className).not.toContain("meter--danger");
+    expect(meter.querySelector<HTMLElement>(".meter__fill")?.style.width).toBe("25%");
+    const line = view.container.querySelector(".model-credit__line");
+    expect(line?.textContent).toContain("$75.00 remaining");
+    expect(line?.textContent).toContain("$25.00 spent of $100.00 granted");
+
+    cleanup();
+    const exhausted = renderSection({
+      deploymentCredit: credit({
+        spent_micro_usd: 100_000_000,
+        model_spent_micro_usd: 100_000_000,
+        remaining_micro_usd: 0,
+        exhausted: true,
+      }),
+    });
+    const spent = exhausted.container.querySelector<HTMLElement>(".model-credit__meter");
+    if (!spent) throw new Error("no exhausted credit meter");
+    expect(spent.className).toContain("meter--danger");
+    expect(spent.getAttribute("aria-valuenow")).toBe("100000000");
+    expect(spent.querySelector<HTMLElement>(".meter__fill")?.style.width).toBe("100%");
+  });
+
+  it("keeps a zero grant as a full, spent credit bar", () => {
+    const view = renderSection({
+      deploymentCredit: {
+        granted_micro_usd: 0,
+        spent_micro_usd: 0,
+        compute_spent_micro_usd: 0,
+        model_spent_micro_usd: 0,
+        remaining_micro_usd: 0,
+        low_credit: false,
+        exhausted: true,
+        suspended: false,
+        global_paused: false,
+      },
+    });
+    const meter = view.container.querySelector<HTMLElement>(".model-credit__meter");
+    if (!meter) throw new Error("no zero-grant credit meter");
+    expect(meter.getAttribute("aria-valuemax")).toBe("100");
+    expect(meter.getAttribute("aria-valuenow")).toBe("100");
+    expect(meter.className).toContain("meter--danger");
   });
 });
 
@@ -1096,6 +1168,32 @@ describe("connected Providers", () => {
   });
 });
 
+describe("Model configuration return focus", () => {
+  it("returns to the configured Model's gear in Chinese", async () => {
+    setLocale("zh-CN");
+    const heads: Array<SettingsSectionHead | null> = [];
+    const view = renderSection({
+      onHead: (value) => {
+        heads.push(value);
+      },
+    });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /展开 .* 的模型/ })));
+    const configure = within(card).getByRole("button", { name: "配置 o3" });
+    expect(configure.getAttribute("data-model-configure")).toBe("m3");
+    flush(() => fireEvent.click(configure));
+    expect(document.querySelector(".model-config")).toBeTruthy();
+    expect(heads.at(-1)?.backLabel).toBe("返回模型");
+
+    heads.at(-1)?.onBack?.();
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
+    const restored = view.container.querySelector<HTMLButtonElement>('[data-model-configure="m3"]');
+    expect(restored?.getAttribute("aria-label")).toBe("配置 o3");
+    await waitFor(() => expect(document.activeElement).toBe(restored));
+  });
+});
+
 describe("Model pricing", () => {
   it("does not state an override for a free Model the Admin left alone", async () => {
     const onSet = vi.fn(async () => true);
@@ -1333,7 +1431,9 @@ describe("ModelSection read states", () => {
     });
     // The catalog stays readable in the everyday view; only its refresh is a
     // deliberate action inside the disclosure.
-    fireEvent.click(view.getByRole("button", { name: /Model catalog/ }));
+    const toggle = view.container.querySelector<HTMLElement>(".model-catalog__toggle");
+    if (!toggle) throw new Error("no Model catalog toggle");
+    fireEvent.click(toggle);
     flush();
 
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
@@ -1358,7 +1458,9 @@ describe("ModelSection read states", () => {
       },
     });
     expect(view.queryByRole("button", { name: "Add Provider" })).toBeNull();
-    fireEvent.click(view.getByRole("button", { name: /Model catalog/ }));
+    const toggle = view.container.querySelector<HTMLElement>(".model-catalog__toggle");
+    if (!toggle) throw new Error("no Model catalog toggle");
+    fireEvent.click(toggle);
     flush();
     expect(view.baseElement.textContent).toContain("https://catalog.example/v1.json");
     expect(view.queryByRole("button", { name: "Refresh catalog" })).toBeNull();

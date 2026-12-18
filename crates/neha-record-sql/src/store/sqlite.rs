@@ -270,7 +270,7 @@ impl SqliteStore {
         let mut writer = SqliteConnection::connect_with(&Self::connect_options(db_path))
             .await
             .map_err(sql_error)?;
-        schema::migrate(&mut writer)
+        Box::pin(schema::migrate(&mut writer))
             .await
             .map_err(|error| StoreError::Schema(error.to_string()))?;
         Ok(writer)
@@ -1478,6 +1478,10 @@ impl RecordBackend for SqliteStore {
     }
 
     fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn config_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
 
@@ -2953,6 +2957,7 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
         &state,
         applied_seq,
         last,
+        false,
     )
     .await?;
     transaction.commit().await.map_err(|error| {
@@ -3049,6 +3054,11 @@ async fn catch_up_projections(
             .await?;
         crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), cursor)
             .await?;
+        crate::projection::writer::write_used_bot_workspace_dirs(
+            &mut DbExec::Sqlite(&mut transaction),
+            plan.used_bot_workspace_dirs(),
+        )
+        .await?;
         transaction.commit().await.map_err(|error| {
             SqlError::CommitUnknown(format!("SQLite catch-up batch failed: {error}"))
         })?;
@@ -3069,6 +3079,11 @@ async fn catch_up_projections(
             .await?;
         crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), last)
             .await?;
+        crate::projection::writer::write_used_bot_workspace_dirs(
+            &mut DbExec::Sqlite(&mut transaction),
+            &state.used_bot_workspace_dirs,
+        )
+        .await?;
         transaction.commit().await.map_err(|error| {
             SqlError::CommitUnknown(format!("SQLite catch-up marker failed: {error}"))
         })?;

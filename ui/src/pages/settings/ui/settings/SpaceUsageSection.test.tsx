@@ -193,6 +193,7 @@ function renderSection(
       mode: MemberQuotaMode,
       limitMicroUsd: number | null,
     ) => Promise<boolean>;
+    onOpenModels?: () => void;
   } = {},
 ) {
   return render(() => (
@@ -211,7 +212,7 @@ function renderSection(
       onRefresh={options.onRefresh ?? (async () => {})}
       onSetDefaultLimit={options.onSetDefaultLimit ?? (async () => true)}
       onSetMemberLimit={options.onSetMemberLimit ?? (async () => true)}
-      onOpenModels={() => {}}
+      onOpenModels={options.onOpenModels ?? (() => {})}
     />
   ));
 }
@@ -663,6 +664,28 @@ describe("SpaceUsageSection reads", () => {
     expect(ledgerRow(view, "Ada").querySelector(".space-usage__member-amount")?.textContent).toBe(
       "—",
     );
+  });
+
+  it("warns about unpriced Models and opens Models from the warning banner", () => {
+    const onOpenModels = vi.fn();
+    const view = renderSection({
+      quota: quota({
+        unpriced_space_models: [
+          {
+            model_id: "m1",
+            provider_id: "p1",
+            provider_name: "OpenAI",
+            model_name: "GPT",
+          },
+        ],
+      }),
+      onOpenModels,
+    });
+    const warning = view.container.querySelector<HTMLElement>(".space-usage__warning");
+    expect(warning?.classList.contains("banner--warning")).toBe(true);
+    expect(warning?.textContent).toContain("Unpriced Space models: 1.");
+    fireEvent.click(within(warning as HTMLElement).getByRole("button", { name: "Set prices" }));
+    expect(onOpenModels).toHaveBeenCalledOnce();
   });
 
   it("keeps a same-period bill after a failed retry but not another period's", () => {

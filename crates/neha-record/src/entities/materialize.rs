@@ -50,6 +50,10 @@ pub struct DualWriteOptions {
     /// `board`, and `standing_work` into `space_entities` while
     /// `min_reader_version < 51`.
     pub core_entities: bool,
+    /// Dual-write Batch 2 config, security, preference, consent, screen,
+    /// question, and active-run entities into `space_entities` while
+    /// `min_reader_version < 52`.
+    pub config_entities: bool,
 }
 
 impl EntityMaterializer {
@@ -95,29 +99,33 @@ impl EntityMaterializer {
         scopes: &[RunScope],
         dual_write: DualWriteOptions,
     ) -> Result<Vec<EntityMutation>, EntityMaterializeError> {
+        if !dual_write.large_collections && !dual_write.core_entities && !dual_write.config_entities
+        {
+            return Ok(Vec::new());
+        }
         let mut output = MutationBuilder::default();
-        collect_settings(delta, state, &mut output)?;
-        collect_simple_maps(delta, dual_write.core_entities, &mut output)?;
+        if dual_write.config_entities {
+            collect_settings(delta, state, &mut output)?;
+        }
+        collect_simple_maps(delta, dual_write, &mut output)?;
         if dual_write.core_entities {
             collect_chats(delta, state, &mut output)?;
         }
-        collect_vec_entities(delta, state, &mut output)?;
+        if dual_write.config_entities {
+            collect_vec_entities(delta, state, &mut output)?;
+        }
         collect_set_entities(delta, dual_write, &mut output)?;
         if dual_write.large_collections {
             collect_dual_write_large_collections(delta, state, scopes, &mut output)?;
         }
         // One point lookup per Run for every child and reference pass.
         let runs = run_change_map(&delta.runs.changes);
-        collect_run_children(delta, state, &runs, &mut output)?;
-        collect_runs(delta, state, &runs, scopes, &mut output)?;
-        collect_run_scope_deletes(scopes, &mut output);
-        collect_pending_and_run_references(
-            delta,
-            state,
-            &runs,
-            dual_write.large_collections,
-            &mut output,
-        )?;
+        if dual_write.config_entities {
+            collect_run_children(delta, state, &runs, &mut output)?;
+            collect_runs(delta, state, &runs, scopes, &mut output)?;
+            collect_run_scope_deletes(scopes, &mut output);
+        }
+        collect_pending_and_run_references(delta, state, &runs, dual_write, &mut output)?;
         Ok(output.finish())
     }
 }
@@ -327,40 +335,46 @@ fn apply_order(delta: &OrderDelta, base: &[Id]) -> Vec<Id> {
 
 fn collect_simple_maps(
     delta: &StateDelta,
-    dual_write_core_entities: bool,
+    dual_write: DualWriteOptions,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
-    for (id, change) in &delta.users.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::User(UserDto::from(&touch.value)),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::User, id.to_string(), *seq),
+    if dual_write.config_entities {
+        for (id, change) in &delta.users.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::User(UserDto::from(&touch.value)),
+                    id.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => output.delete(EntityKindName::User, id.to_string(), *seq),
+            }
+        }
+        for (id, change) in &delta.providers.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::Provider(ProviderDto::from(&touch.value)),
+                    id.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::Provider, id.to_string(), *seq)
+                }
+            }
+        }
+        for (id, change) in &delta.models.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::Model(Box::new(ModelDto::from(&touch.value))),
+                    id.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::Model, id.to_string(), *seq)
+                }
+            }
         }
     }
-    for (id, change) in &delta.providers.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::Provider(ProviderDto::from(&touch.value)),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::Provider, id.to_string(), *seq),
-        }
-    }
-    for (id, change) in &delta.models.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::Model(Box::new(ModelDto::from(&touch.value))),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::Model, id.to_string(), *seq),
-        }
-    }
-    if dual_write_core_entities {
+    if dual_write.core_entities {
         for (id, change) in &delta.bots.changes {
             match change {
                 Change::Upsert(touch) => output.upsert(
@@ -396,116 +410,118 @@ fn collect_simple_maps(
             }
         }
     }
-    for ((user, scope), change) in &delta.notification_mutes.changes {
-        let id = tuple_json(&[
-            serde_json::to_value(user).expect("id serializes"),
-            serde_json::to_value(scope).expect("scope serializes"),
-        ]);
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::NotificationMute(NotificationMuteDto {
-                    user: *user,
-                    scope: *scope,
-                    muted: touch.value,
-                }),
-                id,
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::NotificationMute, id, *seq),
-        }
-    }
-    for (user, change) in &delta.in_flight_modes.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::InFlightMode(InFlightModeDto {
-                    user: *user,
-                    mode: touch.value,
-                }),
-                user.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::InFlightMode, user.to_string(), *seq)
+    if dual_write.config_entities {
+        for ((user, scope), change) in &delta.notification_mutes.changes {
+            let id = tuple_json(&[
+                serde_json::to_value(user).expect("id serializes"),
+                serde_json::to_value(scope).expect("scope serializes"),
+            ]);
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::NotificationMute(NotificationMuteDto {
+                        user: *user,
+                        scope: *scope,
+                        muted: touch.value,
+                    }),
+                    id,
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => output.delete(EntityKindName::NotificationMute, id, *seq),
             }
         }
-    }
-    for (user, change) in &delta.approval_modes.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::UserApprovalMode(UserApprovalModeDto {
-                    user: *user,
-                    mode: touch.value,
-                }),
-                user.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::UserApprovalMode, user.to_string(), *seq)
+        for (user, change) in &delta.in_flight_modes.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::InFlightMode(InFlightModeDto {
+                        user: *user,
+                        mode: touch.value,
+                    }),
+                    user.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::InFlightMode, user.to_string(), *seq)
+                }
             }
         }
-    }
-    for (user, change) in &delta.primary_bots.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::PrimaryBot(PrimaryBotDto {
-                    user: *user,
-                    bot: touch.value,
-                }),
-                user.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::PrimaryBot, user.to_string(), *seq)
+        for (user, change) in &delta.approval_modes.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::UserApprovalMode(UserApprovalModeDto {
+                        user: *user,
+                        mode: touch.value,
+                    }),
+                    user.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::UserApprovalMode, user.to_string(), *seq)
+                }
             }
         }
-    }
-    for (entry, change) in &delta.vault_last_uses.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::VaultLastUse(VaultLastUseDto {
-                    entry: *entry,
-                    at: touch.value.0,
-                    bot: touch.value.1,
-                }),
-                entry.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::VaultLastUse, entry.to_string(), *seq)
+        for (user, change) in &delta.primary_bots.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::PrimaryBot(PrimaryBotDto {
+                        user: *user,
+                        bot: touch.value,
+                    }),
+                    user.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::PrimaryBot, user.to_string(), *seq)
+                }
             }
         }
-    }
-    for (bot, change) in &delta.screen_moved_from.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::ScreenMove(ScreenMoveDto {
-                    bot: *bot,
-                    from_computer: touch.value,
-                }),
-                bot.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::ScreenMove, bot.to_string(), *seq)
+        for (entry, change) in &delta.vault_last_uses.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::VaultLastUse(VaultLastUseDto {
+                        entry: *entry,
+                        at: touch.value.0,
+                        bot: touch.value.1,
+                    }),
+                    entry.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::VaultLastUse, entry.to_string(), *seq)
+                }
             }
         }
-    }
-    for ((computer, bot), change) in &delta.screen_generations.changes {
-        let id = tuple_json(&[
-            serde_json::to_value(computer).expect("id serializes"),
-            serde_json::to_value(bot).expect("optional id serializes"),
-        ]);
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::ScreenGeneration(ScreenGenerationDto {
-                    computer: *computer,
-                    bot: *bot,
-                    generation: touch.value,
-                }),
-                id,
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::ScreenGeneration, id, *seq),
+        for (bot, change) in &delta.screen_moved_from.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::ScreenMove(ScreenMoveDto {
+                        bot: *bot,
+                        from_computer: touch.value,
+                    }),
+                    bot.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::ScreenMove, bot.to_string(), *seq)
+                }
+            }
+        }
+        for ((computer, bot), change) in &delta.screen_generations.changes {
+            let id = tuple_json(&[
+                serde_json::to_value(computer).expect("id serializes"),
+                serde_json::to_value(bot).expect("optional id serializes"),
+            ]);
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::ScreenGeneration(ScreenGenerationDto {
+                        computer: *computer,
+                        bot: *bot,
+                        generation: touch.value,
+                    }),
+                    id,
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => output.delete(EntityKindName::ScreenGeneration, id, *seq),
+            }
         }
     }
     Ok(())
@@ -880,19 +896,21 @@ fn collect_set_entities(
     dual_write: DualWriteOptions,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
-    for (user, inserted, seq) in &delta.primary_bot_initialized.changes {
-        if *inserted {
-            output.upsert(
-                &EntityPayload::PrimaryBotInitialized(UserIdDto { user: *user }),
-                user.to_string(),
-                *seq,
-            )?;
-        } else {
-            output.delete(
-                EntityKindName::PrimaryBotInitialized,
-                user.to_string(),
-                *seq,
-            );
+    if dual_write.config_entities {
+        for (user, inserted, seq) in &delta.primary_bot_initialized.changes {
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::PrimaryBotInitialized(UserIdDto { user: *user }),
+                    user.to_string(),
+                    *seq,
+                )?;
+            } else {
+                output.delete(
+                    EntityKindName::PrimaryBotInitialized,
+                    user.to_string(),
+                    *seq,
+                );
+            }
         }
     }
     if dual_write.large_collections {
@@ -912,71 +930,73 @@ fn collect_set_entities(
             }
         }
     }
-    for ((bot, user, computer), inserted, seq) in &delta.first_use_allowed.changes {
-        let id = id_tuple_json(&[*bot, *user, *computer]);
-        if *inserted {
-            output.upsert(
-                &EntityPayload::FirstUse(FirstUseDto {
-                    bot: *bot,
-                    user: *user,
-                    computer: *computer,
-                }),
-                id,
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::FirstUse, id, *seq);
+    if dual_write.config_entities {
+        for ((bot, user, computer), inserted, seq) in &delta.first_use_allowed.changes {
+            let id = id_tuple_json(&[*bot, *user, *computer]);
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::FirstUse(FirstUseDto {
+                        bot: *bot,
+                        user: *user,
+                        computer: *computer,
+                    }),
+                    id,
+                    *seq,
+                )?;
+            } else {
+                output.delete(EntityKindName::FirstUse, id, *seq);
+            }
         }
-    }
-    for ((bot, user, skill, script), inserted, seq) in &delta.script_runs.changes {
-        let id = tuple_json(&[
-            serde_json::to_value(bot).expect("id serializes"),
-            serde_json::to_value(user).expect("id serializes"),
-            serde_json::to_value(skill).expect("id serializes"),
-            Value::String(script.clone()),
-        ]);
-        if *inserted {
-            output.upsert(
-                &EntityPayload::ScriptRun(ScriptRunDto {
-                    bot: *bot,
-                    user: *user,
-                    skill: *skill,
-                    script: script.clone(),
-                }),
-                id,
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::ScriptRun, id, *seq);
+        for ((bot, user, skill, script), inserted, seq) in &delta.script_runs.changes {
+            let id = tuple_json(&[
+                serde_json::to_value(bot).expect("id serializes"),
+                serde_json::to_value(user).expect("id serializes"),
+                serde_json::to_value(skill).expect("id serializes"),
+                Value::String(script.clone()),
+            ]);
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::ScriptRun(ScriptRunDto {
+                        bot: *bot,
+                        user: *user,
+                        skill: *skill,
+                        script: script.clone(),
+                    }),
+                    id,
+                    *seq,
+                )?;
+            } else {
+                output.delete(EntityKindName::ScriptRun, id, *seq);
+            }
         }
-    }
-    for ((owner, computer), inserted, seq) in &delta.owner_computer_allowed.changes {
-        let id = tuple_json(&[
-            serde_json::to_value(owner).expect("id serializes"),
-            serde_json::to_value(computer).expect("id serializes"),
-        ]);
-        if *inserted {
-            output.upsert(
-                &EntityPayload::OwnerComputer(OwnerComputerDto {
-                    owner: *owner,
-                    computer: *computer,
-                }),
-                id,
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::OwnerComputer, id, *seq);
+        for ((owner, computer), inserted, seq) in &delta.owner_computer_allowed.changes {
+            let id = tuple_json(&[
+                serde_json::to_value(owner).expect("id serializes"),
+                serde_json::to_value(computer).expect("id serializes"),
+            ]);
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::OwnerComputer(OwnerComputerDto {
+                        owner: *owner,
+                        computer: *computer,
+                    }),
+                    id,
+                    *seq,
+                )?;
+            } else {
+                output.delete(EntityKindName::OwnerComputer, id, *seq);
+            }
         }
-    }
-    for (run, inserted, seq) in &delta.local_runs.changes {
-        if *inserted {
-            output.upsert(
-                &EntityPayload::LocalRun(RunIdDto { run: *run }),
-                run.to_string(),
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::LocalRun, run.to_string(), *seq);
+        for (run, inserted, seq) in &delta.local_runs.changes {
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::LocalRun(RunIdDto { run: *run }),
+                    run.to_string(),
+                    *seq,
+                )?;
+            } else {
+                output.delete(EntityKindName::LocalRun, run.to_string(), *seq);
+            }
         }
     }
     if dual_write.core_entities {
@@ -999,48 +1019,50 @@ fn collect_set_entities(
             }
         }
     }
-    for (run, change) in &delta.run_denied_calls.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::RunDeniedCalls(RunDeniedCallsDto {
-                    run: *run,
-                    calls: touch.value.clone(),
-                }),
-                run.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::RunDeniedCalls, run.to_string(), *seq)
+    if dual_write.config_entities {
+        for (run, change) in &delta.run_denied_calls.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::RunDeniedCalls(RunDeniedCallsDto {
+                        run: *run,
+                        calls: touch.value.clone(),
+                    }),
+                    run.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::RunDeniedCalls, run.to_string(), *seq)
+                }
             }
         }
-    }
-    for (run, inserted, seq) in &delta.screen_runs.changes {
-        if *inserted {
-            output.upsert(
-                &EntityPayload::ScreenRun(RunIdDto { run: *run }),
-                run.to_string(),
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::ScreenRun, run.to_string(), *seq);
+        for (run, inserted, seq) in &delta.screen_runs.changes {
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::ScreenRun(RunIdDto { run: *run }),
+                    run.to_string(),
+                    *seq,
+                )?;
+            } else {
+                output.delete(EntityKindName::ScreenRun, run.to_string(), *seq);
+            }
         }
-    }
-    for ((run, computer), inserted, seq) in &delta.app_control_runs.changes {
-        let id = tuple_json(&[
-            serde_json::to_value(run).expect("id serializes"),
-            serde_json::to_value(computer).expect("id serializes"),
-        ]);
-        if *inserted {
-            output.upsert(
-                &EntityPayload::AppControlRun(RunComputerDto {
-                    run: *run,
-                    computer: *computer,
-                }),
-                id,
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::AppControlRun, id, *seq);
+        for ((run, computer), inserted, seq) in &delta.app_control_runs.changes {
+            let id = tuple_json(&[
+                serde_json::to_value(run).expect("id serializes"),
+                serde_json::to_value(computer).expect("id serializes"),
+            ]);
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::AppControlRun(RunComputerDto {
+                        run: *run,
+                        computer: *computer,
+                    }),
+                    id,
+                    *seq,
+                )?;
+            } else {
+                output.delete(EntityKindName::AppControlRun, id, *seq);
+            }
         }
     }
     Ok(())
@@ -1550,35 +1572,37 @@ fn collect_pending_and_run_references(
     delta: &StateDelta,
     state: &State,
     runs: &RunChangeMap<'_>,
-    dual_write_large_collections: bool,
+    dual_write: DualWriteOptions,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
-    for (id, change) in &delta.questions.changes {
-        match change {
-            Change::Upsert(touch) => {
-                if question_retained(state, runs, &touch.value) {
-                    let mut dto = QuestionDto::from(&touch.value);
-                    if let Some(answer_id) = touch.value.answer
-                        && let Some((seq, entries)) = changed_value(
-                            state.run_steer_contexts.get(&(touch.value.run, answer_id)),
-                            &delta.run_steer_contexts.changes,
-                            &(touch.value.run, answer_id),
-                        )
-                    {
-                        dto.answer_app_context_seq = Some(seq);
-                        dto.answer_app_context = entries;
+    if dual_write.config_entities {
+        for (id, change) in &delta.questions.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    if question_retained(state, runs, &touch.value) {
+                        let mut dto = QuestionDto::from(&touch.value);
+                        if let Some(answer_id) = touch.value.answer
+                            && let Some((seq, entries)) = changed_value(
+                                state.run_steer_contexts.get(&(touch.value.run, answer_id)),
+                                &delta.run_steer_contexts.changes,
+                                &(touch.value.run, answer_id),
+                            )
+                        {
+                            dto.answer_app_context_seq = Some(seq);
+                            dto.answer_app_context = entries;
+                        }
+                        output.upsert(&EntityPayload::Question(dto), id.to_string(), touch.seq)?;
+                    } else {
+                        output.delete(EntityKindName::Question, id.to_string(), touch.seq);
                     }
-                    output.upsert(&EntityPayload::Question(dto), id.to_string(), touch.seq)?;
-                } else {
-                    output.delete(EntityKindName::Question, id.to_string(), touch.seq);
                 }
-            }
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::Question, id.to_string(), *seq);
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::Question, id.to_string(), *seq);
+                }
             }
         }
     }
-    if dual_write_large_collections {
+    if dual_write.large_collections {
         for (id, change) in &delta.vault_requests.changes {
             match change {
                 Change::Upsert(touch) => {
@@ -1597,6 +1621,9 @@ fn collect_pending_and_run_references(
                 }
             }
         }
+    }
+    if !dual_write.config_entities {
+        return Ok(());
     }
     // A run tombstone expires every decided/expired Question that was retained
     // only for that Run's active lifetime. Pending cards keep their independent

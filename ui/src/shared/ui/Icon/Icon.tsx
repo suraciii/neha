@@ -20,7 +20,6 @@ export type IconName =
   | "users"
   | "columns"
   | "bell"
-  | "settings"
   | "monitor"
   | "contrast"
   | "sun"

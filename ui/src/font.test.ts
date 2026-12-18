@@ -72,6 +72,31 @@ describe("bundled Latin font", () => {
   });
 });
 
+describe("bundled mono font", () => {
+  it("covers printable ASCII and the machine-data punctuation the interface shows", () => {
+    // Geist Mono carries commands, URLs, paths, identifiers, JSON, and code, so
+    // every printable ASCII character has to be in the bundled file. The
+    // non-ASCII set adds the typographic punctuation the mono surfaces put
+    // around machine data: keyboard arrows (Search's ↑/↓), the ellipsis and
+    // dashes of truncation and placeholders, the middle-dot separator, the
+    // multiplication/close sign, curly quotes, bullets, primes, and the minus
+    // sign. CJK is excluded because the mono stack falls back for Chinese.
+    const font = create(readFileSync(resolve(process.cwd(), "public/fonts/GeistMono-latin.woff2")));
+    if (!("hasGlyphForCodePoint" in font)) {
+      throw new Error("the bundled font is a collection, not a single font");
+    }
+    const printableAscii = Array.from({ length: 0x7f - 0x20 }, (_, index) =>
+      String.fromCodePoint(0x20 + index),
+    );
+    const machineDataPunctuation = "↑↓·…—–‘’“”×•−′″";
+    const characters = new Set([...printableAscii, ...machineDataPunctuation]);
+    const missing = [...characters].filter(
+      (char) => !font.hasGlyphForCodePoint(char.codePointAt(0) ?? 0),
+    );
+    expect(missing).toEqual([]);
+  });
+});
+
 describe("the interface font wiring", () => {
   it("declares the bundled Inter face, serves it first, and precaches it", () => {
     // Removing the face, or dropping Inter from the stack, would silently fall

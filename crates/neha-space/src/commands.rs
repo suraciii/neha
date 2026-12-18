@@ -1160,32 +1160,12 @@ async fn execute_inner(
         CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
         CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
         CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,
-        CommandCall::AttentionList => {
-            let pending_approvals = context
-                .store
-                .reader()
-                .pending_approvals(None, false)
-                .await
-                .map_err(store_error)?;
-            let pending_requests = context
-                .store
-                .reader()
-                .pending_vault_requests(Some(account.id), None, false)
-                .await
-                .map_err(store_error)?;
-            read(context.state, |state| {
-                serde_json::to_value(attention::attention_list_with(
-                    state,
-                    account.id,
-                    &pending_approvals,
-                    &pending_requests,
-                ))
-                .map_err(json_error)
-            })
-        }
+        CommandCall::AttentionList => attention::attention_list_command(context, account).await,
         CommandCall::ChatSuggestions { bot, locale } => {
             suggestions::chat_suggestions(context, account, bot, locale.as_deref()).await
         }
+        CommandCall::DigestSnapshot => attention::digest_snapshot(context, account).await,
+        CommandCall::DigestAck => attention::digest_ack(context, account).await,
         CommandCall::ApprovalList { chat } => {
             let pending_approvals = context
                 .store

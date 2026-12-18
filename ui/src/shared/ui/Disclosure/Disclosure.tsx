@@ -10,6 +10,10 @@ export interface DisclosureProps {
   title?: string;
   /** Rich trigger content; takes precedence over `title`. */
   summary?: JSX.Element;
+  /** Extra class for the trigger `<summary>`, for caller-owned row styling. */
+  summaryClass?: string;
+  /** Id of the region the trigger controls when the caller renders that region outside the fold. */
+  controls?: string;
   /** Controlled open state; when set, the parent owns the toggle. */
   open?: boolean;
   /** Initial open state for an uncontrolled disclosure. */
@@ -59,9 +63,9 @@ export default function Disclosure(props: DisclosureProps) {
       {/* biome-ignore lint/a11y/noStaticElementInteractions: <summary> is the native disclosure control of its <details>. */}
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: <summary> conveys the expanded state of its <details>. */}
       <summary
-        class="disclosure__trigger"
+        class={["disclosure__trigger", props.summaryClass ?? ""].filter(Boolean).join(" ")}
         aria-expanded={isOpen() ? "true" : "false"}
-        aria-controls={contentId()}
+        aria-controls={props.controls ?? contentId()}
         onClick={(event) => {
           event.preventDefault();
           toggle();

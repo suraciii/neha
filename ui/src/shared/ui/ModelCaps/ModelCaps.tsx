@@ -3,6 +3,7 @@ import { t } from "@/shared/i18n";
 import { modelThinks } from "@/shared/lib/modelPresentation";
 import { formatModelRate } from "@/shared/lib/usage";
 import Icon from "@/shared/ui/Icon";
+import Tooltip from "@/shared/ui/Tooltip";
 import "./ModelCaps.css";
 
 // A Model's context window in the short form a row has room for.
@@ -20,41 +21,29 @@ export default function ModelCaps(props: { model: Model; class?: string }) {
   const rate = () => formatModelRate(props.model.pricing);
   return (
     <span class={["model-caps", props.class ?? ""].filter(Boolean).join(" ")}>
-      <span
-        class="model-caps__text"
-        title={t("bot.model.context", { limit: `${props.model.context_limit}` })}
-      >
-        {shortTokens(props.model.context_limit)}
-      </span>
+      <Tooltip content={t("bot.model.context", { limit: `${props.model.context_limit}` })}>
+        <span class="model-caps__text">{shortTokens(props.model.context_limit)}</span>
+      </Tooltip>
       {props.model.reads_images ? (
-        <span
-          class="model-caps__mark"
-          role="img"
-          aria-label={t("bot.model.readsImages")}
-          title={t("bot.model.readsImages")}
-        >
-          <Icon name="image" size="sm" />
-        </span>
+        <Tooltip content={t("bot.model.readsImages")}>
+          <span class="model-caps__mark" role="img" aria-label={t("bot.model.readsImages")}>
+            <Icon name="image" size="sm" />
+          </span>
+        </Tooltip>
       ) : null}
       {props.model.tools ? (
-        <span
-          class="model-caps__mark"
-          role="img"
-          aria-label={t("bot.model.callsTools")}
-          title={t("bot.model.callsTools")}
-        >
-          <Icon name="wrench" size="sm" />
-        </span>
+        <Tooltip content={t("bot.model.callsTools")}>
+          <span class="model-caps__mark" role="img" aria-label={t("bot.model.callsTools")}>
+            <Icon name="wrench" size="sm" />
+          </span>
+        </Tooltip>
       ) : null}
       {modelThinks(props.model) ? (
-        <span
-          class="model-caps__mark"
-          role="img"
-          aria-label={t("bot.model.thinking.supported")}
-          title={t("bot.model.thinking.supported")}
-        >
-          <Icon name="sparkles" size="sm" />
-        </span>
+        <Tooltip content={t("bot.model.thinking.supported")}>
+          <span class="model-caps__mark" role="img" aria-label={t("bot.model.thinking.supported")}>
+            <Icon name="sparkles" size="sm" />
+          </span>
+        </Tooltip>
       ) : null}
       {rate() ? <span class="model-caps__text model-caps__rate">{rate()}</span> : null}
     </span>

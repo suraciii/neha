@@ -450,6 +450,54 @@ describe("Standing work", () => {
     expect(history.textContent).toContain("Run canceled");
     expect(history.textContent).toContain("stopped by the creator");
     expect(history.textContent).toContain("7 shown");
+    const outcomes = [
+      ...history.querySelectorAll(".standing-work__firing .standing-work__outcome"),
+    ];
+    expect(outcomes.length).toBeGreaterThan(0);
+    expect(outcomes.every((badge) => badge.classList.contains("badge"))).toBe(true);
+  });
+
+  it("hides the pause switch on a completed Automation and uses the shared status badge", async () => {
+    space.standingWork = [
+      standingWorkOf(),
+      standingWorkOf({
+        work: "sw3",
+        name: "One-off",
+        done: true,
+        next_due: null,
+        trigger: { kind: "schedule", at: "2026-01-05T14:30:00.000Z" },
+        time_zone: "America/New_York",
+      }),
+    ];
+    const view = await openChat();
+    await openStanding(view);
+    expect(pauseSwitch(view).disabled).toBe(false);
+    expect(row(view, "sw3").querySelector("input[role='switch']")).toBeNull();
+    expect(row(view, "sw3").textContent).toContain("Completed");
+    const status = row(view, "sw3").querySelector(".standing-work__status");
+    expect(status?.classList.contains("badge")).toBe(true);
+    expect(status?.textContent).toBe("Completed");
+  });
+
+  it("shows the shared loading state while a history read is pending", async () => {
+    space.standingWork = [standingWorkOf()];
+    const view = await openChat();
+    // The overview prefetches a row's history; hold that read too so the
+    // row's own History action stays pending while the fold is open.
+    const releasePrefetch = space.holdCommand("standing_work_history");
+    const releaseHistory = space.holdCommand("standing_work_history");
+    try {
+      await openStanding(view);
+      flush(() => fireEvent.click(menuAction(view, "History")));
+      const history = element(view, "[data-standing-history='sw1']");
+      await waitFor(() => expect(history.querySelector(".loading-state")).toBeTruthy());
+      const loading = history.querySelector(".loading-state");
+      expect(loading?.getAttribute("role")).toBe("status");
+      expect(loading?.textContent).toContain("Loading history…");
+    } finally {
+      releasePrefetch();
+      releaseHistory();
+    }
   });
 
   it("shows the empty state in English and Chinese", async () => {

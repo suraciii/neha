@@ -5,7 +5,7 @@ import { locale, t } from "@/shared/i18n";
 import { dayLabel } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
+import Disclosure from "@/shared/ui/Disclosure";
 import type { SettingsReadStatus } from "../../model/store";
 
 // A value the record does not state. A missing field is not a stated value:
@@ -76,17 +76,19 @@ export default function CatalogSection(props: {
   return (
     <div class="model-catalog">
       <div class="model-catalog__line">
-        <button
-          class="model-catalog__toggle"
-          type="button"
-          aria-expanded={open() ? "true" : "false"}
-          aria-controls="model-catalog"
-          onClick={() => setOpen(!open())}
-        >
-          <Icon name={open() ? "chevron-up" : "chevron-down"} size="sm" />
-          <span class="model-catalog__title">{t("settings.catalog.title")}</span>
-          <span class="model-catalog__summary">{summary()}</span>
-        </button>
+        <Disclosure
+          class="model-catalog__fold"
+          summaryClass="model-catalog__toggle"
+          controls="model-catalog"
+          open={open()}
+          onToggle={(next) => setOpen(next)}
+          summary={
+            <span class="model-catalog__label">
+              <span class="model-catalog__title">{t("settings.catalog.title")}</span>
+              <span class="model-catalog__summary">{summary()}</span>
+            </span>
+          }
+        />
         <Show when={props.admin}>
           <Button variant="ghost" size="sm" disabled={props.busy} onClick={() => void refresh()}>
             {props.busy ? t("common.working") : t("settings.catalog.refresh")}

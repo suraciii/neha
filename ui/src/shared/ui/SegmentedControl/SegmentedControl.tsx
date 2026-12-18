@@ -54,6 +54,15 @@ export default function SegmentedControl<T extends string>(props: {
     },
   );
 
+  // A value the options no longer hold leaves no selected item; the first
+  // usable item keeps the group reachable with one Tab stop.
+  const tabStop = createMemo(() => {
+    if (props.items.some((item) => item.value === props.value)) return props.value;
+    return (
+      props.items.find((item) => !props.disabled && !item.disabled)?.value ?? props.items[0]?.value
+    );
+  });
+
   function onKeyDown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;
     const buttons = Array.from(
@@ -101,7 +110,7 @@ export default function SegmentedControl<T extends string>(props: {
                   data-value={value}
                   disabled={props.disabled || current().disabled}
                   aria-pressed={props.value === value ? "true" : "false"}
-                  tabindex={props.value === value ? 0 : -1}
+                  tabindex={tabStop() === value ? 0 : -1}
                   onClick={() => props.onChange(value)}
                 >
                   <Show when={current().icon}>{(icon) => <Icon name={icon()} size="sm" />}</Show>

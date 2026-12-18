@@ -136,6 +136,8 @@ mod tests {
                 item(AttentionKind::Question, "Which environment?"),
                 item(AttentionKind::Credential, "Deploy\tkey"),
             ],
+            recent_outcomes: None,
+            digest_seen_at: None,
         };
         let mut shown = Vec::new();
         write_list(&mut shown, &result).unwrap();
@@ -154,7 +156,15 @@ mod tests {
     #[test]
     fn attention_names_the_empty_answer() {
         let mut shown = Vec::new();
-        write_list(&mut shown, &AttentionListResult { items: Vec::new() }).unwrap();
+        write_list(
+            &mut shown,
+            &AttentionListResult {
+                items: Vec::new(),
+                recent_outcomes: None,
+                digest_seen_at: None,
+            },
+        )
+        .unwrap();
         assert_eq!(
             String::from_utf8(shown).unwrap(),
             "Nothing waits for you.\n"

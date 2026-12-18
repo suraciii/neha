@@ -10,6 +10,7 @@ import type {
   SearchResult,
   SearchResults,
 } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
 import SearchDialog, { type RecentSearchVisit, type SearchFilters } from "./SearchDialog";
 
@@ -307,6 +308,9 @@ describe("the command palette", () => {
     // occupy three separate mutually-exclusive controls.
     const selects = [...document.querySelectorAll<HTMLSelectElement>(".search__select")];
     expect(selects).toHaveLength(2);
+    // Both filter selects are the shared Field Select, so their surface and
+    // chevron match every other select in the client.
+    expect(selects.every((select) => select.classList.contains("select"))).toBe(true);
     const [scope, range] = selects;
     if (!scope || !range) throw new Error("no filter selects");
     const values = [...scope.options].map((option) => option.value);
@@ -390,9 +394,26 @@ describe("the command palette", () => {
     const foot = document.querySelector(".search__foot");
     const keys = [...(foot?.querySelectorAll("kbd") ?? [])].map((kbd) => kbd.textContent);
     expect(keys).toEqual(["↑", "↓", "↵", "Esc"]);
+    const labels = [...(foot?.querySelectorAll("kbd") ?? [])].map((kbd) =>
+      kbd.getAttribute("aria-label"),
+    );
+    expect(labels).toEqual(["Up arrow", "Down arrow", "Enter", "Escape"]);
     expect(foot?.textContent).toContain("Navigate");
     expect(foot?.textContent).toContain("Open");
     expect(foot?.textContent).toContain("Clear or close");
+  });
+
+  it("names the keyboard caps in the reader's language", () => {
+    try {
+      flush(() => setLocale("zh-CN"));
+      openSearch();
+      const labels = [...document.querySelectorAll(".search__foot kbd")].map((kbd) =>
+        kbd.getAttribute("aria-label"),
+      );
+      expect(labels).toEqual(["上方向键", "下方向键", "Enter", "Esc 键"]);
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
   });
 
   it("labels a Board match as a Board instead of a Group and opens it", async () => {
@@ -429,6 +450,9 @@ describe("the command palette", () => {
     type("zzz");
     await vi.advanceTimersByTimeAsync(150);
     expect(document.querySelector(".search__body")?.textContent).toContain("Searching…");
+    const loading = document.querySelector(".search__body .loading-state");
+    expect(loading?.getAttribute("role")).toBe("status");
+    expect(loading?.textContent).toContain("Searching…");
     release?.();
     await vi.advanceTimersByTimeAsync(0);
     expect(document.querySelector(".search__body")?.textContent).toContain("No matches for “zzz”.");

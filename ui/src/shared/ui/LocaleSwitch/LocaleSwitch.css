@@ -28,9 +28,22 @@
     color: var(--ink);
   }
 
-  .locale-switch:has(.locale-switch__select:focus-visible) {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    .locale-switch:has(.locale-switch__select:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+
+    /* The wrapper owns the ring; the transparent select stays quiet. */
+    .locale-switch__select:focus-visible {
+      box-shadow: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .locale-switch:has(.locale-switch__select:focus-visible) {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 
   .locale-switch__globe {

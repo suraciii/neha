@@ -93,7 +93,7 @@ export default function RosterAccountMenu(props: {
           )}
         </Show>
         <MenuItem
-          icon="settings"
+          icon="gear"
           label={t(props.consoleLinks ? "spaces.hosted.settings" : "roster.settings")}
           onSelect={props.onSettings}
         />

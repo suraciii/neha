@@ -26,8 +26,6 @@ import WelcomeDie from "./WelcomeDie";
 // through SpaceList, so it loads the co-located primitive sheets directly.
 import "@/shared/ui/Banner/Banner.css";
 import "@/shared/ui/Field/Field.css";
-import "@/shared/ui/FilterChip/FilterChip.css";
-import "@/shared/ui/Switch/Switch.css";
 
 function hostLabel(origin: string): string {
   try {

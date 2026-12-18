@@ -17,9 +17,13 @@ use crate::db::DbExec;
 use crate::entities::DualWriteOptions;
 use crate::entities::{EntityMaterializer, write_entities};
 use crate::projection::{
-    BoardGrantRow, BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, GroupMemberRow,
-    GroupRow, HotProjectionRows, HydratedProjectionTrust, ProjectionMetadata, ProjectionTable,
-    StandingWorkRow, StoredActiveRunChildrenRow, StoredEntityRow, StoredVaultRunGrantRow, writer,
+    ActiveRunEntryRow, ActiveRunRow, ApprovalRuleRow, BoardGrantRow, BoardRow, BotRow, ChatRow,
+    ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow, GroupRow, HotProjectionRows,
+    HydratedProjectionTrust, McpRow, ModelRow, NotificationMuteRow, OwnerComputerConsentRow,
+    PluginRow, ProjectionMetadata, ProjectionMutation, ProjectionTable, ProviderRow, QuestionRow,
+    ScreenGenerationRow, ScreenMoveRow, ScriptRunConsentRow, SkillRow, SpaceSettingsRow,
+    SpaceUserRow, StandingWorkRow, StoredActiveRunChildrenRow, StoredEntityRow,
+    StoredVaultRunGrantRow, UserPreferenceRow, VaultEntryRow, writer,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::state::{State, WakeupState};
@@ -230,10 +234,11 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
     })
 }
 
-/// Loads all retained `space_entities` rows inside the caller's read snapshot,
-/// skipping retired large-collection kinds (`memory`, `vault_request`, `vault_use`)
-/// promoted in schema 50 and Batch 1 core runtime entity kinds (`bot`, `computer`,
-/// `computer_grant`, `chat`, `group`, `board`, `standing_work`) promoted in schema 51.
+/// Probes `space_entities` for stray rows on a brand-new seq0 Space.
+///
+/// All 43 legacy entity kinds now live in their canonical SQL tables and are
+/// hydrated via [`load_hot_projection_rows`], so non-fresh cold opens perform
+/// zero reads against `space_entities`.
 pub async fn load_stored_entities(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<StoredEntityRow>, StoreError> {
@@ -241,14 +246,10 @@ pub async fn load_stored_entities(
     entity_q
         .push(
             "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-             FROM space_entities WHERE ",
+             FROM space_entities",
         )
-        .where_space()
-        .push(
-            "kind NOT IN ('memory', 'vault_request', 'vault_use', \
-             'bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work') \
-             ORDER BY kind, entity_id",
-        );
+        .where_space_only()
+        .push(" ORDER BY kind, entity_id LIMIT 1");
     let entity_rows = exec.fetch_all(entity_q).await?;
     entity_rows
         .into_iter()
@@ -265,17 +266,31 @@ pub async fn load_stored_entities(
         .map_err(StoreError::from)
 }
 
-/// Loads active-run children (`proj_runs`, `proj_run_actions`) and active
-/// non-persistent `vault_run_grants` inside the caller's read snapshot.
+/// Loads active-run children (`proj_runs`, `proj_run_actions`), active
+/// non-persistent `vault_run_grants`, and all canonical Hot entity tables
+/// inside the caller's read snapshot.
 pub async fn load_hot_projection_rows(
     exec: &mut DbExec<'_>,
 ) -> Result<HotProjectionRows, StoreError> {
+    let mut rows = HotProjectionRows::default();
+    Box::pin(load_hot_run_children(exec, &mut rows)).await?;
+    Box::pin(load_hot_runtime_entities(exec, &mut rows)).await?;
+    Box::pin(load_hot_config_entities(exec, &mut rows)).await?;
+    Box::pin(load_hot_pref_and_consent_entities(exec, &mut rows)).await?;
+    Box::pin(load_hot_active_run_entities(exec, &mut rows)).await?;
+    Ok(rows)
+}
+
+async fn load_hot_run_children(
+    exec: &mut DbExec<'_>,
+    rows: &mut HotProjectionRows,
+) -> Result<(), StoreError> {
     let mut active_run_q = exec.sql();
     active_run_q
         .push("SELECT run_id, status, seq, steps_json, actions_json FROM proj_runs WHERE ")
         .where_space()
         .push("status IN ('queued', 'running', 'waiting') ORDER BY run_id");
-    let active_runs = exec
+    rows.active_runs = exec
         .fetch_all(active_run_q)
         .await?
         .into_iter()
@@ -302,7 +317,7 @@ pub async fn load_hot_projection_rows(
             "status IN ('queued', 'running', 'waiting')) \
              ORDER BY run_id ASC, step ASC, seq ASC, action_id ASC",
         );
-    let active_run_actions = exec
+    rows.active_run_actions = exec
         .fetch_all(active_run_actions_q)
         .await?
         .iter()
@@ -322,7 +337,7 @@ pub async fn load_hot_projection_rows(
             "status IN ('queued', 'running', 'waiting')) \
              ORDER BY run_id ASC, granted_entry_id ASC",
         );
-    let vault_run_grants = exec
+    rows.vault_run_grants = exec
         .fetch_all(grants_q)
         .await?
         .into_iter()
@@ -333,7 +348,13 @@ pub async fn load_hot_projection_rows(
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    Ok(())
+}
 
+async fn load_hot_runtime_entities(
+    exec: &mut DbExec<'_>,
+    rows: &mut HotProjectionRows,
+) -> Result<(), StoreError> {
     let mut bots_q = exec.sql();
     bots_q
         .push(
@@ -594,21 +615,553 @@ pub async fn load_hot_projection_rows(
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    rows.bots = bots;
+    rows.computers = computers;
+    rows.computer_grants = computer_grants;
+    rows.chats = chats;
+    rows.groups = groups;
+    rows.group_members = group_members;
+    rows.boards = boards;
+    rows.board_grants = board_grants;
+    rows.standing_works = standing_works;
+    Ok(())
+}
 
-    Ok(HotProjectionRows {
-        active_runs,
-        active_run_actions,
-        vault_run_grants,
-        bots,
-        computers,
-        computer_grants,
-        chats,
-        groups,
-        group_members,
-        boards,
-        board_grants,
-        standing_works,
-    })
+async fn load_hot_config_entities(
+    exec: &mut DbExec<'_>,
+    rows: &mut HotProjectionRows,
+) -> Result<(), StoreError> {
+    let mut space_settings_q = exec.sql();
+    space_settings_q
+        .push(
+            "SELECT singleton, default_thinking, review_model_id, welcome_bot_setting, \
+             standing_work_paused, allow_personal_providers_setting, desktop_quotas_json, \
+             user_order_json, computer_order_json, group_order_json, updated_seq \
+             FROM space_settings",
+        )
+        .where_space_only()
+        .push(" ORDER BY singleton ASC");
+    let space_settings = exec
+        .fetch_all(space_settings_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(SpaceSettingsRow {
+                singleton: row.get_str("singleton")?,
+                default_thinking: row.get_opt_str("default_thinking")?,
+                review_model_id: row.get_opt_str("review_model_id")?,
+                welcome_bot_setting: row.get_opt_int("welcome_bot_setting")?,
+                standing_work_paused: row.get_int("standing_work_paused")?,
+                allow_personal_providers_setting: row
+                    .get_opt_int("allow_personal_providers_setting")?,
+                desktop_quotas_json: row.get_opt_str("desktop_quotas_json")?,
+                user_order_json: row.get_str("user_order_json")?,
+                computer_order_json: row.get_str("computer_order_json")?,
+                group_order_json: row.get_str("group_order_json")?,
+                updated_seq: row.get_i64("updated_seq")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut space_users_q = exec.sql();
+    space_users_q
+        .push("SELECT user_id, display_name, role, authenticator, updated_seq FROM space_users")
+        .where_space_only()
+        .push(" ORDER BY user_id ASC");
+    let space_users = exec
+        .fetch_all(space_users_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(SpaceUserRow {
+                user_id: row.get_str("user_id")?,
+                display_name: row.get_str("display_name")?,
+                role: row.get_str("role")?,
+                authenticator: row.get_int("authenticator")?,
+                updated_seq: row.get_i64("updated_seq")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut providers_q = exec.sql();
+    providers_q
+        .push(
+            "SELECT provider_id, protocol, base_url, vendor, metadata_vendor, discovery_mode, \
+             owner_id, scope, name, enabled FROM providers",
+        )
+        .where_space_only()
+        .push(" ORDER BY provider_id ASC");
+    let providers = exec
+        .fetch_all(providers_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ProviderRow {
+                provider_id: row.get_str("provider_id")?,
+                protocol: row.get_str("protocol")?,
+                base_url: row.get_str("base_url")?,
+                vendor: row.get_opt_str("vendor")?,
+                metadata_vendor: row.get_opt_str("metadata_vendor")?,
+                discovery_mode: row.get_opt_str("discovery_mode")?,
+                owner_id: row.get_opt_str("owner_id")?,
+                scope: row.get_str("scope")?,
+                name: row.get_opt_str("name")?,
+                enabled: row.get_opt_int("enabled")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut models_q = exec.sql();
+    models_q
+        .push(
+            "SELECT model_id, provider_id, name, context_limit, max_output, reads_images, thinks, \
+             tools, thinking_json, thinking_levels_json, source_json, overrides_json, \
+             display_name, status, release_date, metadata_unavailable, field_sources_json, \
+             pricing_json, scope, is_default FROM models",
+        )
+        .where_space_only()
+        .push(" ORDER BY model_id ASC");
+    let models = exec
+        .fetch_all(models_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ModelRow {
+                model_id: row.get_str("model_id")?,
+                provider_id: row.get_str("provider_id")?,
+                name: row.get_str("name")?,
+                context_limit: row.get_i64("context_limit")?,
+                max_output: row.get_i64("max_output")?,
+                reads_images: row.get_int("reads_images")?,
+                thinks: row.get_int("thinks")?,
+                tools: row.get_int("tools")?,
+                thinking_json: row.get_opt_str("thinking_json")?,
+                thinking_levels_json: row.get_str("thinking_levels_json")?,
+                source_json: row.get_opt_str("source_json")?,
+                overrides_json: row.get_opt_str("overrides_json")?,
+                display_name: row.get_opt_str("display_name")?,
+                status: row.get_opt_str("status")?,
+                release_date: row.get_opt_str("release_date")?,
+                metadata_unavailable: row.get_opt_int("metadata_unavailable")?,
+                field_sources_json: row.get_opt_str("field_sources_json")?,
+                pricing_json: row.get_opt_str("pricing_json")?,
+                scope: row.get_str("scope")?,
+                is_default: row.get_int("is_default")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut rules_q = exec.sql();
+    rules_q
+        .push(
+            "SELECT rule_id, bot_id, user_id, effect, tool, command_prefix, path_prefix, \
+             server_id, skill_id, script, screen, app_computer_id, computer_id, seq, ordinal \
+             FROM approval_rules",
+        )
+        .where_space_only()
+        .push(" ORDER BY ordinal ASC, rule_id ASC");
+    let approval_rules = exec
+        .fetch_all(rules_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ApprovalRuleRow {
+                rule_id: row.get_str("rule_id")?,
+                bot_id: row.get_str("bot_id")?,
+                user_id: row.get_str("user_id")?,
+                effect: row.get_str("effect")?,
+                tool: row.get_str("tool")?,
+                command_prefix: row.get_opt_str("command_prefix")?,
+                path_prefix: row.get_opt_str("path_prefix")?,
+                server_id: row.get_opt_str("server_id")?,
+                skill_id: row.get_opt_str("skill_id")?,
+                script: row.get_opt_str("script")?,
+                screen: row.get_int("screen")?,
+                app_computer_id: row.get_opt_str("app_computer_id")?,
+                computer_id: row.get_opt_str("computer_id")?,
+                seq: row.get_i64("seq")?,
+                ordinal: row.get_int("ordinal")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut skills_q = exec.sql();
+    skills_q
+        .push(
+            "SELECT skill_id, library, bot_id, name, description, body, scripts_json, \
+             references_json, assets_json, by_user_id, plugin_id, seq, ordinal FROM skills",
+        )
+        .where_space_only()
+        .push(" ORDER BY ordinal ASC, skill_id ASC");
+    let skills = exec
+        .fetch_all(skills_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(SkillRow {
+                skill_id: row.get_str("skill_id")?,
+                library: row.get_str("library")?,
+                bot_id: row.get_opt_str("bot_id")?,
+                name: row.get_str("name")?,
+                description: row.get_str("description")?,
+                body: row.get_str("body")?,
+                scripts_json: row.get_str("scripts_json")?,
+                references_json: row.get_str("references_json")?,
+                assets_json: row.get_str("assets_json")?,
+                by_user_id: row.get_str("by_user_id")?,
+                plugin_id: row.get_opt_str("plugin_id")?,
+                seq: row.get_i64("seq")?,
+                ordinal: row.get_int("ordinal")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut mcps_q = exec.sql();
+    mcps_q
+        .push(
+            "SELECT server_id, name, url, command, args_json, env_json, cwd, data_cwd, scope, \
+             user_id, by_user_id, plugin_id, headers_json, oauth_client_json, auth_required, \
+             seq, ordinal FROM mcps",
+        )
+        .where_space_only()
+        .push(" ORDER BY ordinal ASC, server_id ASC");
+    let mcps = exec
+        .fetch_all(mcps_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(McpRow {
+                server_id: row.get_str("server_id")?,
+                name: row.get_str("name")?,
+                url: row.get_opt_str("url")?,
+                command: row.get_opt_str("command")?,
+                args_json: row.get_str("args_json")?,
+                env_json: row.get_str("env_json")?,
+                cwd: row.get_opt_str("cwd")?,
+                data_cwd: row.get_int("data_cwd")?,
+                scope: row.get_str("scope")?,
+                user_id: row.get_opt_str("user_id")?,
+                by_user_id: row.get_str("by_user_id")?,
+                plugin_id: row.get_opt_str("plugin_id")?,
+                headers_json: row.get_str("headers_json")?,
+                oauth_client_json: row.get_opt_str("oauth_client_json")?,
+                auth_required: row.get_int("auth_required")?,
+                seq: row.get_i64("seq")?,
+                ordinal: row.get_int("ordinal")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut plugins_q = exec.sql();
+    plugins_q
+        .push(
+            "SELECT plugin_id, name, version, digest, commit_sha, source, source_identity, \
+             enabled, servers_json, skills_json, skipped_json, seq, ordinal FROM plugins",
+        )
+        .where_space_only()
+        .push(" ORDER BY ordinal ASC, plugin_id ASC");
+    let plugins = exec
+        .fetch_all(plugins_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(PluginRow {
+                plugin_id: row.get_str("plugin_id")?,
+                name: row.get_str("name")?,
+                version: row.get_opt_str("version")?,
+                digest: row.get_str("digest")?,
+                commit_sha: row.get_opt_str("commit_sha")?,
+                source: row.get_str("source")?,
+                source_identity: row.get_opt_str("source_identity")?,
+                enabled: row.get_int("enabled")?,
+                servers_json: row.get_str("servers_json")?,
+                skills_json: row.get_str("skills_json")?,
+                skipped_json: row.get_str("skipped_json")?,
+                seq: row.get_i64("seq")?,
+                ordinal: row.get_int("ordinal")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut vault_entries_q = exec.sql();
+    vault_entries_q
+        .push(
+            "SELECT entry_id, owner_id, kind, name, label, hint, bots_json, template, \
+             schema_json, values_json, ephemeral_run_id, sealed_id, seq, ordinal, \
+             last_used_at, last_used_by_bot_id FROM vault_entries",
+        )
+        .where_space_only()
+        .push(" ORDER BY ordinal ASC, entry_id ASC");
+    let vault_entries = exec
+        .fetch_all(vault_entries_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(VaultEntryRow {
+                entry_id: row.get_str("entry_id")?,
+                owner_id: row.get_str("owner_id")?,
+                kind: row.get_str("kind")?,
+                name: row.get_str("name")?,
+                label: row.get_str("label")?,
+                hint: row.get_str("hint")?,
+                bots_json: row.get_str("bots_json")?,
+                template: row.get_opt_str("template")?,
+                schema_json: row.get_opt_str("schema_json")?,
+                values_json: row.get_opt_str("values_json")?,
+                ephemeral_run_id: row.get_opt_str("ephemeral_run_id")?,
+                sealed_id: row.get_opt_str("sealed_id")?,
+                seq: row.get_i64("seq")?,
+                ordinal: row.get_int("ordinal")?,
+                last_used_at: row.get_opt_i64("last_used_at")?,
+                last_used_by_bot_id: row.get_opt_str("last_used_by_bot_id")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    rows.space_settings = space_settings;
+    rows.space_users = space_users;
+    rows.providers = providers;
+    rows.models = models;
+    rows.approval_rules = approval_rules;
+    rows.skills = skills;
+    rows.mcps = mcps;
+    rows.plugins = plugins;
+    rows.vault_entries = vault_entries;
+    Ok(())
+}
+
+async fn load_hot_pref_and_consent_entities(
+    exec: &mut DbExec<'_>,
+    rows: &mut HotProjectionRows,
+) -> Result<(), StoreError> {
+    let mut user_prefs_q = exec.sql();
+    user_prefs_q
+        .push(
+            "SELECT user_id, in_flight_mode, approval_mode, primary_bot_id, \
+             primary_bot_initialized FROM user_preferences",
+        )
+        .where_space_only()
+        .push(" ORDER BY user_id ASC");
+    let user_preferences = exec
+        .fetch_all(user_prefs_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(UserPreferenceRow {
+                user_id: row.get_str("user_id")?,
+                in_flight_mode: row.get_opt_str("in_flight_mode")?,
+                approval_mode: row.get_opt_str("approval_mode")?,
+                primary_bot_id: row.get_opt_str("primary_bot_id")?,
+                primary_bot_initialized: row.get_int("primary_bot_initialized")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut mutes_q = exec.sql();
+    mutes_q
+        .push("SELECT user_id, scope_json, muted FROM notification_mutes")
+        .where_space_only()
+        .push(" ORDER BY user_id ASC, scope_json ASC");
+    let notification_mutes = exec
+        .fetch_all(mutes_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(NotificationMuteRow {
+                user_id: row.get_str("user_id")?,
+                scope_json: row.get_str("scope_json")?,
+                muted: row.get_int("muted")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut first_use_q = exec.sql();
+    first_use_q
+        .push("SELECT bot_id, user_id, computer_id FROM first_use_consents")
+        .where_space_only()
+        .push(" ORDER BY bot_id ASC, user_id ASC, computer_id ASC");
+    let first_use_consents = exec
+        .fetch_all(first_use_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(FirstUseConsentRow {
+                bot_id: row.get_str("bot_id")?,
+                user_id: row.get_str("user_id")?,
+                computer_id: row.get_str("computer_id")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut script_runs_q = exec.sql();
+    script_runs_q
+        .push("SELECT bot_id, user_id, skill_id, script FROM script_run_consents")
+        .where_space_only()
+        .push(" ORDER BY bot_id ASC, user_id ASC, skill_id ASC, script ASC");
+    let script_run_consents = exec
+        .fetch_all(script_runs_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ScriptRunConsentRow {
+                bot_id: row.get_str("bot_id")?,
+                user_id: row.get_str("user_id")?,
+                skill_id: row.get_str("skill_id")?,
+                script: row.get_str("script")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut owner_comp_q = exec.sql();
+    owner_comp_q
+        .push("SELECT owner_id, computer_id FROM owner_computer_consents")
+        .where_space_only()
+        .push(" ORDER BY owner_id ASC, computer_id ASC");
+    let owner_computer_consents = exec
+        .fetch_all(owner_comp_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(OwnerComputerConsentRow {
+                owner_id: row.get_str("owner_id")?,
+                computer_id: row.get_str("computer_id")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut screen_gens_q = exec.sql();
+    screen_gens_q
+        .push("SELECT computer_id, bot_key, generation FROM screen_generations")
+        .where_space_only()
+        .push(" ORDER BY computer_id ASC, bot_key ASC");
+    let screen_generations = exec
+        .fetch_all(screen_gens_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ScreenGenerationRow {
+                computer_id: row.get_str("computer_id")?,
+                bot_key: row.get_str("bot_key")?,
+                generation: row.get_i64("generation")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut screen_moves_q = exec.sql();
+    screen_moves_q
+        .push("SELECT bot_id, from_computer_id FROM screen_moves")
+        .where_space_only()
+        .push(" ORDER BY bot_id ASC");
+    let screen_moves = exec
+        .fetch_all(screen_moves_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ScreenMoveRow {
+                bot_id: row.get_str("bot_id")?,
+                from_computer_id: row.get_str("from_computer_id")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    rows.user_preferences = user_preferences;
+    rows.notification_mutes = notification_mutes;
+    rows.first_use_consents = first_use_consents;
+    rows.script_run_consents = script_run_consents;
+    rows.owner_computer_consents = owner_computer_consents;
+    rows.screen_generations = screen_generations;
+    rows.screen_moves = screen_moves;
+    Ok(())
+}
+
+async fn load_hot_active_run_entities(
+    exec: &mut DbExec<'_>,
+    rows: &mut HotProjectionRows,
+) -> Result<(), StoreError> {
+    let mut active_run_records_q = exec.sql();
+    active_run_records_q
+        .push("SELECT run_id, chat_id, bot_id, status, state_json FROM active_runs")
+        .where_space_only()
+        .push(" ORDER BY run_id ASC");
+    let active_run_records = exec
+        .fetch_all(active_run_records_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ActiveRunRow {
+                run_id: row.get_str("run_id")?,
+                chat_id: row.get_str("chat_id")?,
+                bot_id: row.get_str("bot_id")?,
+                status: row.get_str("status")?,
+                state_json: row.get_str("state_json")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut active_run_entries_q = exec.sql();
+    active_run_entries_q
+        .push("SELECT run_id, entry_kind, entry_key, data_json FROM active_run_entries")
+        .where_space_only()
+        .push(" ORDER BY run_id ASC, entry_kind ASC, entry_key ASC");
+    let active_run_entries = exec
+        .fetch_all(active_run_entries_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ActiveRunEntryRow {
+                run_id: row.get_str("run_id")?,
+                entry_kind: row.get_str("entry_kind")?,
+                entry_key: row.get_str("entry_key")?,
+                data_json: row.get_str("data_json")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut active_questions_q = exec.sql();
+    active_questions_q
+        .push(
+            "SELECT question_id, message_id, run_id, chat_id, bot_id, acting_id, step, \
+             call_index, call, input_json, decision_json, answer_id, expired, closed, \
+             expires_at, seq, answer_app_context_seq, answer_app_context_json \
+             FROM proj_questions WHERE ",
+        )
+        .where_space()
+        .push(
+            "((decision_json IS NULL AND expired = 0 AND closed = 0) \
+              OR run_id IN (SELECT run_id FROM active_runs",
+        )
+        .where_space_only()
+        .push(")) ORDER BY question_id ASC");
+    let active_questions = exec
+        .fetch_all(active_questions_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(QuestionRow {
+                question_id: row.get_str("question_id")?,
+                message_id: row.get_opt_str("message_id")?,
+                run_id: row.get_str("run_id")?,
+                chat_id: row.get_str("chat_id")?,
+                bot_id: row.get_str("bot_id")?,
+                acting_id: row.get_str("acting_id")?,
+                step: row.get_int("step")?,
+                call_index: row.get_int("call_index")?,
+                call: row.get_str("call")?,
+                input_json: row.get_str("input_json")?,
+                decision_json: row.get_opt_str("decision_json")?,
+                answer_id: row.get_opt_str("answer_id")?,
+                expired: row.get_int("expired")?,
+                closed: row.get_int("closed")?,
+                expires_at: row.get_opt_i64("expires_at")?,
+                seq: row.get_i64("seq")?,
+                answer_app_context_seq: row.get_opt_i64("answer_app_context_seq")?,
+                answer_app_context_json: row.get_opt_str("answer_app_context_json")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    rows.active_run_records = active_run_records;
+    rows.active_run_entries = active_run_entries;
+    rows.active_questions = active_questions;
+    Ok(())
 }
 
 /// Reads the cursor, O(1) event-bound checks, trust markers, and required Hot
@@ -627,13 +1180,15 @@ pub async fn read_projection_metadata(
         .where_space()
         .push(
             "key IN ('projection_seq', 'hot_state_manifest_version', \
-             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor')",
+             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor', \
+             'used_bot_workspace_dirs')",
         );
     let mut projection_seq = None;
     let mut manifest_version = None;
     let mut max_authority_kind_version = None;
     let mut floor_seq = Seq::ZERO;
     let mut rebuild_cursor = None;
+    let mut used_bot_workspace_dirs = Vec::new();
     for row in exec.fetch_all(marker_q).await? {
         let key = row.get_str("key")?;
         let value = row.get_str("value")?;
@@ -643,6 +1198,10 @@ pub async fn read_projection_metadata(
             "max_authority_kind_version" => max_authority_kind_version = Some(value),
             "floor_seq" => floor_seq = parse_meta_seq(&value, "floor_seq")?,
             "rebuild_cursor" => rebuild_cursor = Some(parse_meta_seq(&value, "rebuild_cursor")?),
+            "used_bot_workspace_dirs" => {
+                used_bot_workspace_dirs = serde_json::from_str(&value)
+                    .map_err(|_| corrupt("used_bot_workspace_dirs is not a folder list"))?;
+            }
             _ => unreachable!("marker query returned an unknown key"),
         }
     }
@@ -691,14 +1250,17 @@ pub async fn read_projection_metadata(
         entities: None,
         hot_projections: None,
         has_projection_rows: None,
+        used_bot_workspace_dirs,
     };
 
-    if metadata.needs_cache_validation(crate::schema::build_schema_version()) {
+    if metadata.needs_projection_presence() {
         metadata.entities = Some(load_stored_entities(exec).await?);
+    } else if metadata.needs_cache_validation(crate::schema::build_schema_version()) {
+        metadata.entities = Some(Vec::new());
     }
 
     if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
-        metadata.hot_projections = Some(load_hot_projection_rows(exec).await?);
+        metadata.hot_projections = Some(Box::pin(load_hot_projection_rows(exec)).await?);
     }
 
     if metadata.needs_projection_presence() {
@@ -764,10 +1326,8 @@ pub async fn hydrate_resume_state(
     exec: &mut DbExec<'_>,
     expected_seq: Seq,
 ) -> Result<Option<(State, WakeupState)>, StoreError> {
-    let entities = load_stored_entities(exec).await?;
     let hot = load_hot_projection_rows(exec).await?;
-    let Ok(state) =
-        neha_record::entities::hydrate_hot_state_checked(&entities, &hot, Some(expected_seq))
+    let Ok(state) = neha_record::entities::hydrate_hot_state_checked(&[], &hot, Some(expected_seq))
     else {
         return Ok(None);
     };
@@ -805,7 +1365,7 @@ pub async fn write_rebuild_batch(
     Ok(())
 }
 
-/// Writes the initial `space_settings` entity when no events were applied,
+/// Writes the initial `space_settings` singleton when no events were applied,
 /// stamps the projection trust marker at `last_seq`, and clears any resumable
 /// `rebuild_cursor`.
 pub async fn finalize_rebuild_in_tx(
@@ -813,13 +1373,26 @@ pub async fn finalize_rebuild_in_tx(
     state: &State,
     applied_seq: Seq,
     last_seq: Seq,
+    dual_write_config_entities: bool,
 ) -> Result<(), StoreError> {
     if applied_seq == Seq::ZERO {
-        let settings = EntityMaterializer::initial_settings(state)
+        if dual_write_config_entities {
+            let settings = EntityMaterializer::initial_settings(state)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+            write_entities(exec, &[settings]).await?;
+        }
+        let settings_row = SpaceSettingsRow::from_state(state, Seq::ZERO)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        write_entities(exec, &[settings]).await?;
+        writer::write_projections(
+            exec,
+            &[ProjectionMutation::SpaceSettingsUpsert(Box::new(
+                settings_row,
+            ))],
+        )
+        .await?;
     }
     writer::write_marker(exec, last_seq).await?;
+    writer::write_used_bot_workspace_dirs(exec, &state.used_bot_workspace_dirs).await?;
     auxiliary::clear_rebuild_cursor(exec).await?;
     Ok(())
 }
@@ -883,12 +1456,15 @@ pub async fn rebuild_projections_in_tx(
             "projection replay ended at {cursor:?}, expected last_seq {last:?}"
         )));
     }
-    finalize_rebuild_in_tx(exec, &state, applied_seq, last).await?;
+    finalize_rebuild_in_tx(exec, &state, applied_seq, last, dual_write.config_entities).await?;
     if dual_write.large_collections {
         write_v50_tables_seq(exec, last).await?;
     }
     if dual_write.core_entities {
         write_v51_tables_seq(exec, last).await?;
+    }
+    if dual_write.config_entities {
+        write_v52_tables_seq(exec, last).await?;
     }
     Ok((state, last))
 }
@@ -917,6 +1493,22 @@ pub async fn write_v51_tables_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(),
     let mut q = exec.sql();
     q.insert("meta")
         .col("key", "v51_tables_seq")
+        .col("value", seq.as_i64().to_string())
+        .finish()
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Stamps `meta('v52_tables_seq') = seq` inside the caller's write transaction
+/// during a PostgreSQL schema 50/51 -> 52 rolling upgrade so open-time failover
+/// reconciliation detects any writes made by an N-1 (schema 51) or N-2 (schema 50) Pod.
+#[cfg(feature = "postgres")]
+pub async fn write_v52_tables_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("meta")
+        .col("key", "v52_tables_seq")
         .col("value", seq.as_i64().to_string())
         .finish()
         .on_conflict(&["key"])

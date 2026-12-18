@@ -3,6 +3,7 @@ import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import { modelEnabled } from "@/shared/lib/modelPresentation";
+import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -60,16 +61,16 @@ export default function ModelRow(props: {
         <div class="model-row__title">
           <span class="model-row__name">{name()}</span>
           <Show when={model().is_default}>
-            <span class="badge badge--accent">{t("model.default")}</span>
+            <Badge tone="accent">{t("model.default")}</Badge>
           </Show>
           <Show when={!enabled()}>
-            <span class="badge">{t("model.disabled")}</span>
+            <Badge>{t("model.disabled")}</Badge>
           </Show>
           <Show when={props.showPausedMark === true && props.providerEnabled === false}>
-            <span class="badge">{t("settings.providers.paused")}</span>
+            <Badge>{t("settings.providers.paused")}</Badge>
           </Show>
           <Show when={deprecated(model())}>
-            <span class="badge badge--warning">{t("model.deprecated")}</span>
+            <Badge tone="warning">{t("model.deprecated")}</Badge>
           </Show>
         </div>
         <div class="model-row__meta">
@@ -133,6 +134,7 @@ export default function ModelRow(props: {
           <IconButton
             icon="gear"
             label={t("settings.models.config.open", { name: name() })}
+            data-model-configure={model().id}
             disabled={props.busy}
             onClick={() => props.onConfigure?.(model())}
           />

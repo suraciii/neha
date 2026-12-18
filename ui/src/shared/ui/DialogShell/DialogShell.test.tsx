@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
 import DialogShell from "./DialogShell";
 
@@ -49,8 +50,8 @@ describe("DialogShell", () => {
         title="Inspect"
         closeLabel="Close"
         expandable
-        expandLabel="Expand dialog"
-        collapseLabel="Collapse dialog"
+        expandLabel="Expand preview"
+        collapseLabel="Collapse preview"
         onClose={onClose}
       >
         <p>Body</p>
@@ -62,13 +63,13 @@ describe("DialogShell", () => {
     if (!toggle) throw new Error("no expand control");
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.getAttribute("aria-label")).toBe("Expand dialog");
+    expect(toggle.getAttribute("aria-label")).toBe("Expand preview");
     expect(dialog.className).not.toContain("dialog--expanded");
 
     flush(() => fireEvent.click(toggle));
     expect(dialog.className).toContain("dialog--expanded");
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(toggle.getAttribute("aria-label")).toBe("Collapse dialog");
+    expect(toggle.getAttribute("aria-label")).toBe("Collapse preview");
     // Expanding changes the geometry class only: the dialog role stays put.
     expect(dialog.getAttribute("role")).toBe("dialog");
 
@@ -117,6 +118,25 @@ describe("DialogShell", () => {
     ));
     expect(document.querySelector(".dialog__expand")?.getAttribute("aria-expanded")).toBe("false");
     expect(document.querySelector(".dialog")?.className).not.toContain("dialog--expanded");
+  });
+
+  it("localizes the default expand and collapse labels", () => {
+    try {
+      flush(() => setLocale("zh-CN"));
+      render(() => (
+        <DialogShell title="检查" closeLabel="关闭" expandable onClose={() => undefined}>
+          <p>Body</p>
+        </DialogShell>
+      ));
+      const toggle = document.querySelector<HTMLButtonElement>(".dialog__expand");
+      if (!toggle) throw new Error("no expand control");
+      expect(toggle.getAttribute("aria-label")).toBe("展开面板");
+      flush(() => fireEvent.click(toggle));
+      expect(toggle.getAttribute("aria-label")).toBe("收起面板");
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
   });
 
   it("takes the keyboard inside the dialog and gives it back to the opener", async () => {

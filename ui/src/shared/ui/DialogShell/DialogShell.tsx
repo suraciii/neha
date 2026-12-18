@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId, onSettled, Show } from "solid-js";
 
+import { t } from "@/shared/i18n";
 import { firstFocusable, holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Button from "@/shared/ui/Button";
@@ -20,9 +21,9 @@ export interface DialogShellProps {
   closeLabel: string;
   /** Show the header's expand/collapse control. */
   expandable?: boolean;
-  /** Accessible label of the expand control (defaults to neutral English). */
+  /** Accessible label of the expand control (defaults to the shared copy). */
   expandLabel?: string;
-  /** Accessible label of the collapse control (defaults to neutral English). */
+  /** Accessible label of the collapse control (defaults to the shared copy). */
   collapseLabel?: string;
   size?: DialogSize;
   // A confirmation that interrupts the surface underneath may announce itself
@@ -224,8 +225,8 @@ export default function DialogShell(props: DialogShellProps) {
                 icon={expanded() ? "collapse" : "expand"}
                 label={
                   expanded()
-                    ? (props.collapseLabel ?? "Collapse dialog")
-                    : (props.expandLabel ?? "Expand dialog")
+                    ? (props.collapseLabel ?? t("common.collapseDialog"))
+                    : (props.expandLabel ?? t("common.expandDialog"))
                 }
                 class="dialog__expand"
                 shape="square"

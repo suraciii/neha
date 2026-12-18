@@ -13,6 +13,7 @@ import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
+import PasswordInput from "@/shared/ui/PasswordInput";
 
 export interface JoinViewProps {
   inviteToken: string;
@@ -180,14 +181,15 @@ export default function JoinView(props: JoinViewProps) {
                     />
                   </Field>
                   <Field label={t("console.password")}>
-                    <Input
-                      type="password"
+                    <PasswordInput
                       value={props.password}
                       onInput={(event) => props.setPassword(event.currentTarget.value)}
                       autocomplete="new-password"
                       minlength={8}
                       disabled={props.busy}
                       required
+                      showLabel={t("common.showSecret")}
+                      hideLabel={t("common.hideSecret")}
                     />
                   </Field>
                   <Button

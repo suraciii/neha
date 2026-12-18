@@ -86,8 +86,9 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   return found;
 }
 
-// The Page viewer's Share and Delete dialogs are DialogShells: they render in
-// the document portal, so the test looks for their controls there.
+// The Page viewer's Share dialog is a DialogShell and its Delete confirmation
+// is a ConfirmDialog; both render in the document portal, so the test looks
+// for their controls there.
 function sheet(selector: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(selector);
 }
@@ -195,6 +196,12 @@ describe("PageViewer", () => {
 
     fireEvent.click(button(h.view.container, "Delete"));
     await waitFor(() => expect(sheet(".page-viewer__confirm")).toBeTruthy());
+    const confirmation = sheet(".page-viewer__confirm");
+    expect(confirmation?.getAttribute("role")).toBe("alertdialog");
+    expect(confirmation?.getAttribute("aria-describedby")).toBe(
+      sheet(".page-viewer__confirm-text")?.id,
+    );
+    await waitFor(() => expect(document.activeElement).toBe(button(document, "Cancel")));
     fireEvent.click(button(document, "Delete page"));
     await waitFor(() => expect(button(document, "Working…")).toBeTruthy());
 

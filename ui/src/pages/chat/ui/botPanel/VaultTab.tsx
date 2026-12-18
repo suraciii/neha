@@ -20,6 +20,7 @@ import {
   vaultShownValues,
   vaultTemplateLabel,
 } from "@/shared/lib/vault";
+import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -535,7 +536,7 @@ export default function VaultTab(props: VaultTabProps) {
                           </span>
                         </Show>
                         <span class="row__meta">
-                          <span class="badge bot-vault__access">{accessLabel(entry)}</span>
+                          <Badge class="bot-vault__access">{accessLabel(entry)}</Badge>
                         </span>
                         <Show when={entry.bots === "all"}>
                           <p class="row__meta">{t("vault.panel.allBots.hint")}</p>

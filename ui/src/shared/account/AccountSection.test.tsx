@@ -393,10 +393,10 @@ describe("AccountSection external sign-in", () => {
     history.replaceState(null, "", "/account?oauth_error=taken&keep=1");
     const view = renderSection({ external_providers: [google] });
 
-    const alert = await view.findByText(
+    const message = await view.findByText(
       "This external account is already linked to another Account. Sign in with that Account, or unlink it there first.",
     );
-    expect(alert.getAttribute("role")).toBe("alert");
+    expect(message.closest('[role="alert"]')).toBeTruthy();
     expect(window.location.search).toBe("?keep=1");
   });
 

@@ -70,13 +70,15 @@ describe("installed package details", () => {
     click(button(view, "Use access token"));
     const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
     await waitFor(() => expect(document.activeElement).toBe(token));
-    expect(element<HTMLButtonElement>(view, "form.plugin-connections__token button").disabled).toBe(
-      true,
-    );
+    expect(
+      element<HTMLButtonElement>(view, 'form.plugin-connections__token button[type="submit"]')
+        .disabled,
+    ).toBe(true);
     type(token, "member-token");
-    expect(element<HTMLButtonElement>(view, "form.plugin-connections__token button").disabled).toBe(
-      false,
-    );
+    expect(
+      element<HTMLButtonElement>(view, 'form.plugin-connections__token button[type="submit"]')
+        .disabled,
+    ).toBe(false);
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
     await waitFor(() => expect(space.asked).toContain("mcp_connect"));
     expect(space.sent.at(-1)).toEqual({ server: "s2", credential: "member-token" });

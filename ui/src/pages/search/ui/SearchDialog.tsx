@@ -24,10 +24,12 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import EmptyState from "@/shared/ui/EmptyState";
+import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Kbd from "@/shared/ui/Kbd";
 import SearchInput from "@/shared/ui/SearchInput";
+import { LoadingState } from "@/shared/ui/Spinner";
 import "./SearchDialog.css";
 
 // How long the surface waits after a keystroke before it asks the Space. A
@@ -564,10 +566,13 @@ export default function SearchDialog(props: SearchDialogProps) {
     >
       {/* biome-ignore lint/a11y/useSemanticElements: the narrowings are buttons and selects, not a form fieldset. */}
       <div class="search__filters" role="group" aria-label={t("search.filters")}>
-        <label class="search__filter">
+        <label class="search__filter" for="search-scope">
           <span class="search__filter-label">{t("search.scope")}</span>
-          <select
-            class="input search__select"
+          <Select
+            id="search-scope"
+            inline
+            size="sm"
+            class="search__select"
             value={scopeValue()}
             onChange={(event) => {
               setScope(parseScope(event.currentTarget.value));
@@ -608,7 +613,7 @@ export default function SearchDialog(props: SearchDialogProps) {
                 </For>
               </optgroup>
             </Show>
-          </select>
+          </Select>
         </label>
         <FilterChip
           active={fileOnly()}
@@ -619,10 +624,13 @@ export default function SearchDialog(props: SearchDialogProps) {
         >
           {t("search.filter.file")}
         </FilterChip>
-        <label class="search__filter">
+        <label class="search__filter" for="search-range">
           <span class="search__filter-label">{t("search.filter.range")}</span>
-          <select
-            class="input search__select"
+          <Select
+            id="search-range"
+            inline
+            size="sm"
+            class="search__select"
             value={range()}
             onChange={(event) => {
               setRange(event.currentTarget.value as SearchRange);
@@ -632,7 +640,7 @@ export default function SearchDialog(props: SearchDialogProps) {
             <For each={Object.keys(SEARCH_RANGES) as SearchRange[]}>
               {(known) => <option value={known}>{t(RANGE_LABELS[known])}</option>}
             </For>
-          </select>
+          </Select>
         </label>
         <Show when={hasActiveFilters()}>
           <Button variant="link" class="search__filter-clear" onClick={clearFilters}>
@@ -684,9 +692,7 @@ export default function SearchDialog(props: SearchDialogProps) {
           )}
         </Show>
         <Show when={!error() && loading() && answer() === null}>
-          <p class="search__state search__state-text" role="status">
-            {t("search.loading")}
-          </p>
+          <LoadingState class="search__state" label={t("search.loading")} />
         </Show>
         <Show when={!error() && answer() !== null}>
           <Show
@@ -749,22 +755,22 @@ export default function SearchDialog(props: SearchDialogProps) {
       <footer class="search__foot">
         <div class="search__keys">
           <span class="search__key">
-            <Kbd size="sm" ariaLabel="Arrow up">
+            <Kbd size="sm" ariaLabel={t("search.key.arrowUp")}>
               ↑
             </Kbd>
-            <Kbd size="sm" ariaLabel="Arrow down">
+            <Kbd size="sm" ariaLabel={t("search.key.arrowDown")}>
               ↓
             </Kbd>
             {t("search.key.move")}
           </span>
           <span class="search__key">
-            <Kbd size="sm" ariaLabel="Enter">
+            <Kbd size="sm" ariaLabel={t("search.key.enter")}>
               ↵
             </Kbd>
             {t("search.key.open")}
           </span>
           <span class="search__key">
-            <Kbd size="sm" ariaLabel="Escape">
+            <Kbd size="sm" ariaLabel={t("search.key.escapeKey")}>
               Esc
             </Kbd>
             {t("search.key.escape")}

@@ -594,11 +594,18 @@
   }
 
   /* A notification opens the Chat at its Card, which takes focus: the ring says
-   which Card the User landed on. */
+     which Card the User landed on. */
+  @media (forced-colors: none) {
+    .approval:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
 
-  .approval:focus {
-    outline: 2px solid var(--attention);
-    outline-offset: 2px;
+  @media (forced-colors: active) {
+    .approval:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 
   @media (max-width: 900px) {

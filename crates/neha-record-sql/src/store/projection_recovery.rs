@@ -1448,18 +1448,14 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
         );
     }
 
-    let vault_rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT entity_id, data_json FROM space_entities WHERE kind = 'vault_entry'",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let vault_rows =
+        sqlx::query_as::<_, (String, i64)>("SELECT entry_id, ordinal FROM vault_entries")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
     let ordinals = vault_rows
         .into_iter()
-        .map(|(id, data)| {
-            let value: serde_json::Value = serde_json::from_str(&data).unwrap();
-            (id, value["ordinal"].as_u64().unwrap())
-        })
+        .map(|(id, ordinal)| (id, ordinal as u64))
         .collect::<BTreeMap<_, _>>();
     assert_eq!(
         ordinals,
@@ -1468,6 +1464,14 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
             (ids.vault[2].to_string(), 1),
             (ids.replacement_vault.to_string(), 2),
         ])
+    );
+    let legacy_entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        legacy_entities, 0,
+        "schema 52 SQLite must write zero rows to space_entities"
     );
 
     let actions_json: String =
@@ -1600,7 +1604,7 @@ async fn sqlite_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() 
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("DELETE FROM space_entities WHERE kind = 'run_answer'")
+    sqlx::query("DELETE FROM active_run_entries WHERE entry_kind = 'answer'")
         .execute(&pool)
         .await
         .unwrap();
@@ -1630,11 +1634,13 @@ async fn sqlite_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() 
     assert_eq!(child.3.as_deref(), Some("delegated input"));
     assert_eq!(child.4.as_deref(), Some("child result"));
     assert_eq!(child.5, 1, "the parent consumed the delivered child");
-    let answer_id = json!([ids.parent_run, 1, "call-subagent"]).to_string();
+    let answer_key = crate::projection::ActiveRunEntryRow::answer_key(1, "call-subagent");
     let answer: String = sqlx::query_scalar(
-        "SELECT data_json FROM space_entities WHERE kind = 'run_answer' AND entity_id = ?",
+        "SELECT data_json FROM active_run_entries \
+         WHERE run_id = ? AND entry_kind = 'answer' AND entry_key = ?",
     )
-    .bind(answer_id)
+    .bind(ids.parent_run.to_string())
+    .bind(answer_key)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -2840,23 +2846,21 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
         "ahead",
         "corrupt",
         "manifest",
-        "bad_dto",
+        "bad_role",
         "missing_settings",
-        "unknown_kind",
-        "unknown_version",
-        "identity_mismatch",
+        "bad_settings_json",
+        "bad_run_state",
         "active_run_orphan",
         "authority",
     ] {
-        // This is a valid extra User DTO. If startup trusts a bad marker, it
-        // survives; a real rebuild removes it with the rest of the old cache.
+        // Insert a valid extra canonical user row. If startup trusts a bad
+        // marker, it survives; a real rebuild clears it with the old cache.
         let sentinel = Id::new();
         sqlx::query(
-            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ('user', ?, 1, ?, 4)",
+            "INSERT INTO space_users (user_id, display_name, role, authenticator, updated_seq) \
+             VALUES (?, 'Sentinel', 'member', 0, 4)",
         )
         .bind(sentinel.to_string())
-        .bind(json!({"entity":"user","id":sentinel}).to_string())
         .execute(&pool)
         .await
         .unwrap();
@@ -2887,41 +2891,33 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
                 .await
                 .unwrap();
             }
-            "bad_dto" => {
-                sqlx::query("UPDATE space_entities SET data_json = '{' WHERE kind = 'user'")
+            "bad_role" => {
+                sqlx::query("UPDATE space_users SET role = 'not-a-role'")
                     .execute(&pool)
                     .await
                     .unwrap();
             }
             "missing_settings" => {
-                sqlx::query("DELETE FROM space_entities WHERE kind = 'space_settings'")
+                sqlx::query("DELETE FROM space_settings")
                     .execute(&pool)
                     .await
                     .unwrap();
             }
-            "unknown_kind" => {
-                sqlx::query(
-                    "INSERT INTO space_entities \
-                     (kind, entity_id, dto_version, data_json, updated_seq) \
-                     VALUES ('future_kind', 'future', 1, '{}', 4)",
-                )
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
-            "unknown_version" => {
-                sqlx::query("UPDATE space_entities SET dto_version = 999 WHERE kind = 'user'")
+            "bad_settings_json" => {
+                sqlx::query("UPDATE space_settings SET user_order_json = '{'")
                     .execute(&pool)
                     .await
                     .unwrap();
             }
-            "identity_mismatch" => {
+            "bad_run_state" => {
+                let run = Id::new();
                 sqlx::query(
-                    "UPDATE space_entities SET data_json = ? \
-                     WHERE kind = 'user' AND entity_id = ?",
+                    "INSERT INTO active_runs (run_id, chat_id, bot_id, status, state_json) \
+                     VALUES (?, ?, ?, 'running', '{')",
                 )
-                .bind(json!({"entity":"user","id":Id::new()}).to_string())
-                .bind(sentinel.to_string())
+                .bind(run.to_string())
+                .bind(Id::new().to_string())
+                .bind(Id::new().to_string())
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -2929,12 +2925,11 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
             "active_run_orphan" => {
                 let run = Id::new();
                 sqlx::query(
-                    "INSERT INTO space_entities \
-                     (kind, entity_id, dto_version, data_json, updated_seq) \
-                     VALUES ('run_reply', ?, 1, ?, 4)",
+                    "INSERT INTO active_run_entries (run_id, entry_kind, entry_key, data_json) \
+                     VALUES (?, 'reply', '0', ?)",
                 )
-                .bind(json!([run, 0]).to_string())
-                .bind(json!({"entity":"run_reply","run":run,"index":0,"reply":{"text":"orphan","seq":"4","delivered":false}}).to_string())
+                .bind(run.to_string())
+                .bind(json!({"entity":"run_reply","run":run,"ordinal":0,"reply":{"run":run,"step":1,"consumed_steers":[],"content":"orphan","calls":[],"consumed_deliveries":[]}}).to_string())
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -2967,13 +2962,12 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
             Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION),
             "{case}"
         );
-        let sentinel_rows: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'user' AND entity_id = ?",
-        )
-        .bind(sentinel.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let sentinel_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE user_id = ?")
+                .bind(sentinel.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(sentinel_rows, 0, "{case} trusted a stale cache row");
         assert_eq!(sqlite_dump(&pool).await, expected_dump, "{case}");
         close_sqlite(record, projected).await;
@@ -2988,7 +2982,7 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_but_corrupt_empty_cache_rebuilds() {
     assert_eq!(projected.seq(), Seq::ZERO);
     assert_eq!(marker(&pool, "projection_seq").await, None);
     let settings: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'space_settings'")
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE singleton = 'singleton'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -3003,13 +2997,11 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_but_corrupt_empty_cache_rebuilds() {
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     assert_eq!(projected.seq(), Seq::ZERO);
     assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("0"));
-    let settings: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities \
-         WHERE kind = 'space_settings' AND entity_id = 'singleton'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let settings: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE singleton = 'singleton'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(settings, 1);
     close_sqlite(record, projected).await;
 
@@ -3067,7 +3059,7 @@ async fn sqlite_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .await
         .unwrap();
     assert_eq!(marker(&pool, "projection_seq").await, None);
-    let entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+    let entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -3296,12 +3288,11 @@ async fn sqlite_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor()
         marker(&pool, "projection_seq").await.as_deref(),
         Some(last.as_i64().to_string().as_str())
     );
-    let settings: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities WHERE kind = 'space_settings' AND entity_id = 'singleton'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let settings: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE singleton = 'singleton'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(settings, 1);
     close_sqlite(record, projected).await;
     pool.close().await;
@@ -3367,18 +3358,17 @@ async fn sqlite_all_unknown_presentation_rebuild_writes_settings_once() {
     close_sqlite(record, projected).await;
 
     let pool = sqlite_pool(&directory).await;
-    let settings: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities WHERE kind = 'space_settings' AND entity_id = 'singleton'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let settings: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE singleton = 'singleton'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(
         settings, 1,
         "unknown Presentation events still need settings"
     );
     sqlx::query(
-        "CREATE TRIGGER reject_entity_rebuild BEFORE DELETE ON space_entities \
+        "CREATE TRIGGER reject_entity_rebuild BEFORE DELETE ON space_settings \
          BEGIN SELECT RAISE(ABORT, 'trusted startup rebuilt entities'); END",
     )
     .execute(&pool)
@@ -3556,15 +3546,24 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .await
         .unwrap();
         assert_eq!(marker, None);
+        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        assert!(
+            users > 0,
+            "the failed rebuild had no replayed canonical user rows"
+        );
         let entities: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
                 .bind(*space.as_uuid())
                 .fetch_one(tx.conn_mut())
                 .await
                 .unwrap();
-        assert!(
-            entities > 0,
-            "the failed rebuild had no replayed entity rows"
+        assert_eq!(
+            entities, 0,
+            "contracted schema 52 rebuild must leave space_entities empty"
         );
     }
 
@@ -4470,11 +4469,10 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
         // Insert a valid sentinel user row; only a full rebuild clears it.
         let sentinel = Id::new();
         sqlx::query(
-            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ('user', ?, 1, ?, 1)",
+            "INSERT INTO space_users (user_id, display_name, role, authenticator, updated_seq) \
+             VALUES (?, 'Sentinel', 'member', 0, 1)",
         )
         .bind(sentinel.to_string())
-        .bind(json!({"entity": "user", "id": sentinel}).to_string())
         .execute(&pool)
         .await
         .unwrap();
@@ -4542,13 +4540,12 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
             Some(expected_seq.as_str()),
             "{case}"
         );
-        let sentinel_rows: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'user' AND entity_id = ?",
-        )
-        .bind(sentinel.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let sentinel_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE user_id = ?")
+                .bind(sentinel.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(sentinel_rows, 0, "{case} trusted a corrupt cache");
         assert_eq!(sqlite_dump(&pool).await, expected_dump, "{case}");
         close_sqlite(record, reopened).await;
@@ -5096,7 +5093,7 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
     close_sqlite(record, projected).await;
 
     let pool = sqlite_pool(&directory).await;
-    let entities_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+    let entities_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -5143,7 +5140,7 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
         .unwrap();
 
     // Authoritative entity and projection tables must remain completely intact.
-    let entities_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+    let entities_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -6924,9 +6921,8 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover() {
-    use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
-    use neha_record::entities::dto::{EntityPayload, MemoryDto, VaultUseDto};
+async fn postgres_n_minus_one_rolling_upgrade_reconciles_v52_tables_on_failover() {
+    use neha_record::entities::dto::{EntityPayload, UserDto};
 
     let Some(url) = crate::postgres::test_database_url() else {
         return;
@@ -6935,89 +6931,32 @@ async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover(
     let admin = crate::postgres::test_admin_pool(&url, &schema)
         .await
         .unwrap();
-    // Simulate an expanded 49/49 cluster during a schema 49 -> 50 rolling upgrade.
-    sqlx::query("UPDATE neha_schema SET version = 49, min_reader_version = 49")
+    // Simulate an expanded 51/51 cluster during a schema 51 -> 52 rolling upgrade.
+    sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
         .execute(&admin)
         .await
         .unwrap();
 
     let space = Id::new();
     let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let run = Id::new();
-    let mem_dual = Id::new();
-    let mem_from_n_minus_one = Id::new();
-    let entry_dual = Id::new();
-    let entry_n_minus_one = Id::new();
+    let member_dual = Id::new();
+    let member_from_n_minus_one = Id::new();
 
-    // 1. Schema 50 pod writes under min_reader_version = 49: must dual-write
-    //    into BOTH the v50 tables and `space_entities`, and stamp `v50_tables_seq`.
+    // 1. Schema 52 pod writes under min_reader_version = 51: must dual-write
+    //    into BOTH the v52 tables and `space_entities`, and stamp `v52_tables_seq`.
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
-            "pg-v50:dual-write".to_owned(),
+            "pg-v52:dual-write".to_owned(),
             vec![
                 joined(owner, "Ada"),
                 EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                    EventKind::UserJoined,
+                    Author::User(member_dual),
+                    json!({"display_name": "Grace", "is_admin": false}),
                 ),
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat": chat, "owner": owner, "bot": bot}),
-                ),
-                EventDraft::new(
-                    EventKind::MemoryAdded,
-                    Author::Bot(bot),
-                    json!({
-                        "memory": mem_dual,
-                        "bot": bot,
-                        "kind": "note",
-                        "scope": "owner",
-                        "scope_id": null,
-                        "author": bot,
-                        "author_bot": true,
-                        "acting": owner,
-                        "source": run,
-                        "source_kind": "run",
-                        "text": "from v50 pod",
-                        "replaces": [],
-                    }),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::VaultSaved,
-                    Author::User(owner),
-                    json!({
-                        "entry": entry_dual,
-                        "owner": owner,
-                        "kind": "secret",
-                        "name": "dual-key",
-                        "label": "Dual",
-                        "hint": "Dual write",
-                        "bots": "all",
-                        "request": null,
-                        "replaced": null,
-                    }),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::VaultUsed,
-                    Author::Bot(bot),
-                    json!({"entry": entry_dual, "bot": bot, "computer": computer}),
-                )
-                .acting(owner),
             ],
         ))
         .await
@@ -7031,53 +6970,49 @@ async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover(
         .await
         .unwrap();
 
-    // Verify dual-write wrote to BOTH `memories`/`vault_uses` AND `space_entities`.
+    // Verify dual-write wrote to BOTH `space_users` AND `space_entities`.
     {
         let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
             .await
             .unwrap();
-        let ent_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE space_id = $1 AND kind IN ('memory', 'vault_use')",
+        let v52_seq: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'v52_tables_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(v52_seq, seq1.as_i64().to_string());
+        let entity_users: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities WHERE space_id = $1 AND kind = 'user'",
         )
         .bind(*space.as_uuid())
         .fetch_one(tx.conn_mut())
         .await
         .unwrap();
         assert_eq!(
-            ent_count, 2,
-            "expanded 49/49 must dual-write memory and vault_use into space_entities"
+            entity_users, 2,
+            "expanded 51/51 must dual-write users into space_entities"
         );
+        let canonical_users: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        assert_eq!(canonical_users, 2);
         tx.commit().await.unwrap();
     }
 
-    // 2. Simulate an N-1 (schema 49) pod taking ownership and mutating ONLY
-    //    `space_entities`: delete `mem_dual`, insert `mem_from_n_minus_one`,
-    //    insert `entry_n_minus_one` vault_use, and advance `projection_seq`
-    //    while leaving `v50_tables_seq` behind at `seq1`.
+    // 2. Simulate an N-1 (schema 51) pod taking ownership and mutating ONLY
+    //    `space_entities`: delete `member_dual`, insert `member_from_n_minus_one`,
+    //    and advance `projection_seq` while leaving `v52_tables_seq` behind at `seq1`.
     let lag_seq = seq1.as_i64() + 1;
-    let new_mem_view = neha_record::state::MemoryView {
-        memory: mem_from_n_minus_one,
-        bot,
-        kind: MemoryKind::Note,
-        scope: MemoryScope::Owner,
-        scope_id: None,
-        author: bot,
-        author_bot: true,
-        acting: owner,
-        source: run,
-        source_kind: MemorySourceKind::Run,
-        text: "written by N-1 pod".to_owned(),
-        at: Timestamp::from_microseconds(2_000_000).unwrap(),
-        seq: Seq::from_i64(lag_seq).unwrap(),
-        superseded: false,
-        superseded_by: None,
-    };
-    let new_mem_json =
-        serde_json::to_string(&EntityPayload::Memory(MemoryDto::from(&new_mem_view))).unwrap();
-    let new_use_json = serde_json::to_string(&EntityPayload::VaultUse(VaultUseDto {
-        entry: entry_n_minus_one,
-        computer,
+    let new_user_json = serde_json::to_string(&EntityPayload::User(UserDto {
+        id: member_from_n_minus_one,
+        display_name: "N-1 Member".to_owned(),
+        role: neha::role::Role::Member,
+        authenticator: false,
     }))
     .unwrap();
     {
@@ -7086,47 +7021,34 @@ async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover(
             .unwrap();
         sqlx::query(
             "DELETE FROM space_entities \
-             WHERE space_id = $1 AND kind = 'memory' AND entity_id = $2",
+             WHERE space_id = $1 AND kind = 'user' AND entity_id = $2",
         )
         .bind(*space.as_uuid())
-        .bind(mem_dual.to_string())
+        .bind(member_dual.to_string())
         .execute(tx.conn_mut())
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ($1, 'memory', $2, 1, $3, $4), ($1, 'vault_use', $5, 1, $6, $4)",
+             VALUES ($1, 'user', $2, 1, $3, $4)",
         )
         .bind(*space.as_uuid())
-        .bind(mem_from_n_minus_one.to_string())
-        .bind(&new_mem_json)
+        .bind(member_from_n_minus_one.to_string())
+        .bind(&new_user_json)
         .bind(lag_seq)
-        .bind(format!("{entry_n_minus_one}:{computer}"))
-        .bind(&new_use_json)
         .execute(tx.conn_mut())
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
-             VALUES ($1, $2, $3, $4, 1, 2000000, $5, $6, NULL, $7)",
+             VALUES ($1, $2, $3, $4, 1, 2000000, $5, NULL, NULL, $6)",
         )
         .bind(*space.as_uuid())
         .bind(lag_seq)
-        .bind(EventKind::MemoryAdded.as_str())
-        .bind(EventKind::MemoryAdded.class().as_str())
-        .bind(format!("bot:{bot}"))
-        .bind(owner.to_string())
-        .bind(
-            json!({
-                "memory": mem_from_n_minus_one,
-                "bot": bot,
-                "kind": "note",
-                "scope": "owner",
-                "source": run,
-                "text": "written by N-1 pod",
-            })
-            .to_string(),
-        )
+        .bind(EventKind::UserJoined.as_str())
+        .bind(EventKind::UserJoined.class().as_str())
+        .bind(format!("user:{member_from_n_minus_one}"))
+        .bind(json!({"display_name": "N-1 Member", "is_admin": false}).to_string())
         .execute(tx.conn_mut())
         .await
         .unwrap();
@@ -7145,40 +7067,32 @@ async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover(
         tx.commit().await.unwrap();
     }
 
-    // 3. Failover open on schema 50 pod must reconcile `memories` and
-    //    `vault_uses` (both inserts AND deletes) and advance `v50_tables_seq`.
+    // 3. Failover open on schema 52 pod must reconcile `space_users` (both
+    //    inserts AND deletes) and advance `v52_tables_seq`.
     let reopened_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let reopened = ProjectedStore::open(reopened_record.clone()).await.unwrap();
     {
         let shared = reopened.shared_state();
         let state = shared.read().unwrap();
-        assert!(state.memories.is_empty());
-        assert!(state.vault_requests.is_empty());
-        assert!(state.vault_uses_on(computer).is_empty());
+        assert!(state.users.contains_key(&owner));
+        assert!(!state.users.contains_key(&member_dual));
+        assert_eq!(
+            state.users[&member_from_n_minus_one].display_name,
+            "N-1 Member"
+        );
     }
-    let memories = reopened.reader().bot_memories(bot, false).await.unwrap();
-    assert_eq!(memories.len(), 1);
-    assert_eq!(memories[0].memory, mem_from_n_minus_one);
-    assert_eq!(memories[0].text, "written by N-1 pod");
-    let uses = reopened
-        .reader()
-        .vault_uses_on_computer(computer)
-        .await
-        .unwrap();
-    assert!(uses.contains(&entry_dual));
-    assert!(uses.contains(&entry_n_minus_one));
     {
         let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
             .await
             .unwrap();
-        let v50_seq: String = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'v50_tables_seq'",
+        let v52_seq: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'v52_tables_seq'",
         )
         .bind(*space.as_uuid())
         .fetch_one(tx.conn_mut())
         .await
         .unwrap();
-        assert_eq!(v50_seq, lag_seq.to_string());
+        assert_eq!(v52_seq, lag_seq.to_string());
         tx.commit().await.unwrap();
     }
     drop(reopened);
@@ -7189,9 +7103,9 @@ async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover(
         .await
         .unwrap();
 
-    // 4. After contract (`50/50`), new commits write ONLY to v50 tables and
-    //    stop dual-writing retired kinds into `space_entities`.
-    sqlx::query("UPDATE neha_schema SET version = 50, min_reader_version = 50")
+    // 4. After contract (`52/52`), new commits write ONLY to canonical v52
+    //    tables and stop dual-writing retired kinds into `space_entities`.
+    sqlx::query("UPDATE neha_schema SET version = 52, min_reader_version = 52")
         .execute(&admin)
         .await
         .unwrap();
@@ -7199,70 +7113,41 @@ async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover(
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, space)
             .await
             .unwrap();
-        sqlx::query(
-            "DELETE FROM space_entities \
-             WHERE space_id = $1 AND kind IN ('memory', 'vault_request', 'vault_use')",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
+        sqlx::query("DELETE FROM space_entities WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
     }
     let post_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let post_projected = ProjectedStore::open(post_record.clone()).await.unwrap();
-    let mem_post = Id::new();
+    let member_post = Id::new();
     post_projected
         .append(AppendRequest::new(
             Id::new(),
-            "pg-v50:post-contract".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::MemoryAdded,
-                    Author::Bot(bot),
-                    json!({
-                        "memory": mem_post,
-                        "bot": bot,
-                        "kind": "note",
-                        "scope": "owner",
-                        "scope_id": null,
-                        "author": bot,
-                        "author_bot": true,
-                        "acting": owner,
-                        "source": run,
-                        "source_kind": "run",
-                        "text": "post-contract SQL only",
-                        "replaces": [],
-                    }),
-                )
-                .acting(owner),
-            ],
+            "pg-v52:post-contract".to_owned(),
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member_post),
+                json!({"display_name": "Post-Contract", "is_admin": false}),
+            )],
         ))
         .await
         .unwrap();
-    assert!(
-        post_projected
-            .reader()
-            .memory(mem_post)
-            .await
-            .unwrap()
-            .is_some()
-    );
     {
         let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
             .await
             .unwrap();
-        let retired_after: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE space_id = $1 AND kind IN ('memory', 'vault_request', 'vault_use')",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
+        let retired_after: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
         assert_eq!(
             retired_after, 0,
-            "contracted 50/50 must not dual-write retired kinds into space_entities"
+            "contracted 52/52 must leave space_entities with 0 rows"
         );
         tx.commit().await.unwrap();
     }
@@ -7274,28 +7159,19 @@ async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover(
         .await
         .unwrap();
 
-    // 5. Reopening on a contracted `50/50` cluster with 0 retired rows in
-    //    `space_entities` and no `v50_tables_seq` marker must skip reconcile
-    //    and preserve every canonical v50 row (`memories` + `vault_uses`).
+    // 5. Reopening on a contracted `52/52` cluster with 0 rows in
+    //    `space_entities` must skip reconcile and preserve every canonical v52 row.
     let verify_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let verify_projected = ProjectedStore::open(verify_record.clone()).await.unwrap();
-    assert!(
-        verify_projected
-            .reader()
-            .memory(mem_post)
-            .await
-            .unwrap()
-            .is_some(),
-        "reopening on contracted 50/50 must never wipe memories when space_entities is drained"
-    );
-    assert!(
-        verify_projected
-            .reader()
-            .memory(mem_from_n_minus_one)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    {
+        let shared = verify_projected.shared_state();
+        let state = shared.read().unwrap();
+        assert!(
+            state.users.contains_key(&member_post),
+            "reopening on contracted 52/52 must never wipe space_users when space_entities is drained"
+        );
+        assert!(state.users.contains_key(&member_from_n_minus_one));
+    }
     drop(verify_projected);
     Arc::try_unwrap(verify_record)
         .ok()

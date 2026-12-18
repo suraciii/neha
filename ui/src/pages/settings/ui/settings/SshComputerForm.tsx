@@ -12,6 +12,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Textarea } from "@/shared/ui/Field";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import type { createComputersSectionState } from "./sectionState";
@@ -613,11 +614,10 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           fallback={
             <label class="field" for="ssh-password">
               <span class="field__label">{t("settings.computers.ssh.password")}</span>
-              <Input
+              <PasswordInput
                 id="ssh-password"
                 disabled={pending()}
                 name="ssh_password"
-                type="password"
                 autocomplete="off"
                 value={sshPassword()}
                 ariaInvalid={showErrors() && credentialMissing()}
@@ -628,6 +628,8 @@ export default function SshComputerForm(props: SshComputerFormProps) {
                   setSshPassword(event.currentTarget.value);
                   forgetTest();
                 }}
+                showLabel={t("common.showSecret")}
+                hideLabel={t("common.hideSecret")}
               />
               <Show when={showErrors() && credentialMissing()}>
                 <span class="field__error" id="ssh-password-error" role="alert">
@@ -669,17 +671,18 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           </label>
           <label class="field" for="ssh-passphrase">
             <span class="field__label">{t("settings.computers.ssh.passphrase")}</span>
-            <Input
+            <PasswordInput
               id="ssh-passphrase"
               disabled={pending()}
               name="ssh_passphrase"
-              type="password"
               autocomplete="off"
               value={sshPassphrase()}
               onInput={(event) => {
                 setSshPassphrase(event.currentTarget.value);
                 forgetTest();
               }}
+              showLabel={t("common.showSecret")}
+              hideLabel={t("common.hideSecret")}
             />
           </label>
         </Show>

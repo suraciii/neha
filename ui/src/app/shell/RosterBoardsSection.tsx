@@ -26,9 +26,6 @@ export default function RosterBoardsSection(props: {
   const requestGroups = () =>
     boardRequestsByBoard(props.attention, props.boards ?? [], props.account);
   const requestCount = (id: string) => requestGroups().get(id)?.length ?? 0;
-  const totalRequests = () =>
-    [...requestGroups().values()].reduce((sum, entries) => sum + entries.length, 0);
-
   const working = (id: string): boolean => props.boardSummaries?.[id]?.working === true;
   const subline = (board: BoardView): string => {
     // A Board's own description says what it is for, which the row needs more
@@ -58,18 +55,6 @@ export default function RosterBoardsSection(props: {
           />
         </Show>
       </div>
-      <Show when={totalRequests() > 0}>
-        <button
-          class="roster__board-requests"
-          type="button"
-          data-board-requests
-          onClick={() => props.onBoardRequests?.()}
-        >
-          <Icon name="inbox" size="sm" />
-          <span>{t("boards.requests.all")}</span>
-          <span class="roster__board-requests-count">{totalRequests()}</span>
-        </button>
-      </Show>
       <Show
         when={rows().length > 0}
         fallback={

@@ -18,7 +18,7 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 50 baseline, which already writes Host schema 16 (matching this build).
+// 51 baseline, which already writes Host schema 16 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 
 const CREATE_RETIRED_MESSAGE_CURSORS_SQL: &str = "\
@@ -116,14 +116,14 @@ impl Rollout {
         if space_version == SCHEMA_VERSION - 2 {
             setup_sql.push_str(CREATE_SPACE_SNAPSHOTS_SQL);
         }
-        // The real N-1 (schema 50) binary still requires `proj_message_cursors`
-        // on startup and writes to it until `--contract` drops it.
+        // Plant `proj_message_cursors` as a lingering pre-contract retired table
+        // so expand preserves it and contract drops it cleanly.
         setup_sql.push_str(CREATE_RETIRED_MESSAGE_CURSORS_SQL);
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space 50 / Host 16 baseline. A 50/50
-        // fixture is its fresh baseline; 49/49 with preserved v37..v50 objects
+        // The old binary is the pinned Space 51 / Host 16 baseline. A 51/51
+        // fixture is its fresh baseline; 50/50 with preserved v37..v51 objects
         // is the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
@@ -133,24 +133,26 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
-        // The Space N-1 (schema 50) baseline predates the 9 schema 51 Batch 1
-        // core runtime entity tables; only `--expand` adds those v51 tables
-        // while the old binary keeps serving.
-        for table in [
-            "board_grants",
-            "group_members",
-            "boards",
-            "groups",
-            "chats",
-            "computer_grants",
-            "computers",
-            "bots",
-            "standing_works",
-        ] {
+        // The Space N-1 (schema 51) baseline predates the 18 schema 52 Batch 2
+        // canonical entity tables and the 3 additive `proj_questions` columns;
+        // only `--expand` adds those v52 objects while the old binary keeps
+        // serving.
+        for table in neha_space::schema::V52_TABLES.iter().rev() {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
                 .execute(&admin)
                 .await?;
         }
+        sqlx::query("DROP INDEX IF EXISTS proj_questions_run")
+            .execute(&admin)
+            .await?;
+        sqlx::query(
+            "ALTER TABLE proj_questions \
+             DROP COLUMN IF EXISTS call_index, \
+             DROP COLUMN IF EXISTS answer_app_context_seq, \
+             DROP COLUMN IF EXISTS answer_app_context_json",
+        )
+        .execute(&admin)
+        .await?;
 
         Ok(Self {
             _root: root,
@@ -343,9 +345,9 @@ impl Rollout {
         Ok((space.0, space.1, host.0, host.1))
     }
 
-    async fn v51_objects_present(&self) -> Result<bool> {
+    async fn v52_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::v51_schema_present(&mut conn).await?)
+        Ok(neha_space::postgres::v52_schema_present(&mut conn).await?)
     }
 
     async fn cleanup(self) -> Result<()> {
@@ -372,8 +374,8 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        !rollout.v51_objects_present().await?,
-        "the N-1 fixture must predate the 9 schema 51 Batch 1 tables"
+        !rollout.v52_objects_present().await?,
+        "the N-1 fixture must predate the 18 schema 52 Batch 2 tables and question columns"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -410,8 +412,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         assert!(present, "expand must keep retired {table} until contract");
     }
     assert!(
-        rollout.v51_objects_present().await?,
-        "expand must add the 9 schema 51 Batch 1 core runtime entity tables"
+        rollout.v52_objects_present().await?,
+        "expand must add the 18 schema 52 Batch 2 canonical entity tables and question columns"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")

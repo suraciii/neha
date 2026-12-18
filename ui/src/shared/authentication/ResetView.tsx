@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import AuthShell from "./AuthShell";
 import { entryError, normalizeCode } from "./model";
 
@@ -133,27 +134,29 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
                     />
                   </Field>
                   <Field label={t("auth.reset.newPassword")}>
-                    <Input
+                    <PasswordInput
                       name="new_password"
-                      type="password"
                       autocomplete="new-password"
                       minlength={8}
                       required
                       disabled={pending()}
                       value={password()}
                       onInput={(event) => setPassword(event.currentTarget.value)}
+                      showLabel={t("common.showSecret")}
+                      hideLabel={t("common.hideSecret")}
                     />
                   </Field>
                   <Field label={t("auth.reset.confirmPassword")}>
-                    <Input
+                    <PasswordInput
                       name="confirm_password"
-                      type="password"
                       autocomplete="new-password"
                       minlength={8}
                       required
                       disabled={pending()}
                       value={again()}
                       onInput={(event) => setAgain(event.currentTarget.value)}
+                      showLabel={t("common.showSecret")}
+                      hideLabel={t("common.hideSecret")}
                     />
                   </Field>
                   <Show when={error()}>

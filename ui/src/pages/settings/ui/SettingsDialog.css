@@ -578,21 +578,40 @@
     gap: var(--sp-3);
   }
 
-  .model-catalog__toggle {
-    display: flex;
+  /* The fold is the trigger only: the details list sits below the line, so
+     Refresh stays beside the summary without nesting a control in it. */
+  .model-catalog__fold {
     flex: 1;
-    align-items: center;
+    min-width: 0;
+  }
+
+  .model-catalog__fold > .disclosure__content {
+    display: none;
+  }
+
+  .model-catalog__toggle {
+    justify-content: flex-start;
     gap: 8px;
     min-height: var(--h-ctl-sm);
-    min-width: 0;
+    padding: 0;
+    border-radius: var(--r-sm);
     color: var(--ink-3);
     font-size: var(--text-sm);
+    font-weight: 400;
     text-align: start;
     transition: color var(--dur-fast) var(--ease-soft);
   }
 
   .model-catalog__toggle:hover {
+    background: transparent;
     color: var(--ink);
+  }
+
+  .model-catalog__label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
 
   .model-catalog__title {
@@ -685,7 +704,10 @@
       padding-inline-start: var(--sp-4);
     }
 
-    .settings > .dialog__head :is(.dialog__close, .settings__back) {
+    /* Back stays the borderless square the nested surfaces share; Close keeps
+       the DialogShell circle so Settings, Vault, Plugins, and Search draw the
+       same control in their top bar. */
+    .settings > .dialog__head .settings__back {
       margin-inline-start: 0;
       border: 0;
       border-radius: var(--r-sm);
@@ -713,7 +735,8 @@
       background: var(--raised);
       padding: var(--sp-2) var(--sp-3) var(--sp-6);
     }
-    .settings__item {
+    .settings__item,
+    .settings__nav-link {
       min-height: 48px;
       padding-inline: var(--sp-3);
     }
@@ -743,12 +766,14 @@
       min-height: var(--h-ctl-lg);
       margin-inline-start: auto;
     }
+    .model-catalog__toggle {
+      min-height: var(--h-ctl-md);
+    }
     .model-catalog__line {
       flex-wrap: wrap;
       row-gap: var(--sp-1);
     }
-    .model-catalog__toggle {
-      min-height: var(--h-ctl-md);
+    .model-catalog__label {
       flex-wrap: wrap;
       row-gap: 2px;
     }

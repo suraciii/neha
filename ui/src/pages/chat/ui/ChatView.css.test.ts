@@ -1,0 +1,73 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Rule } from "postcss";
+import { describe, expect, it } from "vitest";
+import { parseSheet } from "@/test/cssAudit";
+
+const path = "pages/chat/ui/ChatView.css";
+const sheet = parseSheet(path, readFileSync(resolve(process.cwd(), "src", path), "utf8"));
+
+function declarationsOf(rule: Rule): Map<string, string> {
+  return new Map(
+    (rule.nodes ?? [])
+      .filter((node) => node.type === "decl")
+      .map((node) => [node.prop, node.value.trim()]),
+  );
+}
+
+function rulesWhere(matches: (rule: Rule) => boolean): Rule[] {
+  const rules: Rule[] = [];
+  sheet.root.walkRules((rule) => {
+    if (matches(rule)) rules.push(rule);
+  });
+  return rules;
+}
+
+function ruleFor(matches: (rule: Rule) => boolean): Rule {
+  const [rule] = rulesWhere(matches);
+  if (!rule) throw new Error("missing CSS rule");
+  return rule;
+}
+
+describe("ChatView stylesheet", () => {
+  it("keeps every round phone header IconButton on the row's 40px height", () => {
+    const selectors = [".chat__back", ".chat__group-more", ".chat__bot-settings"];
+    const matches = rulesWhere((rule) => {
+      if (!rule.selectors.every((selector) => selectors.includes(selector))) return false;
+      const media = rule.parent;
+      return media?.type === "atrule" && /max-width:\s*560px/.test(media.params);
+    });
+    expect(matches).toHaveLength(1);
+    const rule = matches[0];
+    if (!rule) throw new Error("missing phone header icon rule");
+    // The round IconButtons inherit the tablet's 44px circle; the phone band
+    // steps them down to the same height as the identity pill and the
+    // attention/stop/screen controls beside them.
+    for (const selector of selectors) {
+      expect(rule.selectors, selector).toContain(selector);
+    }
+    const declarations = declarationsOf(rule);
+    expect(declarations.get("width")).toBe("var(--h-ctl-md)");
+    expect(declarations.get("height")).toBe("var(--h-ctl-md)");
+
+    const identity = declarationsOf(
+      ruleFor(
+        (candidate) =>
+          candidate.selectors.includes(".chat__identity") &&
+          candidate.parent?.type === "atrule" &&
+          /max-width:\s*560px/.test(candidate.parent.params),
+      ),
+    );
+    expect(identity.get("height")).toBe("40px");
+  });
+
+  it("lets the composer pill own the focus ring instead of stacking a second one", () => {
+    const input = declarationsOf(
+      ruleFor((rule) => rule.selectors.includes(".composer:focus-within .composer__input")),
+    );
+    // The pill draws --elev-composer-focus; the bare textarea suppresses both
+    // the browser outline and the shared focus-visible ring.
+    expect(input.get("outline")).toBe("none");
+    expect(input.get("box-shadow")).toBe("none");
+  });
+});

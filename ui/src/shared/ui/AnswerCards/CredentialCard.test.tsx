@@ -104,7 +104,7 @@ describe("CredentialCard", () => {
     const field = control<HTMLInputElement>(dialog, 'input[name="vault_value"]');
     expect(field.type).toBe("password");
     // Eye toggle reveals and hides the current draft.
-    const toggle = control<HTMLButtonElement>(dialog, ".vault-secret .icon-btn");
+    const toggle = control<HTMLButtonElement>(dialog, ".vault-secret .password-input__toggle");
     flush(() => fireEvent.click(toggle));
     expect(field.type).toBe("text");
     flush(() => fireEvent.click(toggle));
@@ -340,7 +340,7 @@ describe("CredentialCard", () => {
     expect(dialog.textContent).not.toContain("amazon-login");
     const password = control<HTMLInputElement>(dialog, '[name="credential-v-login-password"]');
     expect(password.type).toBe("password");
-    flush(() => fireEvent.click(control(dialog, ".vault-secret .icon-btn")));
+    flush(() => fireEvent.click(control(dialog, ".vault-secret .password-input__toggle")));
     expect(password.type).toBe("text");
   });
 

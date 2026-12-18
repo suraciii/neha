@@ -40,6 +40,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { modelSourceLabel } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
+import Banner from "@/shared/ui/Banner";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
@@ -1077,10 +1078,9 @@ export default function BotPanel(props: BotPanelProps) {
       />
 
       <Show when={props.error}>
-        <div class="banner banner--error page__error" role="alert">
-          <Icon name="alert" size="sm" />
+        <Banner tone="error" class="page__error">
           {props.error}
-        </div>
+        </Banner>
       </Show>
 
       <Show

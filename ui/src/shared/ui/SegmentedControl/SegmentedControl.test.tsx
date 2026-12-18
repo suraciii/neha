@@ -130,4 +130,30 @@ describe("SegmentedControl", () => {
       warn.mockRestore();
     }
   });
+
+  it("falls back to the first item's tab stop when the value matches no option", () => {
+    const onChange = vi.fn();
+    const items = [
+      { value: "a", label: "A" },
+      { value: "b", label: "B" },
+      { value: "c", label: "C" },
+    ];
+    const view = render(() => (
+      <SegmentedControl items={items} value="stale" label="Mode" onChange={onChange} />
+    ));
+    const buttons = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".segmented__item"),
+    );
+    // No option claims the stale value, but the group keeps one Tab stop.
+    expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "false",
+    ]);
+    expect(buttons.map((button) => button.getAttribute("tabindex"))).toEqual(["0", "-1", "-1"]);
+    buttons[0]?.focus();
+    key(buttons[0] as Element, "ArrowRight");
+    expect(onChange).toHaveBeenCalledWith("b");
+    expect(document.activeElement).toBe(buttons[1]);
+  });
 });

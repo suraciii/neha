@@ -3167,7 +3167,11 @@ async fn upgrades_a_version_forty_nine_database_to_schema_fifty_and_backfills_v5
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        49,
+        "a v49 database is now N-3: it upgrades, but keeps its older reader gate"
+    );
 
     // Retired entity rows are migrated and cleaned out of `space_entities`.
     let retired_left: i64 = sqlx::query_scalar(
@@ -3482,12 +3486,22 @@ async fn upgrades_a_version_fifty_database_to_schema_fifty_one_and_backfills_v51
     .await
     .unwrap();
     assert_eq!(retired_left, 0);
-    let user_kept: i64 =
+    let user_entity_left: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'user'")
             .fetch_one(&mut connection)
             .await
             .unwrap();
-    assert_eq!(user_kept, 1);
+    assert_eq!(
+        user_entity_left, 0,
+        "schema 52 also migrates user rows out of space_entities into space_users"
+    );
+    let user_name: String =
+        sqlx::query_scalar("SELECT display_name FROM space_users WHERE user_id = ?")
+            .bind(owner.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(user_name, "Ada");
 
     let bot_name: String = sqlx::query_scalar("SELECT name FROM bots WHERE bot_id = ?")
         .bind(bot.to_string())
@@ -3562,4 +3576,551 @@ async fn upgrades_a_version_fifty_database_to_schema_fifty_one_and_backfills_v51
         .await
         .unwrap();
     assert_eq!(bot_count, 1);
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills_v52_tables() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // Roll back to a schema 51 state: drop all 18 v52 tables, recreate
+    // `proj_questions` without the 3 new columns, and populate representative
+    // rows across all 31 Batch 2 kinds in `space_entities`.
+    for table in super::V52_TABLES.iter().rev() {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DROP TABLE proj_questions")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE proj_questions (\
+             question_id TEXT NOT NULL, message_id TEXT, run_id TEXT NOT NULL, \
+             chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, \
+             step INTEGER NOT NULL, call TEXT NOT NULL, input_json TEXT NOT NULL, \
+             decision_json TEXT, answer_id TEXT, expired INTEGER NOT NULL, \
+             closed INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, \
+             PRIMARY KEY (question_id))",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+
+    let (
+        owner,
+        bot,
+        computer,
+        chat,
+        provider,
+        model,
+        rule,
+        skill,
+        mcp,
+        plugin,
+        vault,
+        run,
+        question,
+    ) = (
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+    );
+    let rows: Vec<(&str, String, serde_json::Value, i64)> = vec![
+        (
+            "space_settings",
+            "singleton".to_owned(),
+            serde_json::json!({
+                "entity": "space_settings",
+                "standing_work_paused": true,
+                "user_order": [owner],
+                "computer_order": [computer],
+                "group_order": [],
+            }),
+            5,
+        ),
+        (
+            "user",
+            owner.to_string(),
+            serde_json::json!({
+                "entity": "user",
+                "id": owner,
+                "display_name": "Ada",
+                "role": "owner",
+                "authenticator": true,
+            }),
+            4,
+        ),
+        (
+            "provider",
+            provider.to_string(),
+            serde_json::json!({
+                "entity": "provider",
+                "id": provider,
+                "protocol": "openai",
+                "base_url": "https://api.example.com/v1",
+                "scope": "space",
+                "name": "Example",
+            }),
+            6,
+        ),
+        (
+            "model",
+            model.to_string(),
+            serde_json::json!({
+                "entity": "model",
+                "id": model,
+                "provider": provider,
+                "name": "gpt-test",
+                "context_limit": 128000,
+                "max_output": 4096,
+                "reads_images": true,
+                "thinks": false,
+                "tools": true,
+                "thinking_levels": [],
+                "scope": "space",
+                "is_default": true,
+            }),
+            7,
+        ),
+        (
+            "rule",
+            rule.to_string(),
+            serde_json::json!({
+                "entity": "rule",
+                "rule": rule,
+                "bot": bot,
+                "user": owner,
+                "effect": "allow",
+                "tool": "shell",
+                "command_prefix": "ls",
+                "screen": false,
+                "seq": neha::seq::Seq::from_i64(8).unwrap(),
+                "ordinal": 0,
+            }),
+            8,
+        ),
+        (
+            "skill",
+            skill.to_string(),
+            serde_json::json!({
+                "entity": "skill",
+                "id": skill,
+                "library": "space",
+                "name": "deploy",
+                "description": "Deploy helper",
+                "body": "Run checks",
+                "scripts": [],
+                "references": [],
+                "assets": [],
+                "by": owner,
+                "seq": neha::seq::Seq::from_i64(9).unwrap(),
+                "ordinal": 0,
+            }),
+            9,
+        ),
+        (
+            "mcp_server",
+            mcp.to_string(),
+            serde_json::json!({
+                "entity": "mcp_server",
+                "server": mcp,
+                "name": "files",
+                "url": "https://mcp.example.com",
+                "args": [],
+                "env": {},
+                "data_cwd": false,
+                "scope": "space",
+                "by": owner,
+                "headers": {},
+                "auth_required": false,
+                "seq": neha::seq::Seq::from_i64(10).unwrap(),
+                "ordinal": 0,
+            }),
+            10,
+        ),
+        (
+            "plugin",
+            plugin.to_string(),
+            serde_json::json!({
+                "entity": "plugin",
+                "plugin": plugin,
+                "name": "ops",
+                "digest": "sha256:abc",
+                "source": "https://git.example.com/ops",
+                "enabled": true,
+                "servers": [],
+                "skills": [],
+                "skipped": [],
+                "seq": neha::seq::Seq::from_i64(11).unwrap(),
+                "ordinal": 0,
+            }),
+            11,
+        ),
+        (
+            "vault_entry",
+            vault.to_string(),
+            serde_json::json!({
+                "entity": "vault_entry",
+                "entry": vault,
+                "owner": owner,
+                "kind": "secret",
+                "name": "token",
+                "label": "API token",
+                "hint": "secret",
+                "bots": "all",
+                "seq": neha::seq::Seq::from_i64(12).unwrap(),
+                "ordinal": 0,
+            }),
+            12,
+        ),
+        (
+            "vault_last_use",
+            vault.to_string(),
+            serde_json::json!({
+                "entity": "vault_last_use",
+                "entry": vault,
+                "at": neha::time::Timestamp::from_microseconds(9_000_000).unwrap(),
+                "bot": bot,
+            }),
+            13,
+        ),
+        (
+            "in_flight_mode",
+            owner.to_string(),
+            serde_json::json!({"entity": "in_flight_mode", "user": owner, "mode": "queue"}),
+            14,
+        ),
+        (
+            "user_approval_mode",
+            owner.to_string(),
+            serde_json::json!({"entity": "user_approval_mode", "user": owner, "mode": "standard"}),
+            14,
+        ),
+        (
+            "primary_bot",
+            owner.to_string(),
+            serde_json::json!({"entity": "primary_bot", "user": owner, "bot": bot}),
+            14,
+        ),
+        (
+            "primary_bot_initialized",
+            owner.to_string(),
+            serde_json::json!({"entity": "primary_bot_initialized", "user": owner}),
+            14,
+        ),
+        (
+            "notification_mute",
+            serde_json::json!([owner, {"kind": "space"}]).to_string(),
+            serde_json::json!({
+                "entity": "notification_mute",
+                "user": owner,
+                "scope": {"kind": "space"},
+                "muted": true,
+            }),
+            15,
+        ),
+        (
+            "first_use",
+            serde_json::json!([bot, owner, computer]).to_string(),
+            serde_json::json!({"entity": "first_use", "bot": bot, "user": owner, "computer": computer}),
+            16,
+        ),
+        (
+            "script_run",
+            serde_json::json!([bot, owner, skill, "check.sh"]).to_string(),
+            serde_json::json!({"entity": "script_run", "bot": bot, "user": owner, "skill": skill, "script": "check.sh"}),
+            17,
+        ),
+        (
+            "owner_computer",
+            serde_json::json!([owner, computer]).to_string(),
+            serde_json::json!({"entity": "owner_computer", "owner": owner, "computer": computer}),
+            18,
+        ),
+        (
+            "screen_generation",
+            serde_json::json!([computer, bot]).to_string(),
+            serde_json::json!({"entity": "screen_generation", "computer": computer, "bot": bot, "generation": 42}),
+            19,
+        ),
+        (
+            "screen_move",
+            bot.to_string(),
+            serde_json::json!({"entity": "screen_move", "bot": bot, "from_computer": computer}),
+            20,
+        ),
+        (
+            "active_run",
+            run.to_string(),
+            serde_json::json!({
+                "entity": "active_run",
+                "id": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "command": neha::id::Id::new(),
+                "settles_command": true,
+                "allow_silent": false,
+                "origin": "user",
+                "quiet": false,
+                "standing_manual": false,
+                "message": neha::id::Id::new(),
+                "delivered": false,
+                "seq": neha::seq::Seq::from_i64(21).unwrap(),
+                "usage_seq": neha::seq::Seq::from_i64(21).unwrap(),
+                "status": "waiting",
+                "cwd_writable": false,
+                "cwd_configured": false,
+                "question": question,
+                "plan": [],
+                "observation_required": false,
+            }),
+            21,
+        ),
+        (
+            "run_answer",
+            serde_json::json!([run, 1, "call-1"]).to_string(),
+            serde_json::json!({
+                "entity": "run_answer",
+                "run": run,
+                "step": 1,
+                "call": "call-1",
+                "kind": "vault",
+                "value": "ok",
+            }),
+            22,
+        ),
+        (
+            "local_run",
+            run.to_string(),
+            serde_json::json!({"entity": "local_run", "run": run}),
+            22,
+        ),
+        (
+            "screen_run",
+            run.to_string(),
+            serde_json::json!({"entity": "screen_run", "run": run}),
+            22,
+        ),
+        (
+            "app_control_run",
+            serde_json::json!([run, computer]).to_string(),
+            serde_json::json!({"entity": "app_control_run", "run": run, "computer": computer}),
+            22,
+        ),
+        (
+            "question",
+            question.to_string(),
+            serde_json::json!({
+                "entity": "question",
+                "question": question,
+                "message": neha::id::Id::new(),
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": 3,
+                "call": "call-q",
+                "input": {"text": "Proceed?"},
+                "expired": false,
+                "closed": false,
+                "seq": neha::seq::Seq::from_i64(23).unwrap(),
+                "answer_app_context_seq": neha::seq::Seq::from_i64(24).unwrap(),
+                "answer_app_context": [{
+                    "message": neha::id::Id::new(),
+                    "text": "Terminal: bash",
+                }],
+            }),
+            24,
+        ),
+    ];
+    for (kind, entity_id, data, updated_seq) in &rows {
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES (?, ?, 1, ?, ?)",
+        )
+        .bind(*kind)
+        .bind(entity_id)
+        .bind(data.to_string())
+        .bind(*updated_seq)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 51")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '51' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    for table in super::V52_TABLES {
+        assert!(
+            table_exists(&mut connection, table).await,
+            "missing {table}"
+        );
+        let row_count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert!(
+            row_count >= 1,
+            "{table} must be backfilled from space_entities"
+        );
+    }
+    let remaining_entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        remaining_entities, 0,
+        "all 31 Batch 2 kinds must be drained"
+    );
+
+    let (last_used_at, last_used_bot): (Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT last_used_at, last_used_by_bot_id FROM vault_entries WHERE entry_id = ?",
+    )
+    .bind(vault.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(last_used_at, Some(9_000_000));
+    assert_eq!(last_used_bot.as_deref(), Some(bot.to_string().as_str()));
+
+    let prefs: (Option<String>, Option<String>, Option<String>, i64) = sqlx::query_as(
+        "SELECT in_flight_mode, approval_mode, primary_bot_id, primary_bot_initialized \
+         FROM user_preferences WHERE user_id = ?",
+    )
+    .bind(owner.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        prefs,
+        (
+            Some("queue".to_owned()),
+            Some("standard".to_owned()),
+            Some(bot.to_string()),
+            1,
+        )
+    );
+
+    let (call_index, ctx_seq, ctx_json): (i64, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT call_index, answer_app_context_seq, answer_app_context_json \
+         FROM proj_questions WHERE question_id = ?",
+    )
+    .bind(question.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(call_index, 3);
+    assert_eq!(ctx_seq, Some(24));
+    assert!(
+        ctx_json
+            .as_deref()
+            .is_some_and(|json| json.contains("Terminal"))
+    );
+
+    let is_default: i64 = sqlx::query_scalar("SELECT is_default FROM models WHERE model_id = ?")
+        .bind(model.to_string())
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(is_default, 1);
+
+    let answer_json: String = sqlx::query_scalar(
+        "SELECT data_json FROM active_run_entries \
+         WHERE run_id = ? AND entry_kind = 'answer'",
+    )
+    .bind(run.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(answer_json.contains("\"value\":\"ok\""), "{answer_json}");
+
+    let has_questions_run_index: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_questions_run'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(has_questions_run_index, 1);
+
+    // Repeated migrate is idempotent and preserves every canonical row.
+    migrate(&mut connection).await.unwrap();
+    let user_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(user_count, 1);
+}
+
+#[test]
+fn v52_backfill_accumulator_routes_through_authoritative_entity_decoder() {
+    let vault = neha::id::Id::new();
+    let owner = neha::id::Id::new();
+
+    // Missing `bots` on `vault_entry` must fail closed instead of coercing to Chosen([]).
+    let mut acc = super::V52BackfillAccumulator::default();
+    let missing_bots = serde_json::json!({
+        "entity": "vault_entry",
+        "entry": vault,
+        "owner": owner,
+        "kind": "secret",
+        "name": "token",
+        "label": "API token",
+        "hint": "secret",
+        "seq": neha::seq::Seq::from_i64(1).unwrap(),
+        "ordinal": 0,
+    })
+    .to_string();
+    assert!(
+        acc.push_row("vault_entry", &vault.to_string(), 1, &missing_bots, 1)
+            .is_err(),
+        "vault_entry missing bots must fail closed"
+    );
+
+    // Unsupported dto_version must be rejected.
+    let valid_user = serde_json::json!({
+        "entity": "user",
+        "id": owner,
+        "display_name": "Ada",
+        "role": "owner",
+        "authenticator": true,
+    })
+    .to_string();
+    assert!(
+        acc.push_row("user", &owner.to_string(), 2, &valid_user, 1)
+            .is_err(),
+        "unsupported dto_version must fail closed"
+    );
+
+    // Mismatched entity_id must be rejected.
+    assert!(
+        acc.push_row("user", &vault.to_string(), 1, &valid_user, 1)
+            .is_err(),
+        "mismatched entity_id must fail closed"
+    );
 }

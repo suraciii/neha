@@ -27,7 +27,7 @@ use crate::store::{AppendRequest, ProjectedStore, Store};
 
 use super::*;
 
-const PROJECTION_TABLES: [&str; 26] = [
+const PROJECTION_TABLES: [&str; 44] = [
     "proj_messages",
     "proj_threads",
     "proj_files",
@@ -54,6 +54,24 @@ const PROJECTION_TABLES: [&str; 26] = [
     "boards",
     "board_grants",
     "standing_works",
+    "space_settings",
+    "space_users",
+    "providers",
+    "models",
+    "approval_rules",
+    "skills",
+    "mcps",
+    "plugins",
+    "vault_entries",
+    "user_preferences",
+    "notification_mutes",
+    "first_use_consents",
+    "script_run_consents",
+    "owner_computer_consents",
+    "screen_generations",
+    "screen_moves",
+    "active_runs",
+    "active_run_entries",
 ];
 
 #[test]
@@ -689,22 +707,16 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
             .unwrap();
     assert_eq!(actions_json, "[]");
     // The scoped delete runs before the upserts, so the recreated Run's own
-    // `active_run` entity survives while its actions live authoritatively in
-    // `proj_runs` / `proj_run_actions` (not `space_entities`).
-    let entity = |kind: &'static str, id: Id| {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM space_entities WHERE kind = ? AND entity_id = ?",
-        )
-        .bind(kind)
-        .bind(id.to_string())
-    };
-    assert_eq!(
-        entity("active_run", ids.run)
+    // `active_runs` row survives while its actions live authoritatively in
+    // `proj_runs` / `proj_run_actions` (and `space_entities` receives 0 writes).
+    let active_run_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM active_runs WHERE run_id = ?")
+            .bind(ids.run.to_string())
             .fetch_one(&pool)
             .await
-            .unwrap(),
-        1
-    );
+            .unwrap();
+    assert_eq!(active_run_rows, 1);
+    assert_eq!(count(&pool, "space_entities").await, 0);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -1115,12 +1127,8 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
     assert_eq!(count(&pool, "proj_runs").await, 2);
     assert_eq!(count(&pool, "proj_run_actions").await, 2);
     assert_eq!(thread_status(&pool, group_root).await, "working");
-    let entities: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'active_run'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(entities, 2);
+    assert_eq!(count(&pool, "active_runs").await, 2);
+    assert_eq!(count(&pool, "space_entities").await, 0);
 
     projected
         .append(AppendRequest::new(
@@ -1146,18 +1154,20 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
     assert_eq!(count(&pool, "proj_run_actions").await, 0);
     assert_eq!(thread_status(&pool, group_root).await, "idle");
     for run in [foreign_run, group_run] {
-        let entities: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE (kind = 'active_run' AND entity_id = ?) \
-                OR (kind IN ('run_reply','run_steer','run_answer','reply_seq','wait_skip') \
-                    AND entity_id LIKE ?)",
-        )
-        .bind(run.to_string())
-        .bind(format!("[\"{run}\",%"))
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(entities, 0, "Run {run} kept an entity");
+        let active_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM active_runs WHERE run_id = ?")
+                .bind(run.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(active_rows, 0, "Run {run} kept an active_runs row");
+        let entry_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM active_run_entries WHERE run_id = ?")
+                .bind(run.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(entry_rows, 0, "Run {run} kept an active_run_entries row");
     }
     let survivor: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bots WHERE bot_id = ?")
         .bind(survivor_bot.to_string())
@@ -1165,14 +1175,10 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
         .await
         .unwrap();
     assert_eq!(survivor, 1, "the surviving Bot row must stay");
-    let legacy_bots: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'bot'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
     assert_eq!(
-        legacy_bots, 0,
-        "retired bot rows must not enter space_entities"
+        count(&pool, "space_entities").await,
+        0,
+        "retired entity kinds must not enter space_entities"
     );
 
     drop(projected);
@@ -1280,14 +1286,9 @@ async fn sqlite_bot_delete_in_one_batch_leaves_no_foreign_run_rows() {
         .unwrap();
     assert_eq!(count(&pool, "proj_runs").await, 0);
     assert_eq!(count(&pool, "proj_run_actions").await, 0);
-    let entities: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities \
-         WHERE kind IN ('active_run','run_action','run_step')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(entities, 0);
+    assert_eq!(count(&pool, "active_runs").await, 0);
+    assert_eq!(count(&pool, "active_run_entries").await, 0);
+    assert_eq!(count(&pool, "space_entities").await, 0);
 
     drop(projected);
     record.rebuild_projections().await.unwrap();
@@ -1519,14 +1520,13 @@ async fn sqlite_user_removed_deletes_private_history_and_run_tombstones() {
             .await
             .unwrap();
     assert_eq!(transferred, (owner.to_string(), 1));
-    let user_entities: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities WHERE kind = 'user' AND entity_id = ?",
-    )
-    .bind(user.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(user_entities, 0);
+    let user_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE user_id = ?")
+        .bind(user.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(user_rows, 0);
+    assert_eq!(count(&pool, "space_entities").await, 0);
     pool.close().await;
 }
 
@@ -2932,6 +2932,10 @@ struct CountingBase<'a> {
 }
 
 impl ProjectionBase for CountingBase<'_> {
+    fn state(&self) -> &State {
+        self.state
+    }
+
     fn run(&self, id: &Id) -> Option<&crate::state::RunView> {
         self.reads.set(self.reads.get() + 1);
         self.run_reads.set(self.run_reads.get() + 1);
@@ -4109,23 +4113,22 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
         .await
         .unwrap();
 
-    let entity_id = json!([ids.run, 1, "call-subagent"]).to_string();
+    let entry_key = crate::projection::ActiveRunEntryRow::answer_key(1, "call-subagent");
     let entity_pool = pool(&directory).await;
-    let (dto_version, data_json): (i64, String) = sqlx::query_as(
-        "SELECT dto_version, data_json FROM space_entities \
-             WHERE kind = 'run_answer' AND entity_id = ?",
+    let data_json: String = sqlx::query_scalar(
+        "SELECT data_json FROM active_run_entries \
+         WHERE run_id = ? AND entry_kind = ? AND entry_key = ?",
     )
-    .bind(&entity_id)
+    .bind(ids.run.to_string())
+    .bind(crate::projection::ActiveRunEntryRow::KIND_ANSWER)
+    .bind(&entry_key)
     .fetch_one(&entity_pool)
     .await
     .unwrap();
-    let EntityPayload::RunAnswer(answer_row) = EntityPayload::decode(
-        EntityKindName::RunAnswer,
-        &entity_id,
-        u16::try_from(dto_version).unwrap(),
-        &data_json,
-    )
-    .unwrap() else {
+    let entity_id = json!([ids.run, 1, "call-subagent"]).to_string();
+    let EntityPayload::RunAnswer(answer_row) =
+        EntityPayload::decode(EntityKindName::RunAnswer, &entity_id, 1, &data_json).unwrap()
+    else {
         panic!("wrong answer payload");
     };
     assert_eq!(answer_row.run, ids.run);
@@ -4136,6 +4139,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
         json!("subagent")
     );
     assert_eq!(answer_row.value, json!(answer));
+    assert_eq!(count(&entity_pool, "space_entities").await, 0);
     entity_pool.close().await;
     drop(projected);
 
@@ -4188,6 +4192,343 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     reloaded_pool.close().await;
 }
 
+fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft> {
+    let warmup_entry = Id::new();
+    let warmup_request = Id::new();
+    let warmup_local_computer = Id::new();
+    let warmup_board = Id::new();
+    let warmup_provider = Id::new();
+    let warmup_model = Id::new();
+    let warmup_rule = Id::new();
+    let warmup_skill = Id::new();
+    let warmup_mcp = Id::new();
+    let warmup_plugin = Id::new();
+    let warmup_origin_computer = Id::new();
+    let warmup_local_bot = Id::new();
+    let warmup_local_chat = Id::new();
+    let warmup_local_msg = Id::new();
+    let warmup_local_run = Id::new();
+    let warmup_local_approval = Id::new();
+    let warmup_local_action = Id::new();
+    let warmup_steer_msg = Id::new();
+    vec![
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(group.bot),
+            json!({"message":Id::new(),"chat":group.group,"text":"bot"}),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::StandingWorkFired,
+            Author::Bot(group.bot),
+            json!({
+                "work":group.work,
+                "scheduled_at":Timestamp::from_microseconds(1_700_000_000_000_000).unwrap(),
+                "outcome":{"kind":"started","run":group.run},
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::MemoryAdded,
+            Author::Bot(group.bot),
+            json!({
+                "memory": Id::new(),
+                "bot": group.bot,
+                "kind": "note",
+                "scope": "owner",
+                "scope_id": null,
+                "author": group.bot,
+                "author_bot": true,
+                "acting": group.owner,
+                "source": group.run,
+                "source_kind": "run",
+                "text": "warmup memory",
+                "replaces": [],
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::VaultSaved,
+            Author::User(group.owner),
+            json!({
+                "entry": warmup_entry,
+                "owner": group.owner,
+                "kind": "secret",
+                "name": "warmup-key",
+                "label": "Warmup",
+                "hint": "Warmup hint",
+                "bots": "all",
+                "request": null,
+                "replaced": null,
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::VaultUsed,
+            Author::Bot(group.bot),
+            json!({
+                "entry": warmup_entry,
+                "bot": group.bot,
+                "computer": group.computer,
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::VaultRequested,
+            Author::Bot(group.bot),
+            json!({
+                "request": warmup_request,
+                "run": group.run,
+                "chat": group.group,
+                "bot": group.bot,
+                "acting": group.owner,
+                "index": 0,
+                "step": 1,
+                "call": "warmup-vault",
+                "kind": "secret",
+                "name": "warmup-req",
+                "label": "Warmup Request",
+                "purpose": "test",
+                "replace": null,
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::VaultDeclined,
+            Author::User(group.owner),
+            json!({"request": warmup_request, "run": group.run, "user": group.owner}),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(group.owner),
+            json!({
+                "computer": warmup_local_computer,
+                "owner": group.owner,
+                "kind": "local",
+                "workspace": "/tmp/local",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerGrantAdded,
+            Author::User(group.owner),
+            json!({"computer": warmup_local_computer, "bot": group.bot}),
+        ),
+        EventDraft::new(
+            EventKind::BoardCreated,
+            Author::User(group.owner),
+            json!({
+                "board": warmup_board,
+                "owner": group.owner,
+                "name": "Warmup Board",
+                "claimants": [group.bot],
+                "tags": ["warmup"],
+                "standalone": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ProviderAdded,
+            Author::User(private.owner),
+            json!({
+                "provider": warmup_provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9000/v1",
+                "models": [{
+                    "id": warmup_model,
+                    "name": "warmup-model",
+                    "context_limit": 32_000,
+                    "max_output": 4_096,
+                    "reads_images": false,
+                    "thinks": false,
+                    "thinking_levels": [],
+                }],
+                "default_model": warmup_model,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::RuleAdded,
+            Author::User(private.owner),
+            json!({
+                "rule": warmup_rule,
+                "bot": private.bot,
+                "user": private.owner,
+                "effect": "allow",
+                "tool": "search",
+            }),
+        )
+        .acting(private.owner),
+        EventDraft::new(
+            EventKind::SkillAdded,
+            Author::User(private.owner),
+            json!({
+                "skill": warmup_skill,
+                "library": "space",
+                "name": "warmup-skill",
+                "description": "Warmup skill",
+                "body": "body",
+                "scripts": [{"name": "run.sh", "sha256": "b".repeat(64)}],
+            }),
+        ),
+        EventDraft::new(
+            EventKind::McpServerAdded,
+            Author::User(private.owner),
+            json!({
+                "server": warmup_mcp,
+                "name": "warmup-mcp",
+                "url": "https://example.com/mcp",
+                "scope": "space",
+                "by": private.owner,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::PluginInstalled,
+            Author::User(private.owner),
+            json!({
+                "plugin": warmup_plugin,
+                "name": "warmup-plugin",
+                "version": "1.0.0",
+                "digest": "a".repeat(64),
+                "source": "https://example.com/warmup-plugin",
+                "servers": [],
+                "skills": [],
+            }),
+        ),
+        EventDraft::new(
+            EventKind::UserInFlightMode,
+            Author::User(group.owner),
+            json!({"user": group.owner, "in_flight_mode": "queue"}),
+        ),
+        EventDraft::new(
+            EventKind::NotificationMuted,
+            Author::User(group.owner),
+            json!({"user": group.owner, "scope": {"kind": "space"}, "muted": true}),
+        ),
+        EventDraft::new(
+            EventKind::ScreenControl,
+            Author::User(group.owner),
+            json!({
+                "session": "warmup-session",
+                "bot": group.bot,
+                "controller": group.owner,
+                "action": "claimed",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(group.owner),
+            json!({
+                "computer": warmup_origin_computer,
+                "owner": group.owner,
+                "kind": "hosted",
+                "workspace": "/tmp/warmup-origin",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(group.owner),
+            json!({
+                "bot": warmup_local_bot,
+                "owner": group.owner,
+                "name": "LocalWarmup",
+                "computer": warmup_origin_computer,
+                "chat": warmup_local_chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(group.owner),
+            json!({"chat": warmup_local_chat, "owner": group.owner, "bot": warmup_local_bot}),
+        ),
+        EventDraft::new(
+            EventKind::BotMoved,
+            Author::User(group.owner),
+            json!({
+                "bot": warmup_local_bot,
+                "from": warmup_origin_computer,
+                "to": warmup_local_computer,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(group.owner),
+            json!({"message": warmup_local_msg, "chat": warmup_local_chat, "text": "run local"}),
+        ),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(warmup_local_bot),
+            json!({
+                "run": warmup_local_run,
+                "chat": warmup_local_chat,
+                "bot": warmup_local_bot,
+                "command": Id::new(),
+                "message": warmup_local_msg,
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::ApprovalRequested,
+            Author::Bot(warmup_local_bot),
+            json!({
+                "approval": warmup_local_approval,
+                "run": warmup_local_run,
+                "bot": warmup_local_bot,
+                "computer": warmup_local_computer,
+                "chat": warmup_local_chat,
+                "acting": group.owner,
+                "action": warmup_local_action,
+                "index": 0,
+                "step": 1,
+                "call": "warmup-local-call",
+                "tool": "shell",
+                "arguments": {"command": "true"},
+                "summary": "shell: true",
+                "reason": "first_use_local",
+                "lasting_scope": {"local_computer": {"computer": warmup_local_computer}},
+                "lasting_scope_display": {"local_computer": {"computer": warmup_local_computer}},
+                "cautions": [],
+                "handoff": true,
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::ApprovalDecided,
+            Author::User(group.owner),
+            json!({
+                "approval": warmup_local_approval,
+                "run": warmup_local_run,
+                "allow": true,
+                "lasting": true,
+                "user": group.owner,
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(warmup_local_bot),
+            json!({
+                "run": warmup_local_run,
+                "step": 1,
+                "action": warmup_local_action,
+                "tool": "run_skill_script",
+                "arguments": {"skill": warmup_skill, "script": "run.sh"},
+                "skill": warmup_skill,
+                "script": "run.sh",
+            }),
+        )
+        .acting(group.owner),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(group.owner),
+            json!({"message": warmup_steer_msg, "chat": warmup_local_chat, "text": "steer"}),
+        ),
+        EventDraft::new(
+            EventKind::RunSteered,
+            Author::User(group.owner),
+            json!({"run": warmup_local_run, "message": warmup_steer_msg}),
+        ),
+    ]
+}
+
 #[tokio::test]
 async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_and_wakeup() {
     let (directory, record, projected) = sqlite_store().await;
@@ -4215,130 +4556,11 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
         ))
         .await
         .unwrap();
-    let warmup_entry = Id::new();
-    let warmup_request = Id::new();
-    let warmup_local_computer = Id::new();
-    let warmup_board = Id::new();
     projected
         .append(AppendRequest::new(
             Id::new(),
             "projection:late-warmup".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::Bot(group.bot),
-                    json!({"message":Id::new(),"chat":group.group,"text":"bot"}),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::StandingWorkFired,
-                    Author::Bot(group.bot),
-                    json!({
-                        "work":group.work,
-                        "scheduled_at":Timestamp::from_microseconds(1_700_000_000_000_000).unwrap(),
-                        "outcome":{"kind":"started","run":group.run},
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::MemoryAdded,
-                    Author::Bot(group.bot),
-                    json!({
-                        "memory": Id::new(),
-                        "bot": group.bot,
-                        "kind": "note",
-                        "scope": "owner",
-                        "scope_id": null,
-                        "author": group.bot,
-                        "author_bot": true,
-                        "acting": group.owner,
-                        "source": group.run,
-                        "source_kind": "run",
-                        "text": "warmup memory",
-                        "replaces": [],
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::VaultSaved,
-                    Author::User(group.owner),
-                    json!({
-                        "entry": warmup_entry,
-                        "owner": group.owner,
-                        "kind": "secret",
-                        "name": "warmup-key",
-                        "label": "Warmup",
-                        "hint": "Warmup hint",
-                        "bots": "all",
-                        "request": null,
-                        "replaced": null,
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::VaultUsed,
-                    Author::Bot(group.bot),
-                    json!({
-                        "entry": warmup_entry,
-                        "bot": group.bot,
-                        "computer": group.computer,
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::VaultRequested,
-                    Author::Bot(group.bot),
-                    json!({
-                        "request": warmup_request,
-                        "run": group.run,
-                        "chat": group.group,
-                        "bot": group.bot,
-                        "acting": group.owner,
-                        "index": 0,
-                        "step": 1,
-                        "call": "warmup-vault",
-                        "kind": "secret",
-                        "name": "warmup-req",
-                        "label": "Warmup Request",
-                        "purpose": "test",
-                        "replace": null,
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::VaultDeclined,
-                    Author::User(group.owner),
-                    json!({"request": warmup_request, "run": group.run, "user": group.owner}),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(group.owner),
-                    json!({
-                        "computer": warmup_local_computer,
-                        "owner": group.owner,
-                        "kind": "local",
-                        "workspace": "/tmp/local",
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::ComputerGrantAdded,
-                    Author::User(group.owner),
-                    json!({"computer": warmup_local_computer, "bot": group.bot}),
-                ),
-                EventDraft::new(
-                    EventKind::BoardCreated,
-                    Author::User(group.owner),
-                    json!({
-                        "board": warmup_board,
-                        "owner": group.owner,
-                        "name": "Warmup Board",
-                        "claimants": [group.bot],
-                        "tags": ["warmup"],
-                        "standalone": true,
-                    }),
-                ),
-            ],
+            late_warmup_drafts(&private, &group),
         ))
         .await
         .unwrap();
@@ -4687,130 +4909,11 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
         ))
         .await
         .unwrap();
-    let warmup_entry = Id::new();
-    let warmup_request = Id::new();
-    let warmup_local_computer = Id::new();
-    let warmup_board = Id::new();
     projected
         .append(AppendRequest::new(
             Id::new(),
             "projection:pg-late-warmup".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::Bot(group.bot),
-                    json!({"message":Id::new(),"chat":group.group,"text":"bot"}),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::StandingWorkFired,
-                    Author::Bot(group.bot),
-                    json!({
-                        "work":group.work,
-                        "scheduled_at":Timestamp::from_microseconds(1_700_000_000_000_000).unwrap(),
-                        "outcome":{"kind":"started","run":group.run},
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::MemoryAdded,
-                    Author::Bot(group.bot),
-                    json!({
-                        "memory": Id::new(),
-                        "bot": group.bot,
-                        "kind": "note",
-                        "scope": "owner",
-                        "scope_id": null,
-                        "author": group.bot,
-                        "author_bot": true,
-                        "acting": group.owner,
-                        "source": group.run,
-                        "source_kind": "run",
-                        "text": "warmup memory",
-                        "replaces": [],
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::VaultSaved,
-                    Author::User(group.owner),
-                    json!({
-                        "entry": warmup_entry,
-                        "owner": group.owner,
-                        "kind": "secret",
-                        "name": "warmup-key",
-                        "label": "Warmup",
-                        "hint": "Warmup hint",
-                        "bots": "all",
-                        "request": null,
-                        "replaced": null,
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::VaultUsed,
-                    Author::Bot(group.bot),
-                    json!({
-                        "entry": warmup_entry,
-                        "bot": group.bot,
-                        "computer": group.computer,
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::VaultRequested,
-                    Author::Bot(group.bot),
-                    json!({
-                        "request": warmup_request,
-                        "run": group.run,
-                        "chat": group.group,
-                        "bot": group.bot,
-                        "acting": group.owner,
-                        "index": 0,
-                        "step": 1,
-                        "call": "warmup-vault",
-                        "kind": "secret",
-                        "name": "warmup-req",
-                        "label": "Warmup Request",
-                        "purpose": "test",
-                        "replace": null,
-                    }),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::VaultDeclined,
-                    Author::User(group.owner),
-                    json!({"request": warmup_request, "run": group.run, "user": group.owner}),
-                )
-                .acting(group.owner),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(group.owner),
-                    json!({
-                        "computer": warmup_local_computer,
-                        "owner": group.owner,
-                        "kind": "local",
-                        "workspace": "/tmp/local",
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::ComputerGrantAdded,
-                    Author::User(group.owner),
-                    json!({"computer": warmup_local_computer, "bot": group.bot}),
-                ),
-                EventDraft::new(
-                    EventKind::BoardCreated,
-                    Author::User(group.owner),
-                    json!({
-                        "board": warmup_board,
-                        "owner": group.owner,
-                        "name": "Warmup Board",
-                        "claimants": [group.bot],
-                        "tags": ["warmup"],
-                        "standalone": true,
-                    }),
-                ),
-            ],
+            late_warmup_drafts(&private, &group),
         ))
         .await
         .unwrap();

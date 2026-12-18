@@ -73,6 +73,7 @@
     font-size: var(--text-md);
     line-height: 1.4;
     outline: none;
+    box-shadow: none;
   }
 
   .search-input--sm .search-input__field {
@@ -120,19 +121,14 @@
     color: var(--ink);
   }
 
-  .search-input__shortcut {
+  /* The slash hint is the shared key cap, pinned inside the field's trailing
+     edge; it keeps the field's 20px slot while Kbd owns the cap's surface. */
+  .search-input .search-input__shortcut {
     position: absolute;
     right: 8px;
-    display: grid;
-    place-items: center;
-    width: 20px;
+    min-width: 20px;
     height: 20px;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    color: var(--ink-4);
-    font-family: var(--font-sans);
-    font-size: var(--text-sm);
-    line-height: 1;
+    padding: 0;
     pointer-events: none;
   }
 
@@ -147,7 +143,7 @@
       font-size: 16px;
     }
 
-    .search-input__shortcut {
+    .search-input .search-input__shortcut {
       display: none;
     }
   }

@@ -6,6 +6,8 @@ export interface KbdProps {
   size?: "sm" | "md";
   /** Names a symbol key for assistive technology (for example "Command"). */
   ariaLabel?: string;
+  /** Hides a decorative key cap from assistive technology. */
+  ariaHidden?: boolean;
   class?: string;
   children?: JSX.Element;
 }
@@ -23,6 +25,7 @@ export default function Kbd(props: KbdProps) {
         .filter(Boolean)
         .join(" ")}
       aria-label={props.ariaLabel}
+      aria-hidden={props.ariaHidden ? "true" : undefined}
     >
       {props.children}
     </kbd>

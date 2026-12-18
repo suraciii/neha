@@ -47,9 +47,18 @@
     background: var(--control-line);
   }
 
-  .pane-resizer:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -1px;
+  @media (forced-colors: none) {
+    .pane-resizer:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .pane-resizer:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -1px;
+    }
   }
 
   /* While a pointer drags the divider, the whole window keeps the resize cursor

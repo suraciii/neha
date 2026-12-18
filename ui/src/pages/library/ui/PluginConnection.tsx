@@ -6,6 +6,7 @@ import Button from "@/shared/ui/Button";
 import CopyButton from "@/shared/ui/CopyButton";
 import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import Switch from "@/shared/ui/Switch";
 import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
@@ -277,13 +278,14 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     onSubmit={(event) => void connect(event, server)}
                   >
                     <Field label={t("integrations.token")}>
-                      <Input
+                      <PasswordInput
                         ref={(input) => queueMicrotask(() => input.focus())}
                         name={`connection_token_${server.server}`}
-                        type="password"
                         autocomplete="off"
                         value={token()}
                         onInput={(event) => setToken(event.currentTarget.value)}
+                        showLabel={t("common.showSecret")}
+                        hideLabel={t("common.hideSecret")}
                       />
                     </Field>
                     <Button variant="quiet" type="submit" disabled={props.busy || token() === ""}>
@@ -497,9 +499,8 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       hint={secretHint()}
                       hintWarn={showSecretRequired()}
                     >
-                      <Input
+                      <PasswordInput
                         name={`oauth_client_secret_${server.server}`}
-                        type="password"
                         autocomplete="off"
                         disabled={oauthAuthMethod() === "none"}
                         value={oauthSecret()}
@@ -507,6 +508,8 @@ export default function PluginConnection(props: PluginConnectionProps) {
                           setOAuthInteracted(true);
                           setOAuthSecret(event.currentTarget.value);
                         }}
+                        showLabel={t("common.showSecret")}
+                        hideLabel={t("common.hideSecret")}
                       />
                     </Field>
                   </div>

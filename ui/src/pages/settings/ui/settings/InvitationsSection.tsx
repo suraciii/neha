@@ -7,11 +7,11 @@ import type {
   SpaceInvitationKind,
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CopyButton from "@/shared/ui/CopyButton";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -153,20 +153,6 @@ export default function InvitationsSection(
   const deployment = () => props.deployment as InvitationDeployment | null | undefined;
   const directInvitations = () => deployment()?.direct_invitations === true;
   const effectiveKind = (): SpaceInvitationKind => (directInvitations() ? inviteKind() : "link");
-  const copyFeedback = createCopyFeedback({
-    resetOnFail: false,
-    fallbackElement: () => inviteCode,
-    onResult: (outcome) => {
-      props.onNote(outcome === "failed" ? "settings.people.copy.failed" : null);
-    },
-  });
-
-  createEffect(
-    () => props.shown,
-    (shown) => {
-      if (!shown) copyFeedback.reset();
-    },
-  );
 
   // The form opens from the header action; the first keystroke belongs to the
   // reader's own note, or to the recipient when the direct mode is chosen.
@@ -352,7 +338,6 @@ export default function InvitationsSection(
     setMaxUses(1);
     setCreated(null);
     setArmedRevoke(null);
-    copyFeedback.reset();
     props.onNote(null);
     queueMicrotask(() => startButton?.focus());
   }
@@ -367,7 +352,6 @@ export default function InvitationsSection(
     setRecipient("");
     setMaxUses(1);
     setCreated(null);
-    copyFeedback.reset();
     props.onNote(null);
   }
 
@@ -451,7 +435,6 @@ export default function InvitationsSection(
 
   async function invite() {
     if (props.busy) return;
-    copyFeedback.reset();
     props.onNote(null);
     const note = inviteLabel().trim();
     if (effectiveKind() === "direct") {
@@ -491,12 +474,6 @@ export default function InvitationsSection(
     setCreated(answer);
   }
 
-  async function copy() {
-    const link = createdLink();
-    if (link === null) return;
-    await copyFeedback.copy(link);
-  }
-
   async function revoke(invitation: string) {
     if (props.busy) return;
     props.onNote(null);
@@ -504,7 +481,6 @@ export default function InvitationsSection(
       setArmedRevoke(null);
       if (created()?.invitation.id === invitation) {
         setCreated(null);
-        copyFeedback.reset();
       }
       props.onNote("settings.people.revoke.done");
     }
@@ -666,19 +642,18 @@ export default function InvitationsSection(
                       </div>
                       <p class="panel__note">{t("settings.people.invite.once")}</p>
                       <div class="invite__actions">
-                        <Button
-                          variant="quiet"
-                          disabled={copyFeedback.state() === "working"}
-                          onClick={() => void copy()}
-                        >
-                          <Icon
-                            name={copyFeedback.state() === "copied" ? "check" : "copy"}
-                            size="sm"
-                          />
-                          {copyFeedback.state() === "copied"
-                            ? t("settings.people.copied")
-                            : t("settings.people.copy")}
-                        </Button>
+                        <CopyButton
+                          value={link()}
+                          label={t("settings.people.copy")}
+                          copiedLabel={t("settings.people.copied")}
+                          failedLabel={t("settings.people.copy.failed")}
+                          fallbackElement={() => inviteCode}
+                          onResult={(outcome) =>
+                            props.onNote(
+                              outcome === "failed" ? "settings.people.copy.failed" : null,
+                            )
+                          }
+                        />
                         <InlineConfirm
                           armed={armedRevoke() === known().id}
                           label={t("settings.people.invite.revoke")}
@@ -695,9 +670,6 @@ export default function InvitationsSection(
                           onCancel={() => setArmedRevoke(null)}
                           onConfirm={() => revoke(known().id)}
                         />
-                        <span class="sr-only" role="status" aria-live="polite">
-                          {copyFeedback.state() === "copied" ? t("settings.people.copied") : ""}
-                        </span>
                       </div>
                     </div>
                     <QrCode value={link()} label={t("settings.people.qr")} />

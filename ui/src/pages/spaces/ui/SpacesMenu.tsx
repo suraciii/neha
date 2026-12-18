@@ -8,6 +8,7 @@ import {
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { watchSystemTheme } from "@/shared/lib/theme";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
@@ -17,7 +18,6 @@ import "./SpacesMenu.css";
 // The spaces entry bundle writes raw primitive classes on its own markup and
 // through SpaceList/DesktopUpdateFooter, so it loads the sheets directly.
 import "@/shared/ui/Field/Field.css";
-import "@/shared/ui/Switch/Switch.css";
 
 function initialLayout(): SpacesPanelLayout | null {
   const params = new URLSearchParams(window.location.search);
@@ -476,9 +476,9 @@ export default function SpacesMenu() {
                     </Button>
                   </div>
                   <Show when={addError()}>
-                    <p class="form__error" role="alert">
+                    <Banner tone="error" class="form__error">
                       {addError()}
-                    </p>
+                    </Banner>
                   </Show>
                 </form>
               </Show>

@@ -4,12 +4,14 @@ import { ApiError, api, type DevicePreview } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import PageHeader from "@/shared/ui/PageHeader";
 import VerificationCode from "@/shared/ui/VerificationCode";
 import "./terminal.css";
 
@@ -237,10 +239,12 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
       aria-busy={busy() || previewPending() ? "true" : "false"}
     >
       <Show when={props.standalone}>
-        <header class="terminal-approval__head">
-          <Brand href="/" />
-          <LocaleSwitch />
-        </header>
+        <PageHeader
+          class="terminal-approval__head"
+          measure="full"
+          start={<Brand href="/" />}
+          actions={<LocaleSwitch />}
+        />
       </Show>
       <p class="terminal-approval__status" role="status" aria-live="polite">
         {state() === "approving"
@@ -321,17 +325,17 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               <p class="terminal-approval__note">{t("device.approval.checking")}</p>
             </Show>
             <Show when={previewFailed()}>
-              <p class="terminal-approval__error" role="alert">
+              <Banner tone="error" class="terminal-approval__error">
                 {t("device.approval.previewFailed")}
-              </p>
+              </Banner>
               <Button variant="quiet" class="terminal-approval__retry" onClick={retryPreview}>
                 {t("common.retry")}
               </Button>
             </Show>
             <Show when={invitationUnavailable()}>
-              <p class="terminal-approval__error" role="alert">
+              <Banner tone="error" class="terminal-approval__error">
                 {t("device.approval.invitationUnavailable")}
-              </p>
+              </Banner>
             </Show>
             <Show when={!previewPending() && !previewFailed()}>
               <p class="terminal-approval__note">
@@ -340,9 +344,9 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
             </Show>
             <Show when={error()}>
               {(message) => (
-                <p class="terminal-approval__error" role="alert">
+                <Banner tone="error" class="terminal-approval__error">
                   {message()}
-                </p>
+                </Banner>
               )}
             </Show>
             <div class="terminal-approval__actions">

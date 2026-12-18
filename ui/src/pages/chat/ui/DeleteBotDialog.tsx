@@ -1,7 +1,7 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For } from "solid-js";
 import type { Bot, ChatStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import DialogShell from "@/shared/ui/DialogShell";
+import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import { deleteConsequences } from "./deleteConsequences";
 
 interface DeleteBotDialogProps {
@@ -18,7 +18,7 @@ interface DeleteBotDialogProps {
 export default function DeleteBotDialog(props: DeleteBotDialogProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  let cancel: HTMLButtonElement | undefined;
+  const descriptionId = createUniqueId();
   const consequences = () =>
     deleteConsequences({
       bot: props.bot,
@@ -42,33 +42,21 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
   }
 
   return (
-    <DialogShell
+    <ConfirmDialog
       title={t("bot.delete.title", { name: props.bot.name })}
+      describedBy={descriptionId}
+      class="delete-bot-dialog"
       closeLabel={t("common.cancel")}
+      cancelLabel={t("common.cancel")}
+      confirmLabel={busy() ? t("bot.delete.deleting") : t("bot.delete.action")}
       size="sm"
       busy={busy()}
-      class="delete-bot-dialog"
-      bodyClass="dialog__stack"
-      initialFocus={() => cancel}
-      cancelRef={(element) => {
-        cancel = element;
-      }}
-      onClose={close}
-      footer={{
-        cancel: {
-          label: t("common.cancel"),
-          disabled: busy(),
-          onClick: close,
-        },
-        confirm: {
-          label: busy() ? t("bot.delete.deleting") : t("bot.delete.action"),
-          tone: "danger",
-          disabled: busy(),
-          onClick: () => void confirm(),
-        },
-      }}
+      tone="danger"
+      error={error() ?? undefined}
+      onCancel={close}
+      onConfirm={() => void confirm()}
     >
-      <ul class="dialog__list">
+      <ul class="dialog__list" id={descriptionId}>
         <For each={consequences()}>
           {(line, index) => (
             <li class="dialog__text" data-delete-consequence={index()}>
@@ -77,13 +65,6 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
           )}
         </For>
       </ul>
-      <Show when={error()}>
-        {(said) => (
-          <p class="field__error" role="alert">
-            {said()}
-          </p>
-        )}
-      </Show>
-    </DialogShell>
+    </ConfirmDialog>
   );
 }

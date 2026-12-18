@@ -147,11 +147,27 @@
     white-space: pre;
   }
 
-  /* The block clips its corner, so its rings are drawn inset. */
-  .md-code__copy:focus-visible,
-  .md-code pre:focus-visible {
-    outline: 2px solid var(--attention);
-    outline-offset: -2px;
+  /* The block clips its corners, so its ring belongs to the frame rather than
+     to the inner copy button or scrolling code. */
+  @media (forced-colors: none) {
+    .md-code:has(pre:focus-visible),
+    .md-code:has(.md-code__copy:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+
+    .md-code__copy:focus-visible,
+    .md-code pre:focus-visible {
+      outline: none;
+      box-shadow: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .md-code__copy:focus-visible,
+    .md-code pre:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 
   .md-table {
@@ -203,9 +219,11 @@
   }
 
   /* The table clips its corner too, but its own ring sits on the frame. */
-  .md-table:focus-visible {
-    outline: 2px solid var(--attention);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    .md-table:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .md-raw {

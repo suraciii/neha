@@ -105,4 +105,20 @@ describe("SearchInput", () => {
     flush(() => fireEvent.keyDown(input, { key: "Escape" }));
     expect(query()).toBe("kept");
   });
+
+  it("shows the shortcut as a decorative shared Kbd cap", () => {
+    const view = render(() => <SearchInput value="" onInput={() => undefined} shortcut="/" />);
+    const cap = view.container.querySelector<HTMLElement>(".search-input__shortcut");
+    if (!cap) throw new Error("no shortcut cap");
+    expect(cap.tagName).toBe("KBD");
+    expect(cap.classList.contains("kbd")).toBe(true);
+    expect(cap.textContent).toBe("/");
+    expect(cap.getAttribute("aria-hidden")).toBe("true");
+
+    // Typing replaces the hint.
+    const filled = render(() => (
+      <SearchInput value="budget" onInput={() => undefined} shortcut="/" />
+    ));
+    expect(filled.container.querySelector(".search-input__shortcut")).toBeNull();
+  });
 });

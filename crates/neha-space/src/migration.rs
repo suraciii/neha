@@ -35,9 +35,10 @@ use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
-    CORE_ENTITIES_SOT_SCHEMA_VERSION, LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RETIRED_V39_TABLES,
-    SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
-    V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, CORE_ENTITIES_SOT_SCHEMA_VERSION,
+    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES,
+    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
+    V51_TABLES, V52_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -89,10 +90,17 @@ fn optional_source_tables() -> impl Iterator<Item = &'static str> {
         .chain(V45_TABLES)
         .chain(V50_TABLES)
         .chain(V51_TABLES)
+        .chain(V52_TABLES)
 }
 
 const COPY_BATCH_ROWS: usize = 500;
+const DELETE_BATCH_ROWS: i32 = 5_000;
 const CHECKSUM_BATCH_ROWS: usize = 1_000;
+/// `--resume` over Spaces at or below this total row count runs in a single
+/// atomic PostgreSQL transaction so a failed resume rolls back and preserves
+/// prior target rows. Larger Spaces use bounded chunked transactions to avoid
+/// WAL bloat and `statement_timeout`.
+const RESUME_ATOMIC_ROW_LIMIT: i64 = 25_000;
 
 /// An offline migration failed or found inconsistent data.
 #[derive(Debug, Error)]
@@ -203,7 +211,13 @@ impl SourceSpace {
     }
 
     fn should_rebuild_projections(&self, target_minimum: i64) -> bool {
-        self.rebuild_projections || target_minimum < CORE_ENTITIES_SOT_SCHEMA_VERSION
+        self.rebuild_projections || target_minimum < CONFIG_ENTITIES_SOT_SCHEMA_VERSION
+    }
+
+    fn total_source_rows(&self) -> i64 {
+        self.counts
+            .values()
+            .fold(0_i64, |acc, count| acc.saturating_add(*count))
     }
 
     fn can_copy_projections(&self, target_minimum: i64) -> bool {
@@ -267,6 +281,7 @@ impl SourceSpace {
             .all(|table| tables.contains(*table));
         let has_v50_tables = V50_TABLES.iter().all(|table| tables.contains(*table));
         let has_v51_tables = V51_TABLES.iter().all(|table| tables.contains(*table));
+        let has_v52_tables = V52_TABLES.iter().all(|table| tables.contains(*table));
         for table in &tables {
             require(
                 SPACE_SOURCE_TABLES.contains(&table.as_str())
@@ -280,6 +295,7 @@ impl SourceSpace {
                     || V45_TABLES.contains(&table.as_str())
                     || V50_TABLES.contains(&table.as_str())
                     || V51_TABLES.contains(&table.as_str())
+                    || V52_TABLES.contains(&table.as_str())
                     || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
@@ -382,7 +398,17 @@ impl SourceSpace {
             && columns
                 .get("proj_messages")
                 .is_some_and(|cols| cols.contains("bot_id"));
-        if !has_v49_projection_columns || !has_v50_tables || !has_v51_tables {
+        let has_v52_question_columns = columns.get("proj_questions").is_some_and(|cols| {
+            cols.contains("call_index")
+                && cols.contains("answer_app_context_seq")
+                && cols.contains("answer_app_context_json")
+        });
+        if !has_v49_projection_columns
+            || !has_v50_tables
+            || !has_v51_tables
+            || !has_v52_tables
+            || !has_v52_question_columns
+        {
             let floor_seq: i64 = sqlx::query_scalar(
                 "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'floor_seq'",
             )
@@ -391,7 +417,7 @@ impl SourceSpace {
             .unwrap_or(0);
             if floor_seq > 0 {
                 return Err(invalid(format!(
-                    "source has pruned events (floor_seq = {floor_seq}) and lacks schema 49/50/51 projection tables; open with this build first"
+                    "source has pruned events (floor_seq = {floor_seq}) and lacks schema 49/50/51/52 projection tables; open with this build first"
                 )));
             }
         }
@@ -405,38 +431,44 @@ impl SourceSpace {
                 max_seq.as_i64()
             )
         })?;
-        let trust_requires_rebuild =
-            if has_v49_projection_columns && has_v50_tables && has_v51_tables {
-                let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
-                    .await
-                    .map_err(|error| {
-                        invalid(format!(
-                            "cannot read source projection trust metadata: {error}"
-                        ))
-                    })?;
-                // Accepted schema 50 and 51 sources: rebuild when the source
-                // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
-                // older source predates any additive projection table/column. Fail
-                // closed on `Corrupt` (including a pruned source whose markers
-                // cannot be trusted).
-                match metadata.trust(crate::schema::build_schema_version()) {
-                    ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
-                    ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
-                    ProjectionTrust::Corrupt(reason) => {
-                        return Err(invalid(format!(
-                            "source projection metadata is corrupt: {reason}"
-                        )));
-                    }
+        let trust_requires_rebuild = if has_v49_projection_columns
+            && has_v50_tables
+            && has_v51_tables
+            && has_v52_tables
+            && has_v52_question_columns
+        {
+            let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
+                .await
+                .map_err(|error| {
+                    invalid(format!(
+                        "cannot read source projection trust metadata: {error}"
+                    ))
+                })?;
+            // Accepted schema 51 and 52 sources: rebuild when the source
+            // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
+            // older source predates any additive projection table/column. Fail
+            // closed on `Corrupt` (including a pruned source whose markers
+            // cannot be trusted).
+            match metadata.trust(crate::schema::build_schema_version()) {
+                ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
+                ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
+                ProjectionTrust::Corrupt(reason) => {
+                    return Err(invalid(format!(
+                        "source projection metadata is corrupt: {reason}"
+                    )));
                 }
-            } else {
-                true
-            };
+            }
+        } else {
+            true
+        };
         let rebuild_projections = schema_version < 38
             || trust_requires_rebuild
             || !file_scopes_present
             || !has_v49_projection_columns
             || !has_v50_tables
-            || !has_v51_tables;
+            || !has_v51_tables
+            || !has_v52_tables
+            || !has_v52_question_columns;
         Ok(Self {
             root: root.to_path_buf(),
             id,
@@ -738,9 +770,20 @@ async fn projection_oracle(
     let mut transaction = oracle.begin().await?;
     let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
     if last == Seq::ZERO {
-        let settings = crate::entities::EntityMaterializer::initial_settings(&state)
+        if dual_write.config_entities {
+            let settings = crate::entities::EntityMaterializer::initial_settings(&state)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+            crate::entities::write_entities(&mut exec, &[settings]).await?;
+        }
+        let settings_row = crate::projection::SpaceSettingsRow::from_state(&state, Seq::ZERO)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        crate::entities::write_entities(&mut exec, &[settings]).await?;
+        crate::projection::writer::write_projections(
+            &mut exec,
+            &[crate::projection::ProjectionMutation::SpaceSettingsUpsert(
+                Box::new(settings_row),
+            )],
+        )
+        .await?;
     }
     crate::projection::writer::write_marker(&mut exec, last).await?;
     transaction.commit().await?;
@@ -1176,6 +1219,7 @@ async fn build_space_plans(
         .chain(V45_TABLES)
         .chain(V50_TABLES)
         .chain(V51_TABLES)
+        .chain(V52_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -1224,7 +1268,8 @@ async fn build_space_plans(
                 || (!include_v44 && V44_TABLES.contains(&table))
                 || (!include_v45 && V45_TABLES.contains(&table))
                 || (!include_projections && V50_TABLES.contains(&table))
-                || (!include_projections && V51_TABLES.contains(&table)),
+                || (!include_projections && V51_TABLES.contains(&table))
+                || (!include_projections && V52_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1387,9 +1432,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v49_schema_present(connection).await?
         || !postgres::v50_schema_present(connection).await?
         || !postgres::v51_schema_present(connection).await?
+        || !postgres::v52_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, or 51 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, or 52 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1493,6 +1539,7 @@ pub async fn target_spaces_have_data(
             .chain(V45_TABLES)
             .chain(V50_TABLES)
             .chain(V51_TABLES)
+            .chain(V52_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -1717,6 +1764,78 @@ fn verify_archive_target_gate(
     Ok(())
 }
 
+fn build_copy_batch_query(
+    rows: &[sqlx::sqlite::SqliteRow],
+    prefix: &str,
+    plan: &TablePlan,
+    space: Option<Id>,
+) -> Result<(String, PgArguments), MigrationError> {
+    let width = plan.columns.len() + usize::from(space.is_some());
+    let mut statement = prefix.to_owned();
+    let mut arguments = PgArguments::default();
+    let mut parameter = 1;
+    for (row_index, row) in rows.iter().enumerate() {
+        if row_index > 0 {
+            statement.push_str(", ");
+        }
+        statement.push('(');
+        for column_index in 0..width {
+            if column_index > 0 {
+                statement.push_str(", ");
+            }
+            if space.is_some() && column_index == 0 {
+                write!(statement, "${parameter}::uuid").ok();
+            } else {
+                write!(statement, "${parameter}").ok();
+            }
+            parameter += 1;
+        }
+        statement.push(')');
+        if let Some(space) = space {
+            arguments
+                .add(*space.as_uuid())
+                .map_err(|error| invalid(format!("cannot encode Space id: {error}")))?;
+        }
+        for column in &plan.columns {
+            add_source_value(&mut arguments, row, column)?;
+        }
+    }
+    Ok((statement, arguments))
+}
+
+async fn fetch_sqlite_copy_batch(
+    source: &mut SqliteConnection,
+    plan: &TablePlan,
+    selected: &str,
+    last_rowid: Option<i64>,
+    batch_rows: usize,
+) -> Result<Vec<sqlx::sqlite::SqliteRow>, MigrationError> {
+    let rows = match last_rowid {
+        Some(rowid) => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT _rowid_ AS migration_rowid, {selected} FROM {} \
+                 WHERE _rowid_ > ? ORDER BY _rowid_ LIMIT ?",
+                quote_ident(&plan.source)
+            )))
+            .bind(rowid)
+            .bind(i64::try_from(batch_rows).unwrap_or(i64::MAX))
+            .fetch_all(&mut *source)
+            .await?
+        }
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT _rowid_ AS migration_rowid, {selected} FROM {} \
+                 ORDER BY _rowid_ LIMIT ?",
+                quote_ident(&plan.source)
+            )))
+            .bind(i64::try_from(batch_rows).unwrap_or(i64::MAX))
+            .fetch_all(&mut *source)
+            .await?
+        }
+    };
+    Ok(rows)
+}
+
 pub async fn copy_table(
     source: &mut SqliteConnection,
     target: &mut PgConnection,
@@ -1746,66 +1865,61 @@ pub async fn copy_table(
     let mut copied = 0_i64;
     let mut last_rowid = None;
     loop {
-        let rows = match last_rowid {
-            Some(rowid) => {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "SELECT _rowid_ AS migration_rowid, {selected} FROM {} \
-                 WHERE _rowid_ > ? ORDER BY _rowid_ LIMIT ?",
-                    quote_ident(&plan.source)
-                )))
-                .bind(rowid)
-                .bind(i64::try_from(batch_rows).unwrap_or(i64::MAX))
-                .fetch_all(&mut *source)
-                .await?
-            }
-            None => {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "SELECT _rowid_ AS migration_rowid, {selected} FROM {} \
-                 ORDER BY _rowid_ LIMIT ?",
-                    quote_ident(&plan.source)
-                )))
-                .bind(i64::try_from(batch_rows).unwrap_or(i64::MAX))
-                .fetch_all(&mut *source)
-                .await?
-            }
-        };
+        let rows = fetch_sqlite_copy_batch(source, plan, &selected, last_rowid, batch_rows).await?;
         if rows.is_empty() {
             break;
         }
         last_rowid = rows.last().map(|row| row.get::<i64, _>("migration_rowid"));
         copied += i64::try_from(rows.len()).map_err(|_| invalid("too many migrated rows"))?;
-        let mut statement = prefix.clone();
-        let mut arguments = PgArguments::default();
-        let mut parameter = 1;
-        for (row_index, row) in rows.iter().enumerate() {
-            if row_index > 0 {
-                statement.push_str(", ");
-            }
-            statement.push('(');
-            for column_index in 0..width {
-                if column_index > 0 {
-                    statement.push_str(", ");
-                }
-                if space.is_some() && column_index == 0 {
-                    write!(statement, "${parameter}::uuid").ok();
-                } else {
-                    write!(statement, "${parameter}").ok();
-                }
-                parameter += 1;
-            }
-            statement.push(')');
-            if let Some(space) = space {
-                arguments
-                    .add(*space.as_uuid())
-                    .map_err(|error| invalid(format!("cannot encode Space id: {error}")))?;
-            }
-            for column in &plan.columns {
-                add_source_value(&mut arguments, row, column)?;
-            }
-        }
+        let (statement, arguments) = build_copy_batch_query(&rows, &prefix, plan, space)?;
         sqlx::query_with(sqlx::AssertSqlSafe(statement), arguments)
             .execute(&mut *target)
             .await?;
+    }
+    Ok(copied)
+}
+
+/// Copies one Space table from SQLite to PostgreSQL in bounded per-batch
+/// transactions (`<= COPY_BATCH_ROWS` rows per transaction) so large Spaces do
+/// not bloat WAL or hit `statement_timeout`.
+async fn copy_table_chunked(
+    source: &mut SqliteConnection,
+    runtime: &PgPool,
+    plan: &TablePlan,
+    space: Id,
+) -> Result<i64, MigrationError> {
+    if plan.synthetic {
+        return Ok(0);
+    }
+    let selected = plan
+        .columns
+        .iter()
+        .map(|column| quote_ident(&column.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let width = plan.columns.len() + 1;
+    let batch_rows = (65_535 / width.max(1)).clamp(1, COPY_BATCH_ROWS);
+    let target_columns = format!("space_id, {selected}");
+    let prefix = format!(
+        "INSERT INTO {} ({target_columns}) VALUES",
+        quote_ident(&plan.target)
+    );
+    let mut copied = 0_i64;
+    let mut last_rowid = None;
+    loop {
+        let rows = fetch_sqlite_copy_batch(source, plan, &selected, last_rowid, batch_rows).await?;
+        if rows.is_empty() {
+            break;
+        }
+        last_rowid = rows.last().map(|row| row.get::<i64, _>("migration_rowid"));
+        copied += i64::try_from(rows.len()).map_err(|_| invalid("too many migrated rows"))?;
+        let (statement, arguments) = build_copy_batch_query(&rows, &prefix, plan, Some(space))?;
+        let mut tx = runtime.begin().await?;
+        set_space_scope(&mut tx, space).await?;
+        sqlx::query_with(sqlx::AssertSqlSafe(statement), arguments)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
     }
     Ok(copied)
 }
@@ -1855,7 +1969,7 @@ async fn delete_space_rows(
     sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
         .execute(&mut *target)
         .await?;
-    for plan in plans {
+    for plan in plans.iter().rev() {
         if plan.target == "events" {
             sqlx::query("SELECT neha_purge_space_events($1::uuid)")
                 .bind(*space.as_uuid())
@@ -1874,7 +1988,67 @@ async fn delete_space_rows(
     Ok(())
 }
 
-/// Migrates one stopped Space into PostgreSQL in a single transaction and verifies it.
+/// Removes one Space's target rows in bounded `DELETE_BATCH_ROWS` transactions
+/// (using `neha_purge_space_events_batch` for `events`) so cleanup or large
+/// `--resume` never triggers single-transaction WAL bloat.
+async fn delete_space_rows_chunked(
+    runtime: &PgPool,
+    plans: &[TablePlan],
+    space: Id,
+) -> Result<(), MigrationError> {
+    for plan in plans.iter().rev() {
+        if plan.target == "events" {
+            loop {
+                let mut tx = runtime.begin().await?;
+                set_space_scope(&mut tx, space).await?;
+                sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
+                    .execute(&mut *tx)
+                    .await?;
+                let deleted: i64 =
+                    sqlx::query_scalar("SELECT neha_purge_space_events_batch($1::uuid, $2)")
+                        .bind(*space.as_uuid())
+                        .bind(DELETE_BATCH_ROWS)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                tx.commit().await?;
+                if deleted < i64::from(DELETE_BATCH_ROWS) {
+                    break;
+                }
+            }
+        } else {
+            let quoted = quote_ident(&plan.target);
+            let sql = format!(
+                "DELETE FROM {quoted} WHERE space_id = $1::uuid AND ctid IN \
+                 (SELECT ctid FROM {quoted} WHERE space_id = $1::uuid LIMIT $2)"
+            );
+            loop {
+                let mut tx = runtime.begin().await?;
+                set_space_scope(&mut tx, space).await?;
+                let result = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(*space.as_uuid())
+                    .bind(i64::from(DELETE_BATCH_ROWS))
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                if result.rows_affected() < u64::try_from(DELETE_BATCH_ROWS).unwrap_or(u64::MAX) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Migrates one stopped Space into PostgreSQL and verifies it.
+///
+/// Fresh migrations (`!options.resume`) and large `--resume` runs
+/// (`> RESUME_ATOMIC_ROW_LIMIT` source rows) copy in bounded per-batch
+/// transactions (`<= COPY_BATCH_ROWS` rows/tx) to avoid single-transaction WAL
+/// bloat and `statement_timeout`. Any failure in the chunked path (fresh or
+/// large `--resume`) cleans up every partially committed chunk via
+/// [`delete_space_rows_chunked`] so no unverified rows remain. Small `--resume`
+/// runs execute in a single atomic transaction so a failed resume preserves
+/// prior target rows.
 pub async fn migrate_space(
     source: &SourceSpace,
     plans: &[TablePlan],
@@ -1903,66 +2077,145 @@ pub async fn migrate_space(
         KeyTransfer::File(key) => prepare_key_file(&home, *key, true)?,
         _ => None,
     };
-    let mut transaction = runtime.begin().await?;
-    set_space_scope(&mut transaction, source.id).await?;
-    if options.resume {
+
+    let atomic_small_resume =
+        options.resume && source.total_source_rows() <= RESUME_ATOMIC_ROW_LIMIT;
+    let counts = if atomic_small_resume {
+        let mut transaction = runtime.begin().await?;
+        set_space_scope(&mut transaction, source.id).await?;
         delete_space_rows(&mut transaction, plans, source.id).await?;
-    }
-    for plan in plans {
-        if plan.synthetic || plan.target == "space_master_keys" {
-            continue;
+        for plan in plans {
+            if plan.synthetic || plan.target == "space_master_keys" {
+                continue;
+            }
+            copy_table(
+                &mut source_connection,
+                &mut transaction,
+                plan,
+                Some(source.id),
+            )
+            .await?;
         }
-        copy_table(
-            &mut source_connection,
-            &mut transaction,
-            plan,
-            Some(source.id),
+        insert_master_key(&mut transaction, source.id, &key_plan).await?;
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'min_reader_version', $2) \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
         )
-        .await?;
-    }
-    insert_master_key(&mut transaction, source.id, &key_plan).await?;
-    sqlx::query(
-        "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'min_reader_version', $2) \
-         ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
-    )
-    .bind(*source.id.as_uuid())
-    .bind(space_min_reader_version.to_string())
-    .execute(&mut *transaction)
-    .await?;
-    sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1::uuid, $2)")
         .bind(*source.id.as_uuid())
-        .bind(source.max_seq.as_i64())
+        .bind(space_min_reader_version.to_string())
         .execute(&mut *transaction)
         .await?;
-    if source.should_rebuild_projections(space_min_reader_version) {
-        // Rebuild projections when the source lacks certified v50/v51 tables or
-        // when targeting an expanded N-1/N-2 PG cluster that still reads
-        // retired `space_entities` rows.
-        let omit_run_actions_json =
-            space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
-        let dual_write = DualWriteOptions {
-            large_collections: space_min_reader_version < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
-            core_entities: space_min_reader_version < CORE_ENTITIES_SOT_SCHEMA_VERSION,
-        };
-        postgres_store::rebuild_projections_in_transaction(
+        sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1::uuid, $2)")
+            .bind(*source.id.as_uuid())
+            .bind(source.max_seq.as_i64())
+            .execute(&mut *transaction)
+            .await?;
+        if source.should_rebuild_projections(space_min_reader_version) {
+            let omit_run_actions_json =
+                space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
+            let dual_write = DualWriteOptions {
+                large_collections: space_min_reader_version < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
+                core_entities: space_min_reader_version < CORE_ENTITIES_SOT_SCHEMA_VERSION,
+                config_entities: space_min_reader_version < CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
+            };
+            postgres_store::rebuild_projections_in_transaction(
+                &mut transaction,
+                source.id,
+                omit_run_actions_json,
+                dual_write,
+            )
+            .await?;
+        }
+        let counts = verify_space_in_transaction(
+            source,
+            plans,
+            &key_plan,
+            true,
+            archive_policy,
+            space_min_reader_version,
             &mut transaction,
-            source.id,
-            omit_run_actions_json,
-            dual_write,
         )
         .await?;
-    }
-    let counts = verify_space_in_transaction(
-        source,
-        plans,
-        &key_plan,
-        true,
-        archive_policy,
-        space_min_reader_version,
-        &mut transaction,
-    )
-    .await?;
-    transaction.commit().await?;
+        transaction.commit().await?;
+        counts
+    } else {
+        if options.resume {
+            delete_space_rows_chunked(runtime, plans, source.id).await?;
+        }
+        let chunked_outcome: Result<Vec<TableVerification>, MigrationError> = async {
+            for plan in plans {
+                if plan.synthetic || plan.target == "space_master_keys" {
+                    continue;
+                }
+                copy_table_chunked(&mut source_connection, runtime, plan, source.id).await?;
+            }
+            {
+                let mut tx = runtime.begin().await?;
+                set_space_scope(&mut tx, source.id).await?;
+                insert_master_key(&mut tx, source.id, &key_plan).await?;
+                sqlx::query(
+                    "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'min_reader_version', $2) \
+                     ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
+                )
+                .bind(*source.id.as_uuid())
+                .bind(space_min_reader_version.to_string())
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO space_cursors (space_id, last_seq) VALUES ($1::uuid, $2)",
+                )
+                .bind(*source.id.as_uuid())
+                .bind(source.max_seq.as_i64())
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+            }
+            if source.should_rebuild_projections(space_min_reader_version) {
+                let omit_run_actions_json =
+                    space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
+                let dual_write = DualWriteOptions {
+                    large_collections: space_min_reader_version
+                        < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
+                    core_entities: space_min_reader_version < CORE_ENTITIES_SOT_SCHEMA_VERSION,
+                    config_entities: space_min_reader_version < CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
+                };
+                let mut tx = runtime.begin().await?;
+                postgres_store::rebuild_projections_in_transaction(
+                    &mut tx,
+                    source.id,
+                    omit_run_actions_json,
+                    dual_write,
+                )
+                .await?;
+                tx.commit().await?;
+            }
+            let mut verify_tx = runtime.begin().await?;
+            set_space_scope(&mut verify_tx, source.id).await?;
+            let counts = verify_space_in_transaction(
+                source,
+                plans,
+                &key_plan,
+                true,
+                archive_policy,
+                space_min_reader_version,
+                &mut verify_tx,
+            )
+            .await?;
+            verify_tx.commit().await?;
+            Ok(counts)
+        }
+        .await;
+        match chunked_outcome {
+            Ok(counts) => counts,
+            Err(error) => {
+                // Prior target rows for a large `--resume` were already cleared
+                // above; always purge any partially committed chunks so no
+                // unverified rows remain in PostgreSQL.
+                let _ = delete_space_rows_chunked(runtime, plans, source.id).await;
+                return Err(error);
+            }
+        }
+    };
     if let Some(guard) = &mut key_file {
         guard.keep();
     }
@@ -2054,6 +2307,7 @@ async fn verify_space_in_transaction(
     let dual_write = DualWriteOptions {
         large_collections: target_minimum < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
         core_entities: target_minimum < CORE_ENTITIES_SOT_SCHEMA_VERSION,
+        config_entities: target_minimum < CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
     };
     if rebuild_projections {
         let expected_marker = source.max_seq.as_i64().to_string();
@@ -2144,7 +2398,8 @@ async fn verify_space_in_transaction(
         let is_rebuilt_projection = V37_TABLES.contains(&plan.target.as_str())
             || V38_PROJECTION_TABLES.contains(&plan.target.as_str())
             || V50_TABLES.contains(&plan.target.as_str())
-            || V51_TABLES.contains(&plan.target.as_str());
+            || V51_TABLES.contains(&plan.target.as_str())
+            || V52_TABLES.contains(&plan.target.as_str());
         let rebuilt_projections = rebuild_projections && is_rebuilt_projection;
         let expected = if plan.target == "space_master_keys" {
             match &key_plan.transfer {
@@ -2173,6 +2428,7 @@ async fn verify_space_in_transaction(
             || V45_TABLES.contains(&plan.target.as_str())
             || V50_TABLES.contains(&plan.target.as_str())
             || V51_TABLES.contains(&plan.target.as_str())
+            || V52_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
@@ -2898,7 +3154,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pruned_schema_fifty_source_is_refused_with_upgrade_message() {
+    async fn pruned_schema_fifty_one_source_is_refused_with_upgrade_message() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = crate::store::Store::open(&home).await.unwrap();
@@ -2908,7 +3164,7 @@ mod tests {
             store
                 .append(crate::store::AppendRequest::new(
                     Id::new(),
-                    format!("pruned-v50:{i}"),
+                    format!("pruned-v51:{i}"),
                     vec![neha::record::EventDraft::new(
                         neha::record::EventKind::UserJoined,
                         neha::record::Author::User(user),
@@ -2924,20 +3180,17 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
+        for table in V52_TABLES.iter().rev() {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
         for sql in [
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
-            "DROP TABLE IF EXISTS board_grants",
-            "DROP TABLE IF EXISTS group_members",
-            "DROP TABLE IF EXISTS boards",
-            "DROP TABLE IF EXISTS groups",
-            "DROP TABLE IF EXISTS chats",
-            "DROP TABLE IF EXISTS computer_grants",
-            "DROP TABLE IF EXISTS computers",
-            "DROP TABLE IF EXISTS bots",
-            "DROP TABLE IF EXISTS standing_works",
-            "PRAGMA user_version = 50",
-            "UPDATE meta SET value = '50' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 51",
+            "UPDATE meta SET value = '51' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -2946,12 +3199,12 @@ mod tests {
         let error = SourceSpace::load(dir.path(), None)
             .await
             .err()
-            .expect("pruned schema 50 source must be refused");
+            .expect("pruned schema 51 source must be refused");
         let message = error.to_string();
         assert!(
             message.contains("pruned events (floor_seq = 1)")
                 && message.contains("open with this build first"),
-            "pruned schema 50 source must fail with actionable upgrade message before replay: {message}"
+            "pruned schema 51 source must fail with actionable upgrade message before replay: {message}"
         );
     }
 }

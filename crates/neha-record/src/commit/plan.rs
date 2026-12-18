@@ -112,6 +112,11 @@ pub struct CommitPlan {
     wakeup_affected: bool,
     next_wakeup_at: Option<Timestamp>,
     routing_meta: Option<Arc<CommitRoutingMeta>>,
+    /// The Bot folder names reserved after this batch, including folders of
+    /// Bots deleted by an earlier event. The SQL layer writes the set beside
+    /// the projection marker so a cold open keeps them without a schema
+    /// migration.
+    used_bot_workspace_dirs: std::collections::BTreeSet<String>,
 }
 
 struct PlanProjectionBase<'a> {
@@ -120,6 +125,10 @@ struct PlanProjectionBase<'a> {
 }
 
 impl ProjectionBase for PlanProjectionBase<'_> {
+    fn state(&self) -> &State {
+        self.state
+    }
+
     fn run(&self, id: &Id) -> Option<&RunView> {
         self.state
             .runs
@@ -432,6 +441,8 @@ impl CommitPlan {
             .as_ref()
             .unwrap_or(wakeup)
             .next_wakeup_at(&overlay, now);
+        let used_bot_workspace_dirs =
+            crate::state::StateCollections::used_bot_workspace_dirs(&overlay);
         let state_delta = overlay.into_delta();
         let routing_meta = capture_routing_meta(base, preloaded.as_ref(), &state_delta, &events);
         // Both read models state the same cascade deletion, so derive it once
@@ -447,6 +458,7 @@ impl CommitPlan {
                     message: error.to_string(),
                 })?;
         if expected_seq == Seq::ZERO
+            && dual_write.config_entities
             && !entity_mutations
                 .iter()
                 .any(|mutation| mutation.kind == crate::entities::EntityKindName::SpaceSettings)
@@ -461,7 +473,7 @@ impl CommitPlan {
             state: base,
             preload: preloaded.as_ref(),
         };
-        let projection_mutations = ProjectionPlanner::mutations_with_options(
+        let mut projection_mutations = ProjectionPlanner::mutations_with_options(
             &projection_base,
             &state_delta,
             &events,
@@ -471,6 +483,19 @@ impl CommitPlan {
         .map_err(|error| CommitPlanError::Projection {
             message: error.to_string(),
         })?;
+        if expected_seq == Seq::ZERO
+            && !projection_mutations
+                .iter()
+                .any(|mutation| matches!(mutation, ProjectionMutation::SpaceSettingsUpsert(_)))
+        {
+            projection_mutations.push(ProjectionMutation::SpaceSettingsUpsert(Box::new(
+                crate::projection::SpaceSettingsRow::from_state(base, Seq::ZERO).map_err(
+                    |error| CommitPlanError::Projection {
+                        message: error.to_string(),
+                    },
+                )?,
+            )));
+        }
         Ok(Self {
             expected_seq,
             events: events.into(),
@@ -481,6 +506,7 @@ impl CommitPlan {
             wakeup_affected,
             next_wakeup_at,
             routing_meta,
+            used_bot_workspace_dirs,
         })
     }
 
@@ -526,6 +552,11 @@ impl CommitPlan {
     /// commit touched or referenced any Run, Approval, Question, or Vault request.
     pub fn routing_meta(&self) -> Option<Arc<CommitRoutingMeta>> {
         self.routing_meta.clone()
+    }
+
+    /// Returns the Bot folder names reserved after this batch.
+    pub fn used_bot_workspace_dirs(&self) -> &std::collections::BTreeSet<String> {
+        &self.used_bot_workspace_dirs
     }
 
     /// Applies a validated plan after COMMIT and replaces the wakeup cache.
@@ -1132,7 +1163,7 @@ mod tests {
             Timestamp::UNIX_EPOCH,
         )
         .unwrap_err();
-        assert!(matches!(error, CommitPlanError::Entity { .. }));
+        assert!(matches!(error, CommitPlanError::Projection { .. }));
         assert_eq!(direct.mcps.len(), 2);
         assert_eq!(base, State::default());
     }

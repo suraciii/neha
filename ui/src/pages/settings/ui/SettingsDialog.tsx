@@ -88,7 +88,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   "space-usage": "chart",
   computers: "monitor",
   "space-computers": "monitor",
-  general: "settings",
+  general: "gear",
   vault: "lock",
   members: "users",
   invitations: "message",
@@ -533,6 +533,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const [spaceUsageHead, setSpaceUsageHead] = createSignal<SettingsSectionHead | null>(null);
   const [modelsHead, setModelsHead] = createSignal<SettingsSectionHead | null>(null);
   const [channelsHead, setChannelsHead] = createSignal<SettingsSectionHead | null>(null);
+  const [accountHead, setAccountHead] = createSignal<SettingsSectionHead | null>(null);
   // The one note above the panes. Sections keep their drafts and confirmations,
   // and tell the dialog when a write replaces or clears this shared message.
   const [note, setNote] = createSignal<string | null>(null);
@@ -603,6 +604,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         return modelsHead();
       case "channels":
         return channelsHead();
+      case "account":
+        return accountHead();
       case "vault":
         return props.sectionHead?.() ?? null;
       default:
@@ -1146,6 +1149,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               soloLocal={soloLocal()}
               state={sections.account}
               shown={shown() === "account"}
+              onHead={setAccountHead}
               account={props.state.account}
               deployment={props.state.deployment}
               users={props.state.users}

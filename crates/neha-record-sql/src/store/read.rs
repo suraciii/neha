@@ -36,7 +36,7 @@ pub const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, co
 pub const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256, screenshot_generation";
 pub const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 pub const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
-pub const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
+pub const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call_index, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
 pub const MEMORY_COLUMNS: &str = "memory_id, bot_id, kind, scope, scope_id, author_id, author_bot, acting_id, source_id, source_kind, text, at, seq, superseded, superseded_by";
 pub const VAULT_REQUEST_COLUMNS: &str = "request_id, run_id, chat_id, bot_id, acting_id, step, call_index, call_id, kind, name, label, purpose, replace_id, template, schema_json, defaults_json, ephemeral_only, granted_entry_id, granted_persistent, saved, declined, expired, answered, expires_at, seq";
 
@@ -397,6 +397,7 @@ impl FromDbRow for QuestionReadRow {
             bot_id: row.get_str("bot_id")?,
             acting_id: row.get_str("acting_id")?,
             step: row.get_int("step")?,
+            call_index: row.get_int("call_index")?,
             call: row.get_str("call")?,
             input_json: row.get_str("input_json")?,
             decision_json: row.get_opt_str("decision_json")?,

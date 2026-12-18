@@ -638,6 +638,8 @@
     .board-view__bar-actions .board-lanes__filter-toggle {
       width: var(--h-ctl-md);
       padding: 0;
+      justify-content: center;
+      gap: 0;
     }
 
     .board-view__bar-actions .board-lanes__filter-toggle span {

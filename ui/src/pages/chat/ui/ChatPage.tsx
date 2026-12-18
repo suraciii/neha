@@ -3,6 +3,7 @@ import type { RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { computerCanControl } from "../model/computer";
+import { primaryBotChatId } from "../model/digest";
 import type { FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
 import { setDraft, setQuestionDraft, setThreadDraft } from "../model/store";
@@ -45,6 +46,7 @@ export default function ChatPage(props: ChatPageProps) {
   const page = createChatPageSurface(props.deps);
   const { commands } = page;
   const { chat, setChat, users, groups, inFlightMode, vaultEntries } = page.record;
+  const { digest } = page;
   const { boards, vendors } = page.catalog;
   const { page: pageEvents, file: fileEvents, task: taskEvents, threadRequest } = page.events;
   const {
@@ -111,6 +113,7 @@ export default function ChatPage(props: ChatPageProps) {
   } = page.providerConnect;
 
   const { account } = props.shell.session;
+  const primaryChat = () => primaryBotChatId(chat, account().id);
   const soloLocal = () => props.shell.soloLocal();
   const {
     state: workspace,
@@ -514,6 +517,11 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenPlugins={onOpenPlugins}
                 onOpenModelsSettings={onOpenModelsSettings}
                 onOpenApprovalsSettings={onOpenApprovalsSettings}
+                digest={!group() && pane.id === primaryChat() ? digest.card() : null}
+                digestOutcomes={digest.outcomes()}
+                onDigestToggle={digest.toggle}
+                onDigestDismiss={digest.dismiss}
+                onDigestOpenSheet={() => props.shell.navigate.onOpenAttentionSheet()}
                 providerBusy={providerBusy()}
                 onConnectVendor={
                   onConnectVendor

@@ -798,7 +798,9 @@ describe("the mobile client", () => {
     await openPlugins(view);
     await waitFor(() => expect(history.state?.view).toBe("plugins"));
     expect(view.baseElement.querySelector("[data-plugins-resize]")).toBeNull();
-    flush(() => fireEvent.click(element(view, "[data-plugins-back]")));
+    // The phone's root page has one close control, not a second Back chevron.
+    expect(view.baseElement.querySelector("[data-plugins-back]")).toBeNull();
+    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
     await waitFor(() => expect(view.baseElement.querySelector(".library-frame")).toBeNull());
     expect(history.state?.view).not.toBe("plugins");
   });
