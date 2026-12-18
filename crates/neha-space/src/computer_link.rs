@@ -11,7 +11,7 @@
 //! reconnects before the old connection noticed, the new link replaces it and
 //! the old one fails its own requests.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,6 +36,11 @@ pub(crate) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
 
 /// The longest Computer MCP configuration error a greeting may report.
 pub(crate) const MAX_MCP_ERROR_BYTES: usize = 1024;
+
+/// The result of one shared Computer MCP tool-list cold start.
+type McpListResult = Result<Vec<McpToolInfo>, String>;
+/// One receiver of a shared Computer MCP tool-list cold start.
+type McpListFlight = watch::Receiver<Option<McpListResult>>;
 
 /// Bounds one Computer MCP configuration error to a safe UTF-8 byte length.
 pub(crate) fn bounded_mcp_error(error: Option<String>) -> Option<String> {
@@ -409,8 +414,12 @@ pub struct ComputerLink {
     mcp_tools: Mutex<HashMap<String, Vec<McpToolInfo>>>,
     /// When automatic discovery last failed for one server.
     mcp_failed_at: Mutex<HashMap<String, std::time::Instant>>,
-    /// Servers whose background warm-up is already running.
-    mcp_warming: Mutex<HashSet<String>>,
+    /// The single in-flight `McpList` per configured server, with its shared
+    /// completion broadcast. A server's cold start is never duplicated or
+    /// cancelled by a caller's short discovery wait.
+    mcp_lists: Mutex<HashMap<String, McpListFlight>>,
+    /// The Space-wide request id source for background MCP list requests.
+    next_id: Arc<AtomicU64>,
 }
 
 /// The screen capabilities this machine declared in its current greeting.
@@ -501,6 +510,7 @@ impl ComputerLink {
         connection: Option<String>,
         frames: mpsc::Sender<HostFrame>,
         mut screen: ScreenDeclaration,
+        next_id: Arc<AtomicU64>,
     ) -> Self {
         screen.restrict_control(screen.requires_macos_permissions());
         let (closer, _) = watch::channel(false);
@@ -525,7 +535,8 @@ impl ComputerLink {
             office_python: Mutex::new(None),
             mcp_tools: Mutex::new(HashMap::new()),
             mcp_failed_at: Mutex::new(HashMap::new()),
-            mcp_warming: Mutex::new(HashSet::new()),
+            mcp_lists: Mutex::new(HashMap::new()),
+            next_id,
         }
     }
 
@@ -665,24 +676,8 @@ impl ComputerLink {
             .insert(server.to_owned(), std::time::Instant::now());
     }
 
-    /// Claims the background warm-up for one server, when none runs already.
-    pub fn begin_mcp_warm(&self, server: &str) -> bool {
-        self.mcp_warming
-            .lock()
-            .expect("computer mcp warming lock")
-            .insert(server.to_owned())
-    }
-
-    /// Releases the background warm-up claim for one server.
-    pub fn end_mcp_warm(&self, server: &str) {
-        self.mcp_warming
-            .lock()
-            .expect("computer mcp warming lock")
-            .remove(server);
-    }
-
-    /// Lists one configured Computer-local MCP server's tools.
-    pub async fn mcp_list(&self, id: u64, server: &str) -> Answer {
+    /// Sends one configured Computer-local MCP server's list request.
+    async fn mcp_list_request(&self, id: u64, server: &str) -> Answer {
         let mut guard = McpSnapshotGuard {
             link: self,
             server,
@@ -700,6 +695,69 @@ impl ComputerLink {
         self.note_mcp_tools(server, &answer);
         guard.done = true;
         answer
+    }
+
+    /// Returns the single in-flight tool-list task for one server, starting
+    /// it with the full cold-start budget when none runs.
+    ///
+    /// The task owns the underlying RPC and broadcasts its terminal result.
+    /// Callers await only this receiver; dropping a short discovery wait
+    /// never drops or cancels the task.
+    fn mcp_list_flight(self: &Arc<Self>, server: &str) -> McpListFlight {
+        let mut flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        if let Some(existing) = flights.get(server) {
+            return existing.clone();
+        }
+        // The task writes the cache before it removes the flight, so a
+        // caller that entered during that window must take the completed
+        // result instead of starting a second cold start.
+        if let Some(tools) = self.mcp_cached_tools(server) {
+            let (_sender, receiver) = watch::channel(Some(Ok(tools)));
+            return receiver;
+        }
+        let (sender, receiver) = watch::channel(None);
+        flights.insert(server.to_owned(), receiver.clone());
+        let link = Arc::clone(self);
+        let server_name = server.to_owned();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        tokio::spawn(async move {
+            let outcome = tokio::time::timeout(
+                neha::computer::COMPUTER_MCP_STARTUP_BUDGET,
+                link.mcp_list_request(id, &server_name),
+            )
+            .await;
+            let result = match outcome {
+                Ok(answer) => mcp_list_result(answer),
+                Err(_) => {
+                    // The guard marked the server failed when the full
+                    // budget expired; record its cooldown and end the task.
+                    link.mcp_note_discovery_failure(&server_name);
+                    Err("the Computer MCP server did not start in time".to_owned())
+                }
+            };
+            let _ = sender.send(Some(result));
+            link.mcp_lists
+                .lock()
+                .expect("computer mcp lists lock")
+                .remove(&server_name);
+        });
+        receiver
+    }
+
+    /// Waits for one configured server's single in-flight tool-list task.
+    pub(crate) async fn mcp_list_shared(self: &Arc<Self>, server: &str) -> McpListResult {
+        if let Some(tools) = self.mcp_cached_tools(server) {
+            return Ok(tools);
+        }
+        let mut flight = self.mcp_list_flight(server);
+        loop {
+            if let Some(result) = flight.borrow_and_update().clone() {
+                return result;
+            }
+            if flight.changed().await.is_err() {
+                return Err("the Computer MCP list task ended unexpectedly".to_owned());
+            }
+        }
     }
 
     /// Calls one tool of a configured Computer-local MCP server.
@@ -1580,6 +1638,18 @@ impl Drop for McpSnapshotGuard<'_> {
     }
 }
 
+/// Converts one `McpList` answer into the result shared by its waiters.
+fn mcp_list_result(answer: Answer) -> Result<Vec<McpToolInfo>, String> {
+    match answer {
+        Answer::McpTools { tools, error } => match error {
+            Some(reason) => Err(reason),
+            None => Ok(tools),
+        },
+        Answer::Failed(reason) | Answer::Gone(reason) => Err(reason),
+        _ => Err("the Computer answered a Computer MCP list request unexpectedly".to_owned()),
+    }
+}
+
 /// Every Computer channel a Space has, by Computer.
 pub struct ComputerLinks {
     links: Mutex<HashMap<Id, Arc<ComputerLink>>>,
@@ -1920,22 +1990,9 @@ impl ComputerLinks {
         let Some(link) = self.link(computer) else {
             return;
         };
-        if !link.begin_mcp_warm(server) {
-            return;
+        if link.mcp_cached_tools(server).is_none() {
+            let _ = link.mcp_list_flight(server);
         }
-        let id = self.next_id();
-        let server = server.to_owned();
-        tokio::spawn(async move {
-            let outcome = tokio::time::timeout(
-                neha::computer::COMPUTER_MCP_STARTUP_BUDGET,
-                link.mcp_list(id, &server),
-            )
-            .await;
-            if outcome.is_err() {
-                link.mcp_note_discovery_failure(&server);
-            }
-            link.end_mcp_warm(&server);
-        });
     }
 
     /// Only the isolated Hosted desktop offers screen actions and remote control.
@@ -2148,6 +2205,7 @@ impl ComputerLinks {
             connection,
             frames,
             screen,
+            Arc::clone(&self.next_id),
         ));
         let replaced = self
             .links

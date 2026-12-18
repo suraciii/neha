@@ -5,7 +5,7 @@
 //! record ([`prepare_resume`] and [`prepare_recovery`]); the execution itself
 //! is [`super::execution`]'s.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
 use neha::id::Id;
@@ -35,10 +35,11 @@ use neha_bot::run::RunDeps;
 #[cfg(test)]
 use neha_bot::run::record_recovered_action as record_recovered_action_with;
 use neha_bot::run::{
-    ContinuePlan, Finished, McpCatalog, RecoveryInput, RecoveryPlan, RunQueue, fail_resume,
-    fail_run, finish_recovered_final, history_messages_from_snapshot, load_history_snapshot,
-    load_resume_continuation, prepare_recovery_snapshot, replay_pictures, restore_loaded_tools,
-    resume_pending_with_billing, screens_offered, subagent_history_from_snapshot,
+    ContinuePlan, Finished, McpCatalog, OfferedTools, RecoveryInput, RecoveryPlan, RunQueue,
+    fail_resume, fail_run, finish_recovered_final, history_messages_from_snapshot,
+    load_history_snapshot, load_resume_continuation, prepare_recovery_snapshot, replay_pictures,
+    restore_loaded_tools, resume_pending_with_billing, screens_offered,
+    subagent_history_from_snapshot,
 };
 #[cfg(test)]
 use neha_bot::run::{plan_recovery, plan_resume};
@@ -46,6 +47,238 @@ use neha_bot::run::{plan_recovery, plan_resume};
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
 use neha_bot::run::redaction::Scrubbed;
+
+/// Starts the pending Computer MCP servers a resumed Run already loaded or is
+/// waiting to call, before rebuilding its recorded tool schemas or planning a
+/// resume.
+///
+/// A clear link cache after reconnect/restart leaves those servers in the
+/// catalog as pending groups even though the Run already holds their recorded
+/// `load_tools` answers or a pending approval. The shared Computer MCP list
+/// task supplies the full startup budget; only a server this Run actually
+/// references is started, and the record's runtime permissions are rechecked.
+pub(crate) async fn ensure_resumed_computer_mcp_tools(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    links: &ComputerLinks,
+    run: &crate::state::RunView,
+    latest_approval: Option<&neha_record::state::ApprovalView>,
+    offered: &mut OfferedTools,
+) {
+    let pending_groups = offered.mcp.pending_computer_groups().to_vec();
+    if pending_groups.is_empty() {
+        return;
+    }
+    let mut needed_servers: HashSet<Id> = HashSet::new();
+    let mut referenced_names: Vec<String> = Vec::new();
+    let mut loaded_names: Vec<String> = Vec::new();
+    let mut needed_tools: Vec<(Id, String)> = Vec::new();
+    if let Ok(state_ref) = state.read() {
+        for reply in state_ref.run_replies(run.id) {
+            for call in &reply.calls {
+                if let Some(server) = call.server
+                    && neha::computer::is_computer_mcp_server(server)
+                {
+                    needed_servers.insert(server);
+                    let identity = (server, call.tool.clone());
+                    if !needed_tools.contains(&identity) {
+                        needed_tools.push(identity);
+                    }
+                }
+                if let Some(model_name) = call.model_name.as_deref() {
+                    let model_name = model_name.to_owned();
+                    if !referenced_names.contains(&model_name) {
+                        referenced_names.push(model_name);
+                    }
+                }
+                if call.server.is_none()
+                    && neha_loop::tools::is_load_tools(&call.tool)
+                    && let Some(answer) =
+                        state_ref
+                            .memory_answers
+                            .get(&(run.id, reply.step, call.call.clone()))
+                    && let Ok(value) = serde_json::from_str::<serde_json::Value>(answer)
+                    && let Some(loaded) = value.get("loaded").and_then(|loaded| loaded.as_array())
+                {
+                    for name in loaded.iter().filter_map(|name| name.as_str()) {
+                        let name = name.to_owned();
+                        if !loaded_names.contains(&name) {
+                            loaded_names.push(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A resumed Run's latest approval may already carry the User's Allow
+    // answer (decided = Some(true)); it is still the card whose call is about
+    // to run. Only a denial cannot resume a Computer MCP call.
+    if let Some(approval) = latest_approval.filter(|approval| approval.decided != Some(false)) {
+        note_resumed_computer_approval(approval, &mut needed_servers, &mut needed_tools);
+    }
+    // A resumed record may also carry another undecided approval for this
+    // Run; read the durable approvals rows as well.
+    if let Ok(approvals) = store.reader().approvals_for_run(run.id).await {
+        for approval in approvals
+            .into_iter()
+            .filter(|approval| approval.decided.is_none())
+        {
+            note_resumed_computer_approval(&approval, &mut needed_servers, &mut needed_tools);
+        }
+    }
+    let groups_to_start: Vec<_> = pending_groups
+        .into_iter()
+        .filter(|group| {
+            let server_id = neha::computer::computer_mcp_server_id(group.computer, &group.server);
+            needed_servers.contains(&server_id)
+                || referenced_names
+                    .iter()
+                    .chain(loaded_names.iter())
+                    .any(|name| {
+                        offered.mcp.resolve(name).is_none()
+                            && offered
+                                .mcp
+                                .pending_computer_groups_for_name(name)
+                                .into_iter()
+                                .any(|pending| {
+                                    pending.computer == group.computer
+                                        && pending.server == group.server
+                                })
+                    })
+        })
+        .collect();
+    for group in groups_to_start {
+        let allowed = {
+            let Ok(state_ref) = state.read() else {
+                return;
+            };
+            let Some(bot) = state_ref.bots.get(&run.bot) else {
+                continue;
+            };
+            if neha_bot::computer_access::home_computer(run, bot) != group.computer {
+                continue;
+            }
+            if !state_ref.attended_for_management(run)
+                || !neha_record::state::StateAccess::is_solo_owner_container(
+                    &*state_ref,
+                    run.chat,
+                    run.acting,
+                )
+            {
+                continue;
+            }
+            let Some(view) = state_ref.computers.get(&group.computer) else {
+                continue;
+            };
+            if !links.offers_computer_mcp(view, run.acting) {
+                continue;
+            }
+            if links
+                .mcp_servers(group.computer)
+                .iter()
+                .all(|server| server.name != group.server)
+            {
+                continue;
+            }
+            true
+        };
+        if !allowed {
+            continue;
+        }
+        match neha_bot::ports::BotLinksPort::mcp_list(links, group.computer, &group.server).await {
+            Ok(tools) => {
+                neha_bot::ports::BotLinksPort::mcp_note_tools(
+                    links,
+                    group.computer,
+                    &group.server,
+                    &tools,
+                );
+                let exposed =
+                    neha_bot::run::computer_mcp_exposed_tools(group.computer, &group.server, tools);
+                offered.mcp.extend_computer_server(&group, exposed);
+                // An approval-only resume has no recorded `load_tools`
+                // answer to rebuild these schemas. Put only the tools this
+                // Run actually loaded, called, or has on a resumable approval
+                // card into the next request, and leave every `load_tools`
+                // answer's schema to `restore_loaded_tools` so its recorded
+                // global order is preserved exactly. Never inject an
+                // unreferenced tool from a server past the loader bound.
+                let server_id =
+                    neha::computer::computer_mcp_server_id(group.computer, &group.server);
+                let server_names: HashSet<String> = offered
+                    .mcp
+                    .model_names_for_server(server_id)
+                    .into_iter()
+                    .collect();
+                let loaded_set: HashSet<&str> = loaded_names.iter().map(String::as_str).collect();
+                let mut wanted_names: Vec<String> = Vec::new();
+                for name in &referenced_names {
+                    if server_names.contains(name)
+                        && !loaded_set.contains(name.as_str())
+                        && !wanted_names.contains(name)
+                    {
+                        wanted_names.push(name.clone());
+                    }
+                }
+                for (server, tool) in &needed_tools {
+                    if *server == server_id
+                        && let Some(name) = offered.mcp.model_name(server_id, tool)
+                        && !loaded_set.contains(name)
+                        && !wanted_names.iter().any(|known| known == name)
+                    {
+                        wanted_names.push(name.to_owned());
+                    }
+                }
+                for name in wanted_names {
+                    let spec = offered.mcp.resolve(&name).map(|tool| tool.spec());
+                    let Some(spec) = spec else {
+                        continue;
+                    };
+                    if !offered.tools.iter().any(|known| known.name == spec.name) {
+                        offered.tools.push(spec);
+                    }
+                }
+                offered
+                    .unavailable_mcps
+                    .retain(|mcp| mcp.server_name != group.server_name);
+            }
+            Err(_) => {
+                // A failure is already recorded by the shared list task and
+                // leaves this group pending; planning reports any tool the
+                // record can no longer resolve from the retained catalog.
+                tracing::warn!(
+                    target: "neha::runs",
+                    computer = %group.computer,
+                    server = %group.server,
+                    "a pending Computer MCP server could not start while resuming"
+                );
+            }
+        }
+    }
+}
+
+/// Records the synthetic Computer MCP server and tool one resumable approval
+/// card names, including a legacy card whose summary still resolves a server.
+fn note_resumed_computer_approval(
+    approval: &neha_record::state::ApprovalView,
+    needed_servers: &mut HashSet<Id>,
+    needed_tools: &mut Vec<(Id, String)>,
+) {
+    let server = if let Some(server) = approval.server {
+        neha::computer::is_computer_mcp_server(server).then_some(server)
+    } else {
+        neha_record::state::approvals::legacy_computer_mcp_server(approval)
+            .map(|name| neha::computer::computer_mcp_server_id(approval.computer, name))
+    };
+    let Some(server) = server else {
+        return;
+    };
+    needed_servers.insert(server);
+    let identity = (server, approval.tool.clone());
+    if !needed_tools.contains(&identity) {
+        needed_tools.push(identity);
+    }
+}
 
 /// Continues a run ready to resume after a settled wait (Approval, Question,
 /// Credential request, or screen control) or crash recovery.
@@ -201,6 +434,15 @@ pub(crate) async fn resume_run(
         // A resumed step can name a granted Computer or transfer_file; the
         // first turn offered those, and the replay must offer the same set.
         super::execution::offer_multi_computer_tools(&mut offered, state, run.id, run.bot);
+        ensure_resumed_computer_mcp_tools(
+            store,
+            state,
+            links,
+            run,
+            latest_approval.as_ref(),
+            &mut offered,
+        )
+        .await;
         restore_loaded_tools(state, run.id, &offered.mcp, &mut offered.tools);
         // The Model adapter decides whether a replayed picture may reach the
         // Provider, for live and recovered results alike.
@@ -293,6 +535,15 @@ pub(crate) async fn resume_run(
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent);
     super::execution::offer_multi_computer_tools(&mut recovered_offered, state, run.id, run.bot);
+    ensure_resumed_computer_mcp_tools(
+        store,
+        state,
+        links,
+        run,
+        latest_approval.as_ref(),
+        &mut recovered_offered,
+    )
+    .await;
     restore_loaded_tools(
         state,
         run.id,

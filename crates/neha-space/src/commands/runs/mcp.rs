@@ -1477,8 +1477,10 @@ pub(crate) async fn discover_computer_mcp(
                 continue;
             }
             Err(_) => {
-                links.mcp_note_discovery_failure(computer, &server);
-                links.mcp_warm_list(computer, &server);
+                // Only the short wait ended. The shared task keeps the full
+                // cold-start budget in the background and writes the cache
+                // when it finishes; no cancel, Failed state, or cooldown
+                // belongs to this timed-out discovery wait.
                 tracing::warn!(
                     target: "neha::mcp",
                     event = "computer.mcp.discovery",

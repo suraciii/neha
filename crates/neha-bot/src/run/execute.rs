@@ -1695,7 +1695,6 @@ pub async fn execute_run<R: RunActionRuntime>(
         instruction: InstructionState::default(),
     };
     let tools = offered.tools;
-    let mcp = &offered.mcp;
     // A run that resumes after a User held its screen observes the screen
     // before it acts: the coordinates of the reply it stood in changed while
     // the User held the keyboard and mouse.
@@ -1712,7 +1711,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         // so it re-adds the schemas the Run already loaded. Appending them in
         // recorded order keeps the tool prefix stable across the restart.
         let mut request_tools = tools.clone();
-        restore_loaded_tools(state, pending.run, mcp, &mut request_tools);
+        restore_loaded_tools(state, pending.run, &recorder.mcp, &mut request_tools);
         // The instruction was frozen when the Run started; the steps of one
         // Run share it byte for byte until a compaction replaces it.
         let mut request = RunRequest::new(
@@ -1824,7 +1823,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                 // execution place while this continuation works, so a second
                 // Message sent during it steers the same Run.
                 let Some(next) =
-                    steered_continuation(store, state, blobs, computer, &pending, &offered.mcp)
+                    steered_continuation(store, state, blobs, computer, &pending, &recorder.mcp)
                         .await?
                 else {
                     return Ok(Finished::Cancelled);

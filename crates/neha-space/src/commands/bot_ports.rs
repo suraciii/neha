@@ -757,15 +757,7 @@ fn mcp_list_links<'a>(
         if let Some(reason) = neha::computer::computer_mcp_version_refusal(link.channel_version()) {
             return Err(reason);
         }
-        match link.mcp_list(links.next_id(), server).await {
-            crate::computer_link::Answer::McpTools { tools, error } => match error {
-                Some(reason) => Err(reason),
-                None => Ok(tools),
-            },
-            crate::computer_link::Answer::Failed(reason)
-            | crate::computer_link::Answer::Gone(reason) => Err(reason),
-            _ => Err("the Computer answered a Computer MCP list request unexpectedly".to_owned()),
-        }
+        link.mcp_list_shared(server).await
     })
 }
 

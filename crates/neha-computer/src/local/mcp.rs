@@ -90,7 +90,7 @@ const MCP_CONFIG_ERROR_OMITTED: &str =
 pub const MAX_RESULT_IMAGES: usize = 4;
 /// The largest single JSON-RPC line this client accepts from a server.
 pub const MAX_RPC_LINE_BYTES: usize = 32 * 1024 * 1024;
-/// The largest encoded image data this client accepts from a server.
+/// The largest decoded image data this client accepts from a server.
 const MAX_IMAGE_DATA_BYTES: usize = 16 * 1024 * 1024;
 /// The most recent server stderr bytes kept for diagnostics.
 const MAX_STDERR_BYTES: usize = 8 * 1024;
@@ -321,7 +321,7 @@ pub fn validate_server(name: &str, config: &ServerConfig) -> Result<(), String> 
     if config
         .command
         .chars()
-        .any(|character| matches!(character, '\0' | '\r' | '\n'))
+        .any(|character| matches!(character, '\0' | '\r' | '\n' | '"'))
         || config.command.len() > 4096
     {
         return Err(format!(
@@ -2530,11 +2530,10 @@ async fn exchange(
 /// Sends one `tools/call` request and keeps a stateful server alive when the
 /// call times out or is cancelled.
 ///
-/// The client sends the standard MCP `notifications/cancelled` and waits a
-/// short grace for the request to settle. A server that answers the cancelled
-/// request (normally with an error) keeps its process and any state such as a
-/// `cua_run_code` REPL; a server that stays silent, or whose framing breaks,
-/// is treated as a dirty connection and stopped.
+/// Cancellation sends the standard MCP `notifications/cancelled` and probes
+/// the stream with a fresh `ping`; a server that still answers keeps its
+/// process and state such as a `cua_run_code` REPL. Only a stream that fails
+/// the probe or framing is treated as a dirty connection and stopped.
 async fn rpc_call(
     server: &mut RunningServer,
     params: Value,
@@ -3852,6 +3851,11 @@ mod tests {
         assert!(validate_server("bad", &bad).is_err());
         bad.command = "echo\0".into();
         assert!(validate_server("bad", &bad).is_err());
+        bad.command = "echo \"quoted\"".into();
+        assert!(
+            validate_server("bad", &bad).is_err(),
+            "a command with an embedded quote cannot be quoted safely"
+        );
         let bad_arg = config_with("echo", &["a\0b"]);
         assert!(validate_server("bad", &bad_arg).is_err());
         let ok = config_with("echo", &["a+b", "%PATH%"]);

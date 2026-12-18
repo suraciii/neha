@@ -1108,6 +1108,559 @@ async fn a_large_catalog_loads_tools_on_demand_and_rebuilds_them_on_resume() {
     running.shutdown().await;
 }
 
+async fn connect_local_computer_with_mcp(
+    running: &Running,
+    token: &str,
+    computer: Id,
+    servers: Vec<neha_computer::channel::McpServerInfo>,
+) -> Socket {
+    let mut socket = raw_computer(running, token).await;
+    let access = neha_space::computer_link::AccessCapabilities::SUPPORTED;
+    let frame = neha_computer::channel::DeviceFrame::Hello {
+        app_control_driver: Default::default(),
+        version: neha_computer::channel::CHANNEL_VERSION,
+        computer: computer.to_string(),
+        workspace: MACHINE_WORKSPACE.to_owned(),
+        sandbox: true,
+        supports_grants: Some(access.grants),
+        supports_full_access: Some(access.full_access),
+        supports_cwd: Some(access.supports_cwd),
+        path_style: Some(access.path_style),
+        supports_screen: None,
+        supports_local_viewing: false,
+        supports_local_control: false,
+        supports_app_control: false,
+        supports_text_input: true,
+        supports_horizontal_wheel: true,
+        supports_app_scroll_target: true,
+        os: Some(neha_computer::channel::PlatformOs::Linux),
+        read_isolation: None,
+        permissions: vec![],
+        origin: None,
+        connection: Some(Id::new().to_string()),
+        mcp_servers: servers,
+        mcp_error: None,
+        office_python: None,
+    };
+    socket
+        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+        .await
+        .unwrap();
+    socket
+}
+
+#[derive(Default)]
+struct McpDeviceCounts {
+    lists: std::sync::atomic::AtomicUsize,
+    cancels: std::sync::atomic::AtomicUsize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+async fn spawn_mcp_device(
+    device: Socket,
+    list_delay: std::time::Duration,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
+    counts: Arc<McpDeviceCounts>,
+) -> tokio::task::JoinHandle<()> {
+    spawn_mcp_device_with_tools(
+        device,
+        list_delay,
+        ready,
+        counts,
+        vec![neha_computer::channel::McpToolInfo {
+            name: "echo".to_owned(),
+            description: "Echo text.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            }),
+            read_only_hint: None,
+            destructive_hint: false,
+        }],
+    )
+    .await
+}
+
+async fn spawn_mcp_device_with_tools(
+    mut device: Socket,
+    list_delay: std::time::Duration,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
+    counts: Arc<McpDeviceCounts>,
+    tools: Vec<neha_computer::channel::McpToolInfo>,
+) -> tokio::task::JoinHandle<()> {
+    use neha_computer::channel::{DeviceFrame, HostFrame};
+    use std::sync::atomic::Ordering;
+
+    tokio::spawn(async move {
+        let mut ready = ready;
+        while let Some(Ok(Message::Text(text))) = device.next().await {
+            let Ok(frame) = serde_json::from_str::<HostFrame>(&text) else {
+                continue;
+            };
+            match frame {
+                HostFrame::Welcome => {
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(());
+                    }
+                }
+                HostFrame::Ping => {
+                    let _ = device
+                        .send(Message::Text(
+                            serde_json::to_string(&DeviceFrame::Pong).unwrap().into(),
+                        ))
+                        .await;
+                }
+                HostFrame::McpList { id, server } => {
+                    counts.lists.fetch_add(1, Ordering::SeqCst);
+                    // Exceed the short automatic discovery budget so the
+                    // server stays pending; the shared cold-start task later
+                    // answers in the background.
+                    if !list_delay.is_zero() {
+                        tokio::time::sleep(list_delay).await;
+                    }
+                    let answer = DeviceFrame::McpTools {
+                        id,
+                        server,
+                        tools: Some(tools.clone()),
+                        error: None,
+                    };
+                    let _ = device
+                        .send(Message::Text(
+                            serde_json::to_string(&answer).unwrap().into(),
+                        ))
+                        .await;
+                }
+                HostFrame::Cancel { .. } => {
+                    counts.cancels.fetch_add(1, Ordering::SeqCst);
+                }
+                HostFrame::McpCall { id, tool, .. } => {
+                    counts.calls.fetch_add(1, Ordering::SeqCst);
+                    let answer = DeviceFrame::McpResult {
+                        id,
+                        content: vec![neha_computer::channel::McpContentBlock::Text {
+                            text: format!("echoed {tool}"),
+                        }],
+                        is_error: false,
+                    };
+                    let _ = device
+                        .send(Message::Text(
+                            serde_json::to_string(&answer).unwrap().into(),
+                        ))
+                        .await;
+                }
+                _ => {}
+            }
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steered_continuation_keeps_a_dynamically_loaded_computer_mcp_tool() {
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+    use std::sync::atomic::Ordering;
+
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let device = connect_local_computer_with_mcp(
+        &running,
+        &machine,
+        computer,
+        vec![McpServerInfo {
+            name: "slow".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }],
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+    let counts = Arc::new(McpDeviceCounts::default());
+    let responder = spawn_mcp_device(
+        device,
+        std::time::Duration::from_millis(3_300),
+        None,
+        Arc::clone(&counts),
+    )
+    .await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        tool("load_tools", json!({"tools": ["computer:slow"]})),
+        hold("the first answer"),
+        text("the answer after the steer"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let run = run_of(&submit(&mut socket, chat, "use the slow server", None).await);
+    wait_for_requests(&recorded, 2).await;
+    wait_status(&mut socket, run, "running").await;
+    let steered = submit(&mut socket, chat, "steer after the load", None).await;
+    assert_eq!(steered["status"], "steered", "{steered}");
+    assert_eq!(steered["run"], json!(run));
+    gates[0].open();
+    wait_for_requests(&recorded, 3).await;
+    let names: Vec<String> = {
+        let recorded = recorded.lock().unwrap();
+        recorded[2]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert!(
+        names.iter().any(|name| name == "mcp__computer_slow__echo"),
+        "the steered continuation keeps the dynamically loaded computer:slow tool: {names:?}"
+    );
+    assert_eq!(
+        counts.lists.load(Ordering::SeqCst),
+        1,
+        "the short discovery wait and load_tools share one McpList"
+    );
+    assert_eq!(
+        counts.cancels.load(Ordering::SeqCst),
+        0,
+        "the short discovery timeout never sends HostFrame::Cancel"
+    );
+    assert_eq!(
+        wait_run(&mut socket, run).await["status"],
+        "succeeded",
+        "the steered Run finishes"
+    );
+    socket.close(None).await.unwrap();
+    responder.abort();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_computer_mcp_tool_resumes_after_a_reconnect_and_dispatches() {
+    use neha::record::LocalExecutionPolicy;
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+    use std::sync::atomic::Ordering;
+
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let servers = || {
+        vec![McpServerInfo {
+            name: "slow".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }]
+    };
+    let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
+    wait_online(&mut socket, computer).await;
+    let counts = Arc::new(McpDeviceCounts::default());
+    let first_device = spawn_mcp_device(
+        device,
+        std::time::Duration::from_millis(3_300),
+        None,
+        Arc::clone(&counts),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer,
+            policy: LocalExecutionPolicy::AskEvery,
+        },
+    )
+    .await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("load_tools", json!({"tools": ["computer:slow"]})),
+        tool("mcp__computer_slow__echo", json!({"text": "hi"})),
+        text("echo finished"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let run = run_of(&submit(&mut socket, chat, "use the slow echo", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    let expected_server = neha::computer::computer_mcp_server_id(computer, "slow");
+    assert_eq!(approval["server"], json!(expected_server), "{approval}");
+    assert_eq!(approval["tool"], json!("echo"), "{approval}");
+
+    // Reconnect with a fresh link: its tool cache is empty, and the cold
+    // start again outruns the short automatic discovery wait on resume.
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
+    let second_device = spawn_mcp_device(
+        device,
+        std::time::Duration::from_millis(3_300),
+        Some(ready_tx),
+        Arc::clone(&counts),
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), ready_rx)
+        .await
+        .expect("the reconnected device is welcomed")
+        .expect("the reconnect stays open");
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(
+        finished["status"], "succeeded",
+        "the cold Computer MCP tool dispatches after the resume: {finished}"
+    );
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "echo finished"
+    );
+    let started = started_actions(&running, run).await;
+    assert!(
+        started
+            .iter()
+            .any(|event| event.data["tool"] == json!("echo")),
+        "the approved Computer MCP call started its Action: {started:?}"
+    );
+    assert_eq!(
+        counts.calls.load(Ordering::SeqCst),
+        1,
+        "the reconnected Computer received the one approved McpCall"
+    );
+    assert_eq!(
+        counts.cancels.load(Ordering::SeqCst),
+        0,
+        "no short discovery wait cancelled a cold start"
+    );
+    first_device.abort();
+    second_device.abort();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+fn request_tool_names(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_approval_only_computer_mcp_resume_keeps_its_tool_in_the_next_request() {
+    use neha::record::LocalExecutionPolicy;
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+    use std::sync::atomic::Ordering;
+
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let servers = || {
+        vec![McpServerInfo {
+            name: "slow".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }]
+    };
+    let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
+    wait_online(&mut socket, computer).await;
+    let counts = Arc::new(McpDeviceCounts::default());
+    let first_device =
+        spawn_mcp_device(device, std::time::Duration::ZERO, None, Arc::clone(&counts)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer,
+            policy: LocalExecutionPolicy::AskEvery,
+        },
+    )
+    .await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("mcp__computer_slow__echo", json!({"text": "hi"})),
+        text("echo finished"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let run = run_of(&submit(&mut socket, chat, "use the slow echo", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    let expected_server = neha::computer::computer_mcp_server_id(computer, "slow");
+    assert_eq!(approval["server"], json!(expected_server), "{approval}");
+    assert_eq!(approval["tool"], json!("echo"), "{approval}");
+    {
+        let recorded = recorded.lock().unwrap();
+        assert!(
+            request_tool_names(&recorded[0])
+                .iter()
+                .any(|name| name == "mcp__computer_slow__echo"),
+            "the first request offered the direct Computer MCP tool"
+        );
+    }
+
+    // Reconnect with an empty cache and no recorded load_tools answer: the
+    // approval card alone must restore both the server and its tool schema.
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
+    let second_device = spawn_mcp_device(
+        device,
+        std::time::Duration::from_millis(3_300),
+        Some(ready_tx),
+        Arc::clone(&counts),
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), ready_rx)
+        .await
+        .expect("the reconnected device is welcomed")
+        .expect("the reconnect stays open");
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(
+        finished["status"], "succeeded",
+        "the approval-only Computer MCP resume finishes after dispatching: {finished}"
+    );
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "echo finished"
+    );
+    assert_eq!(
+        counts.calls.load(Ordering::SeqCst),
+        1,
+        "the approved Computer MCP call reached the reconnected Computer"
+    );
+    assert_eq!(counts.cancels.load(Ordering::SeqCst), 0);
+    {
+        let recorded = recorded.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        let names = request_tool_names(&recorded[1]);
+        assert!(
+            names.iter().any(|name| name == "mcp__computer_slow__echo"),
+            "the next model request after an approval-only resume keeps the approved tool: {names:?}"
+        );
+    }
+    first_device.abort();
+    second_device.abort();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_computer_mcp_server_resume_keeps_only_the_loaded_tool_schemas() {
+    use neha::record::LocalExecutionPolicy;
+    use neha_computer::channel::{McpServerInfo, McpServerState, McpToolInfo};
+    use std::sync::atomic::Ordering;
+
+    let tool_infos: Vec<McpToolInfo> = (0..21)
+        .map(|index| McpToolInfo {
+            name: format!("tool_{index}"),
+            description: format!("Tool {index}."),
+            input_schema: json!({"type": "object"}),
+            read_only_hint: None,
+            destructive_hint: false,
+        })
+        .collect();
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let servers = || {
+        vec![McpServerInfo {
+            name: "big".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }]
+    };
+    let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
+    wait_online(&mut socket, computer).await;
+    let counts = Arc::new(McpDeviceCounts::default());
+    let first_device = spawn_mcp_device_with_tools(
+        device,
+        std::time::Duration::from_millis(3_300),
+        None,
+        Arc::clone(&counts),
+        tool_infos.clone(),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer,
+            policy: LocalExecutionPolicy::AskEvery,
+        },
+    )
+    .await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("load_tools", json!({"tools": ["computer:big"]})),
+        tool("mcp__computer_big__tool_1", json!({"x": "hi"})),
+        text("big finished"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let run = run_of(&submit(&mut socket, chat, "use the big server", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    let expected_server = neha::computer::computer_mcp_server_id(computer, "big");
+    assert_eq!(approval["server"], json!(expected_server), "{approval}");
+    assert_eq!(approval["tool"], json!("tool_1"), "{approval}");
+
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let device = connect_local_computer_with_mcp(&running, &machine, computer, servers()).await;
+    let second_device = spawn_mcp_device_with_tools(
+        device,
+        std::time::Duration::from_millis(3_300),
+        Some(ready_tx),
+        Arc::clone(&counts),
+        tool_infos,
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), ready_rx)
+        .await
+        .expect("the reconnected device is welcomed")
+        .expect("the reconnect stays open");
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(
+        finished["status"], "succeeded",
+        "the large Computer MCP server resume finishes after dispatch: {finished}"
+    );
+    assert_eq!(
+        last_message(&mut socket, chat).await["text"],
+        "big finished"
+    );
+    assert_eq!(counts.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.cancels.load(Ordering::SeqCst), 0);
+    {
+        let recorded = recorded.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        let names: Vec<String> = request_tool_names(&recorded[2])
+            .into_iter()
+            .filter(|name| name.starts_with("mcp__computer_big__"))
+            .collect();
+        assert_eq!(
+            names.len(),
+            16,
+            "the resume restores only the loaded tools, never all 21: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "mcp__computer_big__tool_1"),
+            "the approved loaded tool stays in the next request: {names:?}"
+        );
+        assert!(
+            names.iter().all(|name| name != "mcp__computer_big__tool_7"),
+            "an unloaded tool past the loader bound is not injected: {names:?}"
+        );
+    }
+    first_device.abort();
+    second_device.abort();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
 async fn fake_mcp_server_many_tools() -> (String, tokio::task::JoinHandle<()>) {
     let tools = (0..256)
         .map(|index| {
@@ -1345,6 +1898,67 @@ async fn a_replacement_server_never_runs_a_pending_call() {
     provider_task.abort();
     old_task.abort();
     new_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_space_mcp_server_is_not_reported_as_a_moved_bot() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) =
+        fake_mcp_server(|_call| json!({"content": [{"type": "text", "text": "the answer"}]})).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("mcp__docs__search", json!({"query": "hi"})),
+        text("done"),
+    ])
+    .await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    let run = run_of(&submit(&mut socket, chat, "search", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["server"], json!(server));
+    let approval_id = id_of(&approval["approval"]);
+
+    // The Space server is deleted while its card waits. A lasting answer
+    // must refuse because that server is unavailable, never because the
+    // Bot supposedly moved to another Computer.
+    command(&mut socket, Id::new(), CommandCall::McpRemove { server }).await;
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: true,
+            lasting: true,
+            outgoing_draft: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("the approved MCP server is no longer available to this Bot")
+                    && !message.contains("moved to another Computer")
+        ),
+        "a deleted Space MCP server is not a moved Bot: {refused:?}"
+    );
+    // An allow-once answer still resumes and dispatches the approved call.
+    decide_approval(&mut socket, approval_id, true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    server_task.abort();
     running.shutdown().await;
 }
 
