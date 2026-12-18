@@ -35,7 +35,7 @@ export interface ConversationDeps {
   activeConversation(): Conversation | null;
   isCurrentChat(chat: Conversation, generation: number): boolean;
   isMobile(): boolean;
-  remember(screen: ChatRouteScreen, force?: boolean): void;
+  remember(screen: ChatRouteScreen, force?: boolean, replace?: boolean): void;
   screenOf(written: unknown): WrittenScreen;
   setView(view: ChatView): void;
   handOffChat(chat: string | null): void;
@@ -71,21 +71,28 @@ export interface ConversationDeps {
 }
 
 export function createConversationRuntime(deps: ConversationDeps) {
-  async function openBotChat(bot: Bot, options: { leaveSettingsTo?: (chat: Chat) => void } = {}) {
+  async function openBotChat(
+    bot: Bot,
+    options: { leaveSettingsTo?: (chat: Chat) => void; replace?: boolean } = {},
+  ) {
     const known = deps.chat.chats.find((chat) => chat.bot === bot.id);
     deps.setView("chats");
     if (known !== undefined) {
       options.leaveSettingsTo?.(known);
       // Choosing a Chat is a step of its own: the phone's history gets an entry,
       // so its system Back closes the Chat the way the page's own Back does.
-      deps.remember({
-        chat: known.id,
-        view: "chats",
-        settings: false,
-        search: false,
-        section: null,
-        bot: null,
-      });
+      deps.remember(
+        {
+          chat: known.id,
+          view: "chats",
+          settings: false,
+          search: false,
+          section: null,
+          bot: null,
+        },
+        false,
+        options.replace,
+      );
       await selectChat(known);
       return;
     }
@@ -106,14 +113,18 @@ export function createConversationRuntime(deps: ConversationDeps) {
         });
       }
       options.leaveSettingsTo?.(chat);
-      deps.remember({
-        chat: chat.id,
-        view: "chats",
-        settings: false,
-        search: false,
-        section: null,
-        bot: null,
-      });
+      deps.remember(
+        {
+          chat: chat.id,
+          view: "chats",
+          settings: false,
+          search: false,
+          section: null,
+          bot: null,
+        },
+        false,
+        options.replace,
+      );
       await selectChat(chat);
     } catch (reason) {
       // A Bot the Space no longer allows shows its refusal where the Chat would

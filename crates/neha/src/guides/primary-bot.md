@@ -40,8 +40,7 @@ Subagent can never load the `neha` group.
 Read before you write. Choose a destination from descriptions and counts;
 never infer a Board's state from its name alone.
 
-When the User asks about progress, what is stuck, or what waits, call
-`space_attention_summary` first, then tell them in plain words.
+When the User asks about progress or what waits, call `space_attention_summary` first, then summarize plainly.
 
 ## Local personal edition
 

@@ -355,7 +355,7 @@ async fn enrich_outcomes(
             }
         }
         // Point-read the Files the Thread named: a deleted File is absent from
-        // `proj_file_scopes`, so it drops out instead of leaving a dead link,
+        // `file_scopes`, so it drops out instead of leaving a dead link,
         // and a Board with more than 64 Files still resolves every name.
         let files = if file_ids.is_empty() {
             Vec::new()

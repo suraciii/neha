@@ -1890,7 +1890,7 @@ export const space = {
   // What the next takeover answer returns instead of the state the fake Space
   // would derive, so a test can stand a stale or already-resolved answer in.
   takeoverReply: null as null | {
-    status: "taking_control" | "declined" | "stale_request";
+    status: "taking_control" | "declined" | "stale_request" | "already_resolved";
     run_status?: string;
     waiting?: RunWait | null;
   },

@@ -12,6 +12,7 @@ import type {
   Group,
   QuestionDecision,
   QuestionView,
+  TakeoverDecision,
   User,
   VaultEntry,
 } from "@/shared/api";
@@ -79,8 +80,14 @@ interface BoardRequestsSheetProps {
   onChanged: () => void;
   // Marks the recent outcomes the sheet showed seen.
   onMarkSeen?: () => void;
-  // Hands a takeover acceptance to the page's own screen-claim flow.
-  onTakeover?: (bot: string, run: string, request: string) => void;
+  // Hands a takeover answer to the page's own screen-claim flow. It rejects
+  // when the Space no longer holds the request or the Chat cannot be opened.
+  onTakeover?: (
+    bot: string,
+    run: string,
+    request: string,
+    decision: TakeoverDecision,
+  ) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -474,22 +481,24 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     setPending(key, true);
     setError(null);
     try {
-      await props.commands.command("takeover_decide", {
+      const decision = await props.commands.command("takeover_decide", {
         run: entry.run,
         request,
         take_control: takeControl,
       });
       if (takeControl) {
-        // Taking control is a real handoff: the page closes this sheet, opens
-        // the Bot's Chat, and enters the same screen-claim state its own
-        // Takeover Card uses.
-        props.onTakeover?.(botId, entry.run, request);
+        if (!props.onTakeover) throw new Error(t("chat.takeover.unavailable"));
+        // Taking control is a real handoff: the page validates the Space's
+        // decision, opens the Bot's Chat, and enters the same screen-claim
+        // state its own Takeover Card uses. A stale answer stays in the sheet.
+        await props.onTakeover(botId, entry.run, request, decision);
         props.onChanged();
         return;
       }
       settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
+      if (takeControl) props.onChanged();
       fail(reason);
     } finally {
       setPending(key, false);

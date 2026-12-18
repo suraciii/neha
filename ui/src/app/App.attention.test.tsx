@@ -566,6 +566,153 @@ describe("the Space-wide waiting sheet", () => {
     await waitFor(() => expect(screens.claims).toEqual(["b2"]));
   });
 
+  it("keeps the sheet open and claims nothing when Take control is stale", async () => {
+    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
+    space.otherBot.computer = "p5";
+    space.statuses.h2 = "waiting";
+    space.activeRuns.h2 = "r2";
+    space.runs.r2 = { status: "waiting" };
+    space.waiting.r2 = {
+      reason: "takeover",
+      text: "Sign in to the bank.",
+      answer: null,
+      request: "q2",
+    };
+    space.takeoverReply = { status: "stale_request", run_status: "running", waiting: null };
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
+    const before = framesNamed("attention_list").length;
+    const take = buttonIn(item(view, "q2"), "Take control");
+    await waitFor(() => expect(take.disabled).toBe(false));
+
+    flush(() => fireEvent.click(take));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".board-requests-sheet__error")?.textContent).toContain(
+        "This request changed",
+      ),
+    );
+    expect(view.baseElement.querySelector(".board-requests-sheet")).toBeTruthy();
+    expect(element(view, ".chat__name").textContent).toContain("Scout");
+    expect(screens.opened).toEqual([]);
+    expect(screens.claims).toEqual([]);
+    await waitFor(() => expect(framesNamed("attention_list").length).toBeGreaterThan(before));
+  });
+
+  it("keeps the sheet open when Take control was already resolved", async () => {
+    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
+    space.otherBot.computer = "p5";
+    space.statuses.h2 = "waiting";
+    space.activeRuns.h2 = "r2";
+    space.runs.r2 = { status: "waiting" };
+    space.waiting.r2 = {
+      reason: "takeover",
+      text: "Sign in to the bank.",
+      answer: null,
+      request: "q2",
+    };
+    space.takeoverReply = { status: "already_resolved", run_status: "running", waiting: null };
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
+    const take = buttonIn(item(view, "q2"), "Take control");
+    await waitFor(() => expect(take.disabled).toBe(false));
+
+    flush(() => fireEvent.click(take));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".board-requests-sheet__error")?.textContent).toContain(
+        "This request changed",
+      ),
+    );
+    expect(view.baseElement.querySelector(".board-requests-sheet")).toBeTruthy();
+    expect(element(view, ".chat__name").textContent).toContain("Scout");
+    expect(screens.opened).toEqual([]);
+    expect(screens.claims).toEqual([]);
+  });
+
+  it("withdraws the acceptance when the Bot's Chat cannot open", async () => {
+    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
+    space.otherBot.computer = "p5";
+    space.statuses.h2 = "waiting";
+    space.activeRuns.h2 = "r2";
+    space.runs.r2 = { status: "waiting" };
+    space.waiting.r2 = {
+      reason: "takeover",
+      text: "Sign in to the bank.",
+      answer: null,
+      request: "q2",
+    };
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
+    space.chatDelay = async () => {
+      throw new Error("offline");
+    };
+    const take = buttonIn(item(view, "q2"), "Take control");
+    await waitFor(() => expect(take.disabled).toBe(false));
+
+    flush(() => fireEvent.click(take));
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([
+        { run: "r2", request: "q2", take_control: true },
+        { run: "r2", request: "q2", take_control: false },
+      ]),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".board-requests-sheet__error")?.textContent).toContain(
+        "Take control is unavailable",
+      ),
+    );
+    expect(view.baseElement.querySelector(".board-requests-sheet")).toBeTruthy();
+    expect(screens.opened).toEqual([]);
+    expect(screens.claims).toEqual([]);
+  });
+
+  it("replaces the sheet entry when Take control opens the Bot's Chat on a phone", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
+    space.otherBot.computer = "p5";
+    space.statuses.h2 = "waiting";
+    space.activeRuns.h2 = "r2";
+    space.runs.r2 = { status: "waiting" };
+    space.waiting.r2 = {
+      reason: "takeover",
+      text: "Sign in to the bank.",
+      answer: null,
+      request: "q2",
+    };
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
+    expect(history.state?.nehaBoardInbox).toBe(true);
+
+    const take = buttonIn(item(view, "q2"), "Take control");
+    await waitFor(() => expect(take.disabled).toBe(false));
+    flush(() => fireEvent.click(take));
+    await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
+    await waitFor(() => expect(element(view, ".chat__name").textContent).toContain("Quill"));
+    await waitFor(() => expect(screens.opened).toEqual(["b2"]));
+    await waitFor(() => expect(screens.claims).toEqual(["b2"]));
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+    expect(history.state?.chat).toBe("h2");
+    // The claimed screen is one phone step over the Chat; Back closes it, and
+    // a second Back leaves the Chat for the roster without reopening the sheet.
+    history.back();
+    await waitFor(() => expect(history.state?.nehaScreen).toBeUndefined());
+    expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull();
+    await waitFor(() => expect(element(view, ".chat__name").textContent).toContain("Quill"));
+    history.back();
+    await waitFor(() => expect(history.state?.chat).toBeUndefined());
+    expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull();
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+  });
+
   it("refuses a takeover wait without a request identity instead of inventing one", async () => {
     space.statuses.h1 = "waiting";
     space.activeRuns.h1 = "r3";

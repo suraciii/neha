@@ -2973,9 +2973,12 @@ mod tests {
         assert!(call.is_read());
         assert!(call.named_bots().is_empty());
         assert!(is_space_management_read(SPACE_ATTENTION_SUMMARY));
-        assert!(!space_management_always_asks(&call));
+        assert!(!space_management_always_asks(
+            &call,
+            SpaceManagementApproval::default()
+        ));
         assert_eq!(
-            space_management_risk(&call, false, false),
+            space_management_risk(&call, SpaceManagementApproval::default()),
             SpaceManagementRisk::Allow
         );
         assert!(space_management_lasting_scope(&call).is_none());

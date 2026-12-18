@@ -21,6 +21,7 @@ import type {
   ResponseMode,
   RunStatus,
   StandingWorkView,
+  TakeoverDecision,
   VaultEntry,
   SubagentListItem as WireSubagentListItem,
   SubagentStopResult as WireSubagentStopResult,
@@ -29,7 +30,7 @@ import { isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { approvalConversation } from "@/shared/lib/approvals";
 import { attentionId, compareBotIds, orderBots } from "@/shared/lib/domain";
-import { providerWriteError } from "@/shared/lib/errors";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 import type { CustomProviderInput, ProviderConnectInput } from "@/shared/ui/ProviderConnectForm";
 import { customProviderArguments, vendorConnectArguments } from "@/shared/ui/ProviderConnectForm";
@@ -175,7 +176,7 @@ export interface ChatRuntimeDeps {
   // feed is read through a getter so construction order stays one way.
   record: () => RecordPort;
   readComputers: () => Promise<Computer[] | null>;
-  remember: (screen: ChatRouteScreen, force?: boolean) => void;
+  remember: (screen: ChatRouteScreen, force?: boolean, replace?: boolean) => void;
   screenOf: (written: unknown) => WrittenScreen;
   setChatState: StoreSetter<ChatState>;
   setLibraryEvents: Setter<number>;
@@ -786,15 +787,61 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     closeChat,
   } = conversation;
 
-  // Opens a Bot's Chat and enters the same screen-claim state the Chat's own
-  // Takeover Card enters after its answer. The attention sheet already sent
-  // the command; this only carries the page to the claimed screen.
-  async function openTakeover(botId: string, run: string, request: string): Promise<void> {
+  // Withdraws a takeover acceptance when the page cannot reach the Bot's
+  // Chat, so the Run resumes instead of waiting for a claim this page cannot
+  // make. A failed withdrawal is reported by the caller's own error.
+  async function withdrawSheetTakeover(run: string, request: string): Promise<void> {
+    try {
+      const decision = await commands.command("takeover_decide", {
+        run,
+        request,
+        take_control: false,
+      });
+      takeover.applyTakeoverState(run, decision);
+    } catch {
+      // The handoff error below is the one the User can act on.
+    }
+  }
+
+  // Completes an acceptance the attention sheet already sent: only a request
+  // the Space still held for control can hand the page to the Bot's Chat and
+  // enter the Chat's own screen-claim state. A stale or already-resolved
+  // answer changes nothing here; a failed handoff withdraws the acceptance so
+  // the Run does not stay waiting for a claim the page never made.
+  async function openTakeover(
+    botId: string,
+    run: string,
+    request: string,
+    decision: TakeoverDecision,
+  ): Promise<void> {
+    if (decision.run !== run || decision.status !== "taking_control") {
+      takeover.applyTakeoverState(run, decision);
+      const stale = decision.status === "stale_request" || decision.status === "already_resolved";
+      throw { key: stale ? "chat.takeover.stale" : "chat.takeover.unavailable" };
+    }
     const bot = chatState.bots.find((known) => known.id === botId);
-    if (!bot) return;
-    await openBotChat(bot);
-    if (chatState.activeChat?.bot !== bot.id) return;
+    if (!bot) {
+      await withdrawSheetTakeover(run, request);
+      throw { key: "chat.takeover.unavailable" };
+    }
+    let opened = false;
+    try {
+      // Replace the sheet's history entry on a phone: Back from the claimed
+      // Chat must not land on the waiting sheet the User just answered.
+      await openBotChat(bot, { replace: true });
+      // A failed read leaves the Chat selected and reports it in the shell
+      // error; treat that as a failed handoff rather than claiming its screen.
+      opened = chatState.activeChat?.bot === bot.id && errorText() === null;
+    } catch (reason) {
+      await withdrawSheetTakeover(run, request);
+      throw reason instanceof Error ? reason : { key: "chat.takeover.unavailable" };
+    }
+    if (!opened) {
+      await withdrawSheetTakeover(run, request);
+      throw { key: "chat.takeover.unavailable" };
+    }
     takeover.setTakeoverIntent({ run, request });
+    takeover.applyTakeoverState(run, decision);
     takeover.setTakeoverClaim(true);
     takeover.setScreenOpen(true);
   }

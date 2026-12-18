@@ -465,7 +465,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
-                .push(" FROM proj_tasks WHERE ")
+                .push(" FROM tasks WHERE ")
                 .where_space()
                 .push("owner_id = ")
                 .bind(owner)

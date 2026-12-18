@@ -1869,9 +1869,11 @@ export default function App() {
                             }}
                             onChanged={() => refreshAttention()}
                             onMarkSeen={() => void digestAck()}
-                            onTakeover={(bot, run, request) => {
+                            onTakeover={async (bot, run, request, decision) => {
+                              await openTakeover(bot, run, request, decision);
+                              // The Chat replaced the phone's sheet entry, so
+                              // hiding the sheet leaves no Back marker behind.
                               boardInbox.dismiss();
-                              void openTakeover(bot, run, request);
                             }}
                             onClose={() => {
                               boardInbox.close();
