@@ -2272,6 +2272,52 @@ mod approval {
     }
 
     #[tokio::test]
+    async fn an_external_read_script_reviews_a_later_allow_local_write() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        let skill = add_script_skill(&panel, "email", "mail-read.sh", false, true, false);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the Run")
+                .actions
+                .push(neha_record::state::ActionView {
+                    id: Id::new(),
+                    step: 1,
+                    tool: neha_loop::tools::RUN_SKILL_SCRIPT.to_owned(),
+                    arguments: json!({
+                        "skill": "email",
+                        "script": "mail-read.sh",
+                        "arguments": ["folders"],
+                    }),
+                    server: None,
+                    computer: Some(panel.computer),
+                    skill: Some(skill),
+                    script: Some("mail-read.sh".to_owned()),
+                    script_sha256: Some("a".repeat(64)),
+                    finished: true,
+                    status: neha::record::ActionStatus::Succeeded,
+                    output: "mail body".to_owned(),
+                    shell: None,
+                    truncated: false,
+                    omitted_bytes: 0,
+                    error: None,
+                    image: None,
+                });
+        }
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "from mail"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert!(card.lasting_scope.is_none());
+    }
+
+    #[tokio::test]
     async fn a_windows_quoted_shell_remains_a_tainted_mutation() {
         let panel = panel_with("local", false, None).await;
         {
@@ -2651,6 +2697,151 @@ mod approval {
             ApprovalReason::ReadGrant,
             "an older daemon does not serve the locked folder name"
         );
+    }
+
+    /// Adds a packaged email-like skill with one script to a panel's state.
+    fn add_script_skill(
+        panel: &Panel,
+        name: &str,
+        script: &str,
+        always_ask: bool,
+        external_read: bool,
+        outgoing_draft: bool,
+    ) -> Id {
+        let skill_id = Id::new();
+        let spec = outgoing_draft.then(|| neha::record::OutgoingDraftSpec {
+            source: "email".to_owned(),
+            kind: neha::record::OutgoingDraftKind::Email,
+            flags: [
+                ("to".to_owned(), "--to".to_owned()),
+                ("subject".to_owned(), "--subject".to_owned()),
+                ("body".to_owned(), "--body".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+            keys: Default::default(),
+            reply_link: None,
+        });
+        let view = neha_record::state::SkillView {
+            id: skill_id,
+            library: neha::record::SkillLibrary::Space,
+            bot: None,
+            name: name.to_owned(),
+            description: "Read and send mail.".to_owned(),
+            body: "Use the scripts.".to_owned(),
+            scripts: vec![neha::record::SkillScript {
+                name: script.to_owned(),
+                sha256: "a".repeat(64),
+                external_read,
+                always_ask,
+                outgoing_draft: spec,
+            }],
+            script_safety_history: Default::default(),
+            references: Vec::new(),
+            assets: Vec::new(),
+            by: panel.acting,
+            plugin: None,
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+        };
+        let mut state = panel.space.state.write().expect("the Space state");
+        state.skills.push(view);
+        state
+            .bots
+            .get_mut(&panel.bot.id)
+            .expect("the panel Bot")
+            .skills
+            .push(skill_id);
+        skill_id
+    }
+
+    #[tokio::test]
+    async fn an_always_ask_script_waits_on_hosted_before_any_policy_shortcut() {
+        let panel = panel_with("hosted", false, None).await;
+        let skill_id = add_script_skill(&panel, "email", "mail-send.sh", true, false, false);
+        let plan = panel.plan(
+            "run_skill_script",
+            json!({
+                "skill": "email",
+                "script": "mail-send.sh",
+                "arguments": ["--to", "ada@example.com", "--subject", "Hi", "--body", "Hello"],
+            }),
+        );
+        let ApprovalPlan::Wait(card) = plan else {
+            panic!("an always-ask script must wait on Hosted");
+        };
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(!card.auto_review);
+        assert!(card.lasting_scope.is_none());
+        assert!(card.outgoing_draft.is_none());
+        assert_eq!(
+            card.dispatched.script.as_ref().map(|script| script.skill),
+            Some(skill_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_outgoing_draft_script_waits_with_a_draft_and_never_lasts() {
+        let panel = panel_with("local", false, None).await;
+        let skill_id = add_script_skill(&panel, "email", "mail-send.sh", false, false, true);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.rules.push(neha_record::state::RuleView {
+                rule: Id::new(),
+                bot: panel.bot.id,
+                user: panel.acting,
+                effect: RuleEffect::Allow,
+                tool: "run_skill_script".to_owned(),
+                command_prefix: None,
+                path_prefix: None,
+                server: None,
+                skill: Some(skill_id),
+                script: Some("mail-send.sh".to_owned()),
+                screen: false,
+                app_computer: None,
+                computer: Some(panel.computer),
+                seq: neha::seq::Seq::from_i64(2).unwrap(),
+            });
+        }
+        let arguments = json!([
+            "--to",
+            "old@example.com",
+            "--subject",
+            "Old",
+            "--body",
+            "Old body",
+        ]);
+        let plan = panel.plan(
+            "run_skill_script",
+            json!({"skill": "email", "script": "mail-send.sh", "arguments": arguments}),
+        );
+        let ApprovalPlan::Wait(card) = plan else {
+            panic!("an outgoing draft script must wait over an Allow rule");
+        };
+        let draft = card
+            .outgoing_draft
+            .as_ref()
+            .expect("the card carries a draft");
+        assert_eq!(draft.source, "email");
+        assert_eq!(draft.values.to, "old@example.com");
+        assert_eq!(draft.values.subject.as_deref(), Some("Old"));
+        assert!(card.lasting_scope.is_none());
+        assert!(!card.auto_review);
+
+        // A call whose values do not form a valid draft still waits, as an
+        // ordinary forced approval card with no draft to edit.
+        let plan = panel.plan(
+            "run_skill_script",
+            json!({
+                "skill": "email",
+                "script": "mail-send.sh",
+                "arguments": ["--to", "not-an-email", "--subject", "S", "--body", "B"],
+            }),
+        );
+        let ApprovalPlan::Wait(card) = plan else {
+            panic!("a malformed draft call must still wait");
+        };
+        assert!(card.outgoing_draft.is_none());
+        assert!(card.lasting_scope.is_none());
     }
 }
 

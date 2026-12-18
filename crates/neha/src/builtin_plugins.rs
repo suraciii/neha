@@ -52,7 +52,7 @@ fn package(
     }
 }
 
-static PACKAGES: LazyLock<[BuiltinPackage; 9]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -188,7 +188,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 9]> = LazyLock::new(|| {
         ),
         package(
             "fastmail",
-            "1.0.0",
+            "1.0.1",
             "Triage your Fastmail inbox, draft replies, and review them before sending.",
             "communication",
             &["fastmail", "email", "inbox", "mail", "triage"],
@@ -278,6 +278,44 @@ static PACKAGES: LazyLock<[BuiltinPackage; 9]> = LazyLock::new(|| {
                     include_bytes!(
                         "../data/plugins/coding/skills/coding/references/other-agents.md"
                     ),
+                ),
+            ],
+        ),
+        package(
+            "email",
+            "1.0.0",
+            "Read, search, and draft mail in any IMAP/SMTP mailbox, and send only after you approve the draft.",
+            "communication",
+            &["email", "mail", "inbox", "imap", "smtp"],
+            include_bytes!("../data/plugins/email/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/email/plugin.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/email/assets/icon.svg"),
+                ),
+                (
+                    "skills/email/SKILL.md",
+                    include_bytes!("../data/plugins/email/skills/email/SKILL.md"),
+                ),
+                (
+                    "skills/email/scripts/mail-read.sh",
+                    include_bytes!("../data/plugins/email/skills/email/scripts/mail-read.sh"),
+                ),
+                (
+                    "skills/email/scripts/mail-read.ps1",
+                    include_bytes!("../data/plugins/email/skills/email/scripts/mail-read.ps1"),
+                ),
+                (
+                    "skills/email/scripts/mail-send.sh",
+                    include_bytes!("../data/plugins/email/skills/email/scripts/mail-send.sh"),
+                ),
+                (
+                    "skills/email/scripts/mail-send.ps1",
+                    include_bytes!("../data/plugins/email/skills/email/scripts/mail-send.ps1"),
                 ),
             ],
         ),

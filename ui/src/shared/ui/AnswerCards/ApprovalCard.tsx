@@ -1,5 +1,12 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { Approval, ApprovalScope, BotPicture, Caution, Computer } from "@/shared/api";
+import type {
+  Approval,
+  ApprovalScope,
+  BotPicture,
+  Caution,
+  Computer,
+  OutgoingDraftValues,
+} from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "@/shared/lib/approvals";
 import { computerDisplayName, computerNameOf } from "@/shared/lib/computerIdentity";
@@ -9,6 +16,7 @@ import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import OutgoingDraftCard from "./OutgoingDraftCard";
 import "./ApprovalCard.css";
 
 function isVaultFillApproval(approval: Approval): boolean {
@@ -35,7 +43,12 @@ interface ApprovalCardProps {
   // the others.
   stack?: { approval: string }[];
   position?: number;
-  onDecide: (approval: Approval, allow: boolean, lasting: boolean) => void;
+  onDecide: (
+    approval: Approval,
+    allow: boolean,
+    lasting: boolean,
+    outgoingDraft?: OutgoingDraftValues,
+  ) => void;
   // Whether the reader may make a lasting answer. A folder grant on a local
   // Computer widens the Bot's machine access for every later run, so only the
   // Bot's owner makes one; a User the Bot is shared with still allows the
@@ -72,6 +85,9 @@ interface ApprovalCardProps {
   // not be the reader, and the Chat's Computer list omits a Computer the reader
   // does not own, so the card would otherwise know no kind for its own machine.
   computer?: Computer | null;
+  // Whether this Space can accept edited outgoing draft values. An older Space
+  // keeps the draft read-only and only sends it as written.
+  draftEditable?: boolean;
 }
 
 // The built-in tools whose action runs a command on the Computer.
@@ -461,150 +477,225 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const stacked = () => total() > 1 && outcome() === null;
 
   return (
-    <article
-      class="approval"
-      aria-live="polite"
-      data-approval={props.approval.approval}
-      tabindex={-1}
-    >
-      <header class="approval__head">
-        <BotAvatar
-          name={props.botName}
-          picture={props.botPicture}
-          state={outcome() === null ? "waiting" : "idle"}
-          showDot={false}
-          size="sm"
-        />
-        <div class="approval__head-text">
-          <h2>{headline()}</h2>
-          <Show when={targetLine()}>{(line) => <p class="approval__computer">{line()}</p>}</Show>
-          <Show when={server()}>
-            <p class="approval__source">{t("approval.server")}</p>
-          </Show>
-          <Show when={props.approval.subagent_title}>
-            {(title) => (
-              <p class="approval__source">
-                {t("approval.subagent", { title: escapeControls(title()) })}
-              </p>
-            )}
-          </Show>
-        </div>
-      </header>
+    <Show
+      when={props.approval.outgoing_draft}
+      fallback={
+        <article
+          class="approval"
+          aria-live="polite"
+          data-approval={props.approval.approval}
+          tabindex={-1}
+        >
+          <header class="approval__head">
+            <BotAvatar
+              name={props.botName}
+              picture={props.botPicture}
+              state={outcome() === null ? "waiting" : "idle"}
+              showDot={false}
+              size="sm"
+            />
+            <div class="approval__head-text">
+              <h2>{headline()}</h2>
+              <Show when={targetLine()}>
+                {(line) => <p class="approval__computer">{line()}</p>}
+              </Show>
+              <Show when={server()}>
+                <p class="approval__source">{t("approval.server")}</p>
+              </Show>
+              <Show when={props.approval.subagent_title}>
+                {(title) => (
+                  <p class="approval__source">
+                    {t("approval.subagent", { title: escapeControls(title()) })}
+                  </p>
+                )}
+              </Show>
+            </div>
+          </header>
 
-      {/* The action's identity: its tool, the summary the Space bounded, and
+          {/* The action's identity: its tool, the summary the Space bounded, and
           the directory it lands in. The tool stays visible, because a server
           may name a tool after a built-in one and the summary may repeat its
           tool's name. */}
-      <div class="approval__action">
-        <p class={`approval__tool${server() ? " mono" : ""}`}>{tool()}</p>
-        <pre class={`approval__summary${folded() ? " approval__summary--folded" : ""}`}>
-          {summary()}
-        </pre>
-        <Show when={long()}>
-          <Button
-            variant="link"
-            class="approval__expand"
-            ariaExpanded={expanded()}
-            onClick={() => setExpanded(!expanded())}
+          <div class="approval__action">
+            <p class={`approval__tool${server() ? " mono" : ""}`}>{tool()}</p>
+            <pre class={`approval__summary${folded() ? " approval__summary--folded" : ""}`}>
+              {summary()}
+            </pre>
+            <Show when={long()}>
+              <Button
+                variant="link"
+                class="approval__expand"
+                ariaExpanded={expanded()}
+                onClick={() => setExpanded(!expanded())}
+              >
+                {expanded() ? t("approval.showLess") : t("approval.showFull")}
+              </Button>
+            </Show>
+            <Show when={cwd()}>
+              {(path) => <p class="approval__cwd">{t("approval.cwd", { path: path() })}</p>}
+            </Show>
+          </div>
+
+          <Show when={cautionsOf(props.approval).length > 0}>
+            <ul class="approval__cautions">
+              <For each={cautionsOf(props.approval)}>
+                {(caution) => <li class="approval__caution">{t(CAUTIONS[caution])}</li>}
+              </For>
+            </ul>
+          </Show>
+
+          <p class="approval__reason">{reason()}</p>
+
+          <Show when={reviewReason()}>
+            {(reviewed) => (
+              <p class="approval__reason">
+                {t("chat.approval.reason.review", { reason: escapeControls(reviewed()) })}
+              </p>
+            )}
+          </Show>
+
+          <Show when={offeredScope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
+
+          <Show
+            when={outcome() === null}
+            fallback={
+              <p
+                class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""} ${props.approval.expired ? "approval__outcome--expired" : ""}`}
+                role="status"
+              >
+                <Icon name={outcomeMark()} size="sm" />
+                {outcome()}
+              </p>
+            }
           >
-            {expanded() ? t("approval.showLess") : t("approval.showFull")}
-          </Button>
-        </Show>
-        <Show when={cwd()}>
-          {(path) => <p class="approval__cwd">{t("approval.cwd", { path: path() })}</p>}
-        </Show>
-      </div>
-
-      <Show when={cautionsOf(props.approval).length > 0}>
-        <ul class="approval__cautions">
-          <For each={cautionsOf(props.approval)}>
-            {(caution) => <li class="approval__caution">{t(CAUTIONS[caution])}</li>}
-          </For>
-        </ul>
-      </Show>
-
-      <p class="approval__reason">{reason()}</p>
-
-      <Show when={reviewReason()}>
-        {(reviewed) => (
-          <p class="approval__reason">
-            {t("chat.approval.reason.review", { reason: escapeControls(reviewed()) })}
-          </p>
-        )}
-      </Show>
-
-      <Show when={offeredScope()}>{(line) => <p class="approval__scope">{line()}</p>}</Show>
-
-      <Show
-        when={outcome() === null}
-        fallback={
-          <p
-            class={`approval__outcome ${props.approval.decided === false ? "approval__outcome--denied" : ""} ${props.approval.expired ? "approval__outcome--expired" : ""}`}
-            role="status"
-          >
-            <Icon name={outcomeMark()} size="sm" />
-            {outcome()}
-          </p>
-        }
-      >
-        <Show
-          when={!props.readOnly}
-          fallback={
-            <p class="approval__reason" role="status">
-              {t("roster.noLongerAvailable")}
-            </p>
-          }
-        >
-          <div class="approval__actions">
             <Show
-              when={firstUse()}
+              when={!props.readOnly}
               fallback={
-                <>
+                <p class="approval__reason" role="status">
+                  {t("roster.noLongerAvailable")}
+                </p>
+              }
+            >
+              <div class="approval__actions">
+                <Show
+                  when={firstUse()}
+                  fallback={
+                    <>
+                      <Button
+                        variant="primary"
+                        disabled={props.pending || !isAnswerable(props.approval)}
+                        onClick={() => props.onDecide(props.approval, true, false)}
+                      >
+                        {props.approval.reason === "read_grant"
+                          ? t("chat.approval.allowReadOnce")
+                          : t("chat.approval.allowOnce")}
+                      </Button>
+                      <Show when={lastingOffered()}>
+                        <Button
+                          disabled={props.pending || !isAnswerable(props.approval)}
+                          onClick={() => props.onDecide(props.approval, true, true)}
+                        >
+                          {lastingLabel()}
+                        </Button>
+                      </Show>
+                    </>
+                  }
+                >
                   <Button
                     variant="primary"
                     disabled={props.pending || !isAnswerable(props.approval)}
                     onClick={() => props.onDecide(props.approval, true, false)}
                   >
-                    {props.approval.reason === "read_grant"
-                      ? t("chat.approval.allowReadOnce")
-                      : t("chat.approval.allowOnce")}
+                    {firstUsePrimaryLabel()}
                   </Button>
                   <Show when={lastingOffered()}>
                     <Button
                       disabled={props.pending || !isAnswerable(props.approval)}
                       onClick={() => props.onDecide(props.approval, true, true)}
                     >
-                      {lastingLabel()}
+                      {allowAllBotsLabel()}
                     </Button>
                   </Show>
-                </>
-              }
-            >
-              <Button
-                variant="primary"
-                disabled={props.pending || !isAnswerable(props.approval)}
-                onClick={() => props.onDecide(props.approval, true, false)}
-              >
-                {firstUsePrimaryLabel()}
-              </Button>
-              <Show when={lastingOffered()}>
+                </Show>
                 <Button
+                  variant="danger"
                   disabled={props.pending || !isAnswerable(props.approval)}
-                  onClick={() => props.onDecide(props.approval, true, true)}
+                  onClick={() => props.onDecide(props.approval, false, false)}
                 >
-                  {allowAllBotsLabel()}
+                  {t("chat.approval.deny")}
                 </Button>
+              </div>
+              <Show when={stacked()}>
+                <div class="approval__stack">
+                  <span class="approval__stack-place" role="status">
+                    {t("approval.stack.position", { position: place(), total: total() })}
+                  </span>
+                  <Button disabled={place() <= 1} onClick={() => props.onNavigate?.(place() - 2)}>
+                    {t("approval.stack.previous")}
+                  </Button>
+                  <Button disabled={place() >= total()} onClick={() => props.onNavigate?.(place())}>
+                    {t("approval.stack.next")}
+                  </Button>
+                  <Show when={props.allowAllOffered !== false && !pivot()}>
+                    <Button
+                      // The page answers one card at a time; allowing all while an
+                      // answer is on its way would start the run with no card to answer.
+                      disabled={props.pending}
+                      onClick={() => props.onAllowAll?.()}
+                    >
+                      {t("approval.stack.allowAll")}
+                    </Button>
+                  </Show>
+                </div>
               </Show>
             </Show>
-            <Button
-              variant="danger"
-              disabled={props.pending || !isAnswerable(props.approval)}
-              onClick={() => props.onDecide(props.approval, false, false)}
-            >
-              {t("chat.approval.deny")}
-            </Button>
-          </div>
-          <Show when={stacked()}>
+          </Show>
+          <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
+            <footer class="approval__foot">
+              <Button
+                variant="link"
+                class="approval__manage"
+                onClick={() => props.onOpenApprovalsSettings?.()}
+              >
+                {t("approval.manageSettings")}
+              </Button>
+            </footer>
+          </Show>
+        </article>
+      }
+    >
+      {(draft) => (
+        <article
+          class="approval approval--draft"
+          aria-live="polite"
+          data-approval={props.approval.approval}
+          tabindex={-1}
+        >
+          <OutgoingDraftCard
+            draft={draft()}
+            cardKey={props.approval.approval}
+            decided={props.approval.decided}
+            decidedValues={props.approval.decided_outgoing_draft}
+            expired={props.approval.expired}
+            pending={props.pending}
+            editable={props.draftEditable !== false}
+            showOldServerHint={props.draftEditable === false}
+            canAnswer={isAnswerable(props.approval)}
+            unavailable={props.readOnly === true}
+            botName={props.botName}
+            botPicture={props.botPicture}
+            subagentTitle={props.approval.subagent_title}
+            onSend={(values) =>
+              props.onDecide(
+                props.approval,
+                true,
+                false,
+                props.draftEditable === false ? undefined : values,
+              )
+            }
+            onDecline={() => props.onDecide(props.approval, false, false)}
+          />
+          <Show when={total() > 1 && isAnswerable(props.approval) && !props.readOnly}>
             <div class="approval__stack">
               <span class="approval__stack-place" role="status">
                 {t("approval.stack.position", { position: place(), total: total() })}
@@ -615,31 +706,21 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               <Button disabled={place() >= total()} onClick={() => props.onNavigate?.(place())}>
                 {t("approval.stack.next")}
               </Button>
-              <Show when={props.allowAllOffered !== false && !pivot()}>
-                <Button
-                  // The page answers one card at a time; allowing all while an
-                  // answer is on its way would start the run with no card to answer.
-                  disabled={props.pending}
-                  onClick={() => props.onAllowAll?.()}
-                >
-                  {t("approval.stack.allowAll")}
-                </Button>
-              </Show>
             </div>
           </Show>
-        </Show>
-      </Show>
-      <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
-        <footer class="approval__foot">
-          <Button
-            variant="link"
-            class="approval__manage"
-            onClick={() => props.onOpenApprovalsSettings?.()}
-          >
-            {t("approval.manageSettings")}
-          </Button>
-        </footer>
-      </Show>
-    </article>
+          <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
+            <footer class="approval__foot">
+              <Button
+                variant="link"
+                class="approval__manage"
+                onClick={() => props.onOpenApprovalsSettings?.()}
+              >
+                {t("approval.manageSettings")}
+              </Button>
+            </footer>
+          </Show>
+        </article>
+      )}
+    </Show>
   );
 }

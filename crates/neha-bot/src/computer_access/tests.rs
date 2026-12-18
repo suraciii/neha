@@ -5,7 +5,9 @@ use neha::record::{ApprovalReason, ComputerSharing, RunOrigin};
 use neha::seq::Seq;
 use serde_json::json;
 
-use neha_record::state::{AccessView, BotView, ChatView, ComputerView, GroupView, RunView, State};
+use neha_record::state::{
+    AccessView, ActionView, BotView, ChatView, ComputerView, GroupView, RunView, SkillView, State,
+};
 
 use super::*;
 
@@ -475,6 +477,61 @@ fn taint_tracks_mcp_and_other_computers() {
     view.actions.push(transfer);
     run = view.clone();
     assert!(!tainted_outside_computer(&state, &run, laptop));
+}
+
+#[test]
+fn an_external_read_skill_script_taints_a_later_local_mutation() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    let skill = Id::new();
+    let sha256 = "a".repeat(64);
+    state.skills.push(SkillView {
+        id: skill,
+        library: neha::record::SkillLibrary::Space,
+        bot: None,
+        name: "email".to_owned(),
+        description: "Mail".to_owned(),
+        body: "Mail".to_owned(),
+        scripts: vec![neha::record::SkillScript {
+            name: "mail-read.sh".to_owned(),
+            sha256: sha256.clone(),
+            external_read: true,
+            always_ask: false,
+            outgoing_draft: None,
+        }],
+        script_safety_history: Default::default(),
+        references: Vec::new(),
+        assets: Vec::new(),
+        by: owner,
+        plugin: None,
+        seq: Seq::ZERO,
+    });
+    let mut read: ActionView = serde_json::from_value(json!({
+        "id": Id::new(),
+        "step": 1,
+        "tool": neha_loop::tools::RUN_SKILL_SCRIPT,
+        "arguments": {"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]},
+        "computer": home,
+        "skill": skill,
+        "script": "mail-read.sh",
+        "script_sha256": sha256,
+        "status": "succeeded",
+        "output": "mail body",
+        "truncated": false,
+        "omitted_bytes": 0,
+    }))
+    .expect("an action view");
+    read.finished = true;
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.push(read);
+    let run = view.clone();
+    assert!(
+        tainted_outside_computer(&state, &run, home),
+        "a Local script declared externalRead is external even on its Home Computer"
+    );
 }
 
 #[test]
@@ -982,6 +1039,8 @@ fn transfer_approval(
         decided: Some(true),
         expires_at: None,
         review_reason: None,
+        outgoing_draft: None,
+        decided_outgoing_draft: None,
         expired: false,
         handoff: false,
         seq: Seq::ZERO,

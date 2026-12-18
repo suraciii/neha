@@ -1395,6 +1395,7 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
             approval: id_of(&approval["approval"]),
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;

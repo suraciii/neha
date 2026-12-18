@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use neha::record::{MAX_SKILL_BODY_BYTES, valid_script_name, valid_skill_file_path};
+use neha::record::{
+    MAX_SKILL_BODY_BYTES, OutgoingDraftSpec, valid_script_name, valid_skill_file_path,
+};
 use semver::{Version, VersionReq};
 
 use super::{MAX_PACKAGE_FILE_BYTES, PluginError};
@@ -103,6 +105,12 @@ pub struct PackageScript {
     pub name: String,
     /// The bytes of the script.
     pub content: String,
+    /// Whether every run of this script must ask the User first.
+    pub always_ask: bool,
+    /// Whether running this script reads content from outside the Computer.
+    pub external_read: bool,
+    /// The editable outgoing draft this script sends, when it sends one.
+    pub outgoing_draft: Option<OutgoingDraftSpec>,
 }
 
 /// One reference or asset of a skill, as bytes read from the package.
@@ -129,6 +137,13 @@ pub struct Package {
     pub preview: Option<PackageAsset>,
     /// The Neha versions the package supports, when it declares them.
     pub engines: Option<VersionReq>,
+    /// MCP tools whose calls become editable outgoing drafts.
+    pub mcp_outgoing_drafts: BTreeMap<String, OutgoingDraftSpec>,
+    /// The package declares `mcpOutgoingDrafts` but it cannot be trusted.
+    ///
+    /// An unreadable declaration must force ordinary approval for every tool
+    /// of the package instead of silently dropping the gate.
+    pub mcp_outgoing_drafts_forced: bool,
     /// What was reported and ignored while loading, one line each.
     pub skipped: Vec<String>,
 }
@@ -392,7 +407,7 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
         }
     }
     let client = read_client_extension(files, &mut skipped);
-    let skills = read_skills(files, &mut skipped);
+    let skills = read_skills(files, &client.scripts, &mut skipped);
     let mut servers = if host_mcp {
         mcp::read_host_servers(files, &manifest.name, &mut skipped)
     } else {
@@ -414,8 +429,21 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
         icon: client.icon,
         preview: client.preview,
         engines: client.engines,
+        mcp_outgoing_drafts: client.mcp_outgoing_drafts.0,
+        mcp_outgoing_drafts_forced: client.mcp_outgoing_drafts.1,
         skipped,
     })
+}
+
+/// One script's declaration under `extensions["ai.neha"].scripts`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ScriptDeclaration {
+    /// Every run asks the User, with no lasting rule.
+    always_ask: bool,
+    /// Running the script reads outside the Computer.
+    external_read: bool,
+    /// The editable outgoing draft the script sends.
+    outgoing_draft: Option<OutgoingDraftSpec>,
 }
 
 /// What a package declares to this client under `extensions["ai.neha"]`.
@@ -428,6 +456,10 @@ struct ClientExtension {
     engines: Option<VersionReq>,
     /// The `mcp.json` server keys whose tools need a sign-in.
     auth_required_servers: std::collections::BTreeSet<String>,
+    /// Per-script safety and outgoing-draft declarations.
+    scripts: std::collections::BTreeMap<String, ScriptDeclaration>,
+    /// Per-MCP-tool outgoing-draft declarations.
+    mcp_outgoing_drafts: (std::collections::BTreeMap<String, OutgoingDraftSpec>, bool),
 }
 
 /// Reads `extensions["ai.neha"]`.
@@ -446,6 +478,8 @@ fn read_client_extension(
         preview: None,
         engines: None,
         auth_required_servers: std::collections::BTreeSet::new(),
+        scripts: std::collections::BTreeMap::new(),
+        mcp_outgoing_drafts: (std::collections::BTreeMap::new(), false),
     };
     let Some(manifest) = files.get("plugin.json") else {
         return none;
@@ -474,7 +508,210 @@ fn read_client_extension(
         preview: read_asset(extension.get("preview"), files, "preview", skipped),
         engines: read_engines(extension.get("engines"), skipped),
         auth_required_servers: read_auth_required_servers(extension, skipped),
+        scripts: read_script_declarations(extension, skipped),
+        mcp_outgoing_drafts: read_mcp_outgoing_drafts(extension, skipped),
     }
+}
+
+/// Reads the `scripts` map under the client extension.
+///
+/// A declaration that cannot be read is kept as a conservative forced-ask
+/// entry: the script still runs only through an Approval card, never silently
+/// on a malformed or unknown safety field.
+fn read_script_declarations(
+    extension: &serde_json::Map<String, serde_json::Value>,
+    skipped: &mut Vec<String>,
+) -> std::collections::BTreeMap<String, ScriptDeclaration> {
+    let mut declarations = std::collections::BTreeMap::new();
+    let Some(value) = extension.get("scripts") else {
+        return declarations;
+    };
+    let Some(object) = value.as_object() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts` is not an object, so every \
+             script forces an Approval"
+        ));
+        declarations.insert(
+            "*".to_owned(),
+            ScriptDeclaration {
+                always_ask: true,
+                external_read: true,
+                outgoing_draft: None,
+            },
+        );
+        return declarations;
+    };
+    for (key, value) in object {
+        let Some(fields) = value.as_object() else {
+            skipped.push(format!(
+                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}]` is not an \
+                 object, so the script forces an Approval"
+            ));
+            declarations.insert(
+                key.clone(),
+                ScriptDeclaration {
+                    always_ask: true,
+                    external_read: true,
+                    outgoing_draft: None,
+                },
+            );
+            continue;
+        };
+        let external_read = match fields.get("externalRead") {
+            None => false,
+            Some(value) => match value.as_bool() {
+                Some(value) => value,
+                None => {
+                    skipped.push(format!(
+                        "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}].externalRead` \
+                         is not a boolean, so the script forces an Approval"
+                    ));
+                    declarations.insert(
+                        key.clone(),
+                        ScriptDeclaration {
+                            always_ask: true,
+                            external_read: true,
+                            outgoing_draft: None,
+                        },
+                    );
+                    continue;
+                }
+            },
+        };
+        let always_ask = match fields.get("alwaysAsk") {
+            None => false,
+            Some(value) => match value.as_bool() {
+                Some(value) => value,
+                None => {
+                    skipped.push(format!(
+                        "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}].alwaysAsk` \
+                         is not a boolean, so the script forces an Approval"
+                    ));
+                    declarations.insert(
+                        key.clone(),
+                        ScriptDeclaration {
+                            always_ask: true,
+                            external_read,
+                            outgoing_draft: None,
+                        },
+                    );
+                    continue;
+                }
+            },
+        };
+        let mut outgoing_draft = None;
+        if let Some(value) = fields.get("outgoingDraft") {
+            match parse_outgoing_draft_spec(value, true) {
+                Ok(spec) => outgoing_draft = Some(spec),
+                Err(reason) => {
+                    skipped.push(format!(
+                        "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}].outgoingDraft` \
+                         is ignored because {reason}; the script forces an Approval"
+                    ));
+                    declarations.insert(
+                        key.clone(),
+                        ScriptDeclaration {
+                            always_ask: true,
+                            external_read,
+                            outgoing_draft: None,
+                        },
+                    );
+                    continue;
+                }
+            }
+        }
+        let mut unknown = fields
+            .keys()
+            .filter(|field| {
+                !matches!(
+                    field.as_str(),
+                    "externalRead" | "alwaysAsk" | "outgoingDraft"
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        unknown.sort();
+        if !unknown.is_empty() {
+            skipped.push(format!(
+                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}]` ignores unknown \
+                 fields: {}; the script forces an Approval",
+                unknown.join(", ")
+            ));
+            declarations.insert(
+                key.clone(),
+                ScriptDeclaration {
+                    always_ask: true,
+                    external_read,
+                    outgoing_draft,
+                },
+            );
+            continue;
+        }
+        declarations.insert(
+            key.clone(),
+            ScriptDeclaration {
+                always_ask: always_ask || outgoing_draft.is_some(),
+                external_read,
+                outgoing_draft,
+            },
+        );
+    }
+    declarations
+}
+
+/// Reads the `mcpOutgoingDrafts` map under the client extension.
+fn read_mcp_outgoing_drafts(
+    extension: &serde_json::Map<String, serde_json::Value>,
+    skipped: &mut Vec<String>,
+) -> (std::collections::BTreeMap<String, OutgoingDraftSpec>, bool) {
+    let mut drafts = std::collections::BTreeMap::new();
+    let Some(value) = extension.get("mcpOutgoingDrafts") else {
+        return (drafts, false);
+    };
+    let Some(object) = value.as_object() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].mcpOutgoingDrafts` is not an object, \
+             so every MCP tool of the package forces an Approval"
+        ));
+        return (drafts, true);
+    };
+    let mut forced = false;
+    for (tool, value) in object {
+        if tool.is_empty() || tool.len() > 128 || tool.chars().any(char::is_control) {
+            skipped.push(format!(
+                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].mcpOutgoingDrafts` names an \
+                 invalid tool, so it is ignored"
+            ));
+            forced = true;
+            continue;
+        }
+        match parse_outgoing_draft_spec(value, false) {
+            Ok(spec) => {
+                drafts.insert(tool.clone(), spec);
+            }
+            Err(reason) => {
+                forced = true;
+                skipped.push(format!(
+                    "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].mcpOutgoingDrafts[{tool:?}]` \
+                     is ignored because {reason}"
+                ));
+            }
+        }
+    }
+    (drafts, forced)
+}
+
+/// Parses one `outgoingDraft` object from the client extension.
+///
+/// Accepts the documented `{source, kind, flags}`/`{source, kind, keys}` shape
+/// and the compact mapping `{source, kind, to, subject, body}`. A field that
+/// is not one of these is refused so a malformed declaration degrades to a
+/// forced ordinary Approval.
+fn parse_outgoing_draft_spec(
+    value: &serde_json::Value,
+    script: bool,
+) -> Result<OutgoingDraftSpec, String> {
+    OutgoingDraftSpec::parse_manifest(value, script)
 }
 
 /// Reads the `authRequiredServers` names from the client extension.
@@ -945,8 +1182,13 @@ fn report_host_only_files(
 }
 
 /// Reads the skills under `skills/`: §7.1.
-fn read_skills(files: &BTreeMap<String, Vec<u8>>, skipped: &mut Vec<String>) -> Vec<PackageSkill> {
+fn read_skills(
+    files: &BTreeMap<String, Vec<u8>>,
+    declarations: &BTreeMap<String, ScriptDeclaration>,
+    skipped: &mut Vec<String>,
+) -> Vec<PackageSkill> {
     let mut skills = Vec::new();
+    let mut used_declarations = BTreeSet::new();
     // A skill is an immediate child directory of `skills/` that holds a
     // `SKILL.md`; a deeper descendant is not searched for another (§7.1).
     let mut directories: BTreeSet<(&str, &[u8])> = BTreeSet::new();
@@ -986,7 +1228,7 @@ fn read_skills(files: &BTreeMap<String, Vec<u8>>, skipped: &mut Vec<String>) -> 
             ));
             continue;
         }
-        match read_scripts(files, directory)
+        match read_scripts(files, directory, declarations, &mut used_declarations)
             .and_then(|scripts| {
                 read_skill_files(files, directory, "references", true)
                     .map(|references| (scripts, references))
@@ -1007,6 +1249,14 @@ fn read_skills(files: &BTreeMap<String, Vec<u8>>, skipped: &mut Vec<String>) -> 
             Err(reason) => skipped.push(format!("skills/{directory}: {reason}")),
         }
     }
+    for key in declarations.keys() {
+        if key != "*" && !used_declarations.contains(key) {
+            skipped.push(format!(
+                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}]` names no \
+                 script the package carries, so it is ignored"
+            ));
+        }
+    }
 
     skills
 }
@@ -1015,6 +1265,8 @@ fn read_skills(files: &BTreeMap<String, Vec<u8>>, skipped: &mut Vec<String>) -> 
 fn read_scripts(
     files: &BTreeMap<String, Vec<u8>>,
     directory: &str,
+    declarations: &BTreeMap<String, ScriptDeclaration>,
+    used_declarations: &mut BTreeSet<String>,
 ) -> Result<Vec<PackageScript>, String> {
     let prefix = format!("skills/{directory}/scripts/");
     let mut scripts = Vec::new();
@@ -1044,9 +1296,28 @@ fn read_scripts(
         let Ok(content) = std::str::from_utf8(bytes) else {
             return Err(format!("the script `{name}` is not text"));
         };
+        let declaration_keys = [
+            format!("{directory}/{name}"),
+            format!("{directory}/scripts/{name}"),
+            format!("skills/{directory}/scripts/{name}"),
+            name.to_owned(),
+        ];
+        let mut declaration = None;
+        for key in &declaration_keys {
+            if let Some(found) = declarations.get(key) {
+                used_declarations.insert(key.clone());
+                declaration = Some(found.clone());
+                break;
+            }
+        }
+        let declaration = declaration.or_else(|| declarations.get("*").cloned());
+        let declaration = declaration.unwrap_or_default();
         scripts.push(PackageScript {
             name: name.to_owned(),
             content: content.to_owned(),
+            always_ask: declaration.always_ask || declaration.outgoing_draft.is_some(),
+            external_read: declaration.external_read,
+            outgoing_draft: declaration.outgoing_draft,
         });
     }
 

@@ -1529,6 +1529,14 @@ pub struct ApprovalView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_reason: Option<String>,
+    /// The editable outgoing draft, when this card asks to send externally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outgoing_draft: Option<neha::record::OutgoingDraft>,
+    /// The final edited draft values the User sent, once answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub decided_outgoing_draft: Option<neha::record::OutgoingDraftValues>,
     /// Whether the request expired without an answer.
     #[serde(default)]
     #[ts(as = "Option<bool>")]
@@ -1594,6 +1602,14 @@ pub struct ApprovalAudienceView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_reason: Option<String>,
+    /// The outgoing draft, when this card asks to send externally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outgoing_draft: Option<neha::record::OutgoingDraft>,
+    /// The final edited draft values the User sent, once answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub decided_outgoing_draft: Option<neha::record::OutgoingDraftValues>,
     /// The cautions the Space recorded.
     pub cautions: Vec<Caution>,
     /// What an "Always allow" would allow.

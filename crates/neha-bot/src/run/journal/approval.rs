@@ -59,7 +59,23 @@ pub struct ApprovalCard {
     /// sets it. Application control follows the machine's ordinary Local
     /// mutation boundary rather than a separate hard line.
     pub auto_review: bool,
+    /// The editable outgoing draft this card asks to send, when it sends one.
+    pub outgoing_draft: Option<neha::record::OutgoingDraft>,
     pub dispatched: Dispatched,
+}
+
+/// Returns the script metadata for a resolved script call, when it is loaded.
+fn script_metadata<'a>(
+    state: &'a State,
+    script: &ScriptCall,
+) -> Option<&'a neha::record::SkillScript> {
+    state
+        .skills
+        .iter()
+        .find(|skill| skill.id == script.skill)?
+        .scripts
+        .iter()
+        .find(|candidate| candidate.name == script.name)
 }
 
 /// Returns whether Minimal prompts may skip a routine card for this Run.
@@ -586,6 +602,7 @@ fn plan_approval_bound_with_taint(
             script: None,
             mcp: None,
             computer: (computer != home).then_some(computer),
+            effective_arguments: None,
         }));
     }
     // A managed session runs on a Computer this Space hosts. An SSH host has
@@ -692,7 +709,9 @@ fn plan_approval_bound_with_taint(
                         script: None,
                         mcp: None,
                         computer: (computer != home).then_some(computer),
+                        effective_arguments: None,
                     },
+                    outgoing_draft: None,
                 }))
             };
         // Another User's Local action waits for the machine's owner every
@@ -768,6 +787,7 @@ fn plan_approval_bound_with_taint(
                     script: None,
                     mcp: None,
                     computer: (computer != home).then_some(computer),
+                    effective_arguments: None,
                 }));
             }
             let never_ask = state.approval_mode(log.acting) == neha::record::ApprovalMode::NeverAsk
@@ -777,6 +797,7 @@ fn plan_approval_bound_with_taint(
                     script: None,
                     mcp: None,
                     computer: (computer != home).then_some(computer),
+                    effective_arguments: None,
                 }));
             }
             return Ok(process_card(ApprovalReason::Rule, None, true));
@@ -803,6 +824,7 @@ fn plan_approval_bound_with_taint(
             script: None,
             mcp: None,
             computer: (computer != home).then_some(computer),
+            effective_arguments: None,
         }));
     }
     // A Local skill's script asks before its first run for the acting User. A
@@ -812,6 +834,52 @@ fn plan_approval_bound_with_taint(
         Ok(script) => script,
         Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
     };
+    // A script declared `alwaysAsk` or carrying an outgoing draft always asks
+    // its acting User, before any Hosted, Local policy, rule, prompt-mode, or
+    // Auto-review shortcut can allow it. It never offers a lasting scope.
+    if let Some(resolved) = &script
+        && let Some(metadata) = script_metadata(state, resolved)
+        && (metadata.always_ask || metadata.outgoing_draft.is_some())
+    {
+        let outgoing_draft = metadata
+            .outgoing_draft
+            .as_ref()
+            .and_then(|spec| spec.draft_from_arguments(&call.arguments));
+        let ssh_settings = if ssh {
+            computer_view.ssh.as_ref().map(|config| {
+                log.plane
+                    .computer
+                    .ssh_settings_digest(config, &computer_view.workspace)
+            })
+        } else {
+            None
+        };
+        return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
+            bot: bot.id,
+            computer,
+            path_style: style,
+            chat: run.chat,
+            reason: ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            transfer_from,
+            cwd: approval_card_cwd(call, base_cwd.as_deref(), style),
+            ssh_settings,
+            transfer_from_settings: transfer_from_settings.clone(),
+            auto_review: false,
+            outgoing_draft,
+            dispatched: Dispatched {
+                script: Some(resolved.identity()),
+                mcp: None,
+                computer: (computer != home).then_some(computer),
+                effective_arguments: None,
+            },
+        })));
+    }
     let script_first = script
         .as_ref()
         .is_some_and(|script| !state.script_run_allowed(log.acting, script.skill, &script.name));
@@ -999,6 +1067,7 @@ fn plan_approval_bound_with_taint(
             script: identity.clone(),
             mcp: None,
             computer: (computer != home).then_some(computer),
+            effective_arguments: None,
         };
         let attended = state.attended_for_management(&run);
         let local_card =
@@ -1028,6 +1097,7 @@ fn plan_approval_bound_with_taint(
                     transfer_from_settings: transfer_from_settings.clone(),
                     auto_review,
                     dispatched: local_dispatched(),
+                    outgoing_draft: None,
                 }))
             };
         // (b) Hard red lines and the User's own Ask rules decide before any
@@ -1073,6 +1143,7 @@ fn plan_approval_bound_with_taint(
                 transfer_from_settings: transfer_from_settings.clone(),
                 auto_review: false,
                 dispatched: local_dispatched(),
+                outgoing_draft: None,
             })));
         }
         if forced_transfer {
@@ -1241,6 +1312,7 @@ fn plan_approval_bound_with_taint(
             script: identity,
             mcp: None,
             computer: (computer != home).then_some(computer),
+            effective_arguments: None,
         }));
     }
     let grant = grant_folder_for(&access, log.cwd.as_deref(), call, style);
@@ -1352,6 +1424,7 @@ fn plan_approval_bound_with_taint(
                     script: identity,
                     mcp: None,
                     computer: (computer != home).then_some(computer),
+                    effective_arguments: None,
                 }));
             }
             None => (ApprovalReason::SshAction, None, false),
@@ -1405,6 +1478,7 @@ fn plan_approval_bound_with_taint(
                     script: identity,
                     mcp: None,
                     computer: (computer != home).then_some(computer),
+                    effective_arguments: None,
                 }));
             }
         }
@@ -1430,6 +1504,7 @@ fn plan_approval_bound_with_taint(
             script: identity,
             mcp: None,
             computer: (computer != home).then_some(computer),
+            effective_arguments: None,
         }));
     }
     let lasting_scope = match reason {
@@ -1529,7 +1604,9 @@ fn plan_approval_bound_with_taint(
             script: identity,
             mcp: None,
             computer: (computer != home).then_some(computer),
+            effective_arguments: None,
         },
+        outgoing_draft: None,
     })))
 }
 

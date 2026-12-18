@@ -108,6 +108,11 @@ describe("Discover filtering", () => {
   it("searches the localized keywords of official built-ins and not of another index", () => {
     flush(() => setLocale("zh-CN"));
     for (const [name, query] of [
+      ["email", "邮箱"],
+      ["email", "邮件"],
+      ["email", "收件箱"],
+      ["email", "IMAP"],
+      ["email", "发信"],
       ["drawio", "流程图"],
       ["drawio", "白板"],
       ["gmail", "邮箱"],
@@ -129,6 +134,7 @@ describe("Discover filtering", () => {
 
   it("orders only the official built-ins for zh-CN and keeps remote indexes in place", () => {
     const names = [
+      "email",
       "context7",
       "sentry",
       "fastmail",
@@ -142,13 +148,14 @@ describe("Discover filtering", () => {
     const builtins = names.map((name) => entry({ name }));
     const remoteA = entry({ index: 1, name: "remote-z" });
     const remoteB = entry({ index: 1, name: "remote-a" });
-    const mixed = [...builtins.slice(0, 4), remoteA, ...builtins.slice(4), remoteB];
+    const mixed = [...builtins.slice(0, 5), remoteA, ...builtins.slice(5), remoteB];
 
     flush(() => setLocale("zh-CN"));
     const orderedZh = orderBrowseEntries(mixed, data);
     expect(
       orderedZh.filter((item) => isBuiltinBrowseEntry(item, data)).map((item) => item.name),
     ).toEqual([
+      "email",
       "drawio",
       "excalidraw",
       "coding",
@@ -162,7 +169,7 @@ describe("Discover filtering", () => {
     expect(
       orderedZh.filter((item) => !isBuiltinBrowseEntry(item, data)).map((item) => item.name),
     ).toEqual(["remote-z", "remote-a"]);
-    expect(orderedZh.slice(9).map((item) => item.name)).toEqual(["remote-z", "remote-a"]);
+    expect(orderedZh.slice(10).map((item) => item.name)).toEqual(["remote-z", "remote-a"]);
 
     flush(() => setLocale("en-US"));
     expect(orderBrowseEntries(mixed, data)).toEqual(mixed);

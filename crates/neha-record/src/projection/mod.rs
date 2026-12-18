@@ -2290,7 +2290,14 @@ impl SkillRow {
             name: view.name.clone(),
             description: view.description.clone(),
             body: view.body.clone(),
-            scripts_json: encode_sorted_json(&view.scripts)?,
+            scripts_json: if view.script_safety_history.is_empty() {
+                encode_sorted_json(&view.scripts)?
+            } else {
+                encode_sorted_json(&serde_json::json!({
+                    "scripts": view.scripts,
+                    "script_safety_history": view.script_safety_history,
+                }))?
+            },
             references_json: encode_sorted_json(&view.references)?,
             assets_json: encode_sorted_json(&view.assets)?,
             by_user_id: view.by.to_string(),
@@ -2428,7 +2435,16 @@ impl PluginRow {
             source: view.source.clone(),
             source_identity: view.source_identity.clone(),
             enabled: i64::from(view.enabled),
-            servers_json: encode_sorted_json(&view.servers)?,
+            servers_json: if view.mcp_outgoing_drafts.is_empty() && !view.mcp_outgoing_drafts_forced
+            {
+                encode_sorted_json(&view.servers)?
+            } else {
+                encode_sorted_json(&serde_json::json!({
+                    "servers": view.servers,
+                    "mcp_outgoing_drafts": view.mcp_outgoing_drafts,
+                    "mcp_outgoing_drafts_forced": view.mcp_outgoing_drafts_forced,
+                }))?
+            },
             skills_json: encode_sorted_json(&view.skills)?,
             skipped_json: encode_sorted_json(&view.skipped)?,
             seq: view.seq.as_i64(),

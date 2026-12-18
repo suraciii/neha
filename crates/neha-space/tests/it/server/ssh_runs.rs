@@ -1753,6 +1753,7 @@ async fn a_stale_ssh_card_cannot_become_a_lasting_rule_and_fails_once() {
             approval,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;

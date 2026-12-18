@@ -2309,6 +2309,7 @@ async fn a_group_approval_is_visible_to_group_writers_and_only_the_machine_owner
                 approval: approval_id,
                 allow: true,
                 lasting: true,
+                outgoing_draft: None,
             },
         )
         .await
@@ -2323,6 +2324,7 @@ async fn a_group_approval_is_visible_to_group_writers_and_only_the_machine_owner
                 approval: approval_id,
                 allow: true,
                 lasting: false,
+                outgoing_draft: None,
             },
         )
         .await
@@ -2336,6 +2338,7 @@ async fn a_group_approval_is_visible_to_group_writers_and_only_the_machine_owner
             approval: approval_id,
             allow: true,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;

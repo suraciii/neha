@@ -8,9 +8,11 @@ import type {
   Approval,
   ApprovalAudienceView,
   Commands,
+  OutgoingDraftValues,
   QuestionDecision,
   QuestionView,
 } from "@/shared/api";
+import { normalizeOutgoingDraftValues } from "@/shared/lib/approvals";
 import { isOlderSeq } from "@/shared/lib/seq";
 import { applyQuestionEvent, mergeQuestions, type QuestionEvent } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";
@@ -28,7 +30,11 @@ export interface AttentionDeps {
   // Whether a lasting answer belongs to this card: its conversation is a Chat
   // or a solo Group/Board, or the card is the machine owner's own first use.
   lastingAllowed(card: Approval | ApprovalAudienceView): boolean;
-  answerGroupApproval(approval: string, allowed: boolean): void;
+  answerGroupApproval(
+    approval: string,
+    allowed: boolean,
+    outgoingDraft?: OutgoingDraftValues,
+  ): void;
   isFollowing(run: string): boolean;
   resumeRun(run: string): void;
 }
@@ -38,7 +44,13 @@ export interface AttentionRuntime {
   noteQuestionEvent(id: string, event: QuestionEvent): void;
   noteApprovalEvent(
     id: string,
-    event: { seq: string; decided?: boolean; expired?: boolean; lasting?: boolean },
+    event: {
+      seq: string;
+      decided?: boolean;
+      expired?: boolean;
+      lasting?: boolean;
+      outgoingDraft?: OutgoingDraftValues;
+    },
   ): void;
   applyDecision(
     approval: string,
@@ -46,6 +58,7 @@ export interface AttentionRuntime {
     allowed: boolean,
     seq?: string,
     lasting?: boolean,
+    outgoingDraft?: OutgoingDraftValues,
   ): void;
   applyQuestionEvents(): void;
   adoptQuestions(questions: QuestionView[]): void;
@@ -54,6 +67,7 @@ export interface AttentionRuntime {
     approval: Approval | ApprovalAudienceView,
     allow: boolean,
     lasting: boolean,
+    outgoingDraft?: OutgoingDraftValues,
   ): Promise<void>;
   decideQuestion(question: QuestionView, decision: QuestionDecision): Promise<void>;
   allowAllApprovals(cards: Approval[]): Promise<void>;
@@ -65,7 +79,13 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
   const questionEvents = new Map<string, QuestionEvent>();
   const approvalEvents = new Map<
     string,
-    { seq: string; decided?: boolean; expired?: boolean; lasting?: boolean }
+    {
+      seq: string;
+      decided?: boolean;
+      expired?: boolean;
+      lasting?: boolean;
+      outgoingDraft?: OutgoingDraftValues;
+    }
   >();
 
   function readQuestions(conversation: string): Promise<QuestionView[] | null> {
@@ -78,7 +98,13 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
 
   function noteApprovalEvent(
     id: string,
-    event: { seq: string; decided?: boolean; expired?: boolean; lasting?: boolean },
+    event: {
+      seq: string;
+      decided?: boolean;
+      expired?: boolean;
+      lasting?: boolean;
+      outgoingDraft?: OutgoingDraftValues;
+    },
   ): void {
     approvalEvents.set(id, event);
   }
@@ -91,8 +117,9 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
     allowed: boolean,
     seq?: string,
     lasting?: boolean,
+    outgoingDraft?: OutgoingDraftValues,
   ): void {
-    answerApproval(deps.setChatState, approval, allowed, seq, lasting);
+    answerApproval(deps.setChatState, approval, allowed, seq, lasting, outgoingDraft);
     if (lasting !== undefined) {
       deps.setChatState((draft) => {
         for (const cards of Object.values(draft.groupApprovals)) {
@@ -102,7 +129,7 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
         }
       });
     }
-    deps.answerGroupApproval(approval, allowed);
+    deps.answerGroupApproval(approval, allowed, outgoingDraft);
     if (!deps.isFollowing(run)) return;
     deps.resumeRun(run);
   }
@@ -129,6 +156,7 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
           if (isOlderSeq(event.seq, card.seq)) return;
           if (event.decided !== undefined) card.decided = event.decided;
           if (event.lasting !== undefined) card.decidedLasting = event.lasting;
+          if (event.outgoingDraft !== undefined) card.decided_outgoing_draft = event.outgoingDraft;
           if (event.expired) card.expired = true;
           card.seq = event.seq;
         };
@@ -137,7 +165,12 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
           for (const card of cards) {
             if (card.approval !== id) continue;
             if ("run" in card) apply(card);
-            else if (event.expired) card.expired = true;
+            else {
+              if (event.expired) card.expired = true;
+              if (event.decided !== undefined) card.decided = event.decided;
+              if (event.outgoingDraft !== undefined)
+                card.decided_outgoing_draft = event.outgoingDraft;
+            }
           }
         }
         const pending = draft.pending[id];
@@ -151,10 +184,18 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
     approval: Approval | ApprovalAudienceView,
     allow: boolean,
     lasting: boolean,
+    outgoingDraft?: OutgoingDraftValues,
   ): Promise<void> {
     if (deps.chat.deciding) return;
     const generation = deps.epochs.run();
-    const lasted = allow && deps.lastingAllowed(approval) && lasting;
+    const carriesDraft = approval.outgoing_draft !== undefined && approval.outgoing_draft !== null;
+    // A draft can only be sent right now: it never becomes a lasting rule,
+    // and a decline never carries edited values.
+    const lasted = !carriesDraft && allow && deps.lastingAllowed(approval) && lasting;
+    const values =
+      allow && carriesDraft && outgoingDraft !== undefined
+        ? normalizeOutgoingDraftValues(outgoingDraft)
+        : undefined;
     deps.updateChat({ deciding: approval.approval });
     deps.updateShell({ error: null });
     try {
@@ -162,6 +203,7 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
         approval: approval.approval,
         allow,
         lasting: lasted,
+        ...(values !== undefined ? { outgoing_draft: values } : {}),
       });
       if (generation !== deps.epochs.run()) return;
       if (decision.status === "expired") forgetAttention(deps.setChatState, decision.approval);
@@ -172,6 +214,7 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
           decision.status === "allowed",
           undefined,
           lasted,
+          values,
         );
     } catch (reason) {
       if (generation === deps.epochs.run()) deps.updateShell({ error: reason });
@@ -206,7 +249,10 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
     for (const approval of cards) {
       // A cross-Computer pivot is a one-time consent by design; a bulk answer
       // must not carry it, so its card stays for the User.
-      if (approval.reason !== "cross_computer_pivot") {
+      if (
+        approval.reason !== "cross_computer_pivot" &&
+        (approval.outgoing_draft === undefined || approval.outgoing_draft === null)
+      ) {
         await decideApproval(approval, true, false);
       }
     }

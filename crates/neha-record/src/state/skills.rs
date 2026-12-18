@@ -12,6 +12,83 @@ use neha::record::{
 
 use super::*;
 
+/// The immutable history key for one script name and content digest.
+pub(crate) fn script_safety_key(name: &str, sha256: &str) -> String {
+    format!("{name}\u{0}{sha256}")
+}
+
+/// Ranks an outgoing draft declaration by how many canonical fields it makes
+/// visible, preferring body over subject over recipient on ties.
+fn outgoing_draft_strength(spec: &neha::record::OutgoingDraftSpec) -> u32 {
+    let fields: BTreeSet<&str> = spec
+        .flags
+        .keys()
+        .chain(spec.keys.keys())
+        .map(String::as_str)
+        .collect();
+    let mut score = u32::try_from(fields.len()).unwrap_or(0) * 8;
+    if fields.contains("to") {
+        score += 1;
+    }
+    if fields.contains("subject") {
+        score += 2;
+    }
+    if fields.contains("body") {
+        score += 4;
+    }
+    score
+}
+
+/// Records every protective script declaration without ever weakening an
+/// earlier one for the same script name and digest.
+///
+/// Ordinary scripts that declare no protection leave no entry, so their
+/// projection stays the legacy JSON array readable by the previous release.
+pub fn record_script_safety_history(
+    history: &mut BTreeMap<String, ScriptSafetyRecord>,
+    scripts: &[neha::record::SkillScript],
+) {
+    for script in scripts {
+        if !script.external_read && !script.always_ask && script.outgoing_draft.is_none() {
+            continue;
+        }
+        let entry = history
+            .entry(script_safety_key(&script.name, &script.sha256))
+            .or_default();
+        entry.external_read |= script.external_read;
+        entry.always_ask |= script.always_ask;
+        if let Some(incoming) = &script.outgoing_draft
+            && entry.outgoing_draft.as_ref().is_none_or(|existing| {
+                outgoing_draft_strength(incoming) > outgoing_draft_strength(existing)
+            })
+        {
+            entry.outgoing_draft = Some(incoming.clone());
+        }
+    }
+}
+
+/// Applies the immutable strongest history to the Skill's current scripts so
+/// restored bytes keep their external-read taint and approval/draft gates.
+pub fn apply_script_safety_history(
+    history: &BTreeMap<String, ScriptSafetyRecord>,
+    scripts: &mut [neha::record::SkillScript],
+) {
+    for script in scripts {
+        let Some(record) = history.get(&script_safety_key(&script.name, &script.sha256)) else {
+            continue;
+        };
+        script.external_read |= record.external_read;
+        script.always_ask |= record.always_ask;
+        if let Some(spec) = &record.outgoing_draft
+            && script.outgoing_draft.as_ref().is_none_or(|current| {
+                outgoing_draft_strength(spec) >= outgoing_draft_strength(current)
+            })
+        {
+            script.outgoing_draft = Some(spec.clone());
+        }
+    }
+}
+
 /// Adds a Skill to the Space or one Bot's library.
 pub(super) fn apply_added<S>(state: &mut S, event: &Event, data: SkillAdded) -> Result<(), String>
 where
@@ -37,6 +114,8 @@ where
     }) {
         return Err("a library holds one skill under each name".to_owned());
     }
+    let mut script_safety_history = BTreeMap::new();
+    record_script_safety_history(&mut script_safety_history, &data.scripts);
     state.push_skill(SkillView {
         id: data.skill,
         plugin: data.plugin,
@@ -46,6 +125,7 @@ where
         description: data.description,
         body: data.body,
         scripts: data.scripts,
+        script_safety_history,
         references: data.references,
         assets: data.assets,
         by,
@@ -58,7 +138,7 @@ where
 pub(super) fn apply_updated<S>(
     state: &mut S,
     _event: &Event,
-    data: SkillUpdated,
+    mut data: SkillUpdated,
 ) -> Result<(), String>
 where
     S: StateAccess,
@@ -66,6 +146,9 @@ where
     let current = state
         .skill(&data.skill)
         .ok_or("an updated skill must exist")?;
+    let existing_scripts = current.scripts.clone();
+    let mut script_safety_history = current.script_safety_history.clone();
+    record_script_safety_history(&mut script_safety_history, &existing_scripts);
     if current.library != data.library || current.bot != data.bot || current.plugin != data.plugin {
         return Err("a skill update keeps its library and package".to_owned());
     }
@@ -83,7 +166,11 @@ where
     skill.name = data.name;
     skill.description = data.description;
     skill.body = data.body;
+    neha::record::preserve_script_safety_metadata(&existing_scripts, &mut data.scripts);
+    record_script_safety_history(&mut script_safety_history, &data.scripts);
+    apply_script_safety_history(&script_safety_history, &mut data.scripts);
     skill.scripts = data.scripts;
+    skill.script_safety_history = script_safety_history;
     skill.references = data.references;
     skill.assets = data.assets;
     Ok(())

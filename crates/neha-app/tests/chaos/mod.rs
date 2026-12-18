@@ -1111,6 +1111,7 @@ async fn approve_pending(
                     approval: id,
                     allow: true,
                     lasting: true,
+                    outgoing_draft: None,
                 })
                 .await?;
             if let Some(timing) = timing.as_mut() {

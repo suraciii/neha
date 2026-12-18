@@ -1,8 +1,12 @@
 // The record fold: one event, the projection it changes, and the read it asks
 // for. Every branch runs against the owner object that holds its state; the
 // fold itself owns no state and makes no read on its own.
-import type { Bot, RecordEvent, RunWait } from "@/shared/api";
-import { approvalAudience, approvalRequested } from "@/shared/lib/approvals";
+import type { Bot, OutgoingDraftValues, RecordEvent, RunWait } from "@/shared/api";
+import {
+  approvalAudience,
+  approvalRequested,
+  readOutgoingDraftValues,
+} from "@/shared/lib/approvals";
 import { usageFrom } from "@/shared/lib/usage";
 import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { readCard } from "./cards";
@@ -951,7 +955,12 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         : undefined;
     const conversation =
       audience && typeof audience.conversation === "string" ? audience.conversation : null;
-    const rememberDecision = (decided: boolean) => {
+    // The decision event carries the final edited draft values when the User
+    // sent one. A decision without them keeps the card on its original draft.
+    const decidedOutgoingDraft = readOutgoingDraftValues(
+      (event.data as { outgoing_draft?: unknown }).outgoing_draft,
+    );
+    const rememberDecision = (decided: boolean, outgoingDraft?: OutgoingDraftValues) => {
       if (!approval) return;
       host.setChatState((draft) => {
         draft.approvalDecisions = {
@@ -959,21 +968,23 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
           [approval]: {
             decided,
             ...(lasting === undefined ? {} : { lasting }),
+            ...(outgoingDraft === undefined ? {} : { outgoingDraft }),
           },
         };
       });
     };
     if (approval && audience && typeof audience.decided === "boolean") {
-      rememberDecision(audience.decided);
+      rememberDecision(audience.decided, decidedOutgoingDraft);
       host.attention.noteApprovalEvent(approval, {
         seq: event.seq,
         decided: audience.decided,
         lasting,
+        ...(decidedOutgoingDraft === undefined ? {} : { outgoingDraft: decidedOutgoingDraft }),
       });
       host.attention.applyApprovalEvents();
     }
     if (approval && conversation && typeof audience?.decided === "boolean") {
-      host.groups.answerGroupApproval(approval, audience.decided);
+      host.groups.answerGroupApproval(approval, audience.decided, decidedOutgoingDraft);
       if (host.isBoardConversation(conversation)) {
         host.setBoardContentEvents((count) => count + 1);
       } else {
@@ -991,9 +1002,18 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.setBoardContentEvents((count) => count + 1);
     }
     const allow = "allow" in event.data ? event.data.allow : null;
-    if (approval && typeof allow === "boolean") rememberDecision(allow === true);
+    if (approval && typeof allow === "boolean") {
+      rememberDecision(allow === true, decidedOutgoingDraft);
+    }
     if (approval && run) {
-      host.attention.applyDecision(approval, run, allow === true, event.seq, lasting);
+      host.attention.applyDecision(
+        approval,
+        run,
+        allow === true,
+        event.seq,
+        lasting,
+        decidedOutgoingDraft,
+      );
     }
     if (run) host.background.setBackgroundStatus(run, "running");
     // An answer, allowed or denied, lets its Run work again: a deny rejects

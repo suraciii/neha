@@ -394,6 +394,8 @@ copy_dto!(SkillDto, SkillView {
     description: String = "String::new",
     body: String = "String::new",
     scripts: Vec<SkillScript> = "Default::default",
+    script_safety_history: BTreeMap<String, crate::state::ScriptSafetyRecord> =
+        "Default::default",
     references: Vec<SkillFile> = "Default::default",
     assets: Vec<SkillFile> = "Default::default",
     by: Id = "Default::default",
@@ -431,6 +433,8 @@ copy_dto!(PluginDto, PluginView {
     enabled: bool = "Default::default",
     servers: Vec<Id> = "Default::default",
     skills: Vec<Id> = "Default::default",
+    mcp_outgoing_drafts: BTreeMap<String, neha::record::OutgoingDraftSpec> = "Default::default",
+    mcp_outgoing_drafts_forced: bool = "Default::default",
     skipped: Vec<String> = "Default::default",
     seq: Seq = "seq_zero",
 } + ordinal: u32);
@@ -914,6 +918,8 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     decided: Option<bool> = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",
     review_reason: Option<String> = "Default::default",
+    outgoing_draft: Option<neha::record::OutgoingDraft> = "Default::default",
+    decided_outgoing_draft: Option<neha::record::OutgoingDraftValues> = "Default::default",
     expired: bool = "Default::default",
     handoff: bool = "Default::default",
     seq: Seq = "seq_zero",

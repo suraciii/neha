@@ -57,13 +57,13 @@ const approval: Approval = {
   seq: "1",
 };
 
-function renderThread(soloLocal?: boolean) {
+function renderThread(soloLocal?: boolean, listed: Approval | Approval[] = approval) {
   const command = vi.fn(async (name: string) => {
     switch (name) {
       case "conversation_read":
         return { messages: [], has_more: false };
       case "approval_list":
-        return [approval];
+        return Array.isArray(listed) ? listed : [listed];
       case "question_list":
         return [];
       default:
@@ -97,6 +97,38 @@ function renderThread(soloLocal?: boolean) {
   ));
   return { view, command };
 }
+
+describe("BoardThread expired outgoing drafts", () => {
+  it("keeps an expired draft read-only instead of dropping its original text", async () => {
+    const expired: Approval = {
+      ...approval,
+      tool: "run_skill_script",
+      summary: "run_skill_script: email mail-send.sh",
+      expired: true,
+      outgoing_draft: {
+        source: "email",
+        kind: "email",
+        values: { to: "ada@example.com", subject: "Unsent subject", body: "Unsent body" },
+        binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+      },
+    };
+    const view = renderThread(false, expired);
+    await waitFor(() => expect(element(view.view, ".outgoing-draft")).toBeTruthy());
+    expect(
+      view.view.container.querySelector(".outgoing-draft")?.getAttribute("data-draft-state"),
+    ).toBe("expired");
+    expect(
+      view.view.container.querySelector<HTMLInputElement>('input[name="outgoing_draft_subject"]')
+        ?.value,
+    ).toBe("Unsent subject");
+    expect(
+      view.view.container.querySelector<HTMLTextAreaElement>('textarea[name="outgoing_draft_body"]')
+        ?.value,
+    ).toBe("Unsent body");
+    expect(view.view.container.textContent).toContain(t("outgoingDraft.expired"));
+    view.view.unmount();
+  });
+});
 
 describe("BoardThread solo Local copy", () => {
   it("hides the redundant owner line in a personal Local Deployment", async () => {

@@ -5,6 +5,7 @@ use crate::state::{ApprovalRefusal, ApprovalView};
 use neha::record::ApprovalScope;
 
 /// Answers an approval the acting User is shown.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn approval_decide(
     context: &CommandContext<'_>,
     account: &Account,
@@ -13,6 +14,7 @@ pub(crate) async fn approval_decide(
     approval: Id,
     allow: bool,
     lasting: bool,
+    outgoing_draft: Option<neha::record::OutgoingDraftValues>,
 ) -> Result<Outcome, ApiError> {
     // One answer per approval even when two clients answer at once.
     let _decisions = context.locks.approvals().await;
@@ -92,6 +94,21 @@ pub(crate) async fn approval_decide(
     if lasting && view.reason == ApprovalReason::CrossComputerPivot {
         return Err(ApiError::invalid_argument(
             "a cross-computer card only allows this one time",
+        ));
+    }
+    if view.outgoing_draft.is_none() && outgoing_draft.is_some() {
+        return Err(ApiError::invalid_argument(
+            "this approval carries no outgoing draft",
+        ));
+    }
+    if outgoing_draft.is_some() && (!allow || lasting) {
+        return Err(ApiError::invalid_argument(
+            "an outgoing draft can only be sent immediately, not denied or made lasting",
+        ));
+    }
+    if lasting && view.outgoing_draft.is_some() {
+        return Err(ApiError::invalid_argument(
+            "an outgoing draft can only be sent one time",
         ));
     }
     // Folder Grants no longer exist. A pending pre-upgrade Grant or ReadGrant
@@ -224,8 +241,40 @@ pub(crate) async fn approval_decide(
     } else {
         None
     };
-    let (decision, mut result) =
-        decision_draft(approval, account.id, &view, allow, lasting, lasting_rule);
+    let final_draft: Option<neha::record::OutgoingDraftValues> = if allow {
+        match (&view.outgoing_draft, outgoing_draft) {
+            (Some(original), Some(edited)) => {
+                let mut edited = original.normalized_edited(edited);
+                edited.subject = edited
+                    .subject
+                    .and_then(|subject| (!subject.trim().is_empty()).then_some(subject));
+                edited
+                    .validate(original.kind)
+                    .map_err(ApiError::invalid_argument)?;
+                let effective =
+                    neha::record::apply_outgoing_draft_override(&view.arguments, original, &edited)
+                        .map_err(ApiError::invalid_argument)?;
+                if view.server.is_none() {
+                    neha_loop::tools::parse(&view.tool, &effective.to_string())
+                        .map_err(ApiError::invalid_argument)?;
+                }
+                Some(edited)
+            }
+            (Some(original), None) => Some(original.values.clone()),
+            (None, _) => None,
+        }
+    } else {
+        None
+    };
+    let (decision, mut result) = decision_draft(
+        approval,
+        account.id,
+        &view,
+        allow,
+        lasting,
+        lasting_rule,
+        final_draft,
+    );
     let mut drafts = vec![decision];
     if lasting && view.reason == ApprovalReason::FirstUseLocal {
         // The owner's answer covers every Bot of theirs on this Computer; the
@@ -927,20 +976,27 @@ fn decision_draft(
     allow: bool,
     lasting: bool,
     lasting_rule: Option<Id>,
+    outgoing_draft: Option<neha::record::OutgoingDraftValues>,
 ) -> (EventDraft, Value) {
-    let decision = EventDraft::new(
+    let mut data = json!({
+        "approval": approval,
+        "run": view.run,
+        "allow": allow,
+        "lasting": lasting,
+        "user": account,
+        "rule": lasting_rule,
+    });
+    let mut decision = EventDraft::new(
         EventKind::ApprovalDecided,
         Author::User(account),
-        json!({
-            "approval": approval,
-            "run": view.run,
-            "allow": allow,
-            "lasting": lasting,
-            "user": account,
-            "rule": lasting_rule,
-        }),
-    )
-    .acting(account);
+        data.clone(),
+    );
+    if let Some(values) = outgoing_draft {
+        data["outgoing_draft"] = json!(values);
+        decision =
+            EventDraft::new(EventKind::ApprovalDecided, Author::User(account), data).at_version(2);
+    }
+    let decision = decision.acting(account);
     let result = json!({
         "approval": approval,
         "run": view.run,

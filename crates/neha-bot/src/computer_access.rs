@@ -445,6 +445,17 @@ pub fn tainted_outside_computer_with_cold(
         }
     }
     let action_tainted = view.actions.iter().any(|action| {
+        // A skill script declared `externalRead` fetched content from outside
+        // every Computer even though it ran as an own-Computer action. Its
+        // answer taints the next Local mutation exactly like an open-web read.
+        if neha_record::state::taint::skill_script_external_read(
+            state,
+            action.skill,
+            action.script.as_deref(),
+            action.script_sha256.as_deref(),
+        ) {
+            return true;
+        }
         if let Some(server) = action.server {
             if !neha::computer::is_computer_mcp_server(server) {
                 // A Space MCP server's answer crosses from the Space side.
