@@ -416,6 +416,19 @@ impl BotLinksPort for CommandPlane {
         self.links.declared_path_style(computer)
     }
 
+    fn run_workspace(&self, run: Id, computer: Id) -> Option<String> {
+        self.runtime
+            .lock()
+            .ok()
+            .and_then(|runtime| runtime.run_workspace(run, computer))
+    }
+
+    fn reported_workspace(&self, computer: Id) -> Option<String> {
+        self.links
+            .link(computer)
+            .and_then(|link| link.reported_workspace())
+    }
+
     fn hosted_workers(&self) -> bool {
         self.links.hosted_workers()
     }
@@ -563,6 +576,11 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
     fn declared_path_style(&self, computer: Id) -> Option<neha::folder::PathStyle> {
         ComputerLinks::declared_path_style(self, computer)
+    }
+
+    fn reported_workspace(&self, computer: Id) -> Option<String> {
+        self.link(computer)
+            .and_then(|link| link.reported_workspace())
     }
 
     fn hosted_workers(&self) -> bool {

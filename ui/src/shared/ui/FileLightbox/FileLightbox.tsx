@@ -32,31 +32,57 @@ function desktopFiles(): boolean {
 // while the separate download control keeps the File's download behavior.
 export default function FileLightbox(props: FileLightboxProps) {
   let closeButton: HTMLButtonElement | undefined;
-  // The shell's answer when it showed an executable in the file manager
-  // instead of opening it. One quiet line beside the actions.
-  const [revealed, setRevealed] = createSignal(false);
+  // What the shell said about the last action in this footer: a revealed
+  // executable, or a failure it could explain. One quiet line beside the
+  // actions, replaced by the next one.
+  const [notice, setNotice] = createSignal<string | null>(null);
+  // A shell action in flight keeps both controls off, so a second press
+  // cannot stack a second dialog on the first.
+  const [busy, setBusy] = createSignal(false);
   createEffect(
     () => props.id,
     () => {
-      setRevealed(false);
+      setNotice(null);
+      setBusy(false);
     },
   );
   const imageSrc = () =>
     props.src ?? (props.id === null ? "" : `/api/files/${encodeURIComponent(props.id)}?inline=1`);
 
-  // The same quiet contract the File card keeps: a refused open or a dismissed
-  // save dialog leaves the viewer exactly as it was.
+  // The same contract the File card keeps: a refused open or save says what
+  // went wrong, and a dismissed save dialog leaves the viewer as it was.
   async function openFile(id: string) {
-    if (!desktopFiles()) return;
-    setRevealed(false);
-    const answer = await openSpaceFileInDesktop(id, props.name);
-    if (answer.revealed) setRevealed(true);
+    if (!desktopFiles() || busy()) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const answer = await openSpaceFileInDesktop(id, props.name);
+      if (answer.ok === false) {
+        setNotice(
+          answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      } else if (answer.revealed) {
+        setNotice(t("file.revealed"));
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function saveFileAs(id: string) {
-    if (!desktopFiles()) return;
-    setRevealed(false);
-    await saveSpaceFileAsInDesktop(id, props.name);
+    if (!desktopFiles() || busy()) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const answer = await saveSpaceFileAsInDesktop(id, props.name);
+      if (answer.ok === false && !answer.canceled) {
+        setNotice(
+          answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -91,15 +117,17 @@ export default function FileLightbox(props: FileLightboxProps) {
                   </Button>
                 }
               >
-                <Show when={revealed()}>
-                  <p class="file-lightbox__revealed" role="status">
-                    {t("file.revealed")}
+                <Show when={notice()}>
+                  <p class="file-lightbox__note" role="status">
+                    {notice()}
                   </p>
                 </Show>
                 <Button
                   variant="quiet"
                   size="sm"
                   icon="external"
+                  ariaLabel={t("file.openNamed", { name: props.name })}
+                  disabled={busy()}
                   onClick={() => void openFile(id())}
                 >
                   {t("file.open")}
@@ -108,6 +136,8 @@ export default function FileLightbox(props: FileLightboxProps) {
                   variant="quiet"
                   size="sm"
                   icon="download"
+                  ariaLabel={t("file.saveAsNamed", { name: props.name })}
+                  disabled={busy()}
                   onClick={() => void saveFileAs(id())}
                 >
                   {t("file.saveAs")}

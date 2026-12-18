@@ -3067,11 +3067,36 @@ async fn send_hello_with_report(
     origin: Option<String>,
     read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
 ) {
+    send_hello_with_report_workspace(
+        socket,
+        version,
+        computer,
+        MACHINE_WORKSPACE,
+        sandbox,
+        access,
+        origin,
+        read_isolation,
+    )
+    .await;
+}
+
+/// Sends a Hello whose reported workspace the test chooses.
+#[allow(clippy::too_many_arguments)]
+async fn send_hello_with_report_workspace(
+    socket: &mut Socket,
+    version: u32,
+    computer: &str,
+    workspace: &str,
+    sandbox: bool,
+    access: AccessCapabilities,
+    origin: Option<String>,
+    read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+) {
     let frame = DeviceFrame::Hello {
         app_control_driver: Default::default(),
         version,
         computer: computer.to_owned(),
-        workspace: MACHINE_WORKSPACE.to_owned(),
+        workspace: workspace.to_owned(),
         sandbox,
         supports_grants: Some(access.grants),
         supports_full_access: Some(access.full_access),

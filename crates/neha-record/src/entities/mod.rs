@@ -64,3 +64,6 @@ pub const RUN_TUPLE_KINDS: [EntityKindName; 5] = [
     EntityKindName::ReplySeq,
     EntityKindName::WaitSkip,
 ];
+
+#[cfg(test)]
+mod tests;

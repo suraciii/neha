@@ -403,6 +403,11 @@ function pairingWorkspace(binaryPath, configFile, spaceUrl) {
   return typeof saved?.workspace === "string" && saved.workspace !== "" ? saved.workspace : null;
 }
 
+/** The first eight bytes of SHA-256 as sixteen lowercase hex digits. */
+function shortDigest(spaceKeyValue) {
+  return createHash("sha256").update(String(spaceKeyValue)).digest("hex").slice(0, 16);
+}
+
 /**
  * A stable, readable, filesystem-safe directory name for one Space.
  *
@@ -429,7 +434,7 @@ function workspaceSlug(spaceKeyValue) {
     }
   }
   readable = readable.slice(0, 40).replace(/-+$/, "");
-  const digest = createHash("sha256").update(key).digest("hex").slice(0, 16);
+  const digest = shortDigest(key);
   return readable === "" ? `space-${digest}` : `${readable}-${digest}`;
 }
 
@@ -772,6 +777,7 @@ module.exports = {
   readPairings,
   refreshPairing,
   removePairing,
+  shortDigest,
   spaceKey,
   startRemotePairing,
   stopComputerDaemon,

@@ -3098,6 +3098,7 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
     let navigated = neha_computer::browser::perform(
         &mut session,
         "bot-1",
+        None,
         workspace_root,
         port,
         &neha::computer::ScreenCommand::BrowserNavigate { url: url.clone() },
@@ -3111,6 +3112,7 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
     let snapshot = neha_computer::browser::perform(
         &mut session,
         "bot-1",
+        None,
         workspace_root,
         port,
         &neha::computer::ScreenCommand::BrowserSnapshot { query: None },
@@ -3131,6 +3133,7 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
     let filled = neha_computer::browser::perform(
         &mut session,
         "bot-1",
+        None,
         workspace_root,
         port,
         &neha::computer::ScreenCommand::BrowserAct {
@@ -3146,6 +3149,7 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
     let after = neha_computer::browser::perform(
         &mut session,
         "bot-1",
+        None,
         workspace_root,
         port,
         &neha::computer::ScreenCommand::BrowserSnapshot { query: None },
@@ -3167,6 +3171,7 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
     let refused = neha_computer::browser::perform(
         &mut session,
         "bot-1",
+        None,
         workspace_root,
         port,
         &neha::computer::ScreenCommand::BrowserAct {

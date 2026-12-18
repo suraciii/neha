@@ -189,6 +189,7 @@ async fn run_frame(
     frame: HostFrame,
 ) -> DeviceFrame {
     let active_workspace = Arc::new(std::sync::RwLock::new(config.workspace.clone()));
+    let workspace_history = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let desktops = Arc::new(crate::Desktops::new(
         config.workspace.clone(),
         crate::DesktopSettings::from_environment(),
@@ -203,6 +204,7 @@ async fn run_frame(
         denied,
         runtimes: &runtimes.0,
         active_workspace: &active_workspace,
+        workspace_history: &workspace_history,
         current,
         desktops: &desktops,
         local_apps: &crate::screen_backend::LocalApps::default(),
@@ -246,6 +248,7 @@ pub async fn serve_channel(
         None,
         mcp,
         Arc::new(std::sync::RwLock::new(config.workspace.clone())),
+        Arc::new(Mutex::new(std::collections::HashSet::new())),
         None,
     )
     .await
@@ -258,7 +261,7 @@ pub fn folder_for(workspace: &Path, bot: &str) -> Result<PathBuf, String> {
 
 /// Builds a workspace store that persists the canonical directory it is given.
 pub fn accepting_workspace_store() -> WorkspaceStore {
-    Arc::new(|path| Ok(path.to_path_buf()))
+    Arc::new(|path: &Path| Ok(path.to_path_buf()))
 }
 
 /// Answers a Write that succeeded.

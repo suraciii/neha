@@ -219,7 +219,13 @@ pub(crate) async fn finish_quiet_run(
             .with_bot_folder(pending.bot.workspace_dir.clone())
             .with_ensure_shared(ensure_shared)
             .with_workspace(computer_view.as_ref().and_then(|view| {
-                super::computer::pinned_workspace(links, view.id, &view.kind, &view.workspace)
+                super::computer::pinned_workspace_for_run(
+                    plane,
+                    pending.run,
+                    view.id,
+                    &view.kind,
+                    &view.workspace,
+                )
             }));
             if let Some(cwd) = &pending.cwd {
                 runtime = runtime.with_working_dir(cwd);
@@ -964,7 +970,13 @@ pub(crate) async fn finish_run_with(
                 .with_bot_folder(pending.bot.workspace_dir.clone())
                 .with_ensure_shared(ensure_shared)
                 .with_workspace(computer_view.as_ref().and_then(|view| {
-                    super::computer::pinned_workspace(links, view.id, &view.kind, &view.workspace)
+                    super::computer::pinned_workspace_for_run(
+                        plane,
+                        pending.run,
+                        view.id,
+                        &view.kind,
+                        &view.workspace,
+                    )
                 }));
                 if let Some(cwd) = &pending.cwd {
                     runtime = runtime.with_working_dir(cwd);

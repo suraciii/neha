@@ -296,18 +296,17 @@ pub trait ScreenBackend {
     fn watch(&self, bot: &str) -> impl Future<Output = Result<Self::Stream, String>> + Send;
 }
 
-impl ScreenBackend for Desktops {
-    type Stream = crate::DesktopStream;
-
-    fn supports_screen(&self) -> bool {
-        true
-    }
-
-    fn permissions(&self) -> Vec<PlatformPermission> {
-        vec![]
-    }
-
-    async fn perform(&self, bot: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
+impl Desktops {
+    /// Runs one action with the Bot's locked folder for relative upload paths.
+    ///
+    /// The browser session and desktop mapping still key on the Bot's
+    /// identifier; only a relative browser upload resolves below `bot_folder`.
+    pub(crate) async fn perform_with_folder(
+        &self,
+        bot: &str,
+        bot_folder: Option<&str>,
+        command: &ScreenCommand,
+    ) -> Result<ScreenOutput, String> {
         if command.is_app() {
             return Err("application refs require a Local Computer".into());
         }
@@ -370,7 +369,9 @@ impl ScreenBackend for Desktops {
             ScreenCommand::BrowserNavigate { .. }
             | ScreenCommand::BrowserSnapshot { .. }
             | ScreenCommand::BrowserAct { .. } => {
-                return self.perform_browser(bot, display_number, command).await;
+                return self
+                    .perform_browser(bot, bot_folder, display_number, command)
+                    .await;
             }
             #[cfg(not(feature = "daemon"))]
             ScreenCommand::BrowserNavigate { .. }
@@ -381,6 +382,22 @@ impl ScreenBackend for Desktops {
             _ => return Err("unsupported Hosted screen action".into()),
         };
         text.map(ScreenOutput::Text).map_err(|e| e.to_string())
+    }
+}
+
+impl ScreenBackend for Desktops {
+    type Stream = crate::DesktopStream;
+
+    fn supports_screen(&self) -> bool {
+        true
+    }
+
+    fn permissions(&self) -> Vec<PlatformPermission> {
+        vec![]
+    }
+
+    async fn perform(&self, bot: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
+        self.perform_with_folder(bot, None, command).await
     }
 
     fn inject(&self, bot: &str, events: &[ControlEvent]) -> Result<(), InjectError> {

@@ -412,6 +412,7 @@ impl BrowserSession {
 pub async fn perform(
     session: &mut BrowserSession,
     bot: &str,
+    bot_folder: Option<&str>,
     workspace_root: &Path,
     port: u16,
     command: &ScreenCommand,
@@ -440,7 +441,7 @@ pub async fn perform(
         }
         ScreenCommand::BrowserAct { action } => {
             validate_browser_action(action)?;
-            session.act(bot, workspace_root, action).await
+            session.act(bot, bot_folder, workspace_root, action).await
         }
         _ => Err("not a Hosted browser command".to_owned()),
     }
@@ -637,6 +638,7 @@ impl BrowserSession {
     async fn act(
         &mut self,
         bot: &str,
+        bot_folder: Option<&str>,
         workspace_root: &Path,
         action: &BrowserAction,
     ) -> Result<String, String> {
@@ -660,7 +662,8 @@ impl BrowserSession {
                 target,
             } => self.scroll(*direction, *amount, target.as_deref()).await,
             BrowserAction::Upload { target, path } => {
-                self.upload(bot, workspace_root, target, path).await
+                self.upload(bot, bot_folder, workspace_root, target, path)
+                    .await
             }
             BrowserAction::FillSecret { target, text } => self.fill_secret(target, text).await,
         }
@@ -869,12 +872,13 @@ impl BrowserSession {
     async fn upload(
         &mut self,
         bot: &str,
+        bot_folder: Option<&str>,
         workspace_root: &Path,
         target: &str,
         path: &str,
     ) -> Result<String, String> {
         self.require_ref(target)?;
-        let resolved = resolve_upload_path(workspace_root, bot, path)?;
+        let resolved = resolve_upload_path(workspace_root, bot, bot_folder, path)?;
         let file_name = resolved
             .file_name()
             .and_then(|name| name.to_str())
@@ -1120,10 +1124,16 @@ fn validate_browser_action(action: &BrowserAction) -> Result<(), String> {
 
 /// Resolves one upload path inside the Hosted Workspace.
 ///
-/// Relative paths resolve under the Bot's folder inside the Workspace; an
+/// Relative paths resolve under the Bot's folder inside the Workspace (its
+/// locked `bot_folder` when one is given, otherwise its identifier); an
 /// absolute path is accepted only when its canonical file remains inside the
 /// Workspace root. Symlinks that point outside are refused.
-fn resolve_upload_path(workspace_root: &Path, bot: &str, path: &str) -> Result<PathBuf, String> {
+fn resolve_upload_path(
+    workspace_root: &Path,
+    bot: &str,
+    bot_folder: Option<&str>,
+    path: &str,
+) -> Result<PathBuf, String> {
     if path.is_empty() || path.len() > MAX_BROWSER_PATH_BYTES || path.chars().any(char::is_control)
     {
         return Err(
@@ -1134,7 +1144,7 @@ fn resolve_upload_path(workspace_root: &Path, bot: &str, path: &str) -> Result<P
     let candidate = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
-        workspace_root.join(bot).join(raw)
+        workspace_root.join(bot_folder.unwrap_or(bot)).join(raw)
     };
     let canonical_root = std::fs::canonicalize(workspace_root)
         .map_err(|_| "the Hosted Workspace root is unavailable".to_owned())?;
@@ -1539,13 +1549,14 @@ mod tests {
         let outside = tempfile::tempdir().expect("another folder");
         std::fs::write(outside.path().join("private.txt"), b"secret").expect("an outside file");
         assert_eq!(
-            resolve_upload_path(root.path(), "bot-1", "notes.txt").unwrap(),
+            resolve_upload_path(root.path(), "bot-1", None, "notes.txt").unwrap(),
             std::fs::canonicalize(bot.join("notes.txt")).unwrap()
         );
         assert_eq!(
             resolve_upload_path(
                 root.path(),
                 "bot-1",
+                None,
                 bot.join("notes.txt").to_str().unwrap()
             )
             .unwrap(),
@@ -1553,17 +1564,38 @@ mod tests {
         );
         let outside_path = outside.path().join("private.txt");
         assert!(
-            resolve_upload_path(root.path(), "bot-1", outside_path.to_str().unwrap())
+            resolve_upload_path(root.path(), "bot-1", None, outside_path.to_str().unwrap())
                 .unwrap_err()
                 .contains("outside the Hosted Workspace")
         );
-        assert!(resolve_upload_path(root.path(), "bot-1", "../bot-2/x").is_err());
-        assert!(resolve_upload_path(root.path(), "bot-1", "missing.txt").is_err());
+        assert!(resolve_upload_path(root.path(), "bot-1", None, "../bot-2/x").is_err());
+        assert!(resolve_upload_path(root.path(), "bot-1", None, "missing.txt").is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside_path, bot.join("link.txt")).expect("a symlink");
-            assert!(resolve_upload_path(root.path(), "bot-1", "link.txt").is_err());
+            assert!(resolve_upload_path(root.path(), "bot-1", None, "link.txt").is_err());
         }
+    }
+
+    #[test]
+    fn a_relative_upload_uses_the_bots_locked_folder() {
+        let root = tempfile::tempdir().expect("a temporary workspace");
+        let scout = root.path().join("Scout");
+        std::fs::create_dir_all(&scout).expect("the Bot folder");
+        std::fs::write(scout.join("report.pdf"), b"%PDF-1.7").expect("a file");
+        let bot = "01890a5d-ac96-774b-bcce-b302099a8057";
+
+        assert_eq!(
+            resolve_upload_path(root.path(), bot, Some("Scout"), "report.pdf").unwrap(),
+            std::fs::canonicalize(scout.join("report.pdf")).unwrap()
+        );
+        // A file that exists only under the Bot's UUID folder is not found
+        // once the locked folder names the Bot's directory.
+        let uuid_folder = root.path().join(bot);
+        std::fs::create_dir_all(&uuid_folder).expect("the UUID folder");
+        std::fs::write(uuid_folder.join("uuid-only.pdf"), b"x").expect("a UUID file");
+        assert!(resolve_upload_path(root.path(), bot, Some("Scout"), "uuid-only.pdf").is_err());
+        assert!(resolve_upload_path(root.path(), bot, Some("Scout"), "missing.pdf").is_err());
     }
 
     #[test]

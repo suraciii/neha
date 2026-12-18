@@ -932,6 +932,7 @@ impl Desktops {
     pub(crate) async fn perform_browser(
         &self,
         bot: &str,
+        bot_folder: Option<&str>,
         display: u16,
         command: &crate::screen_driver::ScreenCommand,
     ) -> Result<crate::screen_backend::ScreenOutput, String> {
@@ -947,9 +948,16 @@ impl Desktops {
             }))
         };
         let mut session = session.lock().await;
-        crate::browser::perform(&mut session, bot, &self.root, cdp_port(display), command)
-            .await
-            .map(crate::screen_backend::ScreenOutput::Text)
+        crate::browser::perform(
+            &mut session,
+            bot,
+            bot_folder,
+            &self.root,
+            cdp_port(display),
+            command,
+        )
+        .await
+        .map(crate::screen_backend::ScreenOutput::Text)
     }
 
     /// Returns the Bots whose desktops are running now, without starting any.

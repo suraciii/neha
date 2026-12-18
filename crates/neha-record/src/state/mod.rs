@@ -3,7 +3,7 @@
 //! A Space rebuilds this state by replaying its record. Commands append
 //! events, then apply the same events to keep the projection current.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
@@ -811,6 +811,13 @@ pub struct State {
     /// The Space's Desktop quotas, when an Admin set them. `None` reads the
     /// deployment defaults.
     pub desktop_quotas: Option<(u32, u32)>,
+    /// The lowercased folder names Bots have locked in this Space's Workspaces.
+    ///
+    /// A deleted Bot keeps its name here so a later Bot never reuses a
+    /// directory its files may still occupy. Absent in an older record reads
+    /// as empty and is filled from the Bots the record still holds.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub used_bot_workspace_dirs: BTreeSet<String>,
     /// The Bots, by identifier.
     pub bots: HashMap<Id, BotView>,
     /// The Computers, by identifier.

@@ -203,9 +203,10 @@ pub fn normalize_recorded_workspace_for(
 ///
 /// A Bot folder is one path component on every platform the Computer may run,
 /// so the Space, the daemon, and the desktop use this one rule: a non-empty
-/// name of at most [`MAX_BOT_FOLDER_BYTES`] UTF-8 bytes with no separator or
-/// control character, no leading dot, no trailing dot or space, and neither
-/// `shared` nor a Windows reserved device name.
+/// name of at most [`MAX_BOT_FOLDER_BYTES`] UTF-8 bytes with no separator,
+/// Windows-illegal character, or control character, no leading dot, no
+/// trailing dot or space, and neither `shared` nor a Windows reserved device
+/// name.
 #[must_use]
 pub fn is_safe_bot_folder_name(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_BOT_FOLDER_BYTES {
@@ -217,10 +218,12 @@ pub fn is_safe_bot_folder_name(name: &str) -> bool {
     if name.ends_with('.') || name.ends_with(' ') {
         return false;
     }
-    if name
-        .chars()
-        .any(|character| matches!(character, '/' | '\\') || character.is_control())
-    {
+    if name.chars().any(|character| {
+        matches!(
+            character,
+            '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'
+        ) || character.is_control()
+    }) {
         return false;
     }
     !is_reserved_bot_folder_name(name)
@@ -229,14 +232,19 @@ pub fn is_safe_bot_folder_name(name: &str) -> bool {
 /// Returns whether a name is `shared` or a Windows reserved device name.
 ///
 /// The check ignores ASCII case and compares the segment before the first
-/// `.`, so `CON.txt` is reserved just as `con` is. Windows resolves such a
-/// name to a device instead of a folder.
+/// `.` with trailing spaces trimmed, so `CON.txt`, `CON .txt`, and
+/// `NUL   .foo` are reserved just as `con` is. Windows resolves such a name to
+/// a device instead of a folder.
 fn is_reserved_bot_folder_name(name: &str) -> bool {
     let lowercase = name.to_ascii_lowercase();
     if lowercase == "shared" {
         return true;
     }
-    let first = lowercase.split('.').next().unwrap_or_default();
+    let first = lowercase
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
     matches!(
         first,
         "con"
@@ -874,6 +882,13 @@ mod tests {
             "trailing ",
             "slash/inside",
             r"back\slash",
+            "drive:escape",
+            "less<than",
+            "greater>than",
+            "quote\"inside",
+            "pipe|inside",
+            "question?inside",
+            "star*inside",
             "nul\0byte",
             "tab\tinside",
             "newline\ninside",
@@ -891,6 +906,8 @@ mod tests {
             "lpt1",
             "LPT9",
             "CON.txt",
+            "CON .txt",
+            "NUL   .foo",
             "con.any",
         ] {
             assert!(!is_safe_bot_folder_name(unsafe_name), "{unsafe_name:?}");
@@ -921,6 +938,11 @@ mod tests {
         assert_eq!(
             derive_bot_workspace_dir("a:b*c?\"<>|\\/", bot, no_dirs),
             "a-b-c"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir("D:evil", bot, no_dirs),
+            "D-evil",
+            "a drive-letter colon folds instead of escaping the Workspace"
         );
         assert_eq!(
             derive_bot_workspace_dir("Cafe\u{301}", bot, no_dirs),
@@ -956,6 +978,11 @@ mod tests {
             derive_bot_workspace_dir("CON.txt", bot, no_dirs),
             "CON-txt",
             "cleaning folds the dot before the reserved-name check"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir("CON .txt", bot, no_dirs),
+            "CON-txt",
+            "cleaning folds the space and dot before the reserved-name check"
         );
 
         let short = format!("Neha-{tail4}");

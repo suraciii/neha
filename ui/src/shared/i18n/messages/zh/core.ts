@@ -505,8 +505,13 @@ const core: Record<CoreKey, string> = {
   "error.unreachable": "客户端无法连接这个 Space。它还在运行吗？",
   // 桌面端的文件操作，File 卡片、图片查看器与资料库行共用。
   "file.open": "打开",
+  "file.openFailed": "无法打开此文件：{error}",
+  "file.openNamed": "打开 {name}",
   "file.revealed": "已在文件管理器中显示该文件",
   "file.saveAs": "另存为…",
+  "file.saveAsNamed": "将 {name} 另存为…",
+  "file.saveFailed": "无法保存此文件：{error}",
+  "file.unavailable": "暂时无法访问该文件。",
   "format.today": "今天",
   "group.threads.retry": "重试",
   "console.login.forgot": "重置密码？",

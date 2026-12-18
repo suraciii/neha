@@ -234,6 +234,7 @@ async fn navigate_waits_for_load_and_reports_the_final_url_and_title() {
     let output = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserNavigate {
@@ -263,6 +264,7 @@ async fn navigate_waits_for_load_and_reports_the_final_url_and_title() {
     let refused = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserNavigate {
@@ -283,6 +285,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let output = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -305,6 +308,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let clicked = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserAct {
@@ -331,6 +335,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let stale = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserAct {
@@ -354,6 +359,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let filtered = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserSnapshot {
@@ -371,6 +377,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let stale = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserAct {
@@ -393,6 +400,7 @@ async fn actions_require_a_snapshot_first() {
     let error = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserAct {
@@ -415,6 +423,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -426,6 +435,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let output = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserAct {
@@ -462,6 +472,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let error = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserAct {
@@ -516,6 +527,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     perform(
         &mut http_session,
         "bot-1",
+        None,
         root.path(),
         http_mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -526,6 +538,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let refused = perform(
         &mut http_session,
         "bot-1",
+        None,
         root.path(),
         http_mock.port,
         &ScreenCommand::BrowserAct {
@@ -584,6 +597,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     perform(
         &mut origin_session,
         "bot-1",
+        None,
         root.path(),
         origin_mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -593,6 +607,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let error = perform(
         &mut origin_session,
         "bot-1",
+        None,
         root.path(),
         origin_mock.port,
         &ScreenCommand::BrowserAct {
@@ -620,6 +635,7 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
     let snapshot = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -630,6 +646,7 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
     let switched = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserAct {
@@ -644,6 +661,7 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
     let error = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         mock.port,
         &ScreenCommand::BrowserAct {
@@ -668,6 +686,7 @@ async fn unavailable_cdp_suggests_another_strategy() {
     let error = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserNavigate {
@@ -744,6 +763,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let navigated = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserNavigate { url },
@@ -756,6 +776,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let snapshot = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -778,6 +799,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let filtered = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserSnapshot {
@@ -793,6 +815,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let fresh = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -816,6 +839,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserAct {
@@ -830,6 +854,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserAct {
@@ -844,6 +869,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let refusal = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserAct {
@@ -860,6 +886,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let after = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -874,6 +901,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let stale = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserAct {
@@ -898,6 +926,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let clicked = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserAct {
@@ -913,6 +942,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let next_click = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserAct {
@@ -926,6 +956,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     let next_page = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -954,6 +985,7 @@ async fn live_chromium_https_fill_secret_runs_the_page_script() {
     let navigated = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserNavigate { url },
@@ -964,6 +996,7 @@ async fn live_chromium_https_fill_secret_runs_the_page_script() {
     let snapshot = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserSnapshot { query: None },
@@ -984,6 +1017,7 @@ async fn live_chromium_https_fill_secret_runs_the_page_script() {
     let filled = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         port,
         &ScreenCommand::BrowserAct {

@@ -12,7 +12,7 @@
 //! the runtime seam, and out of a Space build, which never connects out over a
 //! Computer channel.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,11 +46,70 @@ pub use config::{
 };
 pub use screen::{MachineControl, MachineControls};
 
-/// Persists a Local Computer's new working directory in the machine's pairing
-/// table and returns the canonical directory to serve.
+/// What a Local Computer daemon needs from the machine's pairing table.
 ///
-/// The error is a value-free sentence shown to the owner.
-pub type WorkspaceStore = std::sync::Arc<dyn Fn(&Path) -> Result<PathBuf, String> + Send + Sync>;
+/// The default comes from a closure that only persists, so a host that has
+/// not implemented the pre-creation check keeps working unchanged. A host that
+/// owns other Spaces' Workspaces implements [`WorkspaceStoreHook::check`] (or
+/// builds one with [`workspace_store_with_check`]).
+pub trait WorkspaceStoreHook: Send + Sync {
+    /// Checks whether `candidate` overlaps another Space's Workspace or a
+    /// protected directory before the daemon creates anything on disk.
+    ///
+    /// The candidate may not exist yet; the host resolves its existing prefix.
+    fn check(&self, _candidate: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Persists a Local Computer's new working directory in the machine's
+    /// pairing table and returns the canonical directory to serve.
+    ///
+    /// The error is a value-free sentence shown to the owner.
+    fn persist(&self, candidate: &Path) -> Result<PathBuf, String>;
+}
+
+impl<F> WorkspaceStoreHook for F
+where
+    F: Fn(&Path) -> Result<PathBuf, String> + Send + Sync + 'static,
+{
+    fn persist(&self, candidate: &Path) -> Result<PathBuf, String> {
+        self(candidate)
+    }
+}
+
+/// The pairing table hooks a Local Computer daemon uses.
+pub type WorkspaceStore = std::sync::Arc<dyn WorkspaceStoreHook>;
+
+/// Builds a Workspace store whose pre-creation check runs before any directory
+/// is created.
+///
+/// The check runs before `create_dir_all`, so a candidate that overlaps
+/// another Space's Workspace is refused without leaving an empty directory
+/// behind. The persist hook runs after the directory exists and is canonical.
+pub fn workspace_store_with_check<C, P>(check: C, persist: P) -> WorkspaceStore
+where
+    C: Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
+    P: Fn(&Path) -> Result<PathBuf, String> + Send + Sync + 'static,
+{
+    struct Store<C, P> {
+        check: C,
+        persist: P,
+    }
+    impl<C, P> WorkspaceStoreHook for Store<C, P>
+    where
+        C: Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
+        P: Fn(&Path) -> Result<PathBuf, String> + Send + Sync + 'static,
+    {
+        fn check(&self, candidate: &Path) -> Result<(), String> {
+            (self.check)(candidate)
+        }
+
+        fn persist(&self, candidate: &Path) -> Result<PathBuf, String> {
+            (self.persist)(candidate)
+        }
+    }
+    Arc::new(Store { check, persist })
+}
 
 /// The shared context for a request that could not reach its Space.
 pub const SPACE_UNREACHABLE: &str = "the Space could not be reached";
@@ -279,6 +338,9 @@ pub async fn serve_space(
     // connection: a change acknowledged on one channel is reported in the next
     // greeting and served to every later Run.
     let active_workspace = Arc::new(std::sync::RwLock::new(config.workspace.clone()));
+    // The roots this daemon previously served, so a Run pinned before a
+    // working-directory change keeps reaching the directory it started in.
+    let workspace_history = Arc::new(Mutex::new(HashSet::new()));
     let boot_id = boot_token();
     let processes: Arc<ProcessManager> = Arc::new(ProcessManager::with_scope(format!(
         "{}-{boot_id}",
@@ -312,6 +374,7 @@ pub async fn serve_space(
             channel_stop.clone(),
             machine.clone(),
             Arc::clone(&active_workspace),
+            Arc::clone(&workspace_history),
             workspace_store.clone(),
         ));
         let (served, stop_asked) = tokio::select! {

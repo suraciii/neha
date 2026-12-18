@@ -315,6 +315,22 @@ fn workspace_folder_visible(
     })
 }
 
+/// Returns every folder name a Bot on this Space holds or has used, so a new
+/// Bot never inherits another Bot's files, including a deleted Bot's.
+fn bot_workspace_existing_dirs(state: &State) -> Vec<String> {
+    state
+        .used_bot_workspace_dirs
+        .iter()
+        .cloned()
+        .chain(
+            state
+                .bots
+                .values()
+                .map(|view| view.effective_workspace_dir().into_owned()),
+        )
+        .collect()
+}
+
 /// Removes `workspace_dir` from a Bot view when its Local daemon cannot serve
 /// that folder.
 fn hide_unreadable_workspace_dir(
@@ -548,14 +564,8 @@ pub(crate) async fn bot_create(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let workspace_dir = neha::folder::derive_bot_workspace_dir(
-            &name,
-            bot,
-            state
-                .bots
-                .values()
-                .map(|view| view.effective_workspace_dir().into_owned()),
-        );
+        let workspace_dir =
+            neha::folder::derive_bot_workspace_dir(&name, bot, bot_workspace_existing_dirs(&state));
         let visible = workspace_folder_visible(&state, computer, context.links);
         (workspace_dir, visible)
     };
@@ -730,6 +740,19 @@ pub async fn ensure_primary_bot(
     let assigned_non_default_hosted = assigned_hosted && !computer.space;
     let computer_created = created_computer.is_some();
     let workspace = local_workspace_rollback(context, created_computer.is_some(), &computer);
+    // The first Bot reads the same folder rules as `bot_create`: its folder
+    // name is locked beside the Computer it lands on, so a later Bot named
+    // `Neha` takes a suffixed folder instead of inheriting these files.
+    let (workspace_dir, visible_workspace_dir) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let workspace_dir =
+            neha::folder::derive_bot_workspace_dir(&name, bot, bot_workspace_existing_dirs(&state));
+        let visible = workspace_folder_visible(&state, computer.id, context.links);
+        (workspace_dir, visible)
+    };
     let mut drafts = Vec::new();
     if let Some(draft) = created_computer {
         drafts.push(draft);
@@ -737,7 +760,7 @@ pub async fn ensure_primary_bot(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null, "picture": picture, "manage_bots": true}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null, "picture": picture, "manage_bots": true, "workspace_dir": workspace_dir}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -749,7 +772,7 @@ pub async fn ensure_primary_bot(
         Author::User(account.id),
         json!({"user": account.id, "bot": bot}),
     ));
-    let result = json!({
+    let mut result = json!({
         "bot": {
             "id": bot,
             "owner": account.id,
@@ -778,6 +801,9 @@ pub async fn ensure_primary_bot(
         "primary_bot": bot,
         "user": account.id,
     });
+    if visible_workspace_dir {
+        result["bot"]["workspace_dir"] = json!(workspace_dir);
+    }
     let appended = match append(
         context.store,
         // The offer is a stable command: every trigger names the same one, so
@@ -3630,12 +3656,34 @@ mod tests {
         assert_eq!(outcome.result["computer"]["kind"], json!("local"));
         assert_eq!(outcome.result["computer"]["space"], json!(true));
         assert_eq!(outcome.result["computer"]["online"], json!(false));
+        assert_eq!(
+            outcome.result["bot"]["workspace_dir"],
+            json!("Neha"),
+            "the first Bot's folder is named after it, not its identifier"
+        );
         let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
-        let state = space.plane.state.read().unwrap();
-        assert_eq!(state.computers.len(), 1);
-        assert!(state.computers[&computer].space);
-        assert_eq!(state.primary_bot(owner), Some(bot));
-        assert!(state.primary_bot_initialized(owner));
+        {
+            let state = space.plane.state.read().unwrap();
+            assert_eq!(state.computers.len(), 1);
+            assert!(state.computers[&computer].space);
+            assert_eq!(state.primary_bot(owner), Some(bot));
+            assert!(state.primary_bot_initialized(owner));
+            assert_eq!(
+                state.bots[&bot].workspace_dir.as_deref(),
+                Some("Neha"),
+                "the BotCreated event locks the folder"
+            );
+            assert!(state.used_bot_workspace_dirs.contains("neha"));
+        }
+
+        // A later Bot named Neha never inherits the first Bot's folder.
+        let second = create_named_bot(&space, &account, computer, "Neha", "second-neha").await;
+        let second_id: Id = serde_json::from_value(second.result["bot"]["id"].clone()).unwrap();
+        let suffix = &second_id.to_string()[second_id.to_string().len() - 4..];
+        assert_eq!(
+            second.result["bot"]["workspace_dir"],
+            json!(format!("Neha-{suffix}"))
+        );
     }
 
     #[tokio::test]
@@ -3950,6 +3998,36 @@ mod tests {
                 .workspace_dir
                 .as_deref(),
             Some("Scout")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_bots_folder_stays_taken_for_a_new_bot() {
+        let (space, account, computer, _, _) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let context = space.context();
+        let first = create_named_bot(&space, &account, computer, "Scout", "tombstone-first").await;
+        let first_id: Id = serde_json::from_value(first.result["bot"]["id"].clone()).unwrap();
+        assert_eq!(first.result["bot"]["workspace_dir"], json!("Scout"));
+        bot_delete(
+            &context,
+            &account,
+            Id::new(),
+            "tombstone-delete".to_owned(),
+            first_id,
+        )
+        .await
+        .unwrap();
+
+        // The deleted Bot's folder may still hold its files, so a new Bot
+        // named Scout takes a suffixed folder instead of inheriting them.
+        let second =
+            create_named_bot(&space, &account, computer, "Scout", "tombstone-second").await;
+        let second_id: Id = serde_json::from_value(second.result["bot"]["id"].clone()).unwrap();
+        let suffix = &second_id.to_string()[second_id.to_string().len() - 4..];
+        assert_eq!(
+            second.result["bot"]["workspace_dir"],
+            json!(format!("Scout-{suffix}"))
         );
     }
 

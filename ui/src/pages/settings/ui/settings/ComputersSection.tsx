@@ -1952,8 +1952,11 @@ export default function ComputersSection(
 
   async function saveWorkspace(computer: Computer): Promise<void> {
     if (props.busy || workspaceSaving()) return;
+    // Capture the path the User saw before the write, so a list update or an
+    // in-place Computer object cannot turn the old directory into the new one.
+    const previous = computer.workspace;
     const next = workspaceDraftOf(computer).trim();
-    if (next === "" || next === computer.workspace) return;
+    if (next === "" || next === previous) return;
     setWorkspaceSaving(true);
     setWorkspaceError(null);
     props.onNote(null);
@@ -1975,22 +1978,28 @@ export default function ComputersSection(
     // when the refreshed list already carries it.
     const updated = props.computers.find((known) => known.id === computer.id);
     const saved =
-      updated !== undefined && updated.workspace !== computer.workspace ? updated.workspace : next;
-    props.onNote({
-      key: "settings.computers.workspace.saved",
-      params: { next: saved, previous: computer.workspace },
-    });
+      updated !== undefined && updated.workspace !== previous ? updated.workspace : next;
+    props.onNote(
+      previous === ""
+        ? { key: "settings.computers.workspace.savedFresh", params: { next: saved } }
+        : { key: "settings.computers.workspace.saved", params: { next: saved, previous } },
+    );
   }
 
   // The shell reads the saved Workspace and opens it in the file manager. A
   // refusal stays on the row as a quiet sentence rather than a banner.
   async function openWorkspace(): Promise<void> {
     if (props.busy || workspaceOpening()) return;
+    const viewing = selectedComputer();
     setWorkspaceOpenError(null);
     setWorkspaceOpening(true);
     const result = await openLocalWorkspaceOnThisComputer();
     setWorkspaceOpening(false);
-    if (!result.ok) setWorkspaceOpenError(t("settings.computers.workspace.openFailed"));
+    if (result.ok || selectedComputer() !== viewing) return;
+    // The shell's own sentence names the real cause, such as an unplugged
+    // drive; only a refusal without one falls back to the generic hint.
+    const reason = result.error?.trim() ?? "";
+    setWorkspaceOpenError(reason !== "" ? reason : t("settings.computers.workspace.openFailed"));
   }
 
   function renderWorkspace(computer: Computer) {

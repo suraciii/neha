@@ -123,6 +123,7 @@ pub(super) async fn computer_pair_start(
 /// The Space checks a path from a machine whose platform may differ from its
 /// own: a Linux Space pairs a Windows Computer, whose Workspace starts with a
 /// drive letter or a UNC share.
+#[cfg(test)]
 pub(super) fn is_absolute_path(value: &str) -> bool {
     if value.starts_with('/') || value.starts_with(r"\\") {
         return true;
@@ -317,6 +318,14 @@ pub(super) async fn computer_pair(
             "the machine name is not usable: it must be at most 256 bytes and carry no control characters",
         ));
     }
+    // The ticket is single-use, so an unusable workspace is refused before the
+    // claim: the machine keeps its ticket for the corrected request.
+    let workspace = match request.workspace.as_deref() {
+        Some(text) if !text.trim().is_empty() => Some(
+            crate::commands::computers::normalize_pairing_workspace(text)?,
+        ),
+        _ => None,
+    };
     let start_ticket = server
         .start_ticket
         .lock()
@@ -332,22 +341,6 @@ pub(super) async fn computer_pair(
                 "the ticket is not valid",
             )
         })?;
-    let workspace = match request.workspace.as_deref().map(str::trim) {
-        Some(text) if !text.is_empty() => {
-            if !is_pairing_text(text) || !is_absolute_path(text) {
-                return Err(ApiError::invalid_argument(
-                    "the workspace is not usable: it must be an absolute path of at most 256 bytes with no control characters",
-                ));
-            }
-            let style = neha::folder::workspace_path_style(text);
-            Some(
-                neha::folder::normalize_workspace_for(text, style).map_err(|error| {
-                    ApiError::invalid_argument(format!("the workspace {}", error.reason()))
-                })?,
-            )
-        }
-        _ => None,
-    };
 
     // Pairing writes a Computer and its credential, so it crosses the same
     // write gate as the command surface: a pending legacy import or an
@@ -471,35 +464,36 @@ pub(super) async fn computer_pair(
                 return Err(crate::commands::store_error(error));
             }
         }
-        // A default Local Computer recorded before the machine paired carries
-        // an empty or older root. The pairing request now knows the real one:
-        // record it so the machine and the Space agree before the daemon
-        // connects, and keep a re-pair that names the same root quiet.
-        if let Some((_, recorded_workspace, sharing)) = &default_local
-            && let Some(workspace) = &workspace
-            && workspace != recorded_workspace
+    }
+    // A default Local Computer recorded before the machine paired carries an
+    // empty or older root. The pairing request now knows the real one: record
+    // it so the machine and the Space agree before the daemon connects, and
+    // keep a re-pair that names the same root quiet. This backfill applies to
+    // the default Computer the pairing adopted, not only to a new record.
+    if let Some((_, recorded_workspace, sharing)) = &default_local
+        && let Some(workspace) = &workspace
+        && workspace != recorded_workspace
+    {
+        let draft = EventDraft::new(
+            EventKind::ComputerUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "sharing": sharing,
+                "workspace": workspace,
+            }),
+        )
+        .at_version(2);
+        if let Err(error) = server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("computer.pair.workspace:{computer}"),
+                vec![draft],
+            ))
+            .await
         {
-            let draft = EventDraft::new(
-                EventKind::ComputerUpdated,
-                Author::User(owner),
-                serde_json::json!({
-                    "computer": computer,
-                    "sharing": sharing,
-                    "workspace": workspace,
-                }),
-            )
-            .at_version(2);
-            if let Err(error) = server
-                .store
-                .append(AppendRequest::new(
-                    Id::new(),
-                    format!("computer.pair.workspace:{computer}"),
-                    vec![draft],
-                ))
-                .await
-            {
-                return Err(crate::commands::store_error(error));
-            }
+            return Err(crate::commands::store_error(error));
         }
     }
     // The Computer and its credential are committed; an offer that starts now

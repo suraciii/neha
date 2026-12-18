@@ -35,6 +35,48 @@ pub(crate) fn pinned_workspace(
         })
 }
 
+/// Returns the Local Computer working directory one Run works under and keeps
+/// that choice for the rest of the Run.
+///
+/// The first bind pins the directory the Run started with; later binds in the
+/// same Space process reuse it, so a mid-Run workspace change cannot move an
+/// in-flight Run or the prompt it rebuilds after compaction. The pinned
+/// directory is kept only while its Run is active, so the table stays bounded.
+pub(crate) fn pinned_workspace_for_run(
+    plane: &crate::commands::plane::CommandPlane,
+    run: Id,
+    computer: Id,
+    kind: &str,
+    recorded: &str,
+) -> Option<String> {
+    if let Some(workspace) = plane
+        .runtime
+        .lock()
+        .ok()
+        .and_then(|runtime| runtime.run_workspace(run, computer))
+    {
+        return Some(workspace);
+    }
+    let workspace = pinned_workspace(&plane.links, computer, kind, recorded)?;
+    let active: Vec<Id> = plane
+        .state
+        .read()
+        .map(|state| {
+            state
+                .runs
+                .values()
+                .filter(|run| run.status.is_active())
+                .map(|run| run.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Ok(mut runtime) = plane.runtime.lock() {
+        runtime.retain_run_workspaces(|run| active.contains(&run));
+        runtime.insert_run_workspace(run, computer, workspace.clone());
+    }
+    Some(workspace)
+}
+
 // A Run wraps one runtime in an `Arc`, so the enum's in-place size does not
 // grow the Run; boxing the remote variant would only add an indirection to
 // every match.

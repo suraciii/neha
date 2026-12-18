@@ -47,15 +47,20 @@ export default function FileCard(props: FileCardProps) {
   const [failedPreviewId, setFailedPreviewId] = createSignal<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = createSignal(false);
   const [pointerReturn, setPointerReturn] = createSignal(false);
-  // The shell's answer when it showed an executable in the file manager
-  // instead of opening it. One quiet line, replaced by the next action.
-  const [revealed, setRevealed] = createSignal(false);
+  // What the shell said about the last action on this card: a revealed
+  // executable, or a failure it could explain. One quiet line, replaced by
+  // the next action.
+  const [notice, setNotice] = createSignal<string | null>(null);
+  // A shell action in flight keeps both controls off, so a second press
+  // cannot stack a second dialog on the first.
+  const [busy, setBusy] = createSignal(false);
   let previewButton: HTMLButtonElement | undefined;
   // Another File takes the card over, so it also takes over the note.
   createEffect(
     () => props.id,
     () => {
-      setRevealed(false);
+      setNotice(null);
+      setBusy(false);
     },
   );
   const canPreview = () =>
@@ -71,37 +76,72 @@ export default function FileCard(props: FileCardProps) {
   }
 
   // The shell opens the File, or reveals an executable kind in the file
-  // manager instead of running it. A refused open (a pulled disk, a denied
-  // read) stays quiet: the card keeps whatever the reader was looking at.
+  // manager instead of running it, saying so in one quiet line. A failure
+  // says what went wrong in the shell's own words.
   async function openFile() {
-    if (!desktopFiles()) return;
-    setRevealed(false);
-    const answer = await openSpaceFileInDesktop(props.id, name());
-    if (answer.revealed) setRevealed(true);
+    if (!desktopFiles() || busy()) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const answer = await openSpaceFileInDesktop(props.id, name());
+      if (answer.ok === false) {
+        setNotice(
+          answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      } else if (answer.revealed) {
+        setNotice(t("file.revealed"));
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   // The save dialog's dismissal is the User changing their mind, not a
-  // failure, so neither answer leaves a note behind.
+  // failure; a refused save says what went wrong.
   async function saveFileAs() {
-    if (!desktopFiles()) return;
-    setRevealed(false);
-    await saveSpaceFileAsInDesktop(props.id, name());
+    if (!desktopFiles() || busy()) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const answer = await saveSpaceFileAsInDesktop(props.id, name());
+      if (answer.ok === false && !answer.canceled) {
+        setNotice(
+          answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const revealedNote = () => (
-    <Show when={revealed()}>
+  const actionNote = () => (
+    <Show when={notice()}>
       <p class="file-card__notice" role="status">
-        {t("file.revealed")}
+        {notice()}
       </p>
     </Show>
   );
 
   const openSaveActions = () => (
     <div class="file-card__actions">
-      <Button variant="quiet" size="sm" icon="external" onClick={() => void openFile()}>
+      <Button
+        variant="quiet"
+        size="sm"
+        icon="external"
+        ariaLabel={t("file.openNamed", { name: name() })}
+        disabled={busy()}
+        onClick={() => void openFile()}
+      >
         {t("file.open")}
       </Button>
-      <Button variant="quiet" size="sm" icon="download" onClick={() => void saveFileAs()}>
+      <Button
+        variant="quiet"
+        size="sm"
+        icon="download"
+        ariaLabel={t("file.saveAsNamed", { name: name() })}
+        disabled={busy()}
+        onClick={() => void saveFileAs()}
+      >
         {t("file.saveAs")}
       </Button>
     </div>
@@ -147,7 +187,7 @@ export default function FileCard(props: FileCardProps) {
                   </Show>
                 </span>
                 {openSaveActions()}
-                {revealedNote()}
+                {actionNote()}
               </div>
             </Show>
           }
@@ -197,7 +237,7 @@ export default function FileCard(props: FileCardProps) {
                 {openSaveActions()}
               </Show>
             </div>
-            {revealedNote()}
+            {actionNote()}
             <Show when={lightboxOpen()}>
               <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
             </Show>
@@ -302,7 +342,7 @@ export default function FileCard(props: FileCardProps) {
             <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
           </Show>
         </div>
-        {revealedNote()}
+        {actionNote()}
       </Show>
     </Show>
   );

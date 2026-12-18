@@ -89,6 +89,78 @@ test("new Workspaces default under the test base and the real default is ~/.neha
   }
 });
 
+test("the Local Space default degrades when another paired Space holds ~/.neha/local", (t) => {
+  const main = loadMain(t);
+  const base = path.join(main.home, "workspaces");
+  vm.runInContext(`localOrigin = ${JSON.stringify(LOCAL_ORIGIN)};`, main.context);
+  // A paired Hosted Space occupying ~/.neha/local pushes the Local Space to
+  // local-<digest of its stable key>, matching the CLI's space_workspace_from.
+  savePairing(main, ACME, path.join(base, "local"));
+  assert.equal(
+    vm.runInContext("localComputerWorkspace()", main.context),
+    path.join(base, "local-6c8b85a532fcf796"),
+  );
+  assert.equal(
+    vm.runInContext('computerController("local").workspace', main.context),
+    path.join(base, "local-6c8b85a532fcf796"),
+  );
+
+  // The Local Space's own pairing holding ~/.neha/local is not "another"
+  // Space, so the default stays.
+  const own = loadMain(t);
+  const ownBase = path.join(own.home, "workspaces");
+  vm.runInContext(`localOrigin = ${JSON.stringify(LOCAL_ORIGIN)};`, own.context);
+  savePairing(own, LOCAL_KEY, path.join(ownBase, "local"));
+  assert.equal(vm.runInContext("localComputerWorkspace()", own.context), path.join(ownBase, "local"));
+
+  // A workspace that contains ~/.neha/local occupies it too.
+  const containing = loadMain(t);
+  const containingBase = path.join(containing.home, "workspaces");
+  vm.runInContext(`localOrigin = ${JSON.stringify(LOCAL_ORIGIN)};`, containing.context);
+  savePairing(containing, ACME, containingBase);
+  assert.equal(
+    vm.runInContext("localComputerWorkspace()", containing.context),
+    path.join(containingBase, "local-6c8b85a532fcf796"),
+  );
+
+  // A legacy loopback Local Space degrades by its own key's digest too.
+  const legacy = loadMain(t);
+  const legacyBase = path.join(legacy.home, "workspaces");
+  vm.runInContext(`localOrigin = "http://127.0.0.1:7337";`, legacy.context);
+  savePairing(legacy, ACME, path.join(legacyBase, "local"));
+  assert.equal(
+    vm.runInContext("localComputerWorkspace()", legacy.context),
+    path.join(legacyBase, "local-73f4355deb1ac377"),
+  );
+});
+
+test("an idle unpaired Space does not block another Space's Workspace", (t) => {
+  const main = loadMain(t);
+  vm.runInContext(`model = selection.withRemote(model, ${JSON.stringify(ACME)});`, main.context);
+  const defaultWorkspace = vm.runInContext(
+    `hostedComputerWorkspace(${JSON.stringify(ACME)})`,
+    main.context,
+  );
+  vm.runInContext(`computerController(${JSON.stringify(ACME)})`, main.context);
+  assert.equal(
+    vm.runInContext(
+      `workspaceConflict(computerController("local"), ${JSON.stringify(defaultWorkspace)})`,
+      main.context,
+    ),
+    false,
+    "an idle unpaired controller does not own its default Workspace",
+  );
+  savePairing(main, ACME, defaultWorkspace);
+  assert.equal(
+    vm.runInContext(
+      `workspaceConflict(computerController("local"), ${JSON.stringify(defaultWorkspace)})`,
+      main.context,
+    ),
+    true,
+    "a paired Space's Workspace still conflicts",
+  );
+});
+
 test("the daemon starts with the saved Workspace and follows a changed one", async (t) => {
   const { main, calls, children } = loadWithDaemon(t);
   vm.runInContext(
@@ -110,7 +182,8 @@ test("the daemon starts with the saved Workspace and follows a changed one", asy
   await flush();
 
   // A pairing saved by an older Desktop keeps its `userData/workspace` path
-  // instead of moving to the new default.
+  // instead of moving to the new default. The daemon reads computer.json, so
+  // the shell neither creates the directory nor passes --workspace.
   const oldWorkspace = path.join(main.home, "workspace");
   savePairing(main, LOCAL_KEY, oldWorkspace);
   await vm.runInContext(
@@ -118,8 +191,9 @@ test("the daemon starts with the saved Workspace and follows a changed one", asy
     main.context,
   );
   assert.deepEqual(cliArgs(calls[1]), [
-    "computer", "run", "--space", LOCAL_KEY, "--workspace", oldWorkspace,
+    "computer", "run", "--space", LOCAL_KEY,
   ]);
+  assert.equal(fs.existsSync(oldWorkspace), false, "the shell does not create a saved Workspace");
 
   children[1].emit("close", 0, null);
   await flush();
@@ -134,8 +208,53 @@ test("the daemon starts with the saved Workspace and follows a changed one", asy
     main.context,
   );
   assert.deepEqual(cliArgs(calls[2]), [
-    "computer", "run", "--space", LOCAL_KEY, "--workspace", changedWorkspace,
+    "computer", "run", "--space", LOCAL_KEY,
   ]);
+  assert.equal(fs.existsSync(changedWorkspace), false);
+});
+
+test("a saved pairing on a disconnected drive still starts its daemon", async (t) => {
+  const { main, calls, children } = loadWithDaemon(t);
+  vm.runInContext(
+    `localOrigin = ${JSON.stringify(LOCAL_ORIGIN)}; model.local = { localComputer: true };`,
+    main.context,
+  );
+
+  // ENOENT: the external drive is gone, so its parent cannot be created.
+  const missing = path.join(main.home, "missing-drive", "Neha");
+  savePairing(main, LOCAL_KEY, missing);
+  await vm.runInContext(
+    `startControllerDaemon(computerController("local"), ${JSON.stringify(LOCAL_ORIGIN)})`,
+    main.context,
+  );
+  assert.deepEqual(cliArgs(calls[0]), ["computer", "run", "--space", LOCAL_KEY]);
+  assert.equal(fs.existsSync(path.join(main.home, "missing-drive")), false);
+  children[0].emit("close", 0, null);
+  await flush();
+
+  // EACCES-like: a regular file where the drive root should be would make
+  // mkdir fail; the daemon start must not touch it and must still spawn.
+  const blocked = path.join(main.home, "not-a-drive");
+  fs.writeFileSync(blocked, "a file");
+  const blockedWorkspace = path.join(blocked, "Neha");
+  savePairing(main, LOCAL_KEY, blockedWorkspace);
+  await vm.runInContext(
+    `startControllerDaemon(computerController("local"), ${JSON.stringify(LOCAL_ORIGIN)})`,
+    main.context,
+  );
+  assert.deepEqual(cliArgs(calls[1]), ["computer", "run", "--space", LOCAL_KEY]);
+  assert.equal(fs.readFileSync(blocked, "utf8"), "a file");
+  assert.equal(fs.existsSync(blockedWorkspace), false);
+});
+
+test("startControllerDaemon always returns a promise", async (t) => {
+  const { main } = loadWithDaemon(t);
+  const pending = vm.runInContext(
+    `startControllerDaemon(computerController("local"), "not a Space address")`,
+    main.context,
+  );
+  assert.equal(typeof pending.then, "function");
+  await assert.rejects(pending, /not usable/);
 });
 
 test("pairing again keeps the Workspace already saved in computer.json", async (t) => {

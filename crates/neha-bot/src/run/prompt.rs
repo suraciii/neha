@@ -684,7 +684,10 @@ fn local_computer_prompt(
     let locked_folders = links
         .and_then(|links| links.channel_version(home))
         .is_none_or(|version| version >= neha::computer::WORKSPACE_MANAGEMENT_VERSION);
-    if !computer.workspace.trim().is_empty() {
+    // The Run's own pinned directory wins over the record and the live
+    // greeting, so a Run that keeps working across a mid-Run workspace change
+    // still names the folder it actually uses.
+    if let Some(workspace) = crate::computer_access::run_workspace(state, run_view, home, links) {
         let folder = if locked_folders {
             bot_view.effective_workspace_dir()
         } else {
@@ -694,7 +697,7 @@ fn local_computer_prompt(
             " Your default directory on this machine is `{}`.",
             prompt_line(&format!(
                 "{}{separator}{}",
-                computer.workspace.trim_end_matches(['/', '\\']).to_owned(),
+                workspace.trim_end_matches(['/', '\\']),
                 folder
             ))
         ));
@@ -725,15 +728,24 @@ fn local_computer_prompt(
 /// identifier folder and cannot create the shared directory, so it receives no
 /// `../shared/` guidance.
 fn shares_computer(state: &State, run: Id, links: Option<&dyn BotLinksPort>) -> bool {
-    let Some(computer_id) = state.runs.get(&run).and_then(|run| run.computer) else {
+    let Some(run_view) = state.runs.get(&run) else {
         return false;
     };
+    let Some(bot_view) = state.bots.get(&run_view.bot) else {
+        return false;
+    };
+    let computer_id = crate::computer_access::home_computer(run_view, bot_view);
     let Some(computer) = state.computers.get(&computer_id) else {
         return false;
     };
     match computer.kind.as_str() {
         "hosted" => computer.sharing == ComputerSharing::Shared,
         "local" => {
+            // Another User's Local Run hides the owner's directories, so it
+            // gets no shared-directory guidance either.
+            if run_view.acting != computer.owner {
+                return false;
+            }
             if links
                 .and_then(|links| links.channel_version(computer_id))
                 .is_some_and(|version| version < neha::computer::WORKSPACE_MANAGEMENT_VERSION)
@@ -3224,6 +3236,8 @@ mod tests {
                 versions: version
                     .map(|version| HashMap::from([(local.computer, version)]))
                     .unwrap_or_default(),
+                reported: HashMap::new(),
+                pinned: HashMap::new(),
             };
             prompt_for_with_previews(
                 &state,
@@ -3261,6 +3275,127 @@ mod tests {
         let unknown = prompt_with(None);
         assert!(unknown.contains("/home/ada/Neha/English"), "{unknown}");
         assert!(unknown.contains("../shared/"), "{unknown}");
+    }
+
+    #[test]
+    fn a_local_prompt_names_the_runs_pinned_or_live_workspace_before_the_record() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Recorded".to_owned();
+        }
+        local.state.bots.get_mut(&local.bot).unwrap().workspace_dir = Some("English".to_owned());
+        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let prompt = |reported: HashMap<Id, String>, pinned: HashMap<(Id, Id), String>| {
+            let links = DeclaredPathLinks {
+                styles: HashMap::from([(local.computer, PathStyle::Posix)]),
+                versions: HashMap::from([(
+                    local.computer,
+                    neha::computer::WORKSPACE_MANAGEMENT_VERSION,
+                )]),
+                reported,
+                pinned,
+            };
+            prompt_for_with_previews(
+                &state,
+                "Scout",
+                local.bot,
+                local.chat,
+                local.run,
+                local.owner,
+                "",
+                "",
+                &[],
+                Some(&links),
+            )
+        };
+        let pinned = HashMap::from([((local.run, local.computer), "/home/ada/Pinned".to_owned())]);
+        let reported = HashMap::from([(local.computer, "/home/ada/Live".to_owned())]);
+
+        let text = prompt(reported.clone(), pinned.clone());
+        assert!(
+            text.contains("/home/ada/Pinned/English"),
+            "the Run's pinned directory wins: {text}"
+        );
+        assert!(!text.contains("/home/ada/Live"), "{text}");
+        assert!(!text.contains("/home/ada/Recorded"), "{text}");
+
+        let text = prompt(reported, HashMap::new());
+        assert!(
+            text.contains("/home/ada/Live/English"),
+            "a live greeting comes before the record: {text}"
+        );
+
+        let text = prompt(HashMap::new(), pinned);
+        assert!(
+            text.contains("/home/ada/Pinned/English"),
+            "a pinned directory still wins without a live greeting: {text}"
+        );
+
+        let text = prompt(HashMap::new(), HashMap::new());
+        assert!(
+            text.contains("/home/ada/Recorded/English"),
+            "the recorded Workspace is the last fallback: {text}"
+        );
+    }
+
+    #[test]
+    fn a_local_run_without_a_computer_infers_it_from_the_bot_and_hides_shared_for_another_user() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        // The Run was recorded before it named its Computer; the Bot's Home
+        // Computer decides instead.
+        local.state.runs.get_mut(&local.run).unwrap().computer = None;
+        let mut second = local.state.bots[&local.bot].clone();
+        second.id = Id::new();
+        second.chat = Id::new();
+        local.state.bots.insert(second.id, second);
+        let prompt = |acting: Id| {
+            let mut state = local.state.clone();
+            state.runs.get_mut(&local.run).unwrap().acting = acting;
+            let state = neha_record::state::SharedState::from_state(state);
+            let links = DeclaredPathLinks {
+                styles: HashMap::new(),
+                versions: HashMap::from([(
+                    local.computer,
+                    neha::computer::WORKSPACE_MANAGEMENT_VERSION,
+                )]),
+                reported: HashMap::new(),
+                pinned: HashMap::new(),
+            };
+            prompt_for_with_previews(
+                &state,
+                "Scout",
+                local.bot,
+                local.chat,
+                local.run,
+                acting,
+                "",
+                "",
+                &[],
+                Some(&links),
+            )
+        };
+
+        let owner_prompt = prompt(local.owner);
+        assert!(
+            owner_prompt.contains("../shared/"),
+            "the Bot's own Home Computer supplies the shared directory: {owner_prompt}"
+        );
+        let other_prompt = prompt(Id::new());
+        assert!(
+            other_prompt.contains("restricted Local Computer"),
+            "another User gets the hidden-directory prompt: {other_prompt}"
+        );
+        assert!(
+            !other_prompt.contains("../shared/"),
+            "a hidden directory gets no shared-directory guidance: {other_prompt}"
+        );
     }
 
     #[test]
@@ -3897,6 +4032,8 @@ mod tests {
     struct DeclaredPathLinks {
         styles: HashMap<Id, PathStyle>,
         versions: HashMap<Id, u32>,
+        reported: HashMap<Id, String>,
+        pinned: HashMap<(Id, Id), String>,
     }
 
     impl BotLinksPort for DeclaredPathLinks {
@@ -3908,6 +4045,12 @@ mod tests {
         }
         fn declared_path_style(&self, computer: Id) -> Option<PathStyle> {
             self.styles.get(&computer).copied()
+        }
+        fn run_workspace(&self, run: Id, computer: Id) -> Option<String> {
+            self.pinned.get(&(run, computer)).cloned()
+        }
+        fn reported_workspace(&self, computer: Id) -> Option<String> {
+            self.reported.get(&computer).cloned()
         }
         fn hosted_workers(&self) -> bool {
             false
@@ -3969,6 +4112,8 @@ mod tests {
         let links = DeclaredPathLinks {
             styles: HashMap::from([(local.computer, PathStyle::Windows)]),
             versions: HashMap::new(),
+            reported: HashMap::new(),
+            pinned: HashMap::new(),
         };
 
         let (tools, _skills) = run_tools_and_skills(
@@ -4080,6 +4225,8 @@ mod tests {
                 (granted_posix, PathStyle::Posix),
             ]),
             versions: HashMap::new(),
+            reported: HashMap::new(),
+            pinned: HashMap::new(),
         };
 
         let (tools, _skills) = run_tools_and_skills(
@@ -4138,6 +4285,8 @@ mod tests {
         let links = DeclaredPathLinks {
             styles: HashMap::from([(win_pc, PathStyle::Windows)]),
             versions: HashMap::new(),
+            reported: HashMap::new(),
+            pinned: HashMap::new(),
         };
         let (tools, _skills) = run_tools_and_skills(
             &state,

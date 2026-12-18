@@ -1,6 +1,7 @@
 @layer primitives {
   /* The raised File Card shares the standalone content elevation. */
   .file-card {
+    flex-wrap: wrap;
     border-radius: var(--r-xl);
     background: var(--card-surface);
     box-shadow: var(--elev-card);
@@ -16,6 +17,9 @@
   }
 
   .file-card__notice {
+    /* A note takes the whole row below the actions instead of squeezing
+       beside them. */
+    flex-basis: 100%;
     margin: 0;
     padding: 0 var(--sp-3) var(--sp-2);
     color: var(--ink-4);

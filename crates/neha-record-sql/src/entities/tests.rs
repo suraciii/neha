@@ -452,6 +452,7 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
         standing_work_paused: false,
         allow_personal_providers_setting: None,
         desktop_quotas: None,
+        used_bot_workspace_dirs: Vec::new(),
         user_order: Vec::new(),
         computer_order: vec![id],
         group_order: Vec::new(),

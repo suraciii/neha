@@ -172,7 +172,9 @@
       opacity: 1;
     }
     .file-card--preview:hover .file-card__download,
-    .file-card--preview:focus-within .file-card__download {
+    .file-card--preview:focus-within .file-card__download,
+    .file-card--preview:hover .file-card__actions,
+    .file-card--preview:focus-within .file-card__actions {
       pointer-events: auto;
     }
   }

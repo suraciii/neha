@@ -1,0 +1,59 @@
+@layer pages {
+  /* The Library's desktop File row: the whole line is the Open control, and a
+     compact save control sits beside it on the same control grid as the row's
+     pin. The open control's negative block margin reaches the row's own
+     padding, so its hover field is the row itself. */
+  .bot-library__open {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--sp-3);
+    margin-block: -10px;
+    min-width: 0;
+    padding: 10px 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-library__open:disabled {
+    cursor: default;
+  }
+
+  .bot-library__open:hover:not(:disabled),
+  .bot-library__open:focus-visible:not(:disabled) {
+    background: var(--ink-hover-soft);
+  }
+
+  .bot-library__save {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-library__save:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .bot-library__save:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+}

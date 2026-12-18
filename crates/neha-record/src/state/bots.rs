@@ -35,6 +35,11 @@ where
         .model
         .and_then(|model| state.model(&model))
         .map(|model| model.name.clone());
+    let used_workspace_dir = data
+        .workspace_dir
+        .as_deref()
+        .map_or_else(|| data.bot.to_string(), str::to_owned)
+        .to_ascii_lowercase();
     state.insert_bot(
         data.bot,
         BotView {
@@ -67,6 +72,9 @@ where
             usage: Default::default(),
         },
     );
+    let mut used_workspace_dirs = state.used_bot_workspace_dirs();
+    used_workspace_dirs.insert(used_workspace_dir);
+    state.set_used_bot_workspace_dirs(used_workspace_dirs);
     state.remove_screen_moved_from(&data.bot);
     Ok(())
 }
@@ -401,6 +409,8 @@ where
     // the record, so the Space does not offer another one; the resolver can
     // still choose another Bot the User already owns.
     state.retain_primary_bots(|_, bot| *bot != data.bot);
+    // The deleted Bot's folder name stays in `used_bot_workspace_dirs`: the
+    // directory may still hold its files, so no later Bot may inherit it.
     state.remove_bot(&data.bot);
     Ok(())
 }

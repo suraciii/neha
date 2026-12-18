@@ -26,6 +26,7 @@ export interface ShellContext {
   checkForUpdateFromMenu?: () => Promise<any>;
   cleanup?: () => any;
   clearSpaceCookies?: (origin: any, onlyName?: any) => Promise<any>;
+  clearOpenedFiles?: () => any;
   cliComputerConfigFile?: () => any;
   closePicker?: () => any;
   closeSpace?: (child: any) => Promise<any>;
@@ -93,6 +94,7 @@ export interface ShellContext {
   notePage?: (entry: any, url: any) => any;
   openLocalSpace?: () => Promise<any>;
   openLocalSpaceInBrowser?: () => Promise<{ ok: boolean; message?: string }>;
+  openedFilesRoot?: () => any;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any, options?: { rememberRoot?: boolean }) => Promise<any>;
@@ -200,6 +202,7 @@ export interface ShellContext {
   watchForLocalLogin?: (origin: any) => any;
   watchTitle?: (entry: any) => any;
   workspaceConflict?: (controller: any, workspace: any) => any;
+  workspaceMountProblem?: (workspace: any) => any;
   waitRemoteLogin?: () => Promise<any>;
   writeModel?: (next: any) => any;
   writeTicketFile?: (origin: string, ticket: string) => Promise<string>;

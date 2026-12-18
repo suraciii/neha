@@ -1091,7 +1091,10 @@ macro_rules! define_state_access {
                 fn $oretain(&mut self, mut keep: impl FnMut(&Id) -> bool) { self.$ofield.retain(|id| keep(id)); }
             )*
             $(
-                fn $cfield(&self) -> $ctype { self.$cfield }
+                // Most scalars are Copy, but a set-valued scalar still
+                // returns an owned snapshot of the committed value.
+                #[allow(clippy::clone_on_copy)]
+                fn $cfield(&self) -> $ctype { self.$cfield.clone() }
                 fn $cset(&mut self, value: $ctype) { self.$cfield = value; }
             )*
             fn group_thread(&self, group: Id, thread: Id) -> Lookup<&ThreadView, super::overlay::GroupThreads> {
@@ -1663,6 +1666,7 @@ define_state_access! {
     scalar standing_work_paused : bool { set set_standing_work_paused; };
     scalar allow_personal_providers_setting : Option<bool> { set set_allow_personal_providers_setting; };
     scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };
+    scalar used_bot_workspace_dirs : BTreeSet<String> { set set_used_bot_workspace_dirs; };
     scalar roster_seq : Option<Seq> { set set_roster_seq; };
 
 }

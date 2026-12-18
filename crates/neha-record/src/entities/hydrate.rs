@@ -210,6 +210,11 @@ pub fn hydrate_hot_state_checked(
                 state.standing_work_paused = dto.standing_work_paused;
                 state.allow_personal_providers_setting = dto.allow_personal_providers_setting;
                 state.desktop_quotas = dto.desktop_quotas;
+                state.used_bot_workspace_dirs = dto
+                    .used_bot_workspace_dirs
+                    .into_iter()
+                    .map(|directory| directory.to_ascii_lowercase())
+                    .collect();
                 state.user_order = dto.user_order;
                 state.computer_order = dto.computer_order;
                 state.group_order = dto.group_order;
@@ -653,6 +658,14 @@ pub fn hydrate_hot_state_checked(
 
     hydrate_hot_projections(&mut state, &active_runs, hot_projections, max_updated_seq)?;
 
+    // A Bot recorded before folder tombstones existed still occupies its
+    // folder. Keep that name so deleting it later never frees a directory its
+    // files may remain in.
+    for bot in state.bots.values() {
+        state
+            .used_bot_workspace_dirs
+            .insert(bot.effective_workspace_dir().to_ascii_lowercase());
+    }
     state.roster_seq = roster_watermark;
     Ok(state)
 }

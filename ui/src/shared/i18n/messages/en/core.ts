@@ -542,8 +542,13 @@ const core = {
   // The desktop shell's own File actions, shared by the File card, the image
   // viewer, and the Library rows.
   "file.open": "Open",
+  "file.openFailed": "Couldn't open this file: {error}",
+  "file.openNamed": "Open {name}",
   "file.revealed": "Showed the file in the file manager",
   "file.saveAs": "Save as…",
+  "file.saveAsNamed": "Save {name} as…",
+  "file.saveFailed": "Couldn't save this file: {error}",
+  "file.unavailable": "The file could not be reached.",
   "format.today": "Today",
   "group.threads.retry": "Try again",
   "console.login.forgot": "Forgot password?",

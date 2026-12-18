@@ -2482,7 +2482,7 @@ pub(super) fn refuse_protected_workspace_in(
 
 /// Refuses a Workspace that overlaps any protected directory or any of
 /// `others`.
-fn refuse_workspace_among(
+pub(super) fn refuse_workspace_among(
     config_directory: &Path,
     others: &[PathBuf],
     workspace: &Path,

@@ -417,7 +417,7 @@ const MESSAGES = Object.freeze({
     pairDetail: (origin, workspace) =>
       [
         `Space: ${origin}`,
-        `工作区：${workspace}`,
+        `工作目录：${workspace}`,
         "",
         "Neha 将在此运行本地电脑。只有在你允许时，这个 Space 中的 Bot 才能使用这台电脑。",
         "你可以随时退出 Neha，使这台电脑离线。",

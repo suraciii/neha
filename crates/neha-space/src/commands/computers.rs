@@ -2115,13 +2115,18 @@ async fn local_workspace_update(
     let normalized = neha::folder::normalize_workspace_for(path, style).map_err(|error| {
         ApiError::invalid_argument(format!("a working directory {}", error.reason()))
     })?;
-    let _assignment = context.locks.computer_assignments().await;
+    // One Local Computer changes its working directory at a time. The gate is
+    // per Computer, so the slow daemon round trip never blocks another
+    // Computer's changes or assignments; the global assignment lock is taken
+    // only after the acknowledgement for the final check and append.
+    let _change = context.locks.workspace_change(current.id).await;
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
-    // Re-validate under the lock: ownership, kind, and any concurrent change.
+    // Re-validate under the per-Computer gate: ownership, kind, and any
+    // concurrent workspace change.
     let (current, _) = {
         let state = context
             .state
@@ -2129,6 +2134,7 @@ async fn local_workspace_update(
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)?
     };
+    let old_workspace = current.workspace.clone();
     let link = context.links.link(current.id).ok_or_else(|| {
         ApiError::invalid_argument(
             "This computer is offline. Connect it before changing its working directory.",
@@ -2184,7 +2190,41 @@ async fn local_workspace_update(
             "the Computer named an empty working directory",
         ));
     }
-    link.set_reported_workspace(Some(canonical.clone()));
+
+    // Record the change under the short global lock. The daemon already
+    // serves `canonical`; if the record cannot follow, put the daemon back on
+    // the recorded directory (or close its channel) before answering an error,
+    // and publish the new reported directory only after the record commits.
+    let _assignment = context.locks.computer_assignments().await;
+    let replayed =
+        match replay_owned_computer(context.store, command_id, &fingerprint, account).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                drop(_assignment);
+                rollback_workspace_change(context, &link, &old_workspace).await;
+                return Err(error);
+            }
+        };
+    if let Some(outcome) = replayed {
+        drop(_assignment);
+        rollback_workspace_change(context, &link, &old_workspace).await;
+        return Ok(outcome);
+    }
+    let validated = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)
+    };
+    let (current, _) = match validated {
+        Ok(found) => found,
+        Err(error) => {
+            drop(_assignment);
+            rollback_workspace_change(context, &link, &old_workspace).await;
+            return Err(error);
+        }
+    };
     let mut updated = current.clone();
     updated.workspace = canonical.clone();
     let result = json!(viewed_computer(
@@ -2202,7 +2242,7 @@ async fn local_workspace_update(
     });
     let draft =
         EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data).at_version(2);
-    let appended = append(
+    let appended = match append(
         context.store,
         command_id,
         fingerprint,
@@ -2210,10 +2250,22 @@ async fn local_workspace_update(
         Some(result.clone()),
         None,
     )
-    .await?;
+    .await
+    {
+        Ok(appended) => appended,
+        Err(error) => {
+            drop(_assignment);
+            rollback_workspace_change(context, &link, &old_workspace).await;
+            return Err(error);
+        }
+    };
     if appended.existing {
+        drop(_assignment);
+        rollback_workspace_change(context, &link, &old_workspace).await;
         return recorded_outcome(context.store, command_id).await;
     }
+    link.set_reported_workspace(Some(canonical));
+    drop(_assignment);
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -2221,6 +2273,38 @@ async fn local_workspace_update(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+/// Tries to put the daemon back on the directory the record kept after the
+/// Space failed to record a change the daemon already applied.
+///
+/// A record with no directory has no old path to restore, and a daemon that
+/// refuses the restore may still serve the refused change: closing its channel
+/// makes the next greeting and bind use the record again.
+async fn rollback_workspace_change(
+    context: &CommandContext<'_>,
+    link: &Arc<crate::computer_link::ComputerLink>,
+    old_workspace: &str,
+) {
+    if old_workspace.trim().is_empty() {
+        context.links.disconnect(link);
+        return;
+    }
+    let request = context.links.next_id();
+    let restored = matches!(
+        tokio::time::timeout(
+            WORKSPACE_CHANGE_TIMEOUT,
+            link.set_workspace(request, old_workspace.to_owned()),
+        )
+        .await,
+        Ok(Answer::WorkspaceUpdated {
+            workspace: Some(ref workspace),
+            error: None,
+        }) if workspace == old_workspace
+    );
+    if !restored {
+        context.links.disconnect(link);
+    }
 }
 
 /// Changes an SSH Computer's default remote directory.
@@ -2303,7 +2387,6 @@ async fn ssh_workspace_update(
     })
 }
 
-/// Renames one of the caller's Desktops.
 /// Renames one of the caller's Computers.
 pub(crate) async fn computer_rename(
     context: &CommandContext<'_>,
@@ -7500,6 +7583,227 @@ mod tests {
         assert_eq!(event.kind, EventKind::ComputerUpdated);
         assert_eq!(event.version, 2);
         assert_eq!(event.data["workspace"], "/home/ada/Work");
+    }
+
+    #[tokio::test]
+    async fn a_workspace_change_gate_is_per_computer() {
+        let (space, account, first) = local_computer_space("/home/ada/Neha").await;
+        let second = Id::new();
+        space
+            .record(
+                Id::new(),
+                "second-local-computer",
+                vec![EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(account.id),
+                    json!({
+                        "computer": second,
+                        "owner": account.id,
+                        "kind": "local",
+                        "workspace": "/home/ada/Other",
+                        "name": "Other Laptop",
+                        "sharing": "shared",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let (link, mut outgoing) =
+            connect_test_link(&links, second, neha_computer::channel::CHANNEL_VERSION);
+        let mut context = space.context();
+        context.links = &links;
+        // Hold one Computer's workspace gate: another Computer's change must
+        // not wait on it, nor on the global assignment lock during its RPC.
+        let held = space.plane.locks.workspace_change(first).await;
+        let mut update = Box::pin(computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "other-computer-workspace".to_owned(),
+            workspace_update(second, Some("/home/ada/OtherWork")),
+        ));
+        let request = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, workspace }) => {
+                    assert_eq!(workspace, "/home/ada/OtherWork");
+                    id
+                }
+                other => panic!("expected the workspace request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the second Computer waited on another Computer's gate: ok={}", result.is_ok())
+            }
+        };
+        assert!(
+            !space.plane.locks.computer_assignments_held_for_test(),
+            "the workspace RPC must not hold the Computer-assignment lock"
+        );
+        link.deliver(
+            request,
+            Answer::WorkspaceUpdated {
+                workspace: Some("/home/ada/OtherWork".to_owned()),
+                error: None,
+            },
+        );
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), update)
+            .await
+            .expect("the other Computer's change finishes")
+            .expect("the change commits");
+        assert_eq!(outcome.result["workspace"], "/home/ada/OtherWork");
+        assert_eq!(
+            link.reported_workspace().as_deref(),
+            Some("/home/ada/OtherWork")
+        );
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn a_failed_workspace_record_rolls_the_daemon_back() {
+        let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let (link, mut outgoing) =
+            connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
+        let mut context = space.context();
+        context.links = &links;
+        space
+            .plane
+            .store
+            .refuse_next_append_matching_for_test("workspace-rollback");
+        let mut update = Box::pin(computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "workspace-rollback".to_owned(),
+            workspace_update(computer, Some("/home/ada/Work")),
+        ));
+        let request = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, workspace }) => {
+                    assert_eq!(workspace, "/home/ada/Work");
+                    id
+                }
+                other => panic!("expected the workspace request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its workspace request: ok={}", result.is_ok())
+            }
+        };
+        link.deliver(
+            request,
+            Answer::WorkspaceUpdated {
+                workspace: Some("/home/ada/Work".to_owned()),
+                error: None,
+            },
+        );
+        // The record append fails after the daemon applied the change: the
+        // Space restores the recorded directory before answering the error.
+        let rollback = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, workspace }) => {
+                    assert_eq!(workspace, "/home/ada/Neha");
+                    id
+                }
+                other => panic!("expected the rollback request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its rollback request: ok={}", result.is_ok())
+            }
+        };
+        link.deliver(
+            rollback,
+            Answer::WorkspaceUpdated {
+                workspace: Some("/home/ada/Neha".to_owned()),
+                error: None,
+            },
+        );
+        let error = match update.await {
+            Err(error) => error,
+            Ok(_) => panic!("the failed record answers an error"),
+        };
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            "/home/ada/Neha"
+        );
+        assert_eq!(
+            link.reported_workspace(),
+            None,
+            "a failed record publishes no new reported directory"
+        );
+        assert!(
+            links.online(computer),
+            "a successful rollback keeps the channel connected"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_workspace_rollback_disconnects_the_channel() {
+        let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let (link, mut outgoing) =
+            connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
+        let mut context = space.context();
+        context.links = &links;
+        space
+            .plane
+            .store
+            .refuse_next_append_matching_for_test("workspace-disconnect");
+        let mut update = Box::pin(computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "workspace-disconnect".to_owned(),
+            workspace_update(computer, Some("/home/ada/Work")),
+        ));
+        let request = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, .. }) => id,
+                other => panic!("expected the workspace request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its workspace request: ok={}", result.is_ok())
+            }
+        };
+        link.deliver(
+            request,
+            Answer::WorkspaceUpdated {
+                workspace: Some("/home/ada/Work".to_owned()),
+                error: None,
+            },
+        );
+        let rollback = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, workspace }) => {
+                    assert_eq!(workspace, "/home/ada/Neha");
+                    id
+                }
+                other => panic!("expected the rollback request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its rollback request: ok={}", result.is_ok())
+            }
+        };
+        // The daemon refuses the restore: the Space closes the channel so its
+        // next greeting and bind use the recorded directory again.
+        link.deliver(
+            rollback,
+            Answer::WorkspaceUpdated {
+                workspace: None,
+                error: Some("cannot restore".to_owned()),
+            },
+        );
+        let error = match update.await {
+            Err(error) => error,
+            Ok(_) => panic!("the failed record answers an error"),
+        };
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert!(!links.online(computer), "the un-restored channel is closed");
+        assert!(link.is_closed());
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            "/home/ada/Neha"
+        );
     }
 
     #[tokio::test]
