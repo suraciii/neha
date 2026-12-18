@@ -54,6 +54,7 @@ impl TestSpace {
             None,
             Arc::new(crate::server::test_support::TestSessionAuthority),
             None,
+            None,
         )
         .await
     }
@@ -61,7 +62,7 @@ impl TestSpace {
     pub(crate) async fn open_with_authority(
         authority: Arc<dyn crate::seam::SessionAuthority>,
     ) -> Self {
-        Self::open_with(None, authority, None).await
+        Self::open_with(None, authority, None, None).await
     }
 
     /// Opens a Space whose shared assist helper uses a custom timeout, so a
@@ -72,6 +73,22 @@ impl TestSpace {
             None,
             Arc::new(crate::server::test_support::TestSessionAuthority),
             Some(timeout),
+            None,
+        )
+        .await
+    }
+
+    /// Opens a Space under a Control Plane whose Deployment Models seam is
+    /// present, so a command reads the hosted Model catalog.
+    #[cfg(test)]
+    pub(crate) async fn open_with_delegated_models(
+        delegated: Arc<dyn crate::seam::DelegatedModels>,
+    ) -> Self {
+        Self::open_with(
+            None,
+            Arc::new(crate::server::test_support::TestSessionAuthority),
+            None,
+            Some(delegated),
         )
         .await
     }
@@ -80,6 +97,7 @@ impl TestSpace {
         worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
         authority: Arc<dyn crate::seam::SessionAuthority>,
         assist_timeout: Option<std::time::Duration>,
+        delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
     ) -> Self {
         let hosted_workers = worker_runtime.is_some();
         let directory = tempfile::tempdir().unwrap();
@@ -141,6 +159,7 @@ impl TestSpace {
             local_plugins: Some(crate::local::local_plugin_root(&home)),
             blobs: Arc::new(blobs),
             secrets,
+            channels: None,
             assist: match assist_timeout {
                 Some(timeout) => {
                     crate::assist_llm::Assist::with_timeout(Arc::clone(&model), timeout)
@@ -179,7 +198,7 @@ impl TestSpace {
             authority,
             directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
             space_id: Id::new().to_string(),
-            models: None,
+            models: delegated_models,
             deployment_plugins: None,
             hosted_compute: None,
             quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),

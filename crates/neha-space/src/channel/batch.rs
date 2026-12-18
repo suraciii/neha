@@ -83,6 +83,24 @@ impl<T> WaitingBatch<T> {
             .collect()
     }
 
+    /// Removes and returns every open window, ignoring its deadline.
+    ///
+    /// A stopping Space flushes its buffered cards instead of dropping them.
+    pub(crate) fn drain_all(&mut self) -> Vec<(Id, Vec<T>)> {
+        let connections: Vec<Id> = self.windows.keys().copied().collect();
+        connections
+            .into_iter()
+            .filter_map(|connection| {
+                self.windows.remove(&connection).map(|window| {
+                    (
+                        connection,
+                        window.entries.into_iter().map(|(_, value)| value).collect(),
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// Returns the number of open windows, for tests.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -154,6 +172,8 @@ impl<T> TerminalBatch<T> {
 
     /// Removes and returns every window whose sliding deadline has passed.
     pub(crate) fn due(&mut self, now: i64) -> Vec<(Id, Vec<T>)> {
+        self.seen
+            .retain(|_, seen_at| now.saturating_sub(*seen_at) <= TERMINAL_SEEN_TTL_US);
         let due: Vec<Id> = self
             .windows
             .iter()
@@ -161,6 +181,21 @@ impl<T> TerminalBatch<T> {
             .map(|(connection, _)| *connection)
             .collect();
         due.into_iter()
+            .filter_map(|connection| {
+                self.windows
+                    .remove(&connection)
+                    .map(|window| (connection, window.entries))
+            })
+            .collect()
+    }
+
+    /// Removes and returns every open window, ignoring its deadline.
+    ///
+    /// A stopping Space flushes its buffered results instead of dropping them.
+    pub(crate) fn drain_all(&mut self) -> Vec<(Id, Vec<T>)> {
+        let connections: Vec<Id> = self.windows.keys().copied().collect();
+        connections
+            .into_iter()
             .filter_map(|connection| {
                 self.windows
                     .remove(&connection)
@@ -323,6 +358,40 @@ mod tests {
             "failed",
             TERMINAL_BATCH_QUIET_US + 1 + TERMINAL_SEEN_TTL_US + 1
         ));
+    }
+
+    #[test]
+    fn a_due_flush_drops_expired_seen_entries_too() {
+        let connection = connection();
+        let mut batch = TerminalBatch::default();
+        assert!(batch.push(connection, 7, "completed", 0));
+        // A due call that flushes the window also clears the expired `seen`
+        // entry, so the deduplication map cannot grow unbounded.
+        assert_eq!(
+            batch.due(TERMINAL_BATCH_QUIET_US),
+            vec![(connection, vec!["completed"])]
+        );
+        assert_eq!(batch.seen.len(), 1);
+        assert!(batch.due(TERMINAL_SEEN_TTL_US + 1).is_empty());
+        assert!(batch.seen.is_empty());
+    }
+
+    #[test]
+    fn draining_a_stopping_space_returns_every_buffered_entry() {
+        let first = connection();
+        let second = connection();
+        let mut waiting = WaitingBatch::default();
+        waiting.push(first, Id::new(), "approval", 0);
+        waiting.push(second, Id::new(), "question", 0);
+        let mut drained = waiting.drain_all();
+        drained.sort_by_key(|(connection, _)| *connection);
+        assert_eq!(drained.len(), 2);
+        assert_eq!(waiting.len(), 0);
+
+        let mut terminal = TerminalBatch::default();
+        terminal.push(first, 1, "completed", 0);
+        assert_eq!(terminal.drain_all(), vec![(first, vec!["completed"])]);
+        assert!(terminal.drain_all().is_empty());
     }
 
     #[test]
