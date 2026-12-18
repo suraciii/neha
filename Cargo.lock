@@ -984,7 +984,7 @@ dependencies = [
  "p521",
  "pbkdf2",
  "pkcs8",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rsa",
  "sec1",
  "serde",
@@ -1955,9 +1955,9 @@ dependencies = [
 
 [[package]]
 name = "http"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
+checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
 dependencies = [
  "bytes",
  "itoa",
@@ -2013,9 +2013,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.13.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -2063,9 +2063,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-util"
-version = "0.1.21"
+version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
+checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2080,6 +2080,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
+ "sync_wrapper",
  "tokio",
  "tower-service",
  "tracing",
@@ -2282,9 +2283,9 @@ dependencies = [
 
 [[package]]
 name = "ipnet"
-version = "2.12.2"
+version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -2318,12 +2319,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.0.3"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
- "jiff-core 1.0.2",
- "jiff-static 1.0.3",
+ "jiff-core 1.1.1",
+ "jiff-static 1.1.1",
  "jiff-tzdb-platform 1.0.0",
  "js-sys",
  "log",
@@ -2345,9 +2346,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.0.2"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
@@ -2366,11 +2367,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.0.3"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
- "jiff-core 1.0.2",
+ "jiff-core 1.1.1",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -2928,10 +2929,10 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "hmac",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "libc",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "sha2",
@@ -2958,7 +2959,7 @@ dependencies = [
  "hmac",
  "hyper",
  "hyper-util",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "libc",
  "neha",
  "neha-computer",
@@ -2971,7 +2972,7 @@ dependencies = [
  "neha-space-api",
  "neha-supervisor-docker",
  "qrcodegen",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "rpassword",
  "rustls",
@@ -3019,7 +3020,7 @@ dependencies = [
  "neha-record",
  "neha-vault",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "sha2",
@@ -3040,7 +3041,7 @@ dependencies = [
  "bytes",
  "data-encoding",
  "md-5",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "serde",
  "serde_json",
@@ -3068,7 +3069,7 @@ dependencies = [
  "neha-sandbox",
  "opentelemetry",
  "opentelemetry_sdk",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "rustls",
  "scopeguard",
@@ -3100,7 +3101,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.23.1",
  "libc",
- "rand 0.10.4",
+ "rand 0.10.5",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -3130,7 +3131,7 @@ dependencies = [
  "neha-telemetry",
  "p256",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "rsa",
  "serde",
@@ -3202,7 +3203,7 @@ dependencies = [
  "neha-telemetry",
  "p256",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "rsa",
  "serde",
@@ -3254,7 +3255,7 @@ dependencies = [
  "neha-net",
  "neha-sandbox",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "rustix",
  "semver",
@@ -3281,7 +3282,7 @@ dependencies = [
  "neha",
  "neha-net",
  "neha-telemetry",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "serde",
  "serde_json",
@@ -3308,7 +3309,7 @@ name = "neha-record"
 version = "2026.12.1"
 dependencies = [
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "neha",
  "proptest",
  "serde",
@@ -3327,7 +3328,7 @@ name = "neha-record-sql"
 version = "2026.12.1"
 dependencies = [
  "futures-util",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "neha",
  "neha-record",
  "neha-sql",
@@ -3356,7 +3357,7 @@ dependencies = [
  "http-body",
  "hyper",
  "hyper-util",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "sha2",
@@ -3420,7 +3421,7 @@ dependencies = [
  "opentelemetry_sdk",
  "p256",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "rustls",
  "sad-web-push",
@@ -3474,7 +3475,7 @@ dependencies = [
  "base64 0.23.1",
  "neha",
  "neha-net",
- "rand 0.10.4",
+ "rand 0.10.5",
  "russh",
  "russh-sftp",
  "rustix",
@@ -3560,7 +3561,7 @@ dependencies = [
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "prometheus",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde_json",
  "tracing",
  "tracing-opentelemetry",
@@ -3654,7 +3655,7 @@ checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
  "num-traits",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_core 0.10.1",
 ]
 
@@ -3980,7 +3981,7 @@ dependencies = [
  "delegate",
  "futures",
  "log",
- "rand 0.10.4",
+ "rand 0.10.5",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
@@ -4344,7 +4345,7 @@ dependencies = [
  "chacha20",
  "core_detect",
  "num-traits",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_xorshift",
  "regex-syntax",
  "rusty-fork",
@@ -4446,7 +4447,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_pcg",
  "ring",
  "rustc-hash",
@@ -4512,9 +4513,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -4684,7 +4685,7 @@ dependencies = [
  "hex",
  "hmac",
  "http",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "log",
  "percent-encoding",
  "sha1 0.11.0",
@@ -4857,7 +4858,7 @@ dependencies = [
  "pkcs5",
  "pkcs8",
  "polyval",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_core 0.10.1",
  "rsa",
  "russh-cryptovec",
@@ -4902,7 +4903,7 @@ dependencies = [
  "bytes",
  "dashmap",
  "gloo-timers",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "log",
  "serde",
  "serde_bytes",
@@ -4973,9 +4974,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -5153,9 +5154,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "screencapturekit"
-version = "12.0.1"
+version = "12.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cdad9dcfaa0590b9c4ac350775cd29570c5502d0d41c9c120f67645aae98493"
+checksum = "b2b212a51922b756cb842c02351ed7b0dab4db932b0a712be702be8264022dd4"
 dependencies = [
  "apple-cf",
  "apple-metal",
@@ -5392,7 +5393,7 @@ dependencies = [
  "indexmap 1.9.3",
  "indexmap 2.14.2",
  "jiff 0.2.46",
- "jiff 1.0.3",
+ "jiff 1.1.1",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
@@ -5732,7 +5733,7 @@ dependencies = [
  "log",
  "md-5",
  "memchr",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "sha2",
@@ -6438,7 +6439,7 @@ dependencies = [
  "http",
  "httparse",
  "log",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rustls",
  "rustls-pki-types",
  "sha1 0.11.0",
@@ -6819,7 +6820,7 @@ dependencies = [
  "der-parser",
  "hex",
  "nom 7.1.3",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_chacha 0.10.0",
  "serde",
  "serde_cbor_2",
