@@ -3621,6 +3621,7 @@ async fn create_bot_with_instructions_asks_in_a_group_under_a_tool_wide_allow_ru
                 chat: group,
                 text: "make Researcher".to_owned(),
                 file: None,
+                files: Vec::new(),
                 cwd: None,
                 cwd_writable: None,
                 mentions: vec![fixture.bot],
