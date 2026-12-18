@@ -26,6 +26,20 @@ const DESCRIPTION_KEYS: Record<string, MessageKey> = {
   sentry: "package.description.sentry",
 };
 
+// Built-in packages search under the words a reader in their own language
+// would type, not only the manifest's English keywords.
+const KEYWORDS_KEYS: Record<string, MessageKey> = {
+  coding: "package.keywords.coding",
+  context7: "package.keywords.context7",
+  drawio: "package.keywords.drawio",
+  excalidraw: "package.keywords.excalidraw",
+  fastmail: "package.keywords.fastmail",
+  gmail: "package.keywords.gmail",
+  linear: "package.keywords.linear",
+  notion: "package.keywords.notion",
+  sentry: "package.keywords.sentry",
+};
+
 // A package whose name is a product term carries localized copy instead of one
 // fixed spelling.
 const NAME_KEYS: Record<string, MessageKey> = {
@@ -98,4 +112,12 @@ export function packageDescription(
   const known = lookup(DESCRIPTION_KEYS, name);
   if (known === undefined) return fallback;
   return t(known, undefined, language);
+}
+
+export function packageKeywords(name: string, language?: Locale): string[] {
+  const known = lookup(KEYWORDS_KEYS, name);
+  if (known === undefined) return [];
+  return t(known, undefined, language)
+    .split(/\s+/)
+    .filter((word) => word !== "");
 }

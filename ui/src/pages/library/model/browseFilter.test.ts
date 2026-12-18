@@ -2,7 +2,12 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { IndexEntryView, PackageBrowseView, PackageIndexView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { browseFilterStart, isBuiltinBrowseEntry, matchesBrowseFilter } from "./browseFilter";
+import {
+  browseFilterStart,
+  isBuiltinBrowseEntry,
+  matchesBrowseFilter,
+  orderBrowseEntries,
+} from "./browseFilter";
 
 function entry(overrides: Partial<IndexEntryView> = {}): IndexEntryView {
   return {
@@ -98,5 +103,68 @@ describe("Discover filtering", () => {
     expect(
       matchesBrowseFilter(manual, data, { ...browseFilterStart, query: "team-calendar" }),
     ).toBe(true);
+  });
+
+  it("searches the localized keywords of official built-ins and not of another index", () => {
+    flush(() => setLocale("zh-CN"));
+    for (const [name, query] of [
+      ["drawio", "流程图"],
+      ["drawio", "白板"],
+      ["gmail", "邮箱"],
+      ["coding", "代码助手"],
+      ["notion", "表格"],
+    ] as const) {
+      expect(
+        matchesBrowseFilter(entry({ name }), data, { ...browseFilterStart, query }),
+        `${name} matches ${query}`,
+      ).toBe(true);
+    }
+    expect(
+      matchesBrowseFilter(entry({ index: 1, name: "drawio" }), data, {
+        ...browseFilterStart,
+        query: "流程图",
+      }),
+    ).toBe(false);
+  });
+
+  it("orders only the official built-ins for zh-CN and keeps remote indexes in place", () => {
+    const names = [
+      "context7",
+      "sentry",
+      "fastmail",
+      "linear",
+      "gmail",
+      "notion",
+      "coding",
+      "excalidraw",
+      "drawio",
+    ];
+    const builtins = names.map((name) => entry({ name }));
+    const remoteA = entry({ index: 1, name: "remote-z" });
+    const remoteB = entry({ index: 1, name: "remote-a" });
+    const mixed = [...builtins.slice(0, 4), remoteA, ...builtins.slice(4), remoteB];
+
+    flush(() => setLocale("zh-CN"));
+    const orderedZh = orderBrowseEntries(mixed, data);
+    expect(
+      orderedZh.filter((item) => isBuiltinBrowseEntry(item, data)).map((item) => item.name),
+    ).toEqual([
+      "drawio",
+      "excalidraw",
+      "coding",
+      "notion",
+      "gmail",
+      "linear",
+      "fastmail",
+      "sentry",
+      "context7",
+    ]);
+    expect(
+      orderedZh.filter((item) => !isBuiltinBrowseEntry(item, data)).map((item) => item.name),
+    ).toEqual(["remote-z", "remote-a"]);
+    expect(orderedZh.slice(9).map((item) => item.name)).toEqual(["remote-z", "remote-a"]);
+
+    flush(() => setLocale("en-US"));
+    expect(orderBrowseEntries(mixed, data)).toEqual(mixed);
   });
 });

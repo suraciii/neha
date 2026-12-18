@@ -25,6 +25,7 @@ import {
   browseFilterStart,
   isBuiltinBrowseEntry,
   matchesBrowseFilter,
+  orderBrowseEntries,
 } from "../model/browseFilter";
 import { directoryVerification, directoryVerificationKey } from "../model/directory";
 import { categoryLabel, packageDescription, packageName } from "../model/text";
@@ -107,12 +108,15 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
   const installedNames = createMemo(() => new Set(props.installed.map((pkg) => pkg.name)));
 
   function entries(): IndexEntryView[] {
-    return (props.data?.packages ?? []).filter((entry) => {
-      if (props.packagesLoaded && installedNames().has(entry.name) && !entry.update_available) {
-        return false;
-      }
-      return matchesBrowseFilter(entry, props.data, props.filter);
-    });
+    return orderBrowseEntries(
+      (props.data?.packages ?? []).filter((entry) => {
+        if (props.packagesLoaded && installedNames().has(entry.name) && !entry.update_available) {
+          return false;
+        }
+        return matchesBrowseFilter(entry, props.data, props.filter);
+      }),
+      props.data,
+    );
   }
 
   function categories(): CategoryChoice[] {

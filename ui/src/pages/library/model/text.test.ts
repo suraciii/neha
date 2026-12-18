@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { categoryLabel, displayPackageName, packageDescription, packageName } from "./text";
+import {
+  categoryLabel,
+  displayPackageName,
+  packageDescription,
+  packageKeywords,
+  packageName,
+} from "./text";
 
 describe("plugin text", () => {
   it("localizes built-in categories and leaves an unknown index category readable", () => {
@@ -60,5 +66,30 @@ describe("plugin text", () => {
     expect(packageName("toString")).toBe("toString");
     expect(packageDescription("constructor", "English manifest", "zh-CN")).toBe("English manifest");
     expect(categoryLabel("constructor", "zh-CN")).toBe("Constructor");
+  });
+
+  it("localizes the search keywords of a built-in package only by its official name", () => {
+    expect(packageKeywords("drawio", "zh-CN")).toEqual(
+      expect.arrayContaining(["流程图", "白板", "架构图"]),
+    );
+    expect(packageKeywords("gmail", "zh-CN")).toEqual(
+      expect.arrayContaining(["邮箱", "邮件", "收件箱"]),
+    );
+    expect(packageKeywords("coding", "zh-CN")).toEqual(
+      expect.arrayContaining(["编程", "代码助手"]),
+    );
+    expect(packageKeywords("context7", "zh-CN")).toEqual(
+      expect.arrayContaining(["开发文档", "库文档"]),
+    );
+    expect(packageKeywords("drawio", "en-US")).toEqual(
+      expect.arrayContaining(["flowchart", "whiteboard"]),
+    );
+    expect(packageKeywords("notion", "zh-CN")).toEqual(
+      expect.arrayContaining(["笔记", "文档", "表格"]),
+    );
+    expect(packageKeywords("linear", "zh-CN")).toEqual(expect.arrayContaining(["任务", "项目"]));
+    expect(packageKeywords("sentry", "zh-CN")).toEqual(expect.arrayContaining(["错误", "监控"]));
+    expect(packageKeywords("constructor", "zh-CN")).toEqual([]);
+    expect(packageKeywords("private-index", "zh-CN")).toEqual([]);
   });
 });
