@@ -232,6 +232,10 @@ export function createSettings(deps: SettingsDeps) {
   let invitationsRequest = 0;
   let invitationWriteRequest = 0;
   let rulesRequest = 0;
+  // A batch of removals raises a rule event for every rule it removes. While
+  // the batch runs, those events would read the half-removed list; the read
+  // after the loop covers every removal.
+  let batchRemovingRules = false;
   let myUsageRequest = 0;
   let spaceUsageRequest = 0;
   let spaceQuotaRequest = 0;
@@ -445,13 +449,18 @@ export function createSettings(deps: SettingsDeps) {
     const fail = beginWrite();
     let failed = false;
     let failure: unknown = null;
-    for (const rule of ruleIds) {
-      try {
-        await commands.command("rule_remove", { rule });
-      } catch (reason) {
-        failed = true;
-        failure = reason;
+    batchRemovingRules = true;
+    try {
+      for (const rule of ruleIds) {
+        try {
+          await commands.command("rule_remove", { rule });
+        } catch (reason) {
+          failed = true;
+          failure = reason;
+        }
       }
+    } finally {
+      batchRemovingRules = false;
     }
     // The list is the authority whether every removal succeeded or one found
     // its rule already gone, so a partial answer still shows the truth.
@@ -462,10 +471,6 @@ export function createSettings(deps: SettingsDeps) {
     }
     patch({ managing: false });
     return true;
-  }
-
-  async function removeRule(rule: string): Promise<boolean> {
-    return removeRules([rule]);
   }
 
   async function loadSettings() {
@@ -1705,6 +1710,7 @@ export function createSettings(deps: SettingsDeps) {
     () => deps.ruleEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
+      if (batchRemovingRules) return;
       if (untrack(() => deps.open() && effectiveSection() === "approvals")) void refreshRules();
     },
   );
@@ -1777,7 +1783,6 @@ export function createSettings(deps: SettingsDeps) {
     setReviewModel: preferences.setReviewModel,
     refreshRules,
     removeRules,
-    removeRule,
     startAuthenticator: session.startAuthenticator,
     confirmAuthenticator: session.confirmAuthenticator,
     removeAuthenticator: session.removeAuthenticator,

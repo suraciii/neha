@@ -401,7 +401,7 @@ describe("App with approvals", () => {
 
     flush(() => setLocale("zh-CN"));
     expect(header(view)).toContain("等待你的审批");
-    expect(headline(view)).toBe("允许 Scout 使用这台计算机？");
+    expect(headline(view)).toBe("允许 Scout 使用这台电脑？");
     expect(buttons(view).map((button) => button.textContent)).toEqual(["仅允许这一次", "拒绝"]);
 
     // A granted approval lets the Run work again, and the live row says so.

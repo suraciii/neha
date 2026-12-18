@@ -110,6 +110,14 @@ export function createBotPage(deps: BotPageDeps) {
   // A memory read is on its way, so a change waits for it and lets it read once
   // more when it lands rather than racing it with a second read.
   let memoryReading = false;
+  // The newest rules read a Bot page asked for. A rule event's read can
+  // overlap a write's, and the answers may land in any order; only the newest
+  // may replace the list.
+  let ruleReads = 0;
+  // A batch removal raises a rule event for every rule it removes. While the
+  // batch runs, that event's read would show the half-removed list; the read
+  // after the loop covers every removal.
+  let batchRemovingRules = false;
 
   // Applies one memory answer when it is newer than the one the page shows. A
   // read that lost the race answers about an older record, so its answer is
@@ -305,23 +313,25 @@ export function createBotPage(deps: BotPageDeps) {
   // Reads one Bot's rules again, so a change shows without a page reload. A
   // read that lands after the User opened another Bot is dropped.
   async function refreshRules() {
+    if (batchRemovingRules) return;
     const id = pageBot()?.id;
     if (!id) return;
     const gen = pageGen;
+    const req = ++ruleReads;
     try {
       const rules = await commands.readRules(id);
-      if (gen !== pageGen) return;
+      if (gen !== pageGen || req !== ruleReads) return;
       updateChat({ rules });
     } catch {
       // A failed read keeps the rules the page already shows.
     }
   }
 
-  // Sends one rule change and reads the Bot's rules again, so a change shows
-  // without a page reload. A write that lands after the User opened another Bot
-  // is dropped: the rules it would write belong to a Bot the User is not
-  // reading, and they may have moved on while the second read was on its way.
-  async function writeRule<K extends "rule_add" | "rule_remove">(
+  // Adds one rule and reads the Bot's rules again, so the change shows without
+  // a page reload. A write that lands after the User opened another Bot is
+  // dropped: the rule it would add belongs to a Bot the User is not reading,
+  // and the rules may have moved on while the second read was on its way.
+  async function writeRule<K extends "rule_add">(
     id: string,
     name: K,
     args: CommandArgs<K>,
@@ -338,15 +348,26 @@ export function createBotPage(deps: BotPageDeps) {
     // The write landed. A read that fails keeps the rows the page already
     // shows, but it does not turn the accepted write into a refusal.
     if (gen !== pageGen) return false;
+    const req = ++ruleReads;
     try {
       const rules = await commands.readRules(id);
       if (gen !== pageGen) return false;
+      if (req !== ruleReads) {
+        // A newer read is on its way and owns the list; the write still landed.
+        updateSettings({ managing: false });
+        return true;
+      }
       updateChat({ rules });
     } catch (reason) {
       // The write landed, so it is not a refusal. The failed refresh still
       // says why the list may be behind, and only the page that wrote clears
       // its own busy state.
       if (gen !== pageGen) return false;
+      if (req !== ruleReads) {
+        // A newer read owns the list; clear this page's busy state anyway.
+        updateSettings({ managing: false });
+        return true;
+      }
       updateSettings({ manageError: reason, managing: false });
       return true;
     }
@@ -377,31 +398,35 @@ export function createBotPage(deps: BotPageDeps) {
     updateSettings({ managing: true, manageError: null });
     let failed = false;
     let failure: unknown = null;
-    for (const rule of ruleIds) {
-      try {
-        await commands.write("rule_remove", { rule });
-      } catch (reason) {
-        failed = true;
-        failure = reason;
+    batchRemovingRules = true;
+    try {
+      for (const rule of ruleIds) {
+        try {
+          await commands.write("rule_remove", { rule });
+        } catch (reason) {
+          failed = true;
+          failure = reason;
+        }
       }
+    } finally {
+      batchRemovingRules = false;
     }
     if (gen !== pageGen) return false;
+    const req = ++ruleReads;
     try {
       const rules = await commands.readRules(id);
       if (gen !== pageGen) return false;
-      updateChat({ rules });
+      if (req === ruleReads) updateChat({ rules });
     } catch (reason) {
       if (gen !== pageGen) return false;
-      updateSettings({ manageError: failure ?? reason, managing: false });
-      return !failed;
+      if (req === ruleReads) {
+        updateSettings({ manageError: failure ?? reason, managing: false });
+        return !failed;
+      }
     }
     if (failed) updateSettings({ manageError: failure, managing: false });
     else updateSettings({ managing: false });
     return !failed;
-  }
-
-  async function removeRule(rule: string): Promise<void> {
-    await removeRules([rule]);
   }
 
   // A memory change names its Bot only when it adds an entry; a removal belongs
@@ -546,7 +571,6 @@ export function createBotPage(deps: BotPageDeps) {
     refreshRules,
     addRule,
     removeRules,
-    removeRule,
     memoryChanged,
     refreshMemories,
     saveMemory,

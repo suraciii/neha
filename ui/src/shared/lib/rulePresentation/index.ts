@@ -6,7 +6,7 @@
 import type { Bot, Computer, Rule, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computerIdentity";
-import { isComputerTool } from "@/shared/lib/computerTool";
+import { isComputerTool, LEGACY_SCREEN_TOOLS } from "@/shared/lib/computerTool";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 
 export type DisplayedRuleKind = "single" | "screen_family" | "app_family";
@@ -37,24 +37,6 @@ export interface RulePresentation {
   /** Accessible label for this item's removal control. */
   removeLabel: string;
 }
-
-// The screen tools the old built-in screen namespace recorded before a consent
-// carried `screen: true`. A legacy record can still name them, so they belong
-// to the same screen family as the current tools.
-const LEGACY_SCREEN_TOOLS = new Set([
-  "left_click",
-  "right_click",
-  "middle_click",
-  "double_click",
-  "triple_click",
-  "left_click_drag",
-  "mouse_move",
-  "scroll",
-  "type_text",
-  "press_key",
-  "key_combo",
-  "hold_key",
-]);
 
 interface FamilyDraft {
   kind: "screen_family" | "app_family";
@@ -101,7 +83,10 @@ function draftFor(
  * when that Computer is present. Every other rule stays single. Items keep the
  * order of their first underlying rule.
  */
-export function groupRulesForDisplay(rules: readonly Rule[]): DisplayedRuleItem[] {
+export function groupRulesForDisplay(
+  rules: readonly Rule[],
+  bots?: readonly Bot[],
+): DisplayedRuleItem[] {
   const families = new Map<string, FamilyDraft>();
   for (const rule of rules) {
     if (rule.app_computer != null) {
@@ -112,7 +97,16 @@ export function groupRulesForDisplay(rules: readonly Rule[]): DisplayedRuleItem[
     const tagged = rule.screen === true;
     const legacy = !tagged && isLegacyScreenRule(rule);
     if (!tagged && !legacy) continue;
-    const key = familyKey(["screen", rule.bot, rule.user, rule.effect, rule.computer ?? ""]);
+    // An older rule names no Computer while the same Bot's newer rule names its
+    // Home; both cover the same machine and read as one screen family.
+    const bot = bots?.find((known) => known.id === rule.bot);
+    const key = familyKey([
+      "screen",
+      rule.bot,
+      rule.user,
+      rule.effect,
+      rule.computer ?? bot?.computer ?? "",
+    ]);
     const draft = draftFor(families, key, "screen_family");
     draft.rules.push(rule);
     if (tagged) draft.screenTagged += 1;
