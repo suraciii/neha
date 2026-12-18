@@ -677,19 +677,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
             title={screenAria()}
           >
             <Icon name="monitor" size="sm" />
-            <span class="chat__screen-long">{screenLabel()}</span>
+            <span class="sr-only">{screenLabel()}</span>
           </button>
-        </Show>
-        <Show when={available() && !props.sidebarOpen && props.onBotSettings}>
-          <IconButton
-            class="chat__bot-settings"
-            icon="gear"
-            label={t("bot.settings.title")}
-            size="lg"
-            shape="circle"
-            variant="outline"
-            onClick={() => props.onBotSettings?.()}
-          />
         </Show>
         <Show when={available() && props.canStop}>
           <Button

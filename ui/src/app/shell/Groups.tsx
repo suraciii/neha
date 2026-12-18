@@ -33,6 +33,7 @@ interface GroupRowProps {
   preview?: Preview;
   unread: boolean;
   waitingOn: string | null | undefined;
+  collapsed?: boolean;
   onOpen: () => void;
 }
 
@@ -95,6 +96,7 @@ export function GroupRow(props: GroupRowProps) {
       class={`roster__row roster__row--group${props.active ? " is-active" : ""}`}
       type="button"
       aria-current={props.active ? "page" : undefined}
+      title={props.collapsed ? props.group.name : undefined}
       onClick={props.onOpen}
       data-group-row={props.group.id}
     >

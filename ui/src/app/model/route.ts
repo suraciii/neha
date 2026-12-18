@@ -923,9 +923,28 @@ export function createRoute(deps: RouteDeps) {
     const scope = ".chat-pane:not(.chat-pane--retiring)";
     const selector =
       target === "settings"
-        ? `.computer__settings, ${scope} .chat__bot-settings`
+        ? `.computer__settings, ${scope} .chat__name`
         : `${scope} ${target === "composer" ? ".composer__input" : ".chat__name"}`;
-    document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    const focusTarget = (attempt = 0) => {
+      if (target === "settings") {
+        const gear = document.querySelector<HTMLElement>(".computer__settings");
+        if (gear) {
+          gear.focus({ preventScroll: true });
+          return;
+        }
+        if (attempt < 8) {
+          setTimeout(() => focusTarget(attempt + 1), 0);
+          return;
+        }
+      }
+      const found = document.querySelector<HTMLElement>(selector);
+      if (found || attempt >= 8) {
+        found?.focus({ preventScroll: true });
+        return;
+      }
+      setTimeout(() => focusTarget(attempt + 1), 0);
+    };
+    queueMicrotask(() => focusTarget());
   });
 
   // The account menu takes the keyboard likewise, after the dialog has left the

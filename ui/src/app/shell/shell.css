@@ -25,6 +25,36 @@
     background: var(--bg);
   }
 
+  /* The Bot overview is an in-page column when it has room and a Chat-only
+     drawer when it does not. The roster lives outside .main, so neither
+     placement can cover or inactivate it. */
+  .main--detail-overlay > #bot-overview {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: var(--z-sticky);
+    max-width: 100%;
+    box-shadow: var(--elev-popover);
+  }
+
+  /* Keep the drawer and its scrim inside the main column's stacking context so
+     the roster separator remains above the scrim and stays draggable. */
+  .main--detail-overlay {
+    isolation: isolate;
+  }
+
+  .main--detail-overlay > .chat-shell-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-sticky);
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: color-mix(in srgb, var(--ink) 12%, transparent);
+    cursor: default;
+  }
+
   /* The Chat on a wide viewport: the conversation and its Computer panel share
    the main area as one row. The page renders the panel only at 1280 CSS pixels
    or wider (see ComputerPanel.tsx), so below it the row holds the conversation

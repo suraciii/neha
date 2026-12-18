@@ -141,6 +141,9 @@ interface RosterProps {
   // Whether the viewport shows one surface at a time, so the New Bot form
   // rises from the bottom as a sheet.
   mobile: boolean;
+  // The reader folded the desktop roster to its 88px avatar rail.
+  collapsed?: boolean;
+  onExpand?: () => void;
   // Makes a Bot the caller's Primary Bot.
   onPrimaryBot?: (bot: string) => Promise<boolean>;
   // Opens the Bot's Chat and then its details panel.
@@ -686,8 +689,23 @@ export default function Roster(props: RosterProps) {
   });
 
   return (
-    <aside id="bot-roster" class="roster" aria-label={t("roster.list")}>
+    <aside
+      id="bot-roster"
+      class={`roster${props.collapsed ? " roster--collapsed" : ""}`}
+      aria-label={t("roster.list")}
+    >
       <header class="roster__head">
+        <Show when={props.collapsed}>
+          <button
+            class="roster__expand"
+            type="button"
+            aria-label={t("roster.expand")}
+            title={t("roster.expand")}
+            onClick={() => props.onExpand?.()}
+          >
+            <Icon name="columns" />
+          </button>
+        </Show>
         <Show when={spaces}>
           <button
             class="spacechip spacechip--compact"
@@ -732,7 +750,10 @@ export default function Roster(props: RosterProps) {
           aria-haspopup="dialog"
           aria-expanded={props.searchOpen ? "true" : "false"}
           aria-keyshortcuts="Meta+K Control+K"
-          onClick={props.onSearch}
+          onClick={() => {
+            if (props.collapsed) props.onExpand?.();
+            props.onSearch();
+          }}
         >
           <Icon name="search" />
           <span class="sr-only">{t("search.open")}</span>
@@ -946,6 +967,13 @@ export default function Roster(props: RosterProps) {
                         class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}`}
                         type="button"
                         ref={primaryRow}
+                        title={
+                          props.collapsed
+                            ? `${bot.name}${ownerOf(bot) ? ` · ${ownerOf(bot)}` : ""}${
+                                state().text ? ` · ${state().text}` : ""
+                              }`
+                            : undefined
+                        }
                         aria-current={active() ? "page" : undefined}
                         aria-keyshortcuts="ContextMenu Shift+F10"
                         data-bot-row={bot.id}
@@ -1015,9 +1043,8 @@ export default function Roster(props: RosterProps) {
                             picture={bot.picture}
                           />
                           <Show when={isPrimary()}>
-                            <span class="roster__primary-mark" data-primary-bot={bot.id}>
-                              <Icon name="star" size="sm" />
-                              <span class="sr-only">{t("roster.primary")}</span>
+                            <span class="sr-only" data-primary-bot={bot.id}>
+                              {t("roster.primary")}
                             </span>
                           </Show>
                         </span>
@@ -1051,9 +1078,7 @@ export default function Roster(props: RosterProps) {
                               ) : (
                                 <span
                                   class={
-                                    isPrimary() && !props.mobile
-                                      ? "roster__preview sr-only"
-                                      : "roster__preview"
+                                    isPrimary() ? "roster__preview sr-only" : "roster__preview"
                                   }
                                 >
                                   {preview()}
@@ -1289,6 +1314,7 @@ export default function Roster(props: RosterProps) {
                   <div class="roster__item" data-group-item={group.id}>
                     <GroupRow
                       group={group}
+                      collapsed={props.collapsed}
                       account={props.account}
                       soloLocal={props.soloLocal}
                       bots={props.bots}

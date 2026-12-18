@@ -44,6 +44,7 @@ function view(
     onClose?: () => void;
     shownCommands?: Commands;
     soloLocal?: boolean;
+    fullPage?: boolean;
   } = {},
 ) {
   const onTab = options.onTab ?? vi.fn();
@@ -62,6 +63,7 @@ function view(
       onTab={onTab}
       onBot={onBot}
       onClose={onClose}
+      fullPage={options.fullPage}
     >
       <div data-testid="activity-body">work</div>
     </ChatSidebar>
@@ -91,6 +93,20 @@ describe("ChatSidebar", () => {
 
     fireEvent.click(element<HTMLButtonElement>(container, ".computer__close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses Back on the left and the settings gear on the right in full-page details", () => {
+    const { container, onBot, onClose } = view({ fullPage: true });
+    expect(container.querySelector(".computer__close")).toBeNull();
+    expect(container.querySelector(".computer__back use")?.getAttribute("href")).toBe(
+      "/sprite.svg#i-chevron-left",
+    );
+    const gear = element<HTMLButtonElement>(container, ".computer__settings");
+    expect(gear.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+    fireEvent.click(element<HTMLButtonElement>(container, ".computer__back"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(gear);
+    expect(onBot).toHaveBeenCalledWith("info");
   });
 
   it("renders the controlled tab and reports a change without owning it", () => {
