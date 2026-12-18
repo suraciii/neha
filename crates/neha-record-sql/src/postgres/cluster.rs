@@ -46,6 +46,8 @@ pub struct ClusterNode {
     draining: AtomicBool,
     heartbeat: std::sync::Mutex<Option<JoinHandle<()>>>,
     watchdog: std::sync::Mutex<Option<JoinHandle<()>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    heartbeat_stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl ClusterNode {
@@ -141,6 +143,8 @@ impl ClusterNode {
             draining: AtomicBool::new(false),
             heartbeat: std::sync::Mutex::new(None),
             watchdog: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            heartbeat_stop: tokio::sync::watch::channel(false).0,
         });
         Ok(Self::spawn_tasks(node, renewal))
     }
@@ -155,15 +159,33 @@ impl ClusterNode {
         F: Fn(Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> + Send + Sync + 'static,
     {
         let heartbeat_node = Arc::downgrade(&node);
+        #[cfg(any(test, feature = "test-support"))]
+        let mut heartbeat_stop = node.heartbeat_stop.subscribe();
         let heartbeat = tokio::spawn(async move {
             let mut interval = tokio::time::interval(HEARTBEAT);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    if *heartbeat_stop.borrow() {
+                        break;
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = heartbeat_stop.wait_for(|stopped| *stopped) => break,
+                        _ = interval.tick() => {}
+                    }
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
                 interval.tick().await;
                 let Some(node) = heartbeat_node.upgrade() else {
                     break;
                 };
                 if node.is_fenced() {
+                    break;
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                if *heartbeat_stop.borrow() {
                     break;
                 }
                 *node.last_send.lock().expect("Pod heartbeat send clock") =
@@ -306,16 +328,15 @@ impl ClusterNode {
         self.is_fenced()
     }
 
-    /// Stops the heartbeat and watchdog tasks and waits for both to finish, so
-    /// no in-flight renewal can race an expiry a test controls directly.
+    /// Stops the heartbeat and watchdog tasks and waits for any in-flight
+    /// renewal to finish on PostgreSQL before returning, so no late renewal
+    /// can race an expiry a test controls directly.
     #[cfg(any(test, feature = "test-support"))]
     #[allow(dead_code)]
     pub async fn stop_heartbeat_for_test(&self) {
+        let _ = self.heartbeat_stop.send(true);
         let heartbeat = self.heartbeat.lock().expect("Pod heartbeat task").take();
         let watchdog = self.watchdog.lock().expect("Pod watchdog task").take();
-        if let Some(heartbeat) = &heartbeat {
-            heartbeat.abort();
-        }
         if let Some(watchdog) = &watchdog {
             watchdog.abort();
         }
@@ -718,6 +739,7 @@ mod tests {
             draining: AtomicBool::new(false),
             heartbeat: std::sync::Mutex::new(None),
             watchdog: std::sync::Mutex::new(None),
+            heartbeat_stop: tokio::sync::watch::channel(false).0,
         });
         let started = Arc::new(AtomicBool::new(false));
         let renewal_started = Arc::clone(&started);
@@ -740,6 +762,73 @@ mod tests {
             node.is_fenced(),
             "the watchdog fires at the eight-second boundary"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_heartbeat_for_test_waits_for_an_in_flight_renewal_instead_of_aborting_it() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused")
+            .unwrap();
+        let now = tokio::time::Instant::now();
+        let node = Arc::new(ClusterNode {
+            pool,
+            pod_id: Uuid::new_v4(),
+            pod_addr: "127.0.0.1:7337".to_owned(),
+            compute_pool: "default".to_owned(),
+            last_send: std::sync::Mutex::new(now),
+            last_success: std::sync::Mutex::new(now),
+            fenced_signal: Notify::new(),
+            fenced: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
+            heartbeat: std::sync::Mutex::new(None),
+            watchdog: std::sync::Mutex::new(None),
+            heartbeat_stop: tokio::sync::watch::channel(false).0,
+        });
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let finished = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let node = ClusterNode::spawn_tasks(node, {
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            let finished = Arc::clone(&finished);
+            let calls = Arc::clone(&calls);
+            move |_| {
+                let started = Arc::clone(&started);
+                let release = Arc::clone(&release);
+                let finished = Arc::clone(&finished);
+                let calls = Arc::clone(&calls);
+                Box::pin(async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    started.notify_one();
+                    release.notified().await;
+                    finished.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+            }
+        });
+
+        started.notified().await;
+        let stopping = tokio::spawn({
+            let node = Arc::clone(&node);
+            async move {
+                node.stop_heartbeat_for_test().await;
+            }
+        });
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !stopping.is_finished(),
+            "stop_heartbeat_for_test must wait for an in-flight renewal instead of aborting it"
+        );
+        release.notify_one();
+        stopping.await.unwrap();
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "the in-flight renewal completed before stop_heartbeat_for_test returned"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -970,6 +1059,7 @@ mod tests {
             draining: AtomicBool::new(false),
             heartbeat: std::sync::Mutex::new(None),
             watchdog: std::sync::Mutex::new(None),
+            heartbeat_stop: tokio::sync::watch::channel(false).0,
         });
         let tasks_before = tokio::runtime::Handle::current()
             .metrics()
