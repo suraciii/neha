@@ -61,15 +61,32 @@ pub struct VaultRequestRoutingMeta {
     pub acting: Id,
 }
 
+/// Compact routing facts for a Task touched by a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskRoutingMeta {
+    pub group: Id,
+}
+
+/// Compact routing facts for a Page touched by a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageRoutingMeta {
+    pub owner: Id,
+    pub access: neha::record::PageAccess,
+    pub source_chat: Id,
+    pub read_only: bool,
+}
+
 /// Pre-eviction routing facts captured while building one [`CommitPlan`] so
-/// live fanout and WebSocket visibility still route events whose Run or Card
-/// left Hot state on commit.
+/// live fanout and WebSocket visibility still route events whose Run, Task,
+/// Page, or Card left Hot state on commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommitRoutingMeta {
     pub runs: HashMap<Id, RunRoutingMeta>,
     pub approvals: HashMap<Id, ApprovalRoutingMeta>,
     pub questions: HashMap<Id, QuestionRoutingMeta>,
     pub vault_requests: HashMap<Id, VaultRequestRoutingMeta>,
+    pub tasks: HashMap<Id, TaskRoutingMeta>,
+    pub pages: HashMap<Id, PageRoutingMeta>,
 }
 
 impl CommitRoutingMeta {
@@ -78,6 +95,8 @@ impl CommitRoutingMeta {
             && self.approvals.is_empty()
             && self.questions.is_empty()
             && self.vault_requests.is_empty()
+            && self.tasks.is_empty()
+            && self.pages.is_empty()
     }
 }
 
@@ -145,7 +164,17 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, false, None, true)
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            false,
+            None,
+            true,
+            false,
+        )
     }
 
     /// Validates a replay batch after unknown presentation records were
@@ -159,11 +188,22 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, None, true)
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            true,
+            None,
+            true,
+            false,
+        )
     }
 
-    /// Validates a replay batch with explicit `omit_run_actions_json` control
-    /// (used by `migrate-db` when targeting an expanded N-1 PG baseline).
+    /// Validates a replay batch with explicit rolling-upgrade options
+    /// (used by `migrate-db` and rebuild/catch-up when targeting an expanded N-1 PG baseline).
+    #[allow(clippy::too_many_arguments)]
     pub fn build_replay_with_options(
         base: &State,
         expected_seq: Seq,
@@ -172,6 +212,7 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
+        dual_write_large_collections: bool,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -182,6 +223,7 @@ impl CommitPlan {
             true,
             preload,
             omit_run_actions_json,
+            dual_write_large_collections,
         )
     }
 
@@ -196,7 +238,17 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload, true)
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            true,
+            preload,
+            true,
+            false,
+        )
     }
 
     /// Validates a contiguous batch over a State that may not carry every
@@ -224,11 +276,13 @@ impl CommitPlan {
             false,
             preload,
             true,
+            false,
         )
     }
 
-    /// Validates a contiguous batch with explicit `omit_run_actions_json`
-    /// control for mixed-version PG rollouts.
+    /// Validates a contiguous batch with explicit rolling-upgrade options for
+    /// mixed-version PG rollouts.
+    #[allow(clippy::too_many_arguments)]
     pub fn build_with_options(
         base: &State,
         expected_seq: Seq,
@@ -237,6 +291,7 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
+        dual_write_large_collections: bool,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -247,6 +302,7 @@ impl CommitPlan {
             false,
             preload,
             omit_run_actions_json,
+            dual_write_large_collections,
         )
     }
 
@@ -260,6 +316,7 @@ impl CommitPlan {
         replay: bool,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
+        dual_write_large_collections: bool,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
@@ -319,6 +376,11 @@ impl CommitPlan {
                 overlay.use_preloaded_messages(messages);
             }
             overlay.use_preloaded_pages(&batch.pages);
+            overlay.use_preloaded_page_acls(&batch.page_acls);
+            overlay.use_preloaded_tasks(&batch.tasks);
+            overlay.use_preloaded_approvals(&batch.approvals);
+            overlay.use_preloaded_memories(&batch.memories);
+            overlay.use_preloaded_vault_requests(&batch.vault_requests);
             overlay.use_preloaded_runs(&batch.runs);
             overlay.use_preloaded_questions(&batch.questions);
             overlay.use_preloaded_standing_firings(&batch.standing_firings);
@@ -363,8 +425,13 @@ impl CommitPlan {
                 message: error.to_string(),
             }
         })?;
-        let mut entity_mutations = EntityMaterializer::mutations(&state_delta, base, &run_scopes)
-            .map_err(|error| CommitPlanError::Entity {
+        let mut entity_mutations = EntityMaterializer::mutations_with_options(
+            &state_delta,
+            base,
+            &run_scopes,
+            dual_write_large_collections,
+        )
+        .map_err(|error| CommitPlanError::Entity {
             message: error.to_string(),
         })?;
         if expected_seq == Seq::ZERO
@@ -589,12 +656,105 @@ fn capture_routing_meta(
                 );
             }
             Change::Delete { .. } => {
-                if let Some(request) = base.vault_requests.get(id) {
+                if let Some(request) = base
+                    .vault_requests
+                    .get(id)
+                    .or_else(|| preload.and_then(|batch| batch.vault_requests.get(id)))
+                {
                     meta.vault_requests.insert(
                         *id,
                         VaultRequestRoutingMeta {
                             chat: request.chat,
                             acting: request.acting,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    for (id, change) in &delta.tasks.changes {
+        match change {
+            Change::Upsert(touch) => {
+                meta.tasks.insert(
+                    *id,
+                    TaskRoutingMeta {
+                        group: touch.value.group,
+                    },
+                );
+            }
+            Change::Delete { .. } => {
+                if let Some(task) = base
+                    .tasks
+                    .get(id)
+                    .or_else(|| preload.and_then(|batch| batch.tasks.get(id)))
+                {
+                    meta.tasks
+                        .insert(*id, TaskRoutingMeta { group: task.group });
+                }
+            }
+        }
+    }
+    for (id, change) in &delta.pages.changes {
+        match change {
+            Change::Upsert(touch) => {
+                meta.pages.insert(
+                    *id,
+                    PageRoutingMeta {
+                        owner: touch.value.view.owner,
+                        access: touch.value.view.access.clone(),
+                        source_chat: touch.value.view.chat,
+                        read_only: touch.value.view.read_only,
+                    },
+                );
+            }
+            Change::Delete { .. } => {
+                if let Some(acl) = base
+                    .page_acls
+                    .get(id)
+                    .or_else(|| preload.and_then(|batch| batch.page_acls.get(id)))
+                {
+                    meta.pages.insert(
+                        *id,
+                        PageRoutingMeta {
+                            owner: acl.owner,
+                            access: acl.access.clone(),
+                            source_chat: acl.source_chat,
+                            read_only: acl.read_only,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    for (id, change) in &delta.page_acls.changes {
+        if meta.pages.contains_key(id) {
+            continue;
+        }
+        match change {
+            Change::Upsert(touch) => {
+                meta.pages.insert(
+                    *id,
+                    PageRoutingMeta {
+                        owner: touch.value.owner,
+                        access: touch.value.access.clone(),
+                        source_chat: touch.value.source_chat,
+                        read_only: touch.value.read_only,
+                    },
+                );
+            }
+            Change::Delete { .. } => {
+                if let Some(acl) = base
+                    .page_acls
+                    .get(id)
+                    .or_else(|| preload.and_then(|batch| batch.page_acls.get(id)))
+                {
+                    meta.pages.insert(
+                        *id,
+                        PageRoutingMeta {
+                            owner: acl.owner,
+                            access: acl.access.clone(),
+                            source_chat: acl.source_chat,
+                            read_only: acl.read_only,
                         },
                     );
                 }
@@ -625,6 +785,7 @@ fn capture_routing_meta(
                 .approvals
                 .iter()
                 .find(|view| view.approval == approval_id)
+                .or_else(|| preload.and_then(|batch| batch.approvals.get(&approval_id)))
         {
             meta.approvals.insert(
                 approval_id,
@@ -632,6 +793,60 @@ fn capture_routing_meta(
                     chat: approval.chat,
                     run: approval.run,
                     acting: approval.acting,
+                },
+            );
+        }
+        if let Some(request_id) = event
+            .data
+            .get("request")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<Id>().ok())
+            && !meta.vault_requests.contains_key(&request_id)
+            && let Some(request) = base
+                .vault_requests
+                .get(&request_id)
+                .or_else(|| preload.and_then(|batch| batch.vault_requests.get(&request_id)))
+        {
+            meta.vault_requests.insert(
+                request_id,
+                VaultRequestRoutingMeta {
+                    chat: request.chat,
+                    acting: request.acting,
+                },
+            );
+        }
+        if let Some(task_id) = event
+            .data
+            .get("task")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<Id>().ok())
+            && !meta.tasks.contains_key(&task_id)
+            && let Some(task) = base
+                .tasks
+                .get(&task_id)
+                .or_else(|| preload.and_then(|batch| batch.tasks.get(&task_id)))
+        {
+            meta.tasks
+                .insert(task_id, TaskRoutingMeta { group: task.group });
+        }
+        if let Some(page_id) = event
+            .data
+            .get("page")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| value.parse::<Id>().ok())
+            && !meta.pages.contains_key(&page_id)
+            && let Some(acl) = base
+                .page_acls
+                .get(&page_id)
+                .or_else(|| preload.and_then(|batch| batch.page_acls.get(&page_id)))
+        {
+            meta.pages.insert(
+                page_id,
+                PageRoutingMeta {
+                    owner: acl.owner,
+                    access: acl.access.clone(),
+                    source_chat: acl.source_chat,
+                    read_only: acl.read_only,
                 },
             );
         }

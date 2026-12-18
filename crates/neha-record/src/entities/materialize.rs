@@ -69,18 +69,36 @@ impl EntityMaterializer {
         state: &State,
         scopes: &[RunScope],
     ) -> Result<Vec<EntityMutation>, EntityMaterializeError> {
+        Self::mutations_with_options(delta, state, scopes, false)
+    }
+
+    pub fn mutations_with_options(
+        delta: &StateDelta,
+        state: &State,
+        scopes: &[RunScope],
+        dual_write_large_collections: bool,
+    ) -> Result<Vec<EntityMutation>, EntityMaterializeError> {
         let mut output = MutationBuilder::default();
         collect_settings(delta, state, &mut output)?;
         collect_simple_maps(delta, &mut output)?;
         collect_chats(delta, state, &mut output)?;
         collect_vec_entities(delta, state, &mut output)?;
-        collect_set_entities(delta, &mut output)?;
+        collect_set_entities(delta, dual_write_large_collections, &mut output)?;
+        if dual_write_large_collections {
+            collect_dual_write_large_collections(delta, state, scopes, &mut output)?;
+        }
         // One point lookup per Run for every child and reference pass.
         let runs = run_change_map(&delta.runs.changes);
         collect_run_children(delta, state, &runs, &mut output)?;
         collect_runs(delta, state, &runs, scopes, &mut output)?;
         collect_run_scope_deletes(scopes, &mut output);
-        collect_pending_and_run_references(delta, state, &runs, &mut output)?;
+        collect_pending_and_run_references(
+            delta,
+            state,
+            &runs,
+            dual_write_large_collections,
+            &mut output,
+        )?;
         Ok(output.finish())
     }
 }
@@ -169,6 +187,33 @@ impl MutationBuilder {
             change: EntityChange::DeleteRunScope {
                 scope: scope.clone(),
             },
+        });
+    }
+
+    fn delete_memory_bot(&mut self, bot_id: Id) {
+        self.run_scope_deletes.push(EntityMutation {
+            kind: EntityKindName::Memory,
+            entity_id: format!("bot:{bot_id}"),
+            dto_version: ENTITY_DTO_VERSION,
+            change: EntityChange::DeleteMemoryBot { bot_id },
+        });
+    }
+
+    fn delete_vault_request_bot(&mut self, bot_id: Id) {
+        self.run_scope_deletes.push(EntityMutation {
+            kind: EntityKindName::VaultRequest,
+            entity_id: format!("bot:{bot_id}"),
+            dto_version: ENTITY_DTO_VERSION,
+            change: EntityChange::DeleteVaultRequestBot { bot_id },
+        });
+    }
+
+    fn delete_vault_request_scope(&mut self, chat_id: Id) {
+        self.run_scope_deletes.push(EntityMutation {
+            kind: EntityKindName::VaultRequest,
+            entity_id: format!("chat:{chat_id}"),
+            dto_version: ENTITY_DTO_VERSION,
+            change: EntityChange::DeleteVaultRequestScope { chat_id },
         });
     }
 
@@ -596,20 +641,6 @@ fn collect_vec_entities(
         output,
     )?;
     collect_vec(
-        &state.memories,
-        &delta.memories,
-        EntityKindName::Memory,
-        |memory| memory.memory,
-        |memory| memory.seq,
-        |memory, ordinal| {
-            let mut dto = MemoryDto::from(memory);
-            dto.ordinal = ordinal;
-            EntityPayload::Memory(dto)
-        },
-        |_| true,
-        output,
-    )?;
-    collect_vec(
         &state.vault,
         &delta.vault,
         EntityKindName::VaultEntry,
@@ -775,8 +806,46 @@ fn ordinal(index: usize, removed: &BTreeSet<usize>) -> Result<u32, EntityMateria
     })
 }
 
+fn collect_dual_write_large_collections(
+    delta: &StateDelta,
+    state: &State,
+    scopes: &[RunScope],
+    output: &mut MutationBuilder,
+) -> Result<(), EntityMaterializeError> {
+    for scope in scopes {
+        if let RunScope::Bot { bot, .. } = scope {
+            output.delete_memory_bot(*bot);
+            output.delete_vault_request_bot(*bot);
+        }
+    }
+    for (board, change) in &delta.boards.changes {
+        if matches!(change, Change::Delete { .. })
+            && (crate::state::StateAccess::is_threaded_container(state, *board)
+                || delta.group_threads.groups.iter().any(|(group, change)| {
+                    group == board && matches!(change, crate::state::GroupChange::Delete { .. })
+                }))
+        {
+            output.delete_vault_request_scope(*board);
+        }
+    }
+    for (id, change) in &delta.memories.changes {
+        match change {
+            Change::Upsert(touch) => {
+                let mut dto = MemoryDto::from(&touch.value);
+                dto.ordinal = u32::try_from(touch.value.seq.as_i64()).unwrap_or(u32::MAX);
+                output.upsert(&EntityPayload::Memory(dto), id.to_string(), touch.seq)?;
+            }
+            Change::Delete { seq } => {
+                output.delete(EntityKindName::Memory, id.to_string(), *seq);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn collect_set_entities(
     delta: &StateDelta,
+    dual_write_large_collections: bool,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
     for (user, inserted, seq) in &delta.primary_bot_initialized.changes {
@@ -794,19 +863,21 @@ fn collect_set_entities(
             );
         }
     }
-    for ((entry, computer), inserted, seq) in &delta.vault_uses.changes {
-        let id = id_tuple_json(&[*entry, *computer]);
-        if *inserted {
-            output.upsert(
-                &EntityPayload::VaultUse(VaultUseDto {
-                    entry: *entry,
-                    computer: *computer,
-                }),
-                id,
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::VaultUse, id, *seq);
+    if dual_write_large_collections {
+        for ((entry, computer), inserted, seq) in &delta.vault_uses.changes {
+            let id = id_tuple_json(&[*entry, *computer]);
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::VaultUse(VaultUseDto {
+                        entry: *entry,
+                        computer: *computer,
+                    }),
+                    id,
+                    *seq,
+                )?;
+            } else {
+                output.delete(EntityKindName::VaultUse, id, *seq);
+            }
         }
     }
     for ((bot, user, computer), inserted, seq) in &delta.first_use_allowed.changes {
@@ -1445,6 +1516,7 @@ fn collect_pending_and_run_references(
     delta: &StateDelta,
     state: &State,
     runs: &RunChangeMap<'_>,
+    dual_write_large_collections: bool,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
     for (id, change) in &delta.questions.changes {
@@ -1472,21 +1544,23 @@ fn collect_pending_and_run_references(
             }
         }
     }
-    for (id, change) in &delta.vault_requests.changes {
-        match change {
-            Change::Upsert(touch) => {
-                if vault_request_retained(state, runs, &touch.value) {
-                    output.upsert(
-                        &EntityPayload::VaultRequest(VaultRequestDto::from(&touch.value)),
-                        id.to_string(),
-                        touch.seq,
-                    )?;
-                } else {
-                    output.delete(EntityKindName::VaultRequest, id.to_string(), touch.seq);
+    if dual_write_large_collections {
+        for (id, change) in &delta.vault_requests.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    if vault_request_retained(state, runs, &touch.value) {
+                        output.upsert(
+                            &EntityPayload::VaultRequest(VaultRequestDto::from(&touch.value)),
+                            id.to_string(),
+                            touch.seq,
+                        )?;
+                    } else {
+                        output.delete(EntityKindName::VaultRequest, id.to_string(), touch.seq);
+                    }
                 }
-            }
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::VaultRequest, id.to_string(), *seq);
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::VaultRequest, id.to_string(), *seq);
+                }
             }
         }
     }

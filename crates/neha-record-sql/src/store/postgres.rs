@@ -31,8 +31,8 @@ use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions}
 use crate::projection::ProjectionMetadata;
 use crate::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION,
-    WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
+    RUN_ACTIONS_SOT_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
@@ -191,6 +191,55 @@ impl RunActionsSotReady {
     }
 }
 
+/// One-way mixed-version gate for stopping dual-write of `memory`,
+/// `vault_request`, and `vault_use` into `space_entities` (`>= 50`).
+#[derive(Debug, Default)]
+struct LargeCollectionsSotReady(AtomicBool);
+
+impl LargeCollectionsSotReady {
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn observe(&self, ready: bool) -> bool {
+        if ready {
+            self.0.store(true, Ordering::Release);
+        }
+        self.is_open()
+    }
+
+    async fn check(&self, pool: &PgPool) -> Result<bool, SqlError> {
+        if self.is_open() {
+            return Ok(true);
+        }
+        let minimum: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                .fetch_optional(pool)
+                .await?;
+        Ok(self.observe(
+            minimum
+                .flatten()
+                .is_some_and(|minimum| minimum >= LARGE_COLLECTIONS_SOT_SCHEMA_VERSION),
+        ))
+    }
+
+    async fn check_in_tx(&self, conn: &mut sqlx::PgConnection) -> Result<bool, SqlError> {
+        if self.is_open() {
+            return Ok(true);
+        }
+        let minimum: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1",
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        Ok(self.observe(
+            minimum
+                .flatten()
+                .is_some_and(|minimum| minimum >= LARGE_COLLECTIONS_SOT_SCHEMA_VERSION),
+        ))
+    }
+}
+
 #[cfg(test)]
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 #[cfg(test)]
@@ -223,6 +272,9 @@ pub struct PostgresStore {
     command_ttl_ready: CommandTtlReady,
     /// Latches the mixed-version schema 49 gate open (`>= 49`) shared with readers.
     run_actions_sot_ready: Arc<RunActionsSotReady>,
+    /// Latches the mixed-version schema 50 gate open (`>= 50`) for stopping
+    /// dual-write of `memory`/`vault_request`/`vault_use` into `space_entities`.
+    large_collections_sot_ready: LargeCollectionsSotReady,
     /// Silent days before an eligible Workspace is archived; zero disables it.
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
@@ -425,6 +477,7 @@ impl PostgresStore {
                 event_retention_ready: EventRetentionReady::default(),
                 command_ttl_ready: CommandTtlReady::default(),
                 run_actions_sot_ready: Arc::new(RunActionsSotReady::default()),
+                large_collections_sot_ready: LargeCollectionsSotReady::default(),
                 workspace_archive_idle_days: AtomicU64::new(0),
                 workspace_archive_enabled: AtomicBool::new(true),
                 wakeup_context: std::sync::Mutex::new(None),
@@ -927,6 +980,7 @@ impl PostgresStore {
             return Err(SqlError::Corrupt("a test refused this append".to_owned()));
         }
         let refuse_before_commit = self.take_refuse_before_commit(&request.fingerprint);
+        let dual_write_v50 = !self.large_collections_sot_ready.check(&self.pool).await?;
 
         let _write = self.write_lock.lock().await;
         let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
@@ -935,6 +989,10 @@ impl PostgresStore {
         if planned.result.existing {
             tx.commit().await?;
             return Ok(planned);
+        }
+        if dual_write_v50 && planned.plan.is_some() {
+            projection_metadata::write_v50_tables_seq(&mut tx.exec(), planned.result.last_seq)
+                .await?;
         }
 
         let mut wrote_wakeup: Option<Option<Timestamp>> = None;
@@ -1084,6 +1142,8 @@ impl PostgresStore {
         };
 
         let omit_run_actions_json = self.run_actions_sot_ready.check(&self.pool).await?;
+        let dual_write_large_collections =
+            !self.large_collections_sot_ready.check(&self.pool).await?;
         while cursor < last {
             let page = {
                 let mut read_tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
@@ -1124,6 +1184,7 @@ impl PostgresStore {
                 Timestamp::now(),
                 Some(preload),
                 omit_run_actions_json,
+                dual_write_large_collections,
             )
             .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
@@ -1146,6 +1207,9 @@ impl PostgresStore {
         let (mut tx, _) = self.begin_fenced_write().await?;
         projection_metadata::finalize_rebuild_in_tx(&mut tx.exec(), &state, applied_seq, last)
             .await?;
+        if dual_write_large_collections {
+            projection_metadata::write_v50_tables_seq(&mut tx.exec(), last).await?;
+        }
         let now = Timestamp::now();
         let base_wakeup = wakeup.next_wakeup_at(&state, now);
         // Restore the archive deadline here alongside the replayed projection
@@ -1230,6 +1294,8 @@ impl PostgresStore {
         };
 
         let omit_run_actions_json = self.run_actions_sot_ready.check(&self.pool).await?;
+        let dual_write_large_collections =
+            !self.large_collections_sot_ready.check(&self.pool).await?;
         let mut cursor = from_seq;
         let mut applied_seq = from_seq;
         let mut marked_seq = from_seq;
@@ -1273,11 +1339,15 @@ impl PostgresStore {
                 Timestamp::now(),
                 Some(preload),
                 omit_run_actions_json,
+                dual_write_large_collections,
             )
             .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
             projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
             crate::projection::writer::write_marker(&mut tx.exec(), cursor).await?;
+            if dual_write_large_collections {
+                projection_metadata::write_v50_tables_seq(&mut tx.exec(), cursor).await?;
+            }
             tx.commit().await.map_err(|error| {
                 SqlError::CommitUnknown(format!("PostgreSQL catch-up batch failed: {error}"))
             })?;
@@ -1296,6 +1366,9 @@ impl PostgresStore {
         let (mut tx, _) = self.begin_fenced_write().await?;
         if marked_seq < last {
             crate::projection::writer::write_marker(&mut tx.exec(), last).await?;
+            if dual_write_large_collections {
+                projection_metadata::write_v50_tables_seq(&mut tx.exec(), last).await?;
+            }
         }
         let now = Timestamp::now();
         let base_wakeup = wakeup.next_wakeup_at(&state, now);
@@ -1390,6 +1463,86 @@ impl PostgresStore {
         }
         self.lease.release().await?;
         self.closed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// During a schema 49 -> 50 rolling upgrade (`min_reader_version < 50`), an
+    /// N-1 Pod writes `memory`/`vault_request`/`vault_use` only to
+    /// `space_entities` and does not advance `meta.v50_tables_seq`. When a
+    /// schema 50 Pod subsequently acquires the Space lease, reconcile the three
+    /// canonical tables from `space_entities` before hydrating Hot state.
+    async fn reconcile_v50_tables_if_lagging(&self) -> Result<(), SqlError> {
+        if self.large_collections_sot_ready.check(&self.pool).await? {
+            return Ok(());
+        }
+        let read_lagging = async {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT key, value FROM meta \
+                 WHERE space_id = $1 AND key IN ('projection_seq', 'v50_tables_seq')",
+            )
+            .bind(*self.space_id.as_uuid())
+            .fetch_all(tx.conn_mut())
+            .await?;
+            tx.commit().await?;
+            let mut proj = None;
+            let mut v50 = None;
+            for (k, v) in rows {
+                if k == "projection_seq" {
+                    proj = Some(v);
+                } else if k == "v50_tables_seq" {
+                    v50 = Some(v);
+                }
+            }
+            Ok::<bool, SqlError>(proj.is_some() && proj != v50)
+        }
+        .await?;
+        if !read_lagging {
+            return Ok(());
+        }
+        let _write = self.write_lock.lock().await;
+        let (mut tx, _) = self.begin_fenced_write().await?;
+        // Re-check `neha_schema.min_reader_version` AFTER taking
+        // `space_cursors FOR UPDATE` so a concurrent `--contract` drain that
+        // already committed `min_reader_version = 50` and drained retired
+        // `space_entities` rows can never race with reconcile and wipe
+        // canonical v50 tables.
+        if self
+            .large_collections_sot_ready
+            .check_in_tx(tx.conn_mut())
+            .await?
+        {
+            tx.commit().await?;
+            return Ok(());
+        }
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM meta \
+             WHERE space_id = $1 AND key IN ('projection_seq', 'v50_tables_seq')",
+        )
+        .bind(*self.space_id.as_uuid())
+        .fetch_all(tx.conn_mut())
+        .await?;
+        let mut proj = None;
+        let mut v50 = None;
+        for (k, v) in rows {
+            if k == "projection_seq" {
+                proj = Some(v);
+            } else if k == "v50_tables_seq" {
+                v50 = Some(v);
+            }
+        }
+        if let Some(proj_seq) = proj
+            && v50.as_deref() != Some(proj_seq.as_str())
+        {
+            crate::postgres::schema::reconcile_v50_tables_in_tx(
+                tx.conn_mut(),
+                *self.space_id.as_uuid(),
+                &proj_seq,
+            )
+            .await
+            .map_err(|error| SqlError::Corrupt(error.to_string()))?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -2416,6 +2569,15 @@ impl RecordBackend for PostgresStore {
         })
     }
 
+    fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.large_collections_sot_ready
+                .check(&self.pool)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.workspace_archive_idle_days
             .store(u64::from(policy.idle_days), Ordering::Release);
@@ -3134,6 +3296,7 @@ impl RecordBackend for PostgresStore {
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         Box::pin(async move {
             (async move {
+                self.reconcile_v50_tables_if_lagging().await?;
                 let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
                 let metadata =
                     projection_metadata::read_projection_metadata(&mut tx.exec()).await?;
@@ -4422,6 +4585,7 @@ pub async fn rebuild_projections_in_transaction(
     transaction: &mut PgConnection,
     space_id: Id,
     omit_run_actions_json: bool,
+    dual_write_large_collections: bool,
 ) -> Result<(), SqlError> {
     let uuid = *space_id.as_uuid();
     set_space_config(transaction, uuid).await?;
@@ -4429,7 +4593,12 @@ pub async fn rebuild_projections_in_transaction(
         conn: transaction,
         space_id: Some(uuid),
     };
-    projection_metadata::rebuild_projections_in_tx(&mut exec, omit_run_actions_json).await?;
+    projection_metadata::rebuild_projections_in_tx(
+        &mut exec,
+        omit_run_actions_json,
+        dual_write_large_collections,
+    )
+    .await?;
     Ok(())
 }
 
@@ -5240,6 +5409,7 @@ mod tests {
             approvals: vec![approval],
             tasks: vec![task],
             pages: vec![page],
+            vault_requests: Vec::new(),
         };
         let reader = PostgresReader {
             pool: (*pool).clone(),
@@ -7604,8 +7774,7 @@ mod tests {
         let request = || {
             ReadRequest::PushNotifications(super::super::read::PushNotificationRequest {
                 runs: vec![run, old_run],
-                messages: Vec::new(),
-                bots: Vec::new(),
+                ..Default::default()
             })
         };
         let first_reader = PostgresReader {

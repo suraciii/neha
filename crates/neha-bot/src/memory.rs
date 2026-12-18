@@ -12,17 +12,30 @@ use serde_json::{Value, json};
 
 use neha_record::state::{ContainerKind, MemoryView, State, StateAccess};
 
-/// The bytes each kind of one Bot's memory uses, keyed by kind.
-pub fn memory_used_json(state: &State, bot: Id, scope: MemoryScope, scope_id: Option<Id>) -> Value {
+/// The bytes each kind of one Bot's memory uses, keyed by kind, computed over
+/// SQL-fetched memory rows instead of resident `State::memories`.
+pub fn memory_used_json_for_entries(
+    state: &State,
+    entries: &[MemoryView],
+    bot: Id,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+) -> Value {
     let mut used = serde_json::Map::new();
     for kind in MemoryKind::ALL {
         used.insert(
             kind.as_str().to_owned(),
-            json!(state.memory_used_in(bot, scope, scope_id, kind)),
+            json!(state.memory_used_in_entries(entries.iter(), bot, scope, scope_id, kind)),
         );
     }
 
     Value::Object(used)
+}
+
+/// The bytes each kind of one Bot's memory uses, keyed by kind.
+pub fn memory_used_json(state: &State, bot: Id, scope: MemoryScope, scope_id: Option<Id>) -> Value {
+    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
+    memory_used_json_for_entries(state, &entries, bot, scope, scope_id)
 }
 
 /// The bytes each kind of one Bot's memory may hold, keyed by kind.
@@ -77,9 +90,11 @@ pub fn memory_remaining_after_json(used: [usize; 2]) -> Value {
     Value::Object(remaining)
 }
 
-/// The bytes each kind of one Bot's memory has left.
-pub fn memory_remaining_json(
+/// The bytes each kind of one Bot's memory has left, computed over SQL-fetched
+/// memory rows instead of resident `State::memories`.
+pub fn memory_remaining_json_for_entries(
     state: &State,
+    entries: &[MemoryView],
     bot: Id,
     scope: MemoryScope,
     scope_id: Option<Id>,
@@ -88,14 +103,28 @@ pub fn memory_remaining_json(
     for kind in MemoryKind::ALL {
         remaining.insert(
             kind.as_str().to_owned(),
-            json!(
-                kind.limit()
-                    .saturating_sub(state.memory_used_in(bot, scope, scope_id, kind))
-            ),
+            json!(kind.limit().saturating_sub(state.memory_used_in_entries(
+                entries.iter(),
+                bot,
+                scope,
+                scope_id,
+                kind,
+            ))),
         );
     }
 
     Value::Object(remaining)
+}
+
+/// The bytes each kind of one Bot's memory has left.
+pub fn memory_remaining_json(
+    state: &State,
+    bot: Id,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+) -> Value {
+    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
+    memory_remaining_json_for_entries(state, &entries, bot, scope, scope_id)
 }
 
 /// Returns whether a memory entry applies to one request.
@@ -145,9 +174,11 @@ fn may_touch_memory(entry: &MemoryView, state: &State, acting: Id, chat: Id, own
     }
 }
 
-/// The JSON a `remember` answers with.
-pub fn remember_output(
+/// The JSON a `remember` answers with, computed over SQL-fetched memory rows.
+#[allow(clippy::too_many_arguments)]
+pub fn remember_output_with_entries(
     state: &State,
+    entries: &[MemoryView],
     bot: Id,
     memory: Id,
     kind: MemoryKind,
@@ -161,9 +192,25 @@ pub fn remember_output(
         "scope": scope,
         "scope_id": scope_id,
         "replaced": replaced,
-        "remaining": memory_remaining_json(state, bot, scope, scope_id),
+        "remaining": memory_remaining_json_for_entries(state, entries, bot, scope, scope_id),
     })
     .to_string()
+}
+
+/// The JSON a `remember` answers with.
+pub fn remember_output(
+    state: &State,
+    bot: Id,
+    memory: Id,
+    kind: MemoryKind,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+    replaced: &[Id],
+) -> String {
+    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
+    remember_output_with_entries(
+        state, &entries, bot, memory, kind, scope, scope_id, replaced,
+    )
 }
 
 /// What one memory tool call writes.
@@ -220,13 +267,11 @@ enum PlannedMemoryWrite {
     Unchanged { output: String },
 }
 
-/// Plans one memory tool call against the record's projection.
-///
-/// The plan holds every entry the call writes, so the caller appends them in
-/// one transaction: a call that passes a limit or names an entry the acting
-/// User cannot remove changes nothing.
-pub fn plan_memory(
+/// Plans one memory tool call against Hot `state` and SQL-fetched `entries`
+/// for `bot`.
+pub fn plan_memory_with_entries(
     state: &State,
+    entries: &[MemoryView],
     bot: Id,
     acting: Id,
     chat: Id,
@@ -243,18 +288,22 @@ pub fn plan_memory(
             scope,
             text,
             replaces,
-        } => plan_remember(
-            state, bot, owner, acting, chat, run, *kind, *scope, text, replaces,
+        } => plan_remember_with_entries(
+            state, entries, bot, owner, acting, chat, run, *kind, *scope, text, replaces,
         ),
-        MemoryCall::Forget { ids, text } => {
-            plan_forget(state, bot, owner, acting, chat, ids, text.as_deref())
-        }
-        MemoryCall::List => {
-            MemoryWrite::Nothing(list_memories_output(state, bot, acting, chat, owner))
-        }
-        // A history or Group call reads the record instead of writing memory:
-        // the Recorder answers it through the history reader before it plans
-        // a write, so this arm only keeps the match exhaustive.
+        MemoryCall::Forget { ids, text } => plan_forget_with_entries(
+            state,
+            entries,
+            bot,
+            owner,
+            acting,
+            chat,
+            ids,
+            text.as_deref(),
+        ),
+        MemoryCall::List => MemoryWrite::Nothing(list_memories_output_with_entries(
+            state, entries, bot, acting, chat, owner,
+        )),
         MemoryCall::SearchHistory(_)
         | MemoryCall::ReadHistory(_)
         | MemoryCall::GroupRead(_)
@@ -266,10 +315,28 @@ pub fn plan_memory(
     }
 }
 
-/// Plans one `remember` call.
-#[allow(clippy::too_many_arguments)]
-pub fn plan_remember(
+/// Plans one memory tool call against the record's projection.
+///
+/// The plan holds every entry the call writes, so the caller appends them in
+/// one transaction: a call that passes a limit or names an entry the acting
+/// User cannot remove changes nothing.
+pub fn plan_memory(
     state: &State,
+    bot: Id,
+    acting: Id,
+    chat: Id,
+    run: Id,
+    request: &MemoryCall,
+) -> MemoryWrite {
+    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
+    plan_memory_with_entries(state, &entries, bot, acting, chat, run, request)
+}
+
+/// Plans one `remember` call using SQL-fetched `entries` for `bot`.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_remember_with_entries(
+    state: &State,
+    entries: &[MemoryView],
     bot: Id,
     owner: Id,
     acting: Id,
@@ -363,6 +430,7 @@ pub fn plan_remember(
     };
     match plan_memory_write(
         state,
+        entries,
         bot,
         acting,
         scope,
@@ -381,10 +449,32 @@ pub fn plan_remember(
     }
 }
 
-/// Plans one memory entry a client command asked to save.
+/// Plans one `remember` call.
 #[allow(clippy::too_many_arguments)]
-pub fn plan_memory_save(
+pub fn plan_remember(
     state: &State,
+    bot: Id,
+    owner: Id,
+    acting: Id,
+    chat: Id,
+    run: Id,
+    kind: MemoryKind,
+    scope: Option<MemoryScope>,
+    text: &str,
+    replaces: &[Id],
+) -> MemoryWrite {
+    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
+    plan_remember_with_entries(
+        state, &entries, bot, owner, acting, chat, run, kind, scope, text, replaces,
+    )
+}
+
+/// Plans one memory entry a client command asked to save using SQL-fetched
+/// `entries` for `bot`.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_memory_save_with_entries(
+    state: &State,
+    entries: &[MemoryView],
     bot: Id,
     owner: Id,
     acting: Id,
@@ -397,6 +487,7 @@ pub fn plan_memory_save(
 ) -> MemorySaveWrite {
     match plan_memory_write(
         state,
+        entries,
         bot,
         acting,
         scope,
@@ -415,10 +506,31 @@ pub fn plan_memory_save(
     }
 }
 
+/// Plans one memory entry a client command asked to save.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_memory_save(
+    state: &State,
+    bot: Id,
+    owner: Id,
+    acting: Id,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+    kind: MemoryKind,
+    text: &str,
+    replaces: &[Id],
+    command: Id,
+) -> MemorySaveWrite {
+    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
+    plan_memory_save_with_entries(
+        state, &entries, bot, owner, acting, scope, scope_id, kind, text, replaces, command,
+    )
+}
+
 /// Plans one memory write against the projection.
 #[allow(clippy::too_many_arguments)]
 fn plan_memory_write(
     state: &State,
+    entries: &[MemoryView],
     bot: Id,
     acting: Id,
     scope: MemoryScope,
@@ -431,12 +543,15 @@ fn plan_memory_write(
     target_in_scope: impl Fn(&MemoryView) -> bool,
     target_removable: impl Fn(&MemoryView) -> bool,
 ) -> Result<PlannedMemoryWrite, MemorySaveRefusal> {
-    // The same trimmed text, in the same Bot, kind, scope, and acting User,
-    // changes nothing when no other entry is being replaced: a replay writes no
-    // second entry. For a Group note, deduplication applies across all members
-    // of the Group so two turns do not store duplicate identical notes. When
-    // the write replaces other entries into that text, those entries still
-    // supersede and the duplicate folds into the new entry.
+    let bot_entries: Vec<&MemoryView> = entries
+        .iter()
+        .filter(|entry| entry.bot == bot && !state.memory_orphaned(entry))
+        .collect();
+    let active_entries: Vec<&MemoryView> = bot_entries
+        .iter()
+        .copied()
+        .filter(|entry| !entry.superseded && !state.memory_orphaned(entry))
+        .collect();
     let same = |entry: &&MemoryView| {
         entry.kind == kind
             && entry.scope == scope
@@ -444,12 +559,21 @@ fn plan_memory_write(
             && (entry.acting == acting || (scope == MemoryScope::Group && kind == MemoryKind::Note))
             && entry.text == text
     };
-    let existing = state.active_memories_of(bot).into_iter().find(same);
+    let existing = active_entries.iter().copied().find(same);
     if let Some(existing) = existing
         && replaces.iter().all(|id| *id == existing.memory)
     {
         return Ok(PlannedMemoryWrite::Unchanged {
-            output: remember_output(state, bot, existing.memory, kind, scope, scope_id, &[]),
+            output: remember_output_with_entries(
+                state,
+                entries,
+                bot,
+                existing.memory,
+                kind,
+                scope,
+                scope_id,
+                &[],
+            ),
         });
     }
 
@@ -462,11 +586,7 @@ fn plan_memory_write(
         if !seen.insert(*replaced) {
             continue;
         }
-        let Some(entry) = state
-            .memories_of(bot)
-            .into_iter()
-            .find(|entry| entry.memory == *replaced)
-        else {
+        let Some(&entry) = bot_entries.iter().find(|entry| entry.memory == *replaced) else {
             return Err(MemorySaveRefusal::NotFound(format!(
                 "the memory write changed nothing: no entry {replaced} belongs to this Bot"
             )));
@@ -510,8 +630,8 @@ fn plan_memory_write(
     // kind frees room: a cross-scope replacement releases nothing here, and
     // the kinds have separate limits.
     let mut used_after = [
-        state.memory_used_in(bot, scope, scope_id, MemoryKind::Rule),
-        state.memory_used_in(bot, scope, scope_id, MemoryKind::Note),
+        state.memory_used_in_entries(entries.iter(), bot, scope, scope_id, MemoryKind::Rule),
+        state.memory_used_in_entries(entries.iter(), bot, scope, scope_id, MemoryKind::Note),
     ];
     for target in &targets {
         if target.scope != scope || target.scope_id != scope_id {
@@ -528,7 +648,7 @@ fn plan_memory_write(
         MemoryKind::Note => 1,
     };
     used_after[index] = used_after[index].saturating_add(text.len());
-    let used = state.memory_used_in(bot, scope, scope_id, kind);
+    let used = state.memory_used_in_entries(entries.iter(), bot, scope, scope_id, kind);
     let used_after_kind = used_after[index];
     if used_after_kind > kind.limit() {
         return Err(MemorySaveRefusal::InvalidArgument(format!(
@@ -571,9 +691,11 @@ fn plan_memory_write(
     Ok(PlannedMemoryWrite::Add { entry, output })
 }
 
-/// Plans one `forget` call.
-fn plan_forget(
+/// Plans one `forget` call using SQL-fetched `entries` for `bot`.
+#[allow(clippy::too_many_arguments)]
+fn plan_forget_with_entries(
     state: &State,
+    entries: &[MemoryView],
     bot: Id,
     owner: Id,
     acting: Id,
@@ -584,10 +706,9 @@ fn plan_forget(
     let mut targets: Vec<&MemoryView> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for id in ids {
-        let Some(entry) = state
-            .memories_of(bot)
-            .into_iter()
-            .find(|entry| entry.memory == *id)
+        let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.bot == bot && entry.memory == *id && !state.memory_orphaned(entry))
         else {
             // The entry is already gone: a replay of this call changes
             // nothing.
@@ -607,7 +728,10 @@ fn plan_forget(
     }
     if let Some(text) = text {
         let text = text.trim();
-        for entry in state.active_memories_of(bot) {
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.bot == bot && !entry.superseded && !state.memory_orphaned(entry))
+        {
             if entry.text.trim() == text
                 && state.reads_memory(entry, acting)
                 && may_touch_memory(entry, state, acting, chat, owner)
@@ -655,21 +779,39 @@ fn plan_forget(
     }
 }
 
-/// The entries one request's memory tool reads.
-pub fn list_memories_output(state: &State, bot: Id, acting: Id, chat: Id, owner: Id) -> String {
+/// The entries one request's memory tool reads, computed over SQL-fetched
+/// `entries` for `bot`.
+pub fn list_memories_output_with_entries(
+    state: &State,
+    entries: &[MemoryView],
+    bot: Id,
+    acting: Id,
+    chat: Id,
+    owner: Id,
+) -> String {
     let group = state.is_threaded_container(chat);
-    let entries: Vec<Value> = state
-        .active_memories_of(bot)
-        .into_iter()
-        .filter(|entry| memory_applies(entry, acting, chat, owner, group))
+    let active_entries: Vec<Value> = entries
+        .iter()
+        .filter(|entry| {
+            entry.bot == bot
+                && !entry.superseded
+                && !state.memory_orphaned(entry)
+                && memory_applies(entry, acting, chat, owner, group)
+        })
         .map(|entry| memory_entry_json(state, entry, acting, false))
         .collect();
     let (scope, scope_id) = conversation_scope(state, acting, chat, owner);
 
     json!({
-        "entries": entries,
-        "used": memory_used_json(state, bot, scope, scope_id),
+        "entries": active_entries,
+        "used": memory_used_json_for_entries(state, entries, bot, scope, scope_id),
         "limits": memory_limits_json(),
     })
     .to_string()
+}
+
+/// The entries one request's memory tool reads.
+pub fn list_memories_output(state: &State, bot: Id, acting: Id, chat: Id, owner: Id) -> String {
+    let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
+    list_memories_output_with_entries(state, &entries, bot, acting, chat, owner)
 }

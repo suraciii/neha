@@ -77,6 +77,7 @@ pub struct HotPresence {
     approvals: HashSet<Id>,
     tasks: HashSet<Id>,
     pages: HashSet<Id>,
+    vault_requests: HashSet<Id>,
 }
 
 impl HotPresence {
@@ -112,6 +113,12 @@ impl HotPresence {
                 .filter(|page| state.page_acls.contains_key(page))
                 .copied()
                 .collect(),
+            vault_requests: ids
+                .vault_requests
+                .iter()
+                .filter(|request| state.vault_requests.contains_key(request))
+                .copied()
+                .collect(),
         }
     }
 }
@@ -144,6 +151,9 @@ impl RoutingAuthority {
         self.routing
             .pages
             .retain(|page, _| !before.pages.contains(page) || self.hot.pages.contains(page));
+        self.routing.vault_requests.retain(|request, _| {
+            !before.vault_requests.contains(request) || self.hot.vault_requests.contains(request)
+        });
     }
 }
 
@@ -153,12 +163,14 @@ pub fn routing_ids(events: &[Event]) -> RoutingIds {
     let mut approvals = HashSet::new();
     let mut tasks = HashSet::new();
     let mut pages = HashSet::new();
+    let mut vault_requests = HashSet::new();
     for event in events {
         for (key, ids) in [
             ("run", &mut runs),
             ("approval", &mut approvals),
             ("task", &mut tasks),
             ("page", &mut pages),
+            ("request", &mut vault_requests),
         ] {
             if let Some(id) = event_id(event, key) {
                 ids.insert(id);
@@ -175,6 +187,7 @@ pub fn routing_ids(events: &[Event]) -> RoutingIds {
         approvals: sorted(approvals),
         tasks: sorted(tasks),
         pages: sorted(pages),
+        vault_requests: sorted(vault_requests),
     }
 }
 
@@ -681,6 +694,17 @@ impl AudienceContext<'_> {
                     acting: route.acting,
                 })
             }),
+            Self::CatchUp {
+                authority: Some(authority),
+                ..
+            } if !authority.hot.vault_requests.contains(&request) => authority
+                .routing
+                .vault_requests
+                .get(&request)
+                .map(|route| RequestFacts {
+                    chat: route.chat,
+                    acting: route.acting,
+                }),
             Self::CatchUp { .. } | Self::FullState(_) => None,
         }
     }
@@ -692,15 +716,57 @@ impl AudienceContext<'_> {
             return Some(view.group);
         }
         match self {
+            Self::Live { routing, .. } => {
+                routing.and_then(|meta| meta.tasks.get(&task).map(|route| route.group))
+            }
             Self::CatchUp {
                 authority: Some(authority),
                 ..
             } if !authority.hot.tasks.contains(&task) => {
                 authority.routing.tasks.get(&task).map(|route| route.group)
             }
-            Self::Live { .. } | Self::CatchUp { .. } | Self::FullState(_) => None,
+            Self::CatchUp { .. } | Self::FullState(_) => None,
         }
     }
+
+    /// Resolves one Page's ACL facts from Hot state, pre-eviction commit
+    /// routing, or catch-up SQL routing.
+    fn page(&self, page: Id) -> Option<PageFacts<'_>> {
+        let state = self.state();
+        if let Some(acl) = state.page_acls.get(&page) {
+            return Some(PageFacts {
+                owner: acl.owner,
+                access: &acl.access,
+                source_chat: acl.source_chat,
+            });
+        }
+        match self {
+            Self::Live { routing, .. } => routing.and_then(|meta| {
+                meta.pages.get(&page).map(|route| PageFacts {
+                    owner: route.owner,
+                    access: &route.access,
+                    source_chat: route.source_chat,
+                })
+            }),
+            Self::CatchUp {
+                authority: Some(authority),
+                ..
+            } if !authority.hot.pages.contains(&page) => {
+                authority.routing.pages.get(&page).map(|route| PageFacts {
+                    owner: route.owner,
+                    access: &route.access,
+                    source_chat: route.chat,
+                })
+            }
+            Self::CatchUp { .. } | Self::FullState(_) => None,
+        }
+    }
+}
+
+struct PageFacts<'a> {
+    owner: Id,
+    access: &'a PageAccess,
+    source_chat: Id,
 }
 
 impl Visibility {
@@ -806,14 +872,14 @@ impl Visibility {
         }
 
         for page in pages {
-            if state.page_readable(page, account) {
-                view.readable_pages.insert(page);
-            }
-            if let Some(acl) = state.page_acls.get(&page) {
-                view.page_sources.insert(page, acl.source_chat);
+            if let Some(facts) = context.page(page) {
+                if state.can_read_page(facts.access, facts.owner, facts.source_chat, account) {
+                    view.readable_pages.insert(page);
+                }
+                view.page_sources.insert(page, facts.source_chat);
                 // An access change must reach the readers of the source
                 // container too: they are the ones that lose the Page.
-                conversations.insert(acl.source_chat);
+                conversations.insert(facts.source_chat);
             }
         }
 
@@ -1000,7 +1066,7 @@ pub fn candidate_accounts(event: &Event, context: &AudienceContext<'_>) -> Audie
                 return Audience::Everyone;
             }
         }
-        Kind::PageDeletion => return page_deletion_candidates(state, event),
+        Kind::PageDeletion => return page_deletion_candidates(context, event),
         Kind::Provider if event.data.get("owner").is_none_or(Value::is_null) => {
             return Audience::Everyone;
         }
@@ -1091,12 +1157,12 @@ fn parties(event: &Event, context: &AudienceContext<'_>) -> Audience {
         everyone = true;
     }
     if let Some(page) = data_id(event, "page") {
-        if !add_page_audience(state, page, &mut accounts, &mut everyone) {
+        if !add_page_audience(context, page, &mut accounts, &mut everyone) {
             everyone = true;
         }
         if event.kind == EventKind::PageAccessChanged {
             add_page_access_audience(
-                state,
+                context,
                 event,
                 event.data.get("previous"),
                 None,
@@ -1104,7 +1170,7 @@ fn parties(event: &Event, context: &AudienceContext<'_>) -> Audience {
                 &mut everyone,
             );
             add_page_access_audience(
-                state,
+                context,
                 event,
                 event.data.get("access"),
                 None,
@@ -1113,7 +1179,7 @@ fn parties(event: &Event, context: &AudienceContext<'_>) -> Audience {
             );
         } else if event.kind == EventKind::PageTransferred {
             add_page_access_audience(
-                state,
+                context,
                 event,
                 event.data.get("access"),
                 None,
@@ -1123,7 +1189,7 @@ fn parties(event: &Event, context: &AudienceContext<'_>) -> Audience {
         }
     }
     if let Some(task) = data_id(event, "task")
-        && !add_task_audience(state, task, &mut accounts, &mut everyone)
+        && !add_task_audience(context, task, &mut accounts, &mut everyone)
     {
         everyone = true;
     }
@@ -1213,7 +1279,7 @@ fn legacy_board_deletion_candidates(state: &State, event: &Event) -> Audience {
     }
 }
 
-fn page_deletion_candidates(state: &State, event: &Event) -> Audience {
+fn page_deletion_candidates(context: &AudienceContext<'_>, event: &Event) -> Audience {
     let mut accounts = HashSet::new();
     let mut everyone = false;
     if let Author::User(author) = event.author {
@@ -1223,7 +1289,7 @@ fn page_deletion_candidates(state: &State, event: &Event) -> Audience {
         accounts.insert(acting);
     }
     add_page_access_audience(
-        state,
+        context,
         event,
         event.data.get("access"),
         event.data.get("source_chat"),
@@ -1432,19 +1498,19 @@ fn add_request_audience(
 }
 
 fn add_page_audience(
-    state: &State,
+    context: &AudienceContext<'_>,
     page: Id,
     accounts: &mut HashSet<Id>,
     everyone: &mut bool,
 ) -> bool {
-    let Some(page) = state.page_acls.get(&page) else {
+    let Some(page) = context.page(page) else {
         return false;
     };
     add_page_access(
-        state,
+        context.state(),
         page.owner,
         Some(page.source_chat),
-        &page.access,
+        page.access,
         accounts,
         everyone,
     );
@@ -1452,7 +1518,7 @@ fn add_page_audience(
 }
 
 fn add_page_access_audience(
-    state: &State,
+    context: &AudienceContext<'_>,
     event: &Event,
     access: Option<&Value>,
     source_chat: Option<&Value>,
@@ -1472,11 +1538,16 @@ fn add_page_access_audience(
         .and_then(Value::as_str)
         .and_then(|id| id.parse().ok())
         .or_else(|| {
-            event_id(event, "page")
-                .and_then(|page| state.page_acls.get(&page))
-                .map(|page| page.source_chat)
+            event_id(event, "page").and_then(|page| context.page(page).map(|p| p.source_chat))
         });
-    add_page_access(state, owner, source_chat, &access, accounts, everyone);
+    add_page_access(
+        context.state(),
+        owner,
+        source_chat,
+        &access,
+        accounts,
+        everyone,
+    );
 }
 
 fn add_page_access(
@@ -1526,15 +1597,15 @@ fn page_access_visible(
 }
 
 fn add_task_audience(
-    state: &State,
+    context: &AudienceContext<'_>,
     task: Id,
     accounts: &mut HashSet<Id>,
     everyone: &mut bool,
 ) -> bool {
-    let Some(task) = state.tasks.get(&task) else {
+    let Some(group) = context.task(task) else {
         return false;
     };
-    add_conversation_audience(state, task.group, accounts, everyone)
+    add_conversation_audience(context.state(), group, accounts, everyone)
 }
 
 fn add_board_audience(

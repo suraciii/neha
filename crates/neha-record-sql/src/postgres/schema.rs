@@ -12,7 +12,7 @@ use sqlx::{Connection, PgConnection};
 
 use crate::schema::{
     EVENT_RETENTION_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
-    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
+    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
 };
 
 /// Canonical PostgreSQL `to_regprocedure` signatures of the owner-owned
@@ -75,6 +75,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V42_TABLES.len()
     + V44_TABLES.len()
     + V45_TABLES.len()
+    + V50_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -120,6 +121,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = archive_base;
     while index < archive_base + V45_TABLES.len() {
         tables[index] = V45_TABLES[index - archive_base];
+        index += 1;
+    }
+    let v50_base = archive_base + V45_TABLES.len();
+    let mut index = v50_base;
+    while index < v50_base + V50_TABLES.len() {
+        tables[index] = V50_TABLES[index - v50_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -290,6 +297,22 @@ const V45_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS computer_workspace_archives (space_id UUID NOT NULL, computer_id TEXT NOT NULL, state TEXT NOT NULL, last_awake_at BIGINT NOT NULL, unassigned_since BIGINT, archive_generation BIGINT NOT NULL DEFAULT 0, object_key TEXT, sha256 TEXT, bytes BIGINT, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, computer_id))",
 ];
 
+/// The additive schema 50 canonical tables (`memories`, `vault_requests`,
+/// `vault_uses`) and their indexes, also used by `--expand`.
+const V50_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS memories (space_id UUID NOT NULL, memory_id TEXT NOT NULL, bot_id TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, scope_id TEXT, author_id TEXT NOT NULL, author_bot INTEGER NOT NULL, acting_id TEXT NOT NULL, source_id TEXT NOT NULL, source_kind TEXT NOT NULL, text TEXT NOT NULL, at BIGINT NOT NULL, seq BIGINT NOT NULL, superseded INTEGER NOT NULL DEFAULT 0, superseded_by TEXT, PRIMARY KEY(space_id, memory_id))",
+    "CREATE INDEX IF NOT EXISTS memories_bot_seq ON memories(space_id, bot_id, seq ASC)",
+    "CREATE INDEX IF NOT EXISTS memories_bot_active_seq ON memories(space_id, bot_id, seq ASC) WHERE superseded = 0",
+    "CREATE TABLE IF NOT EXISTS vault_requests (space_id UUID NOT NULL, request_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, step INTEGER NOT NULL, call_index INTEGER NOT NULL, call_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL, purpose TEXT NOT NULL, replace_id TEXT, template TEXT, schema_json TEXT, defaults_json TEXT, ephemeral_only INTEGER NOT NULL DEFAULT 0, granted_entry_id TEXT, granted_persistent INTEGER NOT NULL DEFAULT 0, saved INTEGER NOT NULL DEFAULT 0, declined INTEGER NOT NULL DEFAULT 0, expired INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0, expires_at BIGINT, seq BIGINT NOT NULL, PRIMARY KEY(space_id, request_id))",
+    "CREATE INDEX IF NOT EXISTS vault_requests_acting_chat_seq ON vault_requests(space_id, acting_id, chat_id, seq ASC)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_run_call ON vault_requests(space_id, run_id, step, call_id)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_bot ON vault_requests(space_id, bot_id)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_chat ON vault_requests(space_id, chat_id)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_pending ON vault_requests(space_id, seq ASC) WHERE saved = 0 AND declined = 0 AND expired = 0 AND answered = 0 AND granted_entry_id IS NULL",
+    "CREATE TABLE IF NOT EXISTS vault_uses (space_id UUID NOT NULL, entry_id TEXT NOT NULL, computer_id TEXT NOT NULL, PRIMARY KEY(space_id, entry_id, computer_id))",
+    "CREATE INDEX IF NOT EXISTS vault_uses_computer ON vault_uses(space_id, computer_id, entry_id)",
+];
+
 const V38_RUN_SEQ_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(space_id, seq DESC)";
 
@@ -326,6 +349,12 @@ const V48_COMMANDS_CREATED_AT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS commands_created_at ON commands(space_id, created_at)";
 
 const V49_STANDING_FIRINGS_ADMITTED_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_standing_firings_admitted ON proj_standing_firings(space_id, fired_at DESC) WHERE run_id IS NOT NULL";
+
+const V50_TASKS_GROUP_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_group_thread ON proj_tasks(space_id, group_id, thread_id)";
+
+const V50_TASKS_BOUND_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_bound ON proj_tasks(space_id, claimed_by_id, group_id) WHERE state IN ('claimed', 'blocked')";
+
+const V50_TASKS_ASSIGNEE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_assignee ON proj_tasks(space_id, assignee_id) WHERE assignee_id IS NOT NULL";
 
 #[cfg(test)]
 const V46_MESSAGES_TEXT_TRGM_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_text_trgm ON proj_messages USING gin (space_id, text_folded gin_trgm_ops)";
@@ -378,6 +407,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(V42_SCHEMA)
         .chain(V44_SCHEMA)
         .chain(V45_SCHEMA)
+        .chain(V50_SCHEMA)
     {
         push(statement);
     }
@@ -402,6 +432,9 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         V47_EVENTS_AT_INDEX,
         V48_COMMANDS_CREATED_AT_INDEX,
         V49_STANDING_FIRINGS_ADMITTED_INDEX,
+        V50_TASKS_GROUP_THREAD_INDEX,
+        V50_TASKS_BOUND_INDEX,
+        V50_TASKS_ASSIGNEE_INDEX,
     ] {
         push(statement);
     }
@@ -770,13 +803,16 @@ fn trgm_index_ddl(
     )
 }
 
-const CONCURRENT_SPACE_INDEX_NAMES: [&str; 9] = [
+const CONCURRENT_SPACE_INDEX_NAMES: [&str; 12] = [
     "proj_approvals_run",
     "proj_runs_chat_thread_seq",
     "proj_runs_subagent_parent",
     "events_at",
     "commands_created_at",
     "proj_standing_firings_admitted",
+    "proj_tasks_group_thread",
+    "proj_tasks_bound",
+    "proj_tasks_assignee",
     "proj_messages_text_trgm",
     "proj_files_name_trgm",
     "proj_file_scopes_name_trgm",
@@ -896,6 +932,18 @@ pub async fn ensure_concurrent_space_indexes(
         "CREATE INDEX IF NOT EXISTS ",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
     );
+    let tasks_group_thread_sql = V50_TASKS_GROUP_THREAD_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
+    let tasks_bound_sql = V50_TASKS_BOUND_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
+    let tasks_assignee_sql = V50_TASKS_ASSIGNEE_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
     ensure_concurrent_index(
         connection,
         &quoted_schema,
@@ -948,6 +996,33 @@ pub async fn ensure_concurrent_space_indexes(
         "proj_standing_firings",
         &["space_id", "fired_at", "run_id"],
         &standing_firings_admitted_sql,
+    )
+    .await?;
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "proj_tasks_group_thread",
+        "proj_tasks",
+        &["space_id", "group_id", "thread_id"],
+        &tasks_group_thread_sql,
+    )
+    .await?;
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "proj_tasks_bound",
+        "proj_tasks",
+        &["space_id", "claimed_by_id", "group_id", "state"],
+        &tasks_bound_sql,
+    )
+    .await?;
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "proj_tasks_assignee",
+        "proj_tasks",
+        &["space_id", "assignee_id"],
+        &tasks_assignee_sql,
     )
     .await?;
     for (index_name, table, col) in [
@@ -1069,9 +1144,10 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v46_schema_present(connection).await?
         || !v48_schema_present(connection).await?
         || !v49_schema_present(connection).await?
+        || !v50_schema_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, or 49 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, or 50 objects; run migrate-schema --expand before startup"
                 .into(),
         ).to_string()));
     }
@@ -1094,6 +1170,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v45_schema(connection).await?;
     ensure_v48_schema(connection).await?;
     ensure_v49_schema(connection).await?;
+    ensure_v50_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1111,6 +1188,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v45_schema(connection).await?;
     ensure_v48_schema(connection).await?;
     ensure_v49_schema(connection).await?;
+    ensure_v50_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1137,6 +1215,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v45_schema(connection).await?;
     ensure_v48_schema(connection).await?;
     ensure_v49_schema(connection).await?;
+    ensure_v50_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -1544,6 +1623,587 @@ pub(super) async fn ensure_v49_schema(connection: &mut PgConnection) -> Result<(
             .map_err(crate::schema::schema_database)?;
     }
     Ok(())
+}
+
+/// Creates the additive schema 50 canonical tables (`memories`,
+/// `vault_requests`, `vault_uses`) and their indexes without changing either
+/// baseline. The 3 new `proj_tasks` indexes are built non-blockingly outside
+/// the transaction by [`ensure_concurrent_space_indexes`], and existing rows
+/// are backfilled from `space_entities` by [`backfill_v50_large_collections`].
+pub(super) async fn ensure_v50_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "space_entities").await? {
+        return Ok(());
+    }
+    for statement in V50_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Lists all Space IDs from `space_cursors` inside a short rolled-back
+/// transaction with a temporary owner-only `SELECT` policy so `NOSUPERUSER
+/// NOBYPASSRLS` owners can run schema backfills cleanly.
+async fn list_all_spaces_rls_safe(
+    connection: &mut PgConnection,
+    policy_name: &str,
+) -> Result<Vec<uuid::Uuid>, SchemaError> {
+    let mut tx = connection
+        .begin()
+        .await
+        .map_err(crate::schema::schema_database)?;
+    let owner: String = sqlx::query_scalar("SELECT current_user")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    let owner = quote_pg_identifier(&owner);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE POLICY {policy_name} ON space_cursors FOR SELECT TO {owner} USING (true)"
+    )))
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let rows: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT space_id FROM space_cursors ORDER BY space_id ASC")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    tx.rollback()
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(rows)
+}
+
+const V50_BACKFILL_BATCH_SIZE: i64 = 500;
+const V50_DRAIN_BATCH_SIZE: i64 = 5_000;
+
+/// Reconciles one Space's schema 50 canonical tables (`memories`,
+/// `vault_requests`, `vault_uses`) from its `space_entities` rows inside a
+/// caller-owned scoped transaction (`set_config('neha.space_id', ...)` must
+/// already be set) and stamps `meta('v50_tables_seq') = projection_seq`.
+pub(crate) async fn reconcile_v50_tables_in_tx(
+    tx: &mut PgConnection,
+    space_id: uuid::Uuid,
+    projection_seq: &str,
+) -> Result<u64, SchemaError> {
+    let mut upserted = 0_u64;
+    let mut cursor: Option<(String, String)> = None;
+    loop {
+        let rows: Vec<(String, String, String)> = match &cursor {
+            None => sqlx::query_as(
+                "SELECT kind, entity_id, data_json FROM space_entities \
+                     WHERE space_id = $1 \
+                       AND kind IN ('memory', 'vault_request', 'vault_use') \
+                     ORDER BY kind ASC, entity_id ASC \
+                     LIMIT $2",
+            )
+            .bind(space_id)
+            .bind(V50_BACKFILL_BATCH_SIZE)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?,
+            Some((last_kind, last_id)) => sqlx::query_as(
+                "SELECT kind, entity_id, data_json FROM space_entities \
+                     WHERE space_id = $1 \
+                       AND kind IN ('memory', 'vault_request', 'vault_use') \
+                       AND (kind > $2 OR (kind = $2 AND entity_id > $3)) \
+                     ORDER BY kind ASC, entity_id ASC \
+                     LIMIT $4",
+            )
+            .bind(space_id)
+            .bind(last_kind)
+            .bind(last_id)
+            .bind(V50_BACKFILL_BATCH_SIZE)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?,
+        };
+        if rows.is_empty() {
+            break;
+        }
+        let fetched = rows.len() as i64;
+        let mut mutations = Vec::with_capacity(rows.len());
+        let mut next_cursor = None;
+        for (kind, entity_id, data_json) in rows {
+            next_cursor = Some((kind.clone(), entity_id.clone()));
+            match kind.as_str() {
+                "memory" => {
+                    let dto: neha_record::entities::dto::MemoryDto =
+                        serde_json::from_str(&data_json).map_err(|error| {
+                            SchemaError::Database(format!(
+                                "invalid space_entities memory {entity_id}: {error}"
+                            ))
+                        })?;
+                    let view = neha_record::state::MemoryView::from(dto);
+                    let row = crate::projection::MemoryRow::from_view(&view)
+                        .map_err(|error| SchemaError::Database(error.to_string()))?;
+                    mutations.push(crate::projection::ProjectionMutation::MemoryUpsert(
+                        Box::new(row),
+                    ));
+                }
+                "vault_request" => {
+                    let dto: neha_record::entities::dto::VaultRequestDto =
+                        serde_json::from_str(&data_json).map_err(|error| {
+                            SchemaError::Database(format!(
+                                "invalid space_entities vault_request {entity_id}: {error}"
+                            ))
+                        })?;
+                    let view = neha_record::state::VaultRequestView::from(dto);
+                    let row = crate::projection::VaultRequestRow::from_view(&view)
+                        .map_err(|error| SchemaError::Database(error.to_string()))?;
+                    mutations.push(crate::projection::ProjectionMutation::VaultRequestUpsert(
+                        Box::new(row),
+                    ));
+                }
+                "vault_use" => {
+                    let dto: neha_record::entities::dto::VaultUseDto =
+                        serde_json::from_str(&data_json).map_err(|error| {
+                            SchemaError::Database(format!(
+                                "invalid space_entities vault_use {entity_id}: {error}"
+                            ))
+                        })?;
+                    mutations.push(crate::projection::ProjectionMutation::VaultUseUpsert(
+                        Box::new(crate::projection::VaultUseRow::from_pair(
+                            dto.entry,
+                            dto.computer,
+                        )),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if !mutations.is_empty() {
+            upserted = upserted.saturating_add(mutations.len() as u64);
+            let mut exec = crate::db::DbExec::Postgres {
+                conn: tx,
+                space_id: Some(space_id),
+            };
+            crate::projection::writer::write_projections(&mut exec, &mutations)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+        cursor = next_cursor;
+        if fetched < V50_BACKFILL_BATCH_SIZE {
+            break;
+        }
+    }
+    // Remove rows deleted by an N-1 pod from `space_entities` since our last sync.
+    // `vault_uses` is append-only and never deleted.
+    sqlx::query(
+        "DELETE FROM memories m \
+         WHERE m.space_id = $1 \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM space_entities e \
+               WHERE e.space_id = $1 AND e.kind = 'memory' AND e.entity_id = m.memory_id \
+           )",
+    )
+    .bind(space_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    sqlx::query(
+        "DELETE FROM vault_requests v \
+         WHERE v.space_id = $1 \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM space_entities e \
+               WHERE e.space_id = $1 AND e.kind = 'vault_request' AND e.entity_id = v.request_id \
+           )",
+    )
+    .bind(space_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    sqlx::query(
+        "INSERT INTO meta (space_id, key, value) VALUES ($1, 'v50_tables_seq', $2) \
+         ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(space_id)
+    .bind(projection_seq)
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(upserted)
+}
+
+async fn space_min_reader_version(
+    connection: &mut PgConnection,
+) -> Result<Option<i64>, SchemaError> {
+    let minimum: Option<Option<i64>> =
+        sqlx::query_scalar("SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1")
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    Ok(minimum.flatten())
+}
+
+async fn lock_space_cursor_in_tx(
+    tx: &mut PgConnection,
+    space_id: uuid::Uuid,
+) -> Result<bool, SchemaError> {
+    let exists: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM space_cursors WHERE space_id = $1 FOR UPDATE")
+            .bind(space_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    Ok(exists.is_some())
+}
+
+async fn read_v50_seq_markers_in_tx(
+    tx: &mut PgConnection,
+    space_id: uuid::Uuid,
+) -> Result<(Option<String>, Option<String>), SchemaError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM meta \
+         WHERE space_id = $1 AND key IN ('projection_seq', 'v50_tables_seq')",
+    )
+    .bind(space_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let mut proj = None;
+    let mut v50 = None;
+    for (k, v) in rows {
+        if k == "projection_seq" {
+            proj = Some(v);
+        } else if k == "v50_tables_seq" {
+            v50 = Some(v);
+        }
+    }
+    Ok((proj, v50))
+}
+
+/// Backfills `memories`, `vault_requests`, and `vault_uses` from
+/// `space_entities` across every Space whose `meta.v50_tables_seq` lags behind
+/// `meta.projection_seq`, in bounded per-Space autocommit transactions safe
+/// under `NOSUPERUSER NOBYPASSRLS`.
+///
+/// Only runs while `neha_schema.min_reader_version < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION`
+/// (schema 50). Once `--contract` advances `min_reader_version` to 50, v50
+/// tables are the sole source of truth and retired `space_entities` rows are
+/// drained; re-running this function on a `50/50` cluster is a strict no-op so
+/// canonical `memories` and `vault_requests` rows can never be wiped.
+pub async fn backfill_v50_large_collections(
+    connection: &mut PgConnection,
+) -> Result<u64, SchemaError> {
+    if !table_exists(connection, "neha_schema").await?
+        || !table_exists(connection, "space_cursors").await?
+        || !table_exists(connection, "space_entities").await?
+        || !v50_schema_present(connection).await?
+    {
+        return Ok(0);
+    }
+    if space_min_reader_version(connection)
+        .await?
+        .is_none_or(|min| min >= neha::schema::LARGE_COLLECTIONS_SOT_SCHEMA_VERSION)
+    {
+        return Ok(0);
+    }
+    let spaces = list_all_spaces_rls_safe(connection, "neha_v50_backfill_space_list").await?;
+    let mut total_upserted = 0_u64;
+    for space_id in spaces {
+        let (projection_seq, v50_seq) = {
+            let mut tx = connection
+                .begin()
+                .await
+                .map_err(crate::schema::schema_database)?;
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?;
+            let markers = read_v50_seq_markers_in_tx(&mut tx, space_id).await?;
+            tx.commit().await.map_err(crate::schema::schema_database)?;
+            markers
+        };
+        let Some(expected_proj_seq) = projection_seq else {
+            continue;
+        };
+        if v50_seq.as_deref() == Some(expected_proj_seq.as_str()) {
+            continue;
+        }
+        // Keyset-paginate `space_entities` in bounded per-Space transactions
+        // serialized on `space_cursors FOR UPDATE` so concurrent live writers
+        // or `--contract` cannot interleave lost updates or wipes.
+        let mut cursor: Option<(String, String)> = None;
+        let mut skip_finalize = false;
+        loop {
+            let mut tx = connection
+                .begin()
+                .await
+                .map_err(crate::schema::schema_database)?;
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?;
+            if !lock_space_cursor_in_tx(&mut tx, space_id).await? {
+                tx.commit().await.map_err(crate::schema::schema_database)?;
+                skip_finalize = true;
+                break;
+            }
+            if space_min_reader_version(&mut tx)
+                .await?
+                .is_none_or(|min| min >= neha::schema::LARGE_COLLECTIONS_SOT_SCHEMA_VERSION)
+            {
+                tx.commit().await.map_err(crate::schema::schema_database)?;
+                return Ok(total_upserted);
+            }
+            let (live_proj, live_v50) = read_v50_seq_markers_in_tx(&mut tx, space_id).await?;
+            if live_proj.is_none() || (live_v50.is_some() && live_v50 == live_proj) {
+                tx.commit().await.map_err(crate::schema::schema_database)?;
+                skip_finalize = true;
+                break;
+            }
+            let rows: Vec<(String, String, String)> = match &cursor {
+                None => sqlx::query_as(
+                    "SELECT kind, entity_id, data_json FROM space_entities \
+                         WHERE space_id = $1 \
+                           AND kind IN ('memory', 'vault_request', 'vault_use') \
+                         ORDER BY kind ASC, entity_id ASC \
+                         LIMIT $2",
+                )
+                .bind(space_id)
+                .bind(V50_BACKFILL_BATCH_SIZE)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?,
+                Some((last_kind, last_id)) => sqlx::query_as(
+                    "SELECT kind, entity_id, data_json FROM space_entities \
+                         WHERE space_id = $1 \
+                           AND kind IN ('memory', 'vault_request', 'vault_use') \
+                           AND (kind > $2 OR (kind = $2 AND entity_id > $3)) \
+                         ORDER BY kind ASC, entity_id ASC \
+                         LIMIT $4",
+                )
+                .bind(space_id)
+                .bind(last_kind)
+                .bind(last_id)
+                .bind(V50_BACKFILL_BATCH_SIZE)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?,
+            };
+            let fetched = rows.len() as i64;
+            let mut mutations = Vec::with_capacity(rows.len());
+            let mut next_cursor = None;
+            for (kind, entity_id, data_json) in rows {
+                next_cursor = Some((kind.clone(), entity_id.clone()));
+                match kind.as_str() {
+                    "memory" => {
+                        let dto: neha_record::entities::dto::MemoryDto =
+                            serde_json::from_str(&data_json).map_err(|error| {
+                                SchemaError::Database(format!(
+                                    "invalid space_entities memory {entity_id}: {error}"
+                                ))
+                            })?;
+                        let view = neha_record::state::MemoryView::from(dto);
+                        let row = crate::projection::MemoryRow::from_view(&view)
+                            .map_err(|error| SchemaError::Database(error.to_string()))?;
+                        mutations.push(crate::projection::ProjectionMutation::MemoryUpsert(
+                            Box::new(row),
+                        ));
+                    }
+                    "vault_request" => {
+                        let dto: neha_record::entities::dto::VaultRequestDto =
+                            serde_json::from_str(&data_json).map_err(|error| {
+                                SchemaError::Database(format!(
+                                    "invalid space_entities vault_request {entity_id}: {error}"
+                                ))
+                            })?;
+                        let view = neha_record::state::VaultRequestView::from(dto);
+                        let row = crate::projection::VaultRequestRow::from_view(&view)
+                            .map_err(|error| SchemaError::Database(error.to_string()))?;
+                        mutations.push(crate::projection::ProjectionMutation::VaultRequestUpsert(
+                            Box::new(row),
+                        ));
+                    }
+                    "vault_use" => {
+                        let dto: neha_record::entities::dto::VaultUseDto =
+                            serde_json::from_str(&data_json).map_err(|error| {
+                                SchemaError::Database(format!(
+                                    "invalid space_entities vault_use {entity_id}: {error}"
+                                ))
+                            })?;
+                        mutations.push(crate::projection::ProjectionMutation::VaultUseUpsert(
+                            Box::new(crate::projection::VaultUseRow::from_pair(
+                                dto.entry,
+                                dto.computer,
+                            )),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if !mutations.is_empty() {
+                total_upserted = total_upserted.saturating_add(mutations.len() as u64);
+                let mut exec = crate::db::DbExec::Postgres {
+                    conn: &mut tx,
+                    space_id: Some(space_id),
+                };
+                crate::projection::writer::write_projections(&mut exec, &mutations)
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+            }
+            tx.commit().await.map_err(crate::schema::schema_database)?;
+            cursor = next_cursor;
+            if fetched < V50_BACKFILL_BATCH_SIZE {
+                break;
+            }
+        }
+        if skip_finalize {
+            continue;
+        }
+        // Finalize stale deletes + watermark under `space_cursors FOR UPDATE`,
+        // ONLY if `min_reader_version < 50`, `projection_seq` did not advance
+        // concurrently under a live N-1 writer, and no schema-50 pod has
+        // already reconciled this Space.
+        let mut tx = connection
+            .begin()
+            .await
+            .map_err(crate::schema::schema_database)?;
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        if !lock_space_cursor_in_tx(&mut tx, space_id).await? {
+            tx.commit().await.map_err(crate::schema::schema_database)?;
+            continue;
+        }
+        if space_min_reader_version(&mut tx)
+            .await?
+            .is_none_or(|min| min >= neha::schema::LARGE_COLLECTIONS_SOT_SCHEMA_VERSION)
+        {
+            tx.commit().await.map_err(crate::schema::schema_database)?;
+            return Ok(total_upserted);
+        }
+        let (current_proj, current_v50) = read_v50_seq_markers_in_tx(&mut tx, space_id).await?;
+        if current_proj.as_deref() == Some(expected_proj_seq.as_str())
+            && current_v50.as_deref() != Some(expected_proj_seq.as_str())
+        {
+            sqlx::query(
+                "DELETE FROM memories m \
+                 WHERE m.space_id = $1 \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM space_entities e \
+                       WHERE e.space_id = $1 AND e.kind = 'memory' AND e.entity_id = m.memory_id \
+                   )",
+            )
+            .bind(space_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+            sqlx::query(
+                "DELETE FROM vault_requests v \
+                 WHERE v.space_id = $1 \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM space_entities e \
+                       WHERE e.space_id = $1 AND e.kind = 'vault_request' AND e.entity_id = v.request_id \
+                   )",
+            )
+            .bind(space_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'v50_tables_seq', $2) \
+                 ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(space_id)
+            .bind(&expected_proj_seq)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        }
+        tx.commit().await.map_err(crate::schema::schema_database)?;
+    }
+    Ok(total_upserted)
+}
+
+/// Drains retired `'memory'`, `'vault_request'`, and `'vault_use'` rows from
+/// `space_entities` and cleans up `meta.v50_tables_seq` in bounded 5,000-row
+/// per-Space autocommit transactions after `--contract` advances
+/// `min_reader_version` to 50. Serialized per-Space on `space_cursors FOR UPDATE`
+/// so a concurrent schema-50 pod failover reconcile can never observe partially
+/// drained `space_entities` rows. Safe to interrupt and re-run idempotently.
+pub async fn drain_retired_v50_space_entities(
+    connection: &mut PgConnection,
+) -> Result<u64, SchemaError> {
+    if !table_exists(connection, "neha_schema").await?
+        || !table_exists(connection, "space_cursors").await?
+        || !table_exists(connection, "space_entities").await?
+    {
+        return Ok(0);
+    }
+    if space_min_reader_version(connection)
+        .await?
+        .is_none_or(|min| min < neha::schema::LARGE_COLLECTIONS_SOT_SCHEMA_VERSION)
+    {
+        return Ok(0);
+    }
+    let spaces = list_all_spaces_rls_safe(connection, "neha_v50_drain_space_list").await?;
+    let mut total_deleted = 0_u64;
+    for space_id in spaces {
+        loop {
+            let mut tx = connection
+                .begin()
+                .await
+                .map_err(crate::schema::schema_database)?;
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?;
+            if !lock_space_cursor_in_tx(&mut tx, space_id).await? {
+                tx.commit().await.map_err(crate::schema::schema_database)?;
+                break;
+            }
+            if space_min_reader_version(&mut tx)
+                .await?
+                .is_none_or(|min| min < neha::schema::LARGE_COLLECTIONS_SOT_SCHEMA_VERSION)
+            {
+                tx.commit().await.map_err(crate::schema::schema_database)?;
+                return Ok(total_deleted);
+            }
+            let deleted: i64 = sqlx::query_scalar(
+                "WITH batch AS ( \
+                     SELECT kind, entity_id FROM space_entities \
+                     WHERE space_id = $1 \
+                       AND kind IN ('memory', 'vault_request', 'vault_use') \
+                     ORDER BY kind ASC, entity_id ASC \
+                     LIMIT $2 \
+                 ), \
+                 removed AS ( \
+                     DELETE FROM space_entities e \
+                     USING batch b \
+                     WHERE e.space_id = $1 AND e.kind = b.kind AND e.entity_id = b.entity_id \
+                     RETURNING 1 \
+                 ) \
+                 SELECT COUNT(*) FROM removed",
+            )
+            .bind(space_id)
+            .bind(V50_DRAIN_BATCH_SIZE)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+            if deleted < V50_DRAIN_BATCH_SIZE {
+                sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'v50_tables_seq'")
+                    .bind(space_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+            }
+            tx.commit().await.map_err(crate::schema::schema_database)?;
+            total_deleted = total_deleted.saturating_add(u64::try_from(deleted).unwrap_or(0));
+            if deleted < V50_DRAIN_BATCH_SIZE {
+                break;
+            }
+        }
+    }
+    Ok(total_deleted)
 }
 
 const BOT_ID_BACKFILL_BATCH_SIZE: u64 = 5_000;
@@ -2599,6 +3259,51 @@ pub async fn v49_schema_present(connection: &mut PgConnection) -> Result<bool, S
     Ok(present_count == 2)
 }
 
+/// Checks whether the schema 50 canonical tables (`memories`, `vault_requests`,
+/// `vault_uses`) and their key columns are present and accessible to the active role.
+pub async fn v50_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V50_TABLES).await? != V50_TABLES.len() {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "memories",
+        &["space_id", "memory_id", "bot_id", "seq", "superseded"],
+    )
+    .await?
+        != 5
+    {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "vault_requests",
+        &[
+            "space_id",
+            "request_id",
+            "run_id",
+            "chat_id",
+            "bot_id",
+            "acting_id",
+            "call_index",
+            "call_id",
+            "seq",
+        ],
+    )
+    .await?
+        != 9
+    {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "vault_uses",
+        &["space_id", "entry_id", "computer_id"],
+    )
+    .await?
+        == 3)
+}
+
 pub async fn check_version(
     connection: &mut PgConnection,
     table: &str,
@@ -3007,10 +3712,11 @@ mod tests {
         V38_TASK_READY_INDEX, V40_SCHEMA, V42_SCHEMA, V44_SCHEMA, V45_SCHEMA,
         V46_APPROVALS_RUN_INDEX, V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX,
         V46_MESSAGES_TEXT_TRGM_INDEX, V46_RUNS_CHAT_THREAD_INDEX, V46_RUNS_SUBAGENT_PARENT_INDEX,
+        V50_SCHEMA,
     };
     use crate::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
-        V44_TABLES, V45_TABLES,
+        V44_TABLES, V45_TABLES, V50_TABLES,
     };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -3133,8 +3839,10 @@ mod tests {
         );
         let v44_start = v42_start + V42_TABLES.len();
         let v45_start = v44_start + V44_TABLES.len();
+        let v50_start = v45_start + V45_TABLES.len();
         assert_eq!(&SPACE_TABLES[v44_start..v45_start], V44_TABLES);
-        assert_eq!(&SPACE_TABLES[v45_start..SPACE_TABLES.len() - 1], V45_TABLES);
+        assert_eq!(&SPACE_TABLES[v45_start..v50_start], V45_TABLES);
+        assert_eq!(&SPACE_TABLES[v50_start..SPACE_TABLES.len() - 1], V50_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -3149,6 +3857,7 @@ mod tests {
                 .chain(V42_SCHEMA)
                 .chain(V44_SCHEMA)
                 .chain(V45_SCHEMA)
+                .chain(V50_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -3293,6 +4002,7 @@ mod tests {
             .chain(V42_SCHEMA)
             .chain(V44_SCHEMA)
             .chain(V45_SCHEMA)
+            .chain(V50_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);
@@ -3318,6 +4028,9 @@ mod tests {
             super::V47_EVENTS_AT_INDEX,
             super::V48_COMMANDS_CREATED_AT_INDEX,
             super::V49_STANDING_FIRINGS_ADMITTED_INDEX,
+            super::V50_TASKS_GROUP_THREAD_INDEX,
+            super::V50_TASKS_BOUND_INDEX,
+            super::V50_TASKS_ASSIGNEE_INDEX,
             V46_MESSAGES_TEXT_TRGM_INDEX,
             V46_FILES_NAME_TRGM_INDEX,
             V46_FILE_SCOPES_NAME_TRGM_INDEX,

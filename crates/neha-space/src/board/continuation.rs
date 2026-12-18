@@ -272,6 +272,38 @@ pub(crate) async fn snapshot(
 ) -> Result<Snapshot, crate::store::StoreError> {
     let chain = task_chain::resolve(&store.reader(), state, task).await?;
     let binding = chain.bound().or(task.active_run);
+    let waiting_candidates: Vec<Id> = {
+        let state = state.read().map_err(|_| {
+            crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
+        })?;
+        chain
+            .claim
+            .iter()
+            .chain(chain.children.iter())
+            .filter(|run| !batch.answered.contains(run) && !batch.ending.contains_key(run))
+            .filter(|run| {
+                state.runs.get(run).is_some_and(|view| {
+                    view.status == RunStatus::Waiting
+                        && (view.approval.is_some() || view.vault_request.is_some())
+                })
+            })
+            .copied()
+            .collect()
+    };
+    let (latest_approvals, vault_requests) = if waiting_candidates.is_empty() {
+        (HashMap::new(), HashMap::new())
+    } else {
+        let reader = store.reader();
+        let approvals = reader
+            .latest_approvals_for_runs(&waiting_candidates)
+            .await?;
+        let requests = reader.vault_requests_for_runs(&waiting_candidates).await?;
+        let mut by_id = HashMap::with_capacity(requests.len());
+        for request in requests {
+            by_id.insert(request.request, request);
+        }
+        (approvals, by_id)
+    };
     let hot = {
         let state = state.read().map_err(|_| {
             crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
@@ -284,7 +316,7 @@ pub(crate) async fn snapshot(
                 .or_else(|| state.runs.get(&run).map(|run| run.status))
                 .or_else(|| projected.get(&run).copied())
         });
-        let waiting = claim_waits(&state, &chain, batch);
+        let waiting = claim_waits(&state, &chain, batch, &latest_approvals, &vault_requests);
         let active_children = claim_children(&state, &chain, batch);
         (bound, waiting, active_children)
     };
@@ -310,7 +342,13 @@ pub(crate) async fn snapshot(
 
 /// `W`: whether a participant still waits for a person the batch has not
 /// answered.
-fn claim_waits(state: &State, chain: &TaskChain, batch: &Batch) -> bool {
+fn claim_waits(
+    state: &State,
+    chain: &TaskChain,
+    batch: &Batch,
+    latest_approvals: &HashMap<Id, crate::state::ApprovalView>,
+    vault_requests: &HashMap<Id, crate::state::VaultRequestView>,
+) -> bool {
     let waits = batch
         .requested
         .iter()
@@ -325,7 +363,7 @@ fn claim_waits(state: &State, chain: &TaskChain, batch: &Batch) -> bool {
             continue;
         }
         if let Some(run) = state.runs.get(run)
-            && human_wait(state, run)
+            && human_wait(state, run, latest_approvals, vault_requests)
         {
             return true;
         }
@@ -334,7 +372,12 @@ fn claim_waits(state: &State, chain: &TaskChain, batch: &Batch) -> bool {
 }
 
 /// Whether one finished request still asks a person.
-fn human_wait(state: &State, run: &RunView) -> bool {
+fn human_wait(
+    state: &State,
+    run: &RunView,
+    latest_approvals: &HashMap<Id, crate::state::ApprovalView>,
+    vault_requests: &HashMap<Id, crate::state::VaultRequestView>,
+) -> bool {
     if run.status != RunStatus::Waiting {
         return false;
     }
@@ -351,10 +394,9 @@ fn human_wait(state: &State, run: &RunView) -> bool {
         }
     }
     if run.approval.is_some_and(|approval| {
-        state
-            .approvals
-            .iter()
-            .any(|view| view.approval == approval && view.decided.is_none() && !view.expired)
+        latest_approvals.get(&run.id).is_some_and(|view| {
+            view.approval == approval && view.decided.is_none() && !view.expired
+        })
     }) {
         return true;
     }
@@ -367,8 +409,7 @@ fn human_wait(state: &State, run: &RunView) -> bool {
         return true;
     }
     run.vault_request.is_some_and(|request| {
-        state
-            .vault_requests
+        vault_requests
             .get(&request)
             .is_some_and(|view| view.pending())
     })

@@ -449,12 +449,16 @@ impl RunQueue {
         }
     }
 
-    /// Reseeds in-flight `FirstUseLocal` claims from pending Approval cards in
-    /// `state` when a Space wakes from passivation or restarts, preventing a
+    /// Reseeds in-flight `FirstUseLocal` claims from SQL-loaded pending Approval
+    /// rows when a Space wakes from passivation or restarts, preventing a
     /// concurrent lane from raising a duplicate first-use card.
-    pub fn reseed_first_use(&self, state: &neha_record::state::State) {
+    pub fn reseed_first_use_with(
+        &self,
+        state: &neha_record::state::State,
+        pending_approvals: &[neha_record::state::ApprovalView],
+    ) {
         let mut claims = self.first_use.lock().expect("first-use lock");
-        for approval in &state.approvals {
+        for approval in pending_approvals {
             if approval.reason != neha::record::ApprovalReason::FirstUseLocal
                 || approval.decided.is_some()
                 || approval.expired
@@ -475,6 +479,14 @@ impl RunQueue {
                     (approval.run, token, sender)
                 });
         }
+    }
+
+    /// Reseeds in-flight `FirstUseLocal` claims from pending Approval cards in
+    /// `state` when a Space wakes from passivation or restarts, preventing a
+    /// concurrent lane from raising a duplicate first-use card.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reseed_first_use(&self, state: &neha_record::state::State) {
+        self.reseed_first_use_with(state, &state.approvals);
     }
 
     /// Reclaims a deleted Bot's main pump, any Subagent pumps, and any
@@ -1124,6 +1136,7 @@ impl RunQueue {
         if *self.stop.borrow() || deps.is_closed() || self.draining() {
             return;
         }
+        let denied_waiting = deps.plane.store.denied_waiting_runs().unwrap_or_default();
         let (bots, check_bots): (Vec<Id>, Vec<Id>) = {
             let Ok(state) = deps.plane.state.read() else {
                 return;
@@ -1133,7 +1146,8 @@ impl RunQueue {
                 .values()
                 .filter(|run| {
                     run.status == RunStatus::Queued
-                        || state.resume_kind(run).is_some()
+                        || run.status == RunStatus::Running
+                        || (run.status == RunStatus::Waiting && denied_waiting.contains(&run.id))
                         // A finished Subagent with no delivery Run is the
                         // crash-recovery case: the main pump reconciles it.
                         || (run.subagent.is_some()
@@ -1675,6 +1689,48 @@ async fn fail_queued_run_retrying(
     }
 }
 
+/// SQL-loaded Approval and Vault request rows for one lane's candidate
+/// `Running`/`Waiting` Runs, replacing Hot `state.approvals` /
+/// `state.vault_requests` scans on the pump hot path.
+#[derive(Default)]
+struct LaneWaitRows {
+    latest_approvals: HashMap<Id, neha_record::state::ApprovalView>,
+    vault_requests: HashMap<Id, Vec<neha_record::state::VaultRequestView>>,
+}
+
+impl LaneWaitRows {
+    fn approval(&self, run: Id) -> Option<&neha_record::state::ApprovalView> {
+        self.latest_approvals.get(&run)
+    }
+
+    fn vault_requests(&self, run: Id) -> &[neha_record::state::VaultRequestView] {
+        self.vault_requests.get(&run).map_or(&[], Vec::as_slice)
+    }
+}
+
+async fn read_lane_wait_rows(deps: &RunDeps, run_ids: &[Id]) -> Result<LaneWaitRows, BotError> {
+    if run_ids.is_empty() {
+        return Ok(LaneWaitRows::default());
+    }
+    let reader = deps.plane.store.reader();
+    let latest_approvals = reader
+        .latest_approvals_for_runs(run_ids)
+        .await
+        .map_err(BotError::from_store_error)?;
+    let vault_rows = reader
+        .vault_requests_for_runs(run_ids)
+        .await
+        .map_err(BotError::from_store_error)?;
+    let mut vault_requests: HashMap<Id, Vec<neha_record::state::VaultRequestView>> = HashMap::new();
+    for row in vault_rows {
+        vault_requests.entry(row.run).or_default().push(row);
+    }
+    Ok(LaneWaitRows {
+        latest_approvals,
+        vault_requests,
+    })
+}
+
 /// The work one Bot's pump takes next, in the order the record decides.
 ///
 /// A resumable or recovering run that can run now resumes first. One whose
@@ -1687,11 +1743,21 @@ fn next_work(
     bot: Id,
     lane: Lane,
     lane_runs: &LaneRuns,
+    wait_rows: &LaneWaitRows,
 ) -> Option<Work> {
-    if let Some(run) = next_resumable(state, links, bot, lane) {
+    if let Some(run) = next_resumable(state, links, bot, lane, wait_rows) {
         return Some(Work::Resume(run));
     }
-    if let Some(run) = state.denied_run_in(bot, |run| lane.holds(run)) {
+    if let Some(run) = state
+        .runs
+        .values()
+        .filter(|run| {
+            run.bot == bot
+                && lane.holds(run)
+                && neha_record::state::waits::is_denied_with(run, wait_rows.approval(run.id))
+        })
+        .min_by_key(|run| run.seq)
+    {
         return Some(Work::Deny(run.clone()));
     }
     next_queued(state, bot, links, lane, lane_runs).map(Work::Queued)
@@ -1849,9 +1915,63 @@ async fn work_inner(
                     }
                 }
             };
+            let wait_candidates: Vec<Id> = deps
+                .plane
+                .state
+                .read()
+                .ok()
+                .map(|state| {
+                    state
+                        .runs
+                        .values()
+                        .filter(|run| {
+                            run.bot == bot
+                                && lane.holds(run)
+                                && (run.status == RunStatus::Running
+                                    || (run.status == RunStatus::Waiting && run.approval.is_some()))
+                        })
+                        .map(|run| run.id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let wait_rows = {
+                let mut backoff = RetryBackoff::new();
+                loop {
+                    match read_lane_wait_rows(&deps, &wait_candidates).await {
+                        Ok(rows) => break rows,
+                        Err(error) => {
+                            deps.plane.host.store_error("lane_waits");
+                            tracing::warn!(
+                                target: "neha::store",
+                                event = "store.fail",
+                                operation = "lane_waits",
+                                bot_id = %bot,
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "cannot read a lane's wait rows"
+                            );
+                            if pumping_stopped(&deps, &stop) {
+                                return;
+                            }
+                            if !backoff.wait(&mut stop, &wake).await {
+                                return;
+                            }
+                            if pumping_stopped(&deps, &stop) {
+                                return;
+                            }
+                        }
+                    }
+                }
+            };
             let admit = deps.plane.runs.admit(bot).await;
             let work = deps.plane.state.read().ok().and_then(|state| {
-                next_work(&state, deps.plane.links.as_ref(), bot, lane, &lane_runs)
+                next_work(
+                    &state,
+                    deps.plane.links.as_ref(),
+                    bot,
+                    lane,
+                    &lane_runs,
+                    &wait_rows,
+                )
             });
             let Some(work) = work else {
                 let stale_lane = deps.plane.state.read().ok().is_some_and(|state| {
@@ -1997,10 +2117,25 @@ async fn work_inner(
                     // point. Re-read the newest state before the Run holds
                     // the Bot's execution place, so an approval is not spent
                     // on an Action that would answer offline.
+                    let Ok(resume_waits) = read_lane_wait_rows(&deps, &[run.id]).await else {
+                        continue;
+                    };
                     let can_start = deps.plane.state.read().is_ok_and(|state| {
                         state.runs.get(&run.id).is_some_and(|current| {
-                            state.ready_to_resume(current)
-                                && resumable_can_start(&state, deps.plane.links.as_ref(), current)
+                            let latest_approval = resume_waits.approval(current.id);
+                            let vault_requests = resume_waits.vault_requests(current.id);
+                            neha_record::state::waits::ready_to_resume_with(
+                                &state,
+                                current,
+                                latest_approval,
+                                vault_requests,
+                            ) && resumable_can_start_with(
+                                &state,
+                                deps.plane.links.as_ref(),
+                                current,
+                                latest_approval,
+                                vault_requests,
+                            )
                         })
                     });
                     if !can_start {
@@ -2021,14 +2156,25 @@ async fn work_inner(
                         // The gate can wait behind a command; the target may
                         // have left while it was held. Check once more before
                         // this Run takes the execution place.
+                        let Ok(resume_waits) = read_lane_wait_rows(&deps, &[run.id]).await else {
+                            continue;
+                        };
                         let still_startable = deps.plane.state.read().is_ok_and(|state| {
                             state.runs.get(&run.id).is_some_and(|current| {
-                                state.ready_to_resume(current)
-                                    && resumable_can_start(
-                                        &state,
-                                        deps.plane.links.as_ref(),
-                                        current,
-                                    )
+                                let latest_approval = resume_waits.approval(current.id);
+                                let vault_requests = resume_waits.vault_requests(current.id);
+                                neha_record::state::waits::ready_to_resume_with(
+                                    &state,
+                                    current,
+                                    latest_approval,
+                                    vault_requests,
+                                ) && resumable_can_start_with(
+                                    &state,
+                                    deps.plane.links.as_ref(),
+                                    current,
+                                    latest_approval,
+                                    vault_requests,
+                                )
                             })
                         });
                         if !still_startable {
@@ -2664,12 +2810,30 @@ fn next_resumable(
     links: &dyn BotLinksPort,
     bot: Id,
     lane: Lane,
+    wait_rows: &LaneWaitRows,
 ) -> Option<RunView> {
     state
         .runs
         .values()
-        .filter(|run| run.bot == bot && lane.holds(run) && state.ready_to_resume(run))
-        .filter(|run| resumable_can_start(state, links, run))
+        .filter(|run| {
+            run.bot == bot
+                && lane.holds(run)
+                && neha_record::state::waits::ready_to_resume_with(
+                    state,
+                    run,
+                    wait_rows.approval(run.id),
+                    wait_rows.vault_requests(run.id),
+                )
+        })
+        .filter(|run| {
+            resumable_can_start_with(
+                state,
+                links,
+                run,
+                wait_rows.approval(run.id),
+                wait_rows.vault_requests(run.id),
+            )
+        })
         .min_by_key(|run| run.seq)
         .cloned()
 }
@@ -2740,10 +2904,33 @@ fn queued_run_can_start(
 /// was online must still wait for its own machine. A transfer checks both
 /// ends. MCP tools are never Computer actions, even when a server names one
 /// `shell` or `write_file`.
+#[cfg(test)]
 fn resumable_can_start(
     state: &neha_record::state::State,
     links: &dyn BotLinksPort,
     run: &RunView,
+) -> bool {
+    let vault_requests: Vec<neha_record::state::VaultRequestView> = state
+        .vault_requests
+        .values()
+        .filter(|request| request.run == run.id)
+        .cloned()
+        .collect();
+    resumable_can_start_with(
+        state,
+        links,
+        run,
+        state.latest_approval(run.id),
+        &vault_requests,
+    )
+}
+
+fn resumable_can_start_with(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    run: &RunView,
+    latest_approval: Option<&neha_record::state::ApprovalView>,
+    vault_requests: &[neha_record::state::VaultRequestView],
 ) -> bool {
     if state.is_final_recovered(run.id) {
         return true;
@@ -2765,11 +2952,16 @@ fn resumable_can_start(
         return false;
     }
     let mut targets: Vec<Id> = Vec::new();
-    match state.resume_kind(run) {
+    match neha_record::state::waits::classify_resume_with(
+        state,
+        run,
+        latest_approval,
+        vault_requests,
+    ) {
         Some(neha_record::state::waits::ResumeKind::Resumable(
             neha_record::state::waits::ResumableWait::Approval(approval),
         )) => {
-            let Some(view) = state.approval(approval) else {
+            let Some(view) = latest_approval.filter(|view| view.approval == approval) else {
                 return true;
             };
             // A denied, expired, or skipped card never runs the action.
@@ -2885,7 +3077,7 @@ pub async fn subagents_pending(
     state: neha_record::state::StateRef<'_>,
     run: Id,
 ) -> Result<bool, BotError> {
-    let task = {
+    {
         let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let Some(view) = state.runs.get(&run) else {
             return Ok(false);
@@ -2893,13 +3085,13 @@ pub async fn subagents_pending(
         if view.subagent.is_some() {
             return Ok(false);
         }
-        state
-            .tasks
-            .values()
-            .find(|task| task.active_run == Some(run))
-            .cloned()
-    };
-    let Some(task) = task else {
+    }
+    let Some(task) = store
+        .reader()
+        .task_for_active_run(run)
+        .await
+        .map_err(BotError::from_store_error)?
+    else {
         return Ok(false);
     };
     let chain = neha_record::state::task_chain::resolve(&store.reader(), state, &task)
@@ -3105,22 +3297,27 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         BotDeliveryDecision::Continue { parent } => Some(parent),
         BotDeliveryDecision::Ordinary => {
             let context = delivery_context(deps, bot, &current, true).await?;
-            let task = {
+            let thread = {
                 let state = deps
                     .plane
                     .state
                     .read()
                     .map_err(|_| BotError::internal("state lock"))?;
-                state
-                    .task_for_thread(current.chat, state.run_thread(&current))
-                    .cloned()
+                state.run_thread(&current)
             };
-            let resolved_chain = match task {
+            let task = deps
+                .plane
+                .store
+                .reader()
+                .task_for_thread(current.chat, thread)
+                .await
+                .map_err(BotError::from_store_error)?;
+            let resolved_chain = match &task {
                 Some(task) => Some(
                     neha_record::state::task_chain::resolve(
                         &deps.plane.store.reader(),
                         &deps.plane.state,
-                        &task,
+                        task,
                     )
                     .await
                     .map_err(BotError::from_store_error)?,
@@ -3133,11 +3330,12 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
                     .state
                     .read()
                     .map_err(|_| BotError::internal("state lock"))?;
-                delivery_needed(
+                delivery_needed_with_task(
                     &state,
                     bot,
                     &current,
                     &context.active_runs,
+                    task.as_ref(),
                     resolved_chain.as_ref(),
                 )
             };
@@ -3280,11 +3478,24 @@ async fn schedule_after_settlement(deps: &RunDeps, chat: Id) {
 /// The projection narrows `active_runs` to `(bot, chat, acting)` active main
 /// Runs; Hot stays the authority for each candidate's live status, origin, and
 /// anchor Message Thread.
+#[cfg(test)]
 fn delivery_needed(
     state: &neha_record::state::State,
     bot: Id,
     child: &RunView,
     active_runs: &[Id],
+    resolved_chain: Option<&neha_record::state::task_chain::TaskChain>,
+) -> bool {
+    let task = state.task_for_thread(child.chat, state.run_thread(child));
+    delivery_needed_with_task(state, bot, child, active_runs, task, resolved_chain)
+}
+
+fn delivery_needed_with_task(
+    state: &neha_record::state::State,
+    bot: Id,
+    child: &RunView,
+    active_runs: &[Id],
+    task: Option<&neha_record::state::TaskView>,
     resolved_chain: Option<&neha_record::state::task_chain::TaskChain>,
 ) -> bool {
     if child.delivered {
@@ -3299,7 +3510,7 @@ fn delivery_needed(
     // claim reads what its claim spawned, and an ordinary result belongs to a
     // Run outside that claim. Reading it the other way round would let a bound
     // Task swallow ordinary work, or an ordinary Run starve the claim.
-    let (chain, claim_child) = match state.task_for_thread(child.chat, state.run_thread(child)) {
+    let (chain, claim_child) = match task {
         Some(task) => {
             let chain = resolved_chain
                 .filter(|chain| {
@@ -3326,7 +3537,7 @@ fn delivery_needed(
         match &chain {
             Some(_) if claim_child => in_claim(run),
             Some(_) => !in_claim(run) && run.origin != RunOrigin::BoardTask,
-            None => state.may_consume_deliveries(run),
+            None => state.may_consume_deliveries_for_task(run, None),
         }
     };
     let working = active_runs.iter().any(|id| {

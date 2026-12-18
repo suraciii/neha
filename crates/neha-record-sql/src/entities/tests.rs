@@ -475,13 +475,7 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
                 updated_seq: 1,
             },
         ],
-        &HotProjectionRows {
-            tasks: Vec::new(),
-            pages: Vec::new(),
-            approvals: Vec::new(),
-            active_runs: Vec::new(),
-            active_run_actions: Vec::new(),
-        },
+        &HotProjectionRows::default(),
     )
     .unwrap();
 
@@ -2056,7 +2050,10 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
                 )),
                 EntityChange::Delete { .. }
                 | EntityChange::DeleteRunChildren { .. }
-                | EntityChange::DeleteRunScope { .. } => None,
+                | EntityChange::DeleteRunScope { .. }
+                | EntityChange::DeleteMemoryBot { .. }
+                | EntityChange::DeleteVaultRequestBot { .. }
+                | EntityChange::DeleteVaultRequestScope { .. } => None,
             })
             .collect::<std::collections::BTreeMap<_, _>>()
     };

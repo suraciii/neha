@@ -1473,6 +1473,10 @@ impl RecordBackend for SqliteStore {
         Box::pin(async { Ok(true) })
     }
 
+    fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.workspace_archive_idle_days
             .store(u64::from(policy.idle_days), Ordering::Release);

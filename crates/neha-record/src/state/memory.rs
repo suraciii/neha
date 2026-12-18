@@ -67,16 +67,19 @@ where
             }
         }
     }
-    if state.memories().any(|entry| entry.memory == data.memory) {
+    if present(state.memory(&data.memory))? {
         return Err("a memory entry is recorded once".to_owned());
     }
     // The write replaces only entries the acting User may remove, so a rule
     // cannot be replaced by someone it does not bind.
     for replaced in &data.replaces {
-        let target = state
-            .memories()
-            .find(|entry| entry.memory == *replaced && entry.bot == data.bot)
-            .ok_or("a replaced entry must belong to the Bot's memory")?;
+        let target = required(
+            state.memory(replaced),
+            "a replaced entry must belong to the Bot's memory",
+        )?;
+        if target.bot != data.bot {
+            return Err("a replaced entry must belong to the Bot's memory".to_owned());
+        }
         if target.superseded {
             return Err("a replaced entry must still apply".to_owned());
         }
@@ -85,31 +88,31 @@ where
         }
     }
     for replaced in &data.replaces {
-        state.update_memories_where(
-            |entry| entry.memory == *replaced,
-            |entry| {
-                entry.superseded = true;
-                entry.superseded_by = Some(data.memory);
-            },
-        );
+        if let Lookup::Loaded(entry) = state.memory_mut(replaced) {
+            entry.superseded = true;
+            entry.superseded_by = Some(data.memory);
+        }
     }
-    state.push_memory(MemoryView {
-        memory: data.memory,
-        bot: data.bot,
-        kind: data.kind,
-        scope: data.scope,
-        scope_id: data.scope_id,
-        author: data.author,
-        author_bot: data.author_bot,
-        acting: data.acting,
-        source: data.source,
-        source_kind: data.source_kind,
-        text: data.text,
-        at: event.at,
-        seq: event.seq,
-        superseded: false,
-        superseded_by: None,
-    });
+    state.insert_memory(
+        data.memory,
+        MemoryView {
+            memory: data.memory,
+            bot: data.bot,
+            kind: data.kind,
+            scope: data.scope,
+            scope_id: data.scope_id,
+            author: data.author,
+            author_bot: data.author_bot,
+            acting: data.acting,
+            source: data.source,
+            source_kind: data.source_kind,
+            text: data.text,
+            at: event.at,
+            seq: event.seq,
+            superseded: false,
+            superseded_by: None,
+        },
+    );
     Ok(())
 }
 
@@ -122,9 +125,10 @@ pub(super) fn apply_removed<S>(
 where
     S: StateAccess,
 {
-    let entry = state
-        .memory(&data.memory)
-        .ok_or("a removed memory entry must exist")?;
+    let entry = required(
+        state.memory(&data.memory),
+        "a removed memory entry must exist",
+    )?;
     if entry.superseded {
         return Err("a removed memory entry must still apply".to_owned());
     }
@@ -220,19 +224,25 @@ impl State {
     /// Returns every memory entry of one Bot, a replaced entry included.
     #[must_use]
     pub fn memories_of(&self, bot: Id) -> Vec<&MemoryView> {
-        self.memories
-            .iter()
+        let mut entries: Vec<&MemoryView> = self
+            .memories
+            .values()
             .filter(|entry| entry.bot == bot && !self.memory_orphaned(entry))
-            .collect()
+            .collect();
+        entries.sort_by_key(|entry| (entry.seq, entry.memory));
+        entries
     }
 
     /// Returns the memory entries of one Bot that still apply.
     #[must_use]
     pub fn active_memories_of(&self, bot: Id) -> Vec<&MemoryView> {
-        self.memories
-            .iter()
+        let mut entries: Vec<&MemoryView> = self
+            .memories
+            .values()
             .filter(|entry| entry.bot == bot && !entry.superseded && !self.memory_orphaned(entry))
-            .collect()
+            .collect();
+        entries.sort_by_key(|entry| (entry.seq, entry.memory));
+        entries
     }
 
     /// Returns the bytes of one kind one Bot's memory holds in one scope.
@@ -247,8 +257,22 @@ impl State {
         scope_id: Option<Id>,
         kind: MemoryKind,
     ) -> usize {
-        self.memories
-            .iter()
+        self.memory_used_in_entries(self.memories.values(), bot, scope, scope_id, kind)
+    }
+
+    /// Returns the bytes of one kind one Bot's memory holds in one scope,
+    /// computed over SQL-fetched memory rows instead of resident `State::memories`.
+    #[must_use]
+    pub fn memory_used_in_entries<'a>(
+        &self,
+        entries: impl IntoIterator<Item = &'a MemoryView>,
+        bot: Id,
+        scope: MemoryScope,
+        scope_id: Option<Id>,
+        kind: MemoryKind,
+    ) -> usize {
+        entries
+            .into_iter()
             .filter(|entry| {
                 entry.bot == bot
                     && !entry.superseded

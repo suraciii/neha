@@ -702,6 +702,47 @@ pub(crate) fn departure_impact_for_state(state: &State, account: Id) -> Departur
     )
 }
 
+/// Counts departure effects from a live `State` plus SQL-loaded Pages owned by
+/// `account`, avoiding evicted Hot `State::page_acls`.
+pub(crate) fn departure_impact_for_state_and_pages(
+    state: &State,
+    pages: &[neha::surface::PageView],
+    account: Id,
+) -> DepartureImpact {
+    departure_impact_for_rows(
+        state.bots.values().map(|bot| DepartureBotRow {
+            id: bot.id,
+            owner: bot.owner,
+            access: &bot.access,
+        }),
+        state
+            .standing_work
+            .values()
+            .map(|work| DepartureStandingWorkRow {
+                bot: work.bot,
+                creator: work.creator,
+            }),
+        state.groups.values().map(|group| DepartureGroupRow {
+            owner: group.owner,
+            members: &group.members,
+        }),
+        state.boards.values().map(|board| DepartureBoardRow {
+            board: board.board,
+            owner: board.owner,
+            standalone: board.standalone,
+            members: &board.members,
+            everyone: board.everyone,
+        }),
+        pages.iter().map(|page| DeparturePageRow {
+            owner: page.owner,
+            access: &page.access,
+            source_chat: page.chat,
+            read_only: page.read_only,
+        }),
+        account,
+    )
+}
+
 /// Counts departure effects from the same rows used by the replayed State.
 pub(crate) fn departure_impact_for_rows<'a, B, S, G, D, P>(
     bots: B,

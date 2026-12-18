@@ -304,7 +304,7 @@ async fn sqlite_append_writes_entities_atomically_and_retries_are_noops() {
 }
 
 #[tokio::test]
-async fn trusted_open_fails_closed_when_page_acl_shadow_parity_drifts() {
+async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row() {
     let (directory, _record, projected) = sqlite_store().await;
     let owner = Id::new();
     let bot = Id::new();
@@ -382,17 +382,28 @@ async fn trusted_open_fails_closed_when_page_acl_shadow_parity_drifts() {
 
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let metadata = record.projection_metadata().await.unwrap();
+    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    {
+        let shared = reopened.shared_state();
+        let state = shared.read().unwrap();
+        assert!(state.page_acls.is_empty());
+        assert!(state.pages.is_empty());
+    }
     assert!(
-        matches!(metadata.trust(crate::schema::build_schema_version()), ProjectionTrust::Rebuild(ref reason) if reason.contains("proj_pages")),
-        "a corrupt Page ACL projection row must refuse trusted open: {:?}",
-        metadata.trust(crate::schema::build_schema_version())
+        reopened.reader().page_by_id(page).await.is_err(),
+        "a corrupt proj_pages row must fail closed on SQL read"
     );
-    let reopened = ProjectedStore::open(record).await.unwrap();
-    let shared = reopened.shared_state();
-    let state = shared.read().unwrap();
-    assert_eq!(state.page_acls[&page].owner, owner);
-    assert!(state.pages.is_empty());
+    drop(reopened);
+    record.rebuild_projections().await.unwrap();
+    let rebuilt = ProjectedStore::open(record).await.unwrap();
+    let row = rebuilt
+        .reader()
+        .page_by_id(page)
+        .await
+        .unwrap()
+        .expect("rebuild repairs proj_pages");
+    assert_eq!(row.owner, owner);
+    assert!(rebuilt.shared_state().read().unwrap().page_acls.is_empty());
 }
 
 #[tokio::test]
@@ -1966,7 +1977,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
         assert_eq!(run_meta.acting, owner);
     }
 
-    // Hot state evicted cold history and the terminal Run immediately.
+    // Hot state evicted cold history, the 6 large collections, and the terminal Run immediately.
     {
         let shared = projected.shared_state();
         let hot = shared.read().unwrap();
@@ -1974,8 +1985,12 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
         assert!(hot.pages.is_empty());
         assert!(hot.group_threads.is_empty());
         assert!(!hot.runs.contains_key(&finished_run));
-        assert!(hot.page_acls.contains_key(&page));
+        assert!(hot.page_acls.is_empty());
     }
+    assert!(
+        projected.reader().page_by_id(page).await.unwrap().is_some(),
+        "evicted Page stays readable via SQL proj_pages"
+    );
 
     // 2. Subsequent writes over evicted Hot state succeed via SQL PreloadBatch:
     //    reply to the evicted root message, update and delete the evicted Page,

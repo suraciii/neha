@@ -124,10 +124,12 @@ pub(crate) async fn question_decide(
         (
             view,
             run,
-            neha_bot::expiry::due_request(
+            neha_bot::expiry::due_request_with(
                 &state,
                 &context.expiry,
                 crate::state::waits::ExpirableWait::Question(question),
+                None,
+                None,
             ),
         )
     };

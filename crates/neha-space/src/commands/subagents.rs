@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::store::read::{SubagentQuery, SubagentRun};
-use neha_bot::run::drafts::stop_drafts;
+use neha_bot::run::drafts::{load_pending_approvals_for_runs, stop_drafts_with};
 
 use crate::commands::runs::may_stop_run_identity;
 use crate::commands::{
@@ -46,18 +46,31 @@ pub(crate) async fn list(
         })
         .await
         .map_err(store_error)?;
+    let mut grouped: BTreeMap<Id, Vec<SubagentRun>> = BTreeMap::new();
+    for run in batch.runs {
+        if run.chat == chat {
+            grouped.entry(run.subagent).or_default().push(run);
+        }
+    }
+    let latest_ids: Vec<Id> = grouped
+        .values()
+        .filter_map(|runs| select_subagent_run(runs).map(|run| run.id))
+        .collect();
+    let tasks_by_run: std::collections::HashMap<Id, crate::state::TaskView> = context
+        .store
+        .reader()
+        .tasks_for_active_runs(&latest_ids)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter_map(|task| task.active_run.map(|run| (run, task)))
+        .collect();
     let state = context
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if !state.reads_conversation(chat, account.id) {
         return Err(ApiError::not_found("no such Conversation"));
-    }
-    let mut grouped: BTreeMap<Id, Vec<SubagentRun>> = BTreeMap::new();
-    for run in batch.runs {
-        if run.chat == chat {
-            grouped.entry(run.subagent).or_default().push(run);
-        }
     }
     let mut items = Vec::new();
     for (subagent, runs) in grouped.iter().rev() {
@@ -76,7 +89,12 @@ pub(crate) async fn list(
                 state
                     .runs
                     .get(&latest.id)
-                    .is_some_and(|run| state.run_is_board_claim(run)),
+                    .is_some_and(|run| {
+                        crate::state::State::run_is_board_claim_for_task(
+                            run,
+                            tasks_by_run.get(&run.id),
+                        )
+                    }),
                 account.id,
             )
             .is_ok(),
@@ -97,6 +115,12 @@ pub(crate) async fn show(
     subagent: Id,
 ) -> Result<Outcome, ApiError> {
     let run = latest_subagent(context, account, subagent).await?;
+    let active_task = context
+        .store
+        .reader()
+        .task_for_active_run(run.id)
+        .await
+        .map_err(store_error)?;
     let state = context
         .state
         .read()
@@ -126,7 +150,9 @@ pub(crate) async fn show(
                 state
                     .runs
                     .get(&run.id)
-                    .is_some_and(|run| state.run_is_board_claim(run)),
+                    .is_some_and(|run| {
+                        crate::state::State::run_is_board_claim_for_task(run, active_task.as_ref())
+                    }),
                 account.id,
             )
             .is_ok(),
@@ -164,6 +190,12 @@ pub(crate) async fn stop(
     } else {
         latest_subagent(context, account, subagent).await?
     };
+    let latest_task = context
+        .store
+        .reader()
+        .task_for_active_run(latest.id)
+        .await
+        .map_err(store_error)?;
     {
         let state = context
             .state
@@ -178,14 +210,17 @@ pub(crate) async fn stop(
             latest.chat,
             latest.acting,
             latest.origin,
-            state
-                .runs
-                .get(&latest.id)
-                .is_some_and(|run| state.run_is_board_claim(run)),
+            state.runs.get(&latest.id).is_some_and(|run| {
+                crate::state::State::run_is_board_claim_for_task(run, latest_task.as_ref())
+            }),
             account.id,
         )?;
     }
     let active_ids = batch.runs.iter().map(|run| run.id).collect::<Vec<_>>();
+    let pending_approvals =
+        load_pending_approvals_for_runs(&context.store.reader(), context.state, &active_ids)
+            .await
+            .map_err(store_error)?;
     let (target, stopped) = {
         let state = context
             .state
@@ -197,13 +232,14 @@ pub(crate) async fn stop(
             .filter(|run| run.status.is_active())
             .cloned()
             .collect::<Vec<_>>();
-        let stopped = stop_drafts(
+        let stopped = stop_drafts_with(
             &state,
             subagent,
             latest.bot,
             latest.chat,
             latest.acting,
             &runs,
+            &pending_approvals,
         );
         (latest, stopped)
     };

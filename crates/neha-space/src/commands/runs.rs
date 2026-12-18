@@ -108,7 +108,6 @@ use serde_json::{Value, json};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::{RunStatus, RunView};
-use neha_bot::run::drafts::stop_run_drafts;
 use neha_bot::run::known_usage;
 
 use crate::commands::{
@@ -182,6 +181,7 @@ pub(crate) fn pause_run_stop_after_identity_for_test(
 /// with nobody able to stop it. The Bot's owner may stop it once the new
 /// access no longer lets that User use the Bot; while the User may use it, its
 /// Run is theirs to stop, as the Chat contract says.
+#[cfg(test)]
 pub(crate) fn may_stop_run(
     state: &crate::state::State,
     run: &crate::state::RunView,
@@ -282,7 +282,7 @@ pub(crate) async fn run_stop(
             // whole claim first, or the Run would end with its Task still
             // bound to it.
             refuse_unreadable_claim(context, run).await?;
-            let (drafts, confirmation) = stop_end_events(context, active)?;
+            let (drafts, confirmation) = stop_end_events(context, active).await?;
             // The commit reactor settles the Task from this Run end and ends
             // every other live participant of its claim in the same batch, so
             // this writer records only the Run it was asked to stop.
@@ -319,19 +319,13 @@ pub(crate) async fn run_stop(
 /// the claim with it. The reactor settles nothing on a partial claim, so the
 /// stop writes nothing and answers with an error the caller can retry.
 async fn refuse_unreadable_claim(context: &CommandContext<'_>, run: Id) -> Result<(), ApiError> {
-    let task = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .tasks
-            .values()
-            .find(|task| {
-                task.active_run == Some(run) && crate::state::task_chain::is_bound(task.state)
-            })
-            .cloned()
-    };
+    let task = context
+        .store
+        .reader()
+        .task_for_active_run(run)
+        .await
+        .map_err(store_error)?
+        .filter(|task| crate::state::task_chain::is_bound(task.state));
     match task {
         Some(task) => crate::commands::resolve_claim(context.store, context.state, &task)
             .await
@@ -355,18 +349,13 @@ async fn settle_bound_task(
     bot: Id,
 ) -> Result<Outcome, ApiError> {
     let result = json!({"run": run, "status": RunStatus::Cancelled});
-    let view = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .tasks
-            .values()
-            .find(|task| task.active_run == Some(run))
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such run"))?
-    };
+    let view = context
+        .store
+        .reader()
+        .task_for_active_run(run)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such run"))?;
     if view.owner != account.id {
         // `may_stop_run` already admitted the Task's people; the recorded
         // transition names the owner as its author.
@@ -388,12 +377,30 @@ async fn settle_bound_task(
         })
         .map_err(crate::commands::json_error)?,
     )];
+    let ending_ids: Vec<Id> = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        chain.ending_runs(&state)
+    };
+    let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+        &context.store.reader(),
+        context.state,
+        &ending_ids,
+    )
+    .await
+    .map_err(store_error)?;
     {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        drafts.extend(crate::commands::claim_cascade_drafts(&state, &chain));
+        drafts.extend(crate::commands::claim_cascade_drafts(
+            &state,
+            &chain,
+            &pending_approvals,
+        ));
     }
     let appended = crate::commit::append(
         context.store,
@@ -468,6 +475,12 @@ async fn stop_target(
     let projected = context.store.run_identity(run).await.map_err(store_error)?;
     #[cfg(any(test, feature = "test-support"))]
     read_pause::reached(read_pause::Point::Stop, run).await;
+    let active_task = context
+        .store
+        .reader()
+        .task_for_active_run(run)
+        .await
+        .map_err(store_error)?;
     let state = context
         .state
         .read()
@@ -479,13 +492,22 @@ async fn stop_target(
             .is_none_or(|projected| hot_is_newer(projected.seq, projected.status, hot))
     }) {
         let target = hot.expect("the Hot branch carries a Run");
-        may_stop_run(&state, target, account.id)?;
+        let board = crate::state::State::run_is_board_claim_for_task(target, active_task.as_ref());
+        may_stop_run_identity(
+            &state,
+            target.bot,
+            target.chat,
+            target.acting,
+            target.origin,
+            board,
+            account.id,
+        )?;
         let status = target.status;
         return Ok((
             StopTarget {
                 bot: target.bot,
                 origin: target.origin,
-                board: state.run_is_board_claim(target),
+                board,
                 active: (load_active_body && target.status.is_active()).then(|| target.clone()),
             },
             status,
@@ -499,7 +521,7 @@ async fn stop_target(
         // Task still names it, and that recorded binding is the Board
         // authority: an ordinary terminal Run of the Thread keeps the ordinary
         // rule.
-        let board = state.tasks.values().any(|task| {
+        let board = active_task.as_ref().is_some_and(|task| {
             task.active_run == Some(projected.id)
                 && matches!(
                     task.state,
@@ -539,17 +561,25 @@ async fn stop_target(
 ///
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
-pub(crate) fn stop_end_events(
+pub(crate) async fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = known_usage(context.state, run.id);
+    let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
+        &context.store.reader(),
+        context.state,
+        &[run.id],
+    )
+    .await
+    .map_err(store_error)?
+    .remove(&run.id);
     let drafts = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        stop_run_drafts(&state, run)
+        neha_bot::run::drafts::stop_run_drafts_with(&state, run, pending_approval.as_ref())
     };
     // A historical command that still settles with its run settles with the
     // stopped outcome, so a client that waits for it reads how the run ended.

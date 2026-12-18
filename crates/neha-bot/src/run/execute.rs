@@ -36,7 +36,7 @@ use super::journal::{
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
     compaction_span_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
-    prompt_for_with_previews,
+    prompt_for_with_previews_and_memories,
 };
 
 /// The action capabilities the execution loop needs from its Computer adapter.
@@ -142,7 +142,12 @@ pub async fn compact_history(
     else {
         return (history, history_cursors);
     };
-    let system = LoopMessage::system(prompt_for_with_previews(
+    let bot_memories = store
+        .reader()
+        .bot_memories(pending.bot.id, true)
+        .await
+        .unwrap_or_default();
+    let system = LoopMessage::system(prompt_for_with_previews_and_memories(
         state,
         &pending.bot.name,
         pending.bot.id,
@@ -153,6 +158,7 @@ pub async fn compact_history(
         &offered.mcp.prompt_catalog(),
         &offered.unavailable_mcps,
         Some(log.links()),
+        &bot_memories,
     ));
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
@@ -1665,7 +1671,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         // The instruction was frozen when the Run started; the steps of one
         // Run share it byte for byte until a compaction replaces it.
         let mut request = RunRequest::new(
-            recorder.start_instruction(),
+            recorder.start_instruction().await,
             std::mem::take(&mut history),
             pending.model.max_output,
         )

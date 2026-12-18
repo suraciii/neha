@@ -169,6 +169,7 @@ where
             state.remove_group_threads(board);
             state.remove_chat_runs(&board);
             state.retain_tasks(|_, task| task.group != board);
+            state.retain_vault_requests(|_, request| request.chat != board);
             state.retain_notification_mutes(|(_, scope), _| {
                 *scope != (neha::record::NotificationScope::Board { board })
             });

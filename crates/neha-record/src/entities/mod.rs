@@ -54,6 +54,24 @@ pub enum EntityChange {
     DeleteRunScope {
         scope: RunScope,
     },
+    /// Rolling-upgrade dual-write helper: deletes every `space_entities` row of
+    /// kind `'memory'` whose `memory_id` belongs to `bot_id` in `memories`
+    /// (runs before `write_projections` deletes the canonical rows).
+    DeleteMemoryBot {
+        bot_id: Id,
+    },
+    /// Rolling-upgrade dual-write helper: deletes every `space_entities` row of
+    /// kind `'vault_request'` whose `request_id` belongs to `bot_id` in
+    /// `vault_requests` (runs before `write_projections` deletes the rows).
+    DeleteVaultRequestBot {
+        bot_id: Id,
+    },
+    /// Rolling-upgrade dual-write helper: deletes every `space_entities` row of
+    /// kind `'vault_request'` whose `request_id` belongs to `chat_id` in
+    /// `vault_requests` (runs before `write_projections` deletes the rows).
+    DeleteVaultRequestScope {
+        chat_id: Id,
+    },
 }
 
 /// The entity kinds keyed by a Run prefix, deleted with every Run.

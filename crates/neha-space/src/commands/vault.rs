@@ -792,17 +792,19 @@ pub(super) async fn vault_submit(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let loaded = context
+        .store
+        .reader()
+        .vault_request(request_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such credential request"))?;
     let request = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let request = state
-            .vault_requests
-            .get(&request_id)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such credential request"))?;
-        match state.credential_refusal(&request, account.id) {
+        match state.credential_refusal(&loaded, account.id) {
             None => {}
             Some(CredentialRefusal::Acting) => {
                 return Err(ApiError::forbidden(
@@ -813,35 +815,38 @@ pub(super) async fn vault_submit(
                 return Err(ApiError::not_found("no such credential request"));
             }
         }
-        if !request.pending() {
+        if !loaded.pending() {
             return Err(ApiError::conflict(
                 "the credential request is already answered",
             ));
         }
         if state
             .runs
-            .get(&request.run)
+            .get(&loaded.run)
             .is_none_or(|run| run.status != RunStatus::Waiting)
         {
             return Err(ApiError::conflict(
                 "the run that asked for the credential is no longer waiting",
             ));
         }
-        request
+        loaded
     };
     // The status read above and this answer are one step under the Bot's
     // gate: a stop that ended the run first is seen here, and the answer
     // never resumes a stopped run.
     let _gate = context.runs.gate(request.bot).await;
+    let current = context
+        .store
+        .reader()
+        .vault_request(request.request)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such credential request"))?;
     let due = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let current = state
-            .vault_requests
-            .get(&request.request)
-            .ok_or_else(|| ApiError::not_found("no such credential request"))?;
         if !current.pending() {
             return Err(ApiError::conflict(
                 "the credential request is already answered",
@@ -855,10 +860,12 @@ pub(super) async fn vault_submit(
                 "the run that asked for the credential is no longer waiting",
             ));
         }
-        neha_bot::expiry::due_request(
+        neha_bot::expiry::due_request_with(
             &state,
             &context.expiry,
             crate::state::waits::ExpirableWait::Credential(request.request),
+            None,
+            Some(&current),
         )
     };
     if let Some(due) = due {
@@ -1324,17 +1331,13 @@ pub(super) async fn vault_decline(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let request = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .vault_requests
-            .get(&request)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such credential request"))?
-    };
+    let request = context
+        .store
+        .reader()
+        .vault_request(request)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such credential request"))?;
     {
         let state = context
             .state
@@ -1361,23 +1364,25 @@ pub(super) async fn vault_decline(
     // that ended the run first is seen here, and the decline never resumes a
     // stopped run.
     let _gate = context.runs.gate(request.bot).await;
+    let current = context
+        .store
+        .reader()
+        .vault_request(request.request)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such credential request"))?;
     let due = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let request = state
-            .vault_requests
-            .get(&request.request)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such credential request"))?;
-        if !request.pending() {
+        if !current.pending() {
             return Err(ApiError::conflict(
                 "the credential request is already answered",
             ));
         }
-        let waits = state.runs.get(&request.run).is_some_and(|run| {
-            run.status == RunStatus::Waiting && run.vault_request == Some(request.request)
+        let waits = state.runs.get(&current.run).is_some_and(|run| {
+            run.status == RunStatus::Waiting && run.vault_request == Some(current.request)
         });
         if !waits {
             return Err(ApiError::conflict(
@@ -1385,10 +1390,12 @@ pub(super) async fn vault_decline(
             ));
         }
 
-        neha_bot::expiry::due_request(
+        neha_bot::expiry::due_request_with(
             &state,
             &context.expiry,
-            crate::state::waits::ExpirableWait::Credential(request.request),
+            crate::state::waits::ExpirableWait::Credential(current.request),
+            None,
+            Some(&current),
         )
     };
     if let Some(due) = due {

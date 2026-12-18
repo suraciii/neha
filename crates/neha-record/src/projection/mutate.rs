@@ -108,6 +108,25 @@ impl ProjectionPlanner {
             if let RunScope::Bot { bot, .. } = scope {
                 output.delete(ProjectionMutation::ApprovalBotDelete { bot_id: *bot });
                 output.delete(ProjectionMutation::CompactionBotDelete { bot_id: *bot });
+                let keep_page_ids: Vec<Id> = delta
+                    .pages
+                    .changes
+                    .iter()
+                    .filter_map(|(id, change)| match change {
+                        Change::Upsert(touch)
+                            if touch.value.view.bot == *bot && touch.value.view.read_only =>
+                        {
+                            Some(*id)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                output.delete(ProjectionMutation::PageBotDelete {
+                    bot_id: *bot,
+                    keep_page_ids,
+                });
+                output.delete(ProjectionMutation::MemoryBotDelete { bot_id: *bot });
+                output.delete(ProjectionMutation::VaultRequestBotDelete { bot_id: *bot });
             }
             // The same cascade removes every Message and Compaction of the
             // private Chats it covers. Naming the Chat clears those tables in
@@ -117,16 +136,27 @@ impl ProjectionPlanner {
                 output.delete(ProjectionMutation::CompactionScopeDelete { chat_id: *chat });
             }
         }
-        for board in &event_rows.deleted_boards {
-            let standalone = base.is_threaded_container(board)
+        let is_deleted_standalone_board = |board: &Id| {
+            base.is_threaded_container(board)
                 || delta.group_threads.groups.iter().any(|(group, change)| {
                     group == board && matches!(change, GroupChange::Delete { .. })
-                });
-            if standalone {
+                })
+        };
+        for board in &event_rows.deleted_boards {
+            if is_deleted_standalone_board(board) {
                 output.delete(ProjectionMutation::MessageScopeDelete { chat_id: *board });
                 output.delete(ProjectionMutation::ApprovalScopeDelete { chat_id: *board });
                 output.delete(ProjectionMutation::QuestionScopeDelete { chat_id: *board });
                 output.delete(ProjectionMutation::CompactionScopeDelete { chat_id: *board });
+                output.delete(ProjectionMutation::TaskScopeDelete { group_id: *board });
+                output.delete(ProjectionMutation::VaultRequestScopeDelete { chat_id: *board });
+            }
+        }
+        // `UserRemoved` also deletes solo standalone Boards and removes their Tasks and VaultRequests.
+        for (board, change) in &delta.boards.changes {
+            if matches!(change, Change::Delete { .. }) && is_deleted_standalone_board(board) {
+                output.delete(ProjectionMutation::TaskScopeDelete { group_id: *board });
+                output.delete(ProjectionMutation::VaultRequestScopeDelete { chat_id: *board });
             }
         }
         collect_approvals_and_questions(delta, &mut output)?;
@@ -135,6 +165,9 @@ impl ProjectionPlanner {
         collect_threads(base, delta, &mut output)?;
         collect_standing_firings(delta, &mut event_rows, &mut output)?;
         collect_group_bot_activity(base, delta, &event_rows, &mut output)?;
+        collect_memories(delta, &mut output)?;
+        collect_vault_requests(delta, &mut output)?;
+        collect_vault_uses(delta, &mut output)?;
         Ok(output.finish())
     }
 }
@@ -1126,6 +1159,46 @@ fn collect_group_bot_activity(
     }
     for row in latest.into_values() {
         output.upsert(&row, false)?;
+    }
+    Ok(())
+}
+
+fn collect_memories(
+    delta: &StateDelta,
+    output: &mut MutationSet,
+) -> Result<(), ProjectionMaterializeError> {
+    for (id, change) in &delta.memories.changes {
+        match change {
+            Change::Upsert(touch) => output.upsert(&MemoryRow::from_view(&touch.value)?, false)?,
+            Change::Delete { .. } => output.delete(ProjectionMutation::MemoryDelete(*id)),
+        }
+    }
+    Ok(())
+}
+
+fn collect_vault_requests(
+    delta: &StateDelta,
+    output: &mut MutationSet,
+) -> Result<(), ProjectionMaterializeError> {
+    for (id, change) in &delta.vault_requests.changes {
+        match change {
+            Change::Upsert(touch) => {
+                output.upsert(&VaultRequestRow::from_view(&touch.value)?, false)?;
+            }
+            Change::Delete { .. } => output.delete(ProjectionMutation::VaultRequestDelete(*id)),
+        }
+    }
+    Ok(())
+}
+
+fn collect_vault_uses(
+    delta: &StateDelta,
+    output: &mut MutationSet,
+) -> Result<(), ProjectionMaterializeError> {
+    for ((entry, computer), inserted, _) in &delta.vault_uses.changes {
+        if *inserted {
+            output.upsert(&VaultUseRow::from_pair(*entry, *computer), false)?;
+        }
     }
     Ok(())
 }

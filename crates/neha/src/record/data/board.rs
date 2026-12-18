@@ -11,7 +11,7 @@ use crate::record::{EventDataError, GroupPrincipal, GroupRole};
 pub const MAX_BOARD_CANVAS_BYTES: usize = 64 * 1024;
 
 /// One Task's lifecycle state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {

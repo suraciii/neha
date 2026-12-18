@@ -35,7 +35,7 @@ use crate::approval::{
     cautions_for_call, decisive_rule, mcp_tool_is_read_only, rule_matches_at_for, rule_specificity,
 };
 use crate::expiry::Expiry;
-use crate::memory::{MemoryWrite, plan_memory, plan_remember};
+use crate::memory::{MemoryWrite, plan_memory_with_entries, plan_remember_with_entries};
 use crate::ports::{BotBlobPort, BotHost, BotLinksPort, BotToolFailureStatus, PlaneHolder};
 use crate::run::RunQueue;
 use crate::run::action::{self, HistoryScope, answer as answer_history};
@@ -70,8 +70,8 @@ use answers::{
     space_management_summary, subagent_catalog_answer,
 };
 pub use answers::{
-    plan_credential_request, snapshot_subagent_latest_run, snapshot_subagent_list_answer,
-    subagent_latest_run,
+    plan_credential_request, plan_credential_request_with_pending, snapshot_subagent_latest_run,
+    snapshot_subagent_list_answer, subagent_latest_run,
 };
 #[doc(hidden)]
 pub use approval::{
@@ -449,18 +449,26 @@ impl<'a> RunLog<'a> {
         &self,
         run: Id,
     ) -> Result<Option<neha_record::state::TaskChain>, LoopError> {
-        let task = {
+        let coords = {
             let state = self
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let Some(run) = state.runs.get(&run) else {
-                return Ok(None);
-            };
             state
-                .task_for_thread(run.chat, state.run_thread(run))
-                .cloned()
+                .runs
+                .get(&run)
+                .map(|run| (run.chat, state.run_thread(run)))
         };
+        let Some((chat, thread)) = coords else {
+            return Ok(None);
+        };
+        let task = self
+            .plane
+            .store
+            .reader()
+            .task_for_thread(chat, thread)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
         match task {
             Some(task) => neha_record::state::task_chain::resolve(
                 &self.plane.store.reader(),
@@ -507,7 +515,12 @@ impl<'a> RunLog<'a> {
             .get(&self.run)
             .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
 
-        Ok(self.expiry().expires_at(&state, run, chain.as_ref()))
+        Ok(self.expiry().expires_at_with_task(
+            &state,
+            run,
+            chain.as_ref(),
+            chain.as_ref().map(|chain| &chain.task),
+        ))
     }
 
     /// Whether the run owes a fresh screenshot after the action being
@@ -547,7 +560,7 @@ impl<'a> RunLog<'a> {
         let command = Id::new();
         let request = AppendRequest::new(command, format!("run.record:{command}"), drafts);
         let _gate = self.runs().gate(self.bot).await;
-        let (run, task) = {
+        let (run, thread) = {
             let state = self
                 .state()
                 .read()
@@ -555,12 +568,28 @@ impl<'a> RunLog<'a> {
             let Some(run) = state.runs.get(&parent).cloned() else {
                 return Ok(false);
             };
-            let task = state
-                .task_for_thread(run.chat, state.run_thread(&run))
-                .cloned();
-            (run, task)
+            let thread = state.run_thread(&run);
+            (run, thread)
         };
-        let chain = self.claim_of_thread(parent).await?;
+        let task = self
+            .plane
+            .store
+            .reader()
+            .task_for_thread(run.chat, thread)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        let chain = match &task {
+            Some(task) => Some(
+                neha_record::state::task_chain::resolve(
+                    &self.plane.store.reader(),
+                    self.state(),
+                    task,
+                )
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?,
+            ),
+            None => None,
+        };
         if !neha_record::state::task_chain::may_derive(&run, task.as_ref(), chain.as_ref()) {
             return Ok(false);
         }
@@ -596,20 +625,33 @@ impl<'a> RunLog<'a> {
     /// state still decides. A Thread no Task holds keeps the ordinary rule.
     async fn may_stop_lanes(&self, targets: &[Id]) -> Result<bool, LoopError> {
         let locked = || LoopError::Record("the Space state is locked".to_owned());
-        let (caller, task) = {
+        let (caller, thread) = {
             let state = self.state().read().map_err(|_| locked())?;
             let Some(caller) = state.runs.get(&self.run).cloned() else {
                 return Ok(false);
             };
-            let task = state
-                .task_for_thread(caller.chat, state.run_thread(&caller))
-                .cloned();
-            (caller, task)
+            let thread = state.run_thread(&caller);
+            (caller, thread)
         };
-        let Some(task) = task else {
+        let Some(task) = self
+            .plane
+            .store
+            .reader()
+            .task_for_thread(caller.chat, thread)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+        else {
             return Ok(true);
         };
-        let chain = self.claim_of_thread(self.run).await?;
+        let chain = Some(
+            neha_record::state::task_chain::resolve(
+                &self.plane.store.reader(),
+                self.state(),
+                &task,
+            )
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?,
+        );
         if !neha_record::state::task_chain::may_derive(&caller, Some(&task), chain.as_ref()) {
             return Ok(false);
         }
@@ -849,7 +891,7 @@ impl<'a> RunLog<'a> {
         tools: &[neha_loop::model::ToolSpec],
         mcp_catalog: &str,
     ) {
-        let messages = self.flushed_conversation(conversation, mcp_catalog);
+        let messages = self.flushed_conversation(conversation, mcp_catalog).await;
         self.write_flushed_notes(compactor.flush(&messages, tools).await)
             .await;
     }
@@ -864,6 +906,9 @@ impl<'a> RunLog<'a> {
         }
         for note in notes {
             let _write = self.locks().approvals().await;
+            let Ok(entries) = self.store().reader().bot_memories(self.bot, false).await else {
+                return;
+            };
             let write = {
                 let Ok(state) = self.state().read() else {
                     return;
@@ -871,8 +916,9 @@ impl<'a> RunLog<'a> {
                 let Some(owner) = state.bots.get(&self.bot).map(|bot| bot.owner) else {
                     return;
                 };
-                plan_remember(
+                plan_remember_with_entries(
                     &state,
+                    &entries,
                     self.bot,
                     owner,
                     self.acting,
@@ -913,7 +959,7 @@ impl<'a> RunLog<'a> {
     /// mid-run one already carries the system prompt. The prompt is rebuilt
     /// from the record alone: the one-time resume note rides one request's
     /// projection and never enters a prompt.
-    pub fn flushed_conversation(
+    pub async fn flushed_conversation(
         &self,
         conversation: &[LoopMessage],
         mcp_catalog: &str,
@@ -923,9 +969,15 @@ impl<'a> RunLog<'a> {
             .first()
             .is_some_and(|message| message.role == LoopRole::System)
         {
+            let bot_memories = self
+                .store()
+                .reader()
+                .bot_memories(self.parts.bot, true)
+                .await
+                .unwrap_or_default();
             messages.insert(
                 0,
-                LoopMessage::system(super::prompt::prompt_for_with_previews(
+                LoopMessage::system(super::prompt::prompt_for_with_previews_and_memories(
                     self.state(),
                     &self.parts.bot_name,
                     self.parts.bot,
@@ -936,6 +988,7 @@ impl<'a> RunLog<'a> {
                     mcp_catalog,
                     &self.parts.unavailable_mcps,
                     Some(self.links()),
+                    &bot_memories,
                 )),
             );
         }
@@ -1988,9 +2041,16 @@ impl RunRecorder<'_> {
     /// The MCP catalog is fixed for the Run and sits among the static tool
     /// instructions, so a rebuilt prompt keeps the same prefix ordering as the
     /// one it replaces.
-    fn fresh_instruction(&self) -> String {
+    async fn fresh_instruction(&self) -> String {
         let catalog = self.mcp.prompt_catalog();
-        super::prompt::prompt_for_with_previews(
+        let bot_memories = self
+            .log
+            .store()
+            .reader()
+            .bot_memories(self.log.parts.bot, true)
+            .await
+            .unwrap_or_default();
+        super::prompt::prompt_for_with_previews_and_memories(
             self.log.state(),
             &self.log.parts.bot_name,
             self.log.parts.bot,
@@ -2001,6 +2061,7 @@ impl RunRecorder<'_> {
             &catalog,
             &self.log.parts.unavailable_mcps,
             Some(self.log.links()),
+            &bot_memories,
         )
     }
 
@@ -2009,17 +2070,17 @@ impl RunRecorder<'_> {
     /// A later step keeps the same bytes even when the Bot writes a plan or a
     /// memory: those results are in the history the Model already read, and a
     /// frozen prefix is what keeps the Provider's cache warm.
-    pub fn start_instruction(&mut self) -> String {
+    pub async fn start_instruction(&mut self) -> String {
         if self.instruction.is_set() {
             return self.instruction.current();
         }
-        let fresh = self.fresh_instruction();
+        let fresh = self.fresh_instruction().await;
         self.instruction.set(fresh)
     }
 
     /// Rebuilds the frozen instruction after a compaction replaced history.
-    pub fn refresh_instruction(&mut self) -> String {
-        let refreshed = self.fresh_instruction();
+    pub async fn refresh_instruction(&mut self) -> String {
+        let refreshed = self.fresh_instruction().await;
         self.instruction.replace(refreshed)
     }
 
@@ -2181,7 +2242,7 @@ impl Recorder for RunRecorder<'_> {
         // Which results this Run may read is a Board Task question. The claim
         // is resolved from the record before the read lock is taken, so the
         // walk may read a binding that only the projection holds.
-        let task = {
+        let (chat, thread) = {
             let state = self
                 .log
                 .state()
@@ -2191,10 +2252,15 @@ impl Recorder for RunRecorder<'_> {
                 .runs
                 .get(&self.log.run)
                 .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
-            state
-                .task_for_thread(run.chat, state.run_thread(run))
-                .cloned()
+            (run.chat, state.run_thread(run))
         };
+        let task = self
+            .log
+            .store()
+            .reader()
+            .task_for_thread(chat, thread)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
         let chain = match &task {
             Some(task) => Some(
                 neha_record::state::task_chain::resolve(
@@ -2775,20 +2841,26 @@ impl Recorder for RunRecorder<'_> {
         action: Id,
         call: &LoopCall,
     ) -> Result<neha_loop::Authorization, LoopError> {
-        let state = self
+        let approvals = self
             .log
-            .state()
-            .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let Some(approval) = state
-            .approvals
-            .iter()
+            .store()
+            .reader()
+            .approvals_for_run(self.log.run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        let Some(approval) = approvals
+            .into_iter()
             .find(|approval| approval.run == self.log.run && approval.action == action)
         else {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
         };
+        let state = self
+            .log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let run = state
             .runs
             .get(&self.log.run)
@@ -3269,6 +3341,13 @@ impl Recorder for RunRecorder<'_> {
         // that plan from one projection must not both write: the record would
         // hold an event the projection refuses.
         let _write = self.log.locks().approvals().await;
+        let entries = self
+            .log
+            .store()
+            .reader()
+            .bot_memories(self.log.bot, false)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
         let plan = {
             let state = self
                 .log
@@ -3280,8 +3359,9 @@ impl Recorder for RunRecorder<'_> {
                 .get(&self.log.run)
                 .map(|run| run.chat)
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
-            plan_memory(
+            plan_memory_with_entries(
                 &state,
+                &entries,
                 self.log.bot,
                 self.log.acting,
                 chat,
@@ -3480,7 +3560,7 @@ impl Recorder for RunRecorder<'_> {
         // A request this run made for this call decides the answer: a saved
         // one answers the call, a declined one is refused, and a pending one
         // still waits for the User.
-        if let Some(request) = self.vault_request_at(step, call)? {
+        if let Some(request) = self.vault_request_at(step, call).await? {
             return self.answer_vault_request(step, call, &request).await;
         }
         // A call the loop refused is answered with that refusal: the Space
@@ -3761,7 +3841,7 @@ impl Recorder for RunRecorder<'_> {
             .await?;
         // The silent turn may have written notes: the next request reads the
         // prompt rebuilt from the record.
-        let system = self.refresh_instruction();
+        let system = self.refresh_instruction().await;
         let mut projection = Vec::with_capacity(messages.len() - cut + 2);
         projection.push(summary_message(&summary, up_to_seq, up_to_at));
         projection.extend_from_slice(&messages[cut..]);
@@ -4508,24 +4588,21 @@ impl RunRecorder<'_> {
     }
 
     /// Returns the credential request this run made for one call, if any.
-    pub fn vault_request_at(
+    pub async fn vault_request_at(
         &self,
         step: u32,
         call: &LoopCall,
     ) -> Result<Option<VaultRequestView>, LoopError> {
-        let state = self
+        let requests = self
             .log
-            .state()
-            .read()
-            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-
-        Ok(state
-            .vault_requests
-            .values()
-            .find(|request| {
-                request.run == self.log.run && request.step == step && request.call == call.call
-            })
-            .cloned())
+            .store()
+            .reader()
+            .vault_requests_for_run(self.log.run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        Ok(requests.into_iter().find(|request| {
+            request.run == self.log.run && request.step == step && request.call == call.call
+        }))
     }
 
     /// Returns the Question this run made for one call, if any.
@@ -4676,14 +4753,22 @@ impl RunRecorder<'_> {
         };
         let (label, purpose, name) = (label.as_str(), purpose.as_str(), derived_name.as_str());
         let (kind, replace, ephemeral_only) = (*kind, *replace, *ephemeral_only);
+        let pending_requests = self
+            .log
+            .store()
+            .reader()
+            .pending_vault_requests(Some(self.log.acting), None, false)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
         let replaced = {
             let state = self
                 .log
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            match plan_credential_request(
+            match plan_credential_request_with_pending(
                 &state,
+                &pending_requests,
                 self.log.acting,
                 self.log.bot,
                 kind,
@@ -4869,6 +4954,30 @@ impl RunRecorder<'_> {
         let parent = self.log.run;
         let child_run = subagent_run_id(parent, step, &call.call);
         let subagent = subagent_id(parent, step, &call.call);
+        let (chat, thread) = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&parent)
+                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                return Ok(ToolOutput::full(
+                    "A Subagent cannot spawn another Subagent.".to_owned(),
+                ));
+            }
+            (run.chat, state.run_thread(run))
+        };
+        let task = self
+            .log
+            .store()
+            .reader()
+            .task_for_thread(chat, thread)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
         let (chat, bot, message, session_time_zone) = {
             let state = self
                 .log
@@ -4888,7 +4997,7 @@ impl RunRecorder<'_> {
             // Task's claim: a released or failed Task has no lane left to
             // deliver into, and an ordinary Run of the Thread may not derive
             // while a Task is bound.
-            if !state.may_derive_subagent(run) {
+            if !state.may_derive_subagent_for_task(run, task.as_ref()) {
                 return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
             }
             if let Some(child) = state.runs.get(&child_run) {
@@ -5002,6 +5111,30 @@ impl RunRecorder<'_> {
     ) -> Result<ToolOutput, LoopError> {
         let parent = self.log.run;
         let child_run = subagent_run_id(parent, step, &call.call);
+        let (chat, run_thread) = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&parent)
+                .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                return Ok(ToolOutput::full(
+                    "A Subagent cannot send to another Subagent.".to_owned(),
+                ));
+            }
+            (run.chat, state.run_thread(run))
+        };
+        let task = self
+            .log
+            .store()
+            .reader()
+            .task_for_thread(chat, run_thread)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
         let (chat, bot, acting, thread, parent_time_zone) = {
             let state = self
                 .log
@@ -5017,7 +5150,7 @@ impl RunRecorder<'_> {
                     "A Subagent cannot send to another Subagent.".to_owned(),
                 ));
             }
-            if !state.may_derive_subagent(run) {
+            if !state.may_derive_subagent_for_task(run, task.as_ref()) {
                 return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
             }
             if let Some(existing) = state.runs.get(&child_run) {
@@ -5255,6 +5388,13 @@ impl RunRecorder<'_> {
         if !self.log.may_stop_lanes(&active_ids).await? {
             return Ok(ToolOutput::full(NOT_YOUR_LANE.to_owned()));
         }
+        let pending_approvals = crate::run::drafts::load_pending_approvals_for_runs(
+            &self.log.store().reader(),
+            self.log.state(),
+            &active_ids,
+        )
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))?;
         let stopped = {
             let state = self
                 .log
@@ -5266,13 +5406,14 @@ impl RunRecorder<'_> {
                 .filter_map(|id| state.runs.get(id))
                 .cloned()
                 .collect::<Vec<_>>();
-            crate::run::drafts::stop_drafts(
+            crate::run::drafts::stop_drafts_with(
                 &state,
                 subagent,
                 bot,
                 parent.chat,
                 parent.acting,
                 &runs,
+                &pending_approvals,
             )
         };
         let Some(stopped) = stopped else {

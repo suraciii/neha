@@ -152,6 +152,17 @@ impl RedactingRuntime<'_> {
                 unreadable.name
             ));
         }
+        // A card names the server and the tool it was made for; a call
+        // answered for another one would run code the User never saw.
+        let answered = match self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+        {
+            Ok(answered) => answered,
+            Err(_) => return ActionResult::failed("the approval record could not be read"),
+        };
         let (identity, chat, server) = {
             let state = match self.state.read() {
                 Ok(state) => state,
@@ -176,13 +187,7 @@ impl RedactingRuntime<'_> {
             {
                 return ActionResult::failed("the MCP server is no longer enabled for this Bot");
             }
-            // A card names the server and the tool it was made for; a call
-            // answered for another one would run code the User never saw.
-            let answered = state
-                .approvals
-                .iter()
-                .find(|approval| approval.run == self.run && approval.action == action);
-            if let Some(answered) = answered
+            if let Some(answered) = answered.as_ref()
                 && (answered.server != Some(server.server) || answered.tool != tool)
             {
                 return ActionResult::failed(

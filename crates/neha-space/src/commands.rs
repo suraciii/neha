@@ -47,7 +47,7 @@ pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
 use neha_bot::error::BotError;
-pub(crate) use neha_bot::memory::{memory_entry_json, memory_limits_json, memory_used_json};
+pub(crate) use neha_bot::memory::{memory_entry_json, memory_limits_json};
 #[cfg(feature = "test-support")]
 pub(crate) use neha_bot::run::memory_pause;
 #[cfg(test)]
@@ -157,7 +157,7 @@ use crate::commands::bots::{
     bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
     user_primary_bot_set,
 };
-use crate::commands::memory::{memory_list, memory_remove, memory_save};
+use crate::commands::memory::{memory_list_with, memory_remove, memory_save};
 use crate::commands::questions::question_decide;
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::runs::RunRuntime;
@@ -1153,47 +1153,98 @@ async fn execute_inner(
         CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
         CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
         CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,
-        CommandCall::AttentionList => read(context.state, |state| {
-            serde_json::to_value(attention::attention_list(state, account.id)).map_err(json_error)
-        }),
-        CommandCall::ApprovalList { chat } => read(context.state, |state| {
-            let mut shown = Vec::new();
-            if chat.is_none_or(|id| state.chats.contains_key(&id)) {
-                shown.extend(
-                    state
-                        .approvals_for(account.id, chat)
-                        .into_iter()
-                        .filter(|view| state.chats.contains_key(&view.chat))
-                        // A card the account may no longer answer (lost Bot
-                        // access) leaves the list instead of showing a
-                        // read-only Card whose answer would be refused.
-                        .filter(|view| state.approval_refusal(view, account.id).is_none())
-                        .map(|view| {
-                            serde_json::to_value(state.approval_for_viewer(view, account.id))
-                                .map_err(json_error)
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
-                );
-            }
-            if let Some(group) = chat {
-                if state.is_threaded_container(group) {
-                    shown.extend(approval_cards_in(state, group, account.id)?);
+        CommandCall::AttentionList => {
+            let pending_approvals = context
+                .store
+                .reader()
+                .pending_approvals(None, false)
+                .await
+                .map_err(store_error)?;
+            let pending_requests = context
+                .store
+                .reader()
+                .pending_vault_requests(Some(account.id), None, false)
+                .await
+                .map_err(store_error)?;
+            read(context.state, |state| {
+                serde_json::to_value(attention::attention_list_with(
+                    state,
+                    account.id,
+                    &pending_approvals,
+                    &pending_requests,
+                ))
+                .map_err(json_error)
+            })
+        }
+        CommandCall::ApprovalList { chat } => {
+            let pending_approvals = context
+                .store
+                .reader()
+                .pending_approvals(chat, false)
+                .await
+                .map_err(store_error)?;
+            read(context.state, |state| {
+                let mut shown = Vec::new();
+                if chat.is_none_or(|id| state.chats.contains_key(&id)) {
+                    shown.extend(
+                        pending_approvals
+                            .iter()
+                            .filter(|view| {
+                                view.acting == account.id
+                                    && view.decided.is_none()
+                                    && !view.expired
+                                    && chat.is_none_or(|id| view.chat == id)
+                                    && state.runs.get(&view.run).is_some_and(|run| {
+                                        run.status == crate::state::RunStatus::Waiting
+                                    })
+                            })
+                            .filter(|view| state.chats.contains_key(&view.chat))
+                            // A card the account may no longer answer (lost Bot
+                            // access) leaves the list instead of showing a
+                            // read-only Card whose answer would be refused.
+                            .filter(|view| state.approval_refusal(view, account.id).is_none())
+                            .map(|view| {
+                                serde_json::to_value(state.approval_for_viewer(view, account.id))
+                                    .map_err(json_error)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                    );
                 }
-            } else {
-                for id in &state.group_order {
-                    if state.reads_group(*id, account.id).is_some() {
-                        shown.extend(approval_cards_in(state, *id, account.id)?);
+                if let Some(group) = chat {
+                    if state.is_threaded_container(group) {
+                        shown.extend(approval_cards_in(
+                            state,
+                            group,
+                            account.id,
+                            &pending_approvals,
+                        )?);
+                    }
+                } else {
+                    for id in &state.group_order {
+                        if state.reads_group(*id, account.id).is_some() {
+                            shown.extend(approval_cards_in(
+                                state,
+                                *id,
+                                account.id,
+                                &pending_approvals,
+                            )?);
+                        }
+                    }
+                    // Board Runs may need the same approval as a Group Run.
+                    for id in state.boards.keys() {
+                        if state.reads_board(*id, account.id).is_some() {
+                            shown.extend(approval_cards_in(
+                                state,
+                                *id,
+                                account.id,
+                                &pending_approvals,
+                            )?);
+                        }
                     }
                 }
-                // Board Runs may need the same approval as a Group Run.
-                for id in state.boards.keys() {
-                    if state.reads_board(*id, account.id).is_some() {
-                        shown.extend(approval_cards_in(state, *id, account.id)?);
-                    }
-                }
-            }
-            serde_json::to_value(shown).map_err(json_error)
-        }),
+                serde_json::to_value(shown).map_err(json_error)
+            })
+        }
         CommandCall::ApprovalDecide {
             approval,
             allow,
@@ -1504,12 +1555,29 @@ async fn execute_inner(
         CommandCall::PluginDisable { plugin } => {
             plugin_set_enabled(context, account, command_id, fingerprint, plugin, false).await
         }
-        CommandCall::MemoryList { bot } => read(context.state, |state| {
-            let bot = state
-                .can_use_bot(bot, account.id)
-                .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-            memory_list(state, bot, account.id)
-        }),
+        CommandCall::MemoryList { bot } => {
+            {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                if state.can_use_bot(bot, account.id).is_none() {
+                    return Err(ApiError::not_found("no such Bot"));
+                }
+            }
+            let active_memories = context
+                .store
+                .reader()
+                .bot_memories(bot, true)
+                .await
+                .map_err(store_error)?;
+            read(context.state, |state| {
+                let bot = state
+                    .can_use_bot(bot, account.id)
+                    .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+                memory_list_with(state, bot, account.id, &active_memories)
+            })
+        }
         CommandCall::MemorySave {
             bot,
             kind,
@@ -1536,6 +1604,20 @@ async fn execute_inner(
             memory_remove(context, account, command_id, fingerprint, bot, memory).await
         }
         CommandCall::VaultList { chat } => {
+            let requests = match chat {
+                Some(chat) => context
+                    .store
+                    .reader()
+                    .vault_requests_in_chat(account.id, chat)
+                    .await
+                    .map_err(store_error)?,
+                None => context
+                    .store
+                    .reader()
+                    .pending_vault_requests(Some(account.id), None, false)
+                    .await
+                    .map_err(store_error)?,
+            };
             // The projection is read under the lock; the readable probes query
             // SQLite after it is released and re-read only changed entries.
             let listing = {
@@ -1543,7 +1625,7 @@ async fn execute_inner(
                     .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                vault_listing(&state, account.id, chat)
+                vault_listing(&state, account.id, chat, &requests)
             };
             Ok(Outcome {
                 committed: None,
@@ -1954,12 +2036,9 @@ pub(crate) async fn bot_page_save(
                     .or_else(|| current.pages.get(&page).map(|record| &record.view))
                     .filter(|view| view.bot == token.bot)
                     .filter(|view| view.chat == token.chat)
+                    .filter(|view| view.owner == token.acting)
                     .ok_or_else(|| ApiError::not_found("no such Page"))?;
-                let acl = current
-                    .page_acl(page)
-                    .filter(|acl| acl.owner == token.acting)
-                    .ok_or_else(|| ApiError::not_found("no such Page"))?;
-                if acl.read_only || view.read_only {
+                if view.read_only {
                     return Err(ApiError::forbidden("this Page is read-only"));
                 }
                 let version = view
@@ -3061,7 +3140,7 @@ mod prompt_tests {
             superseded: false,
             superseded_by: None,
         };
-        state.memories = vec![
+        state.memories = [
             memory(
                 Id::new(),
                 MemoryScope::Owner,
@@ -3102,7 +3181,10 @@ mod prompt_tests {
                 "shared note",
                 9,
             ),
-        ];
+        ]
+        .into_iter()
+        .map(|entry| (entry.memory, entry))
+        .collect();
         let listed: serde_json::Value = serde_json::from_str(
             &neha_bot::memory::list_memories_output(&state, bot, member, group, owner),
         )

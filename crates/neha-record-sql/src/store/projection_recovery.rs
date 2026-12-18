@@ -1391,25 +1391,29 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
     assert_eq!(incremental, sqlite_dump(&pool).await);
 
     let reopened = ProjectedStore::open(record).await.unwrap();
-    let shared = reopened.shared_state();
-    let state = shared.read().unwrap();
-    assert!(!state.tasks.contains_key(&task));
-    assert!(state.page_acls.contains_key(&page));
-    assert!(
-        state
-            .chat_runs
-            .get(&surviving_board)
-            .is_some_and(|runs| runs.failed),
-        "standalone Board chat_runs.failed survives rebuild + hydrate"
-    );
-    assert_eq!(
-        state.boards[&surviving_board].deleted_bots,
-        vec![neha_record::state::BotTombstone {
-            bot: doomed_bot,
-            name: "TempBot".to_owned(),
-        }],
-        "BotDeleted records a tombstone on affected standalone Boards"
-    );
+    {
+        let shared = reopened.shared_state();
+        let state = shared.read().unwrap();
+        assert!(state.tasks.is_empty());
+        assert!(state.page_acls.is_empty());
+        assert!(
+            state
+                .chat_runs
+                .get(&surviving_board)
+                .is_some_and(|runs| runs.failed),
+            "standalone Board chat_runs.failed survives rebuild + hydrate"
+        );
+        assert_eq!(
+            state.boards[&surviving_board].deleted_bots,
+            vec![neha_record::state::BotTombstone {
+                bot: doomed_bot,
+                name: "TempBot".to_owned(),
+            }],
+            "BotDeleted records a tombstone on affected standalone Boards"
+        );
+    }
+    assert!(reopened.reader().task_by_id(task).await.unwrap().is_none());
+    assert!(reopened.reader().page_by_id(page).await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -3985,22 +3989,34 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     assert!(hydrated.files.is_empty());
     assert!(hydrated.pages.is_empty());
     assert!(hydrated.standing_firings.is_empty());
+    assert!(hydrated.approvals.is_empty());
+    assert!(hydrated.tasks.is_empty());
+    assert!(hydrated.page_acls.is_empty());
+    assert!(hydrated.memories.is_empty());
+    assert!(hydrated.vault_requests.is_empty());
     assert!(hydrated.attended_runs.contains(&active_run));
     assert!(hydrated.run_app_contexts.contains_key(&active_run));
-    assert!(
-        hydrated
-            .approvals
-            .iter()
-            .any(|a| a.approval == decided_approval),
-        "decided approval on active run must stay hydrated until the run ends"
-    );
     assert!(
         hydrated.questions.contains_key(&decided_question),
         "decided question on active run must stay hydrated until the run ends"
     );
     assert!(
-        hydrated.vault_requests.contains_key(&answered_vault_req),
-        "answered VaultRequest must stay resident in space_entities"
+        record
+            .reader()
+            .approval_by_id(decided_approval)
+            .await
+            .unwrap()
+            .is_some(),
+        "decided approval remains readable from SQL proj_approvals"
+    );
+    assert!(
+        record
+            .reader()
+            .vault_request(answered_vault_req)
+            .await
+            .unwrap()
+            .is_some(),
+        "answered VaultRequest remains readable from SQL vault_requests"
     );
 
     // Reopen runs shadow parity for both Hot State and WakeupState.
@@ -4046,18 +4062,20 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
         metadata.hot_projections.as_ref().unwrap(),
     )
     .unwrap();
-    assert!(
-        !after
-            .approvals
-            .iter()
-            .any(|a| a.approval == decided_approval),
-        "decided approval must be evicted once its run finishes"
-    );
+    assert!(after.approvals.is_empty());
     assert!(
         !after.questions.contains_key(&decided_question),
         "decided question must be evicted once its run finishes"
     );
-    assert!(after.vault_requests.contains_key(&answered_vault_req));
+    assert!(after.vault_requests.is_empty());
+    assert!(
+        record
+            .reader()
+            .vault_request(answered_vault_req)
+            .await
+            .unwrap()
+            .is_some()
+    );
     let reopened_again = ProjectedStore::open(record.clone()).await.unwrap();
     close_sqlite(record, reopened_again).await;
 }
@@ -4094,14 +4112,25 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
     )
     .unwrap();
     assert!(hydrated.attended_runs.contains(&active_run));
-    assert!(
-        hydrated
-            .approvals
-            .iter()
-            .any(|a| a.approval == decided_approval)
-    );
+    assert!(hydrated.approvals.is_empty());
     assert!(hydrated.questions.contains_key(&decided_question));
-    assert!(hydrated.vault_requests.contains_key(&answered_vault_req));
+    assert!(hydrated.vault_requests.is_empty());
+    assert!(
+        record
+            .reader()
+            .approval_by_id(decided_approval)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        record
+            .reader()
+            .vault_request(answered_vault_req)
+            .await
+            .unwrap()
+            .is_some()
+    );
     // Trusted open verifies full Hot State + WakeupState parity on PG without snapshots.
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     assert!(
@@ -4429,13 +4458,6 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
     close_sqlite(record, projected).await;
 
     for (case, expected_reason) in [
-        ("proj_tasks_ahead", "proj_tasks"),
-        ("proj_tasks_bad_state", "proj_tasks"),
-        ("proj_pages_ahead", "proj_pages"),
-        ("proj_pages_bad_access", "proj_pages"),
-        ("proj_approvals_ahead", "proj_approvals"),
-        ("proj_approvals_mismatch", "proj_approvals"),
-        ("proj_approvals_bad_json", "proj_approvals"),
         ("proj_runs_ahead", "proj_runs"),
         ("proj_runs_bad_steps", "proj_runs"),
         ("proj_run_actions_ahead", "proj_run_actions"),
@@ -4456,55 +4478,6 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
         .unwrap();
 
         match case {
-            "proj_tasks_ahead" => {
-                sqlx::query("UPDATE proj_tasks SET changed_seq = 99999 WHERE task_id = ?")
-                    .bind(task.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "proj_tasks_bad_state" => {
-                sqlx::query("UPDATE proj_tasks SET state = 'bogus' WHERE task_id = ?")
-                    .bind(task.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "proj_pages_ahead" => {
-                sqlx::query("UPDATE proj_pages SET seq = 99999 WHERE page_id = ?")
-                    .bind(page.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "proj_pages_bad_access" => {
-                sqlx::query("UPDATE proj_pages SET access = '{bad' WHERE page_id = ?")
-                    .bind(page.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "proj_approvals_ahead" => {
-                sqlx::query("UPDATE proj_approvals SET seq = 99999 WHERE approval_id = ?")
-                    .bind(approval.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "proj_approvals_mismatch" => {
-                sqlx::query("UPDATE proj_approvals SET decided = 1 WHERE approval_id = ?")
-                    .bind(approval.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "proj_approvals_bad_json" => {
-                sqlx::query("UPDATE proj_approvals SET card_json = '{bad' WHERE approval_id = ?")
-                    .bind(approval.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
             "proj_runs_ahead" => {
                 sqlx::query("UPDATE proj_runs SET seq = 99999 WHERE run_id = ?")
                     .bind(run.to_string())
@@ -4807,7 +4780,11 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     assert_eq!(shell.stdout, "hi\n");
     assert_eq!(revived.steps, expected.steps);
     assert_eq!(revived.actions, expected.actions);
-    assert_eq!(hydrated.approvals, replayed.approvals);
+    assert!(hydrated.approvals.is_empty());
+    assert_eq!(
+        record.reader().approvals_for_run(run).await.unwrap(),
+        replayed.approvals
+    );
 
     let reopened_again = ProjectedStore::open(record.clone()).await.unwrap();
     close_sqlite(record, reopened_again).await;
@@ -5366,7 +5343,22 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
     let base_seq = projected.last_seq().await.unwrap();
     assert_eq!(base_seq, Seq::from_i64(5).unwrap());
     let expected_base_state = projected.shared_state().read().unwrap().clone();
-    assert!(expected_base_state.page_readable(page, owner));
+    assert!(
+        expected_base_state.page_acls.is_empty(),
+        "page_acls stays evicted from Hot State on schema 50"
+    );
+    let base_page = projected
+        .reader()
+        .page_by_id(page)
+        .await
+        .unwrap()
+        .expect("page must exist in proj_pages");
+    assert!(expected_base_state.can_read_page(
+        &base_page.access,
+        base_page.owner,
+        base_page.chat,
+        owner
+    ));
     drop(projected);
     Arc::try_unwrap(record)
         .ok()
@@ -5375,7 +5367,7 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         .await
         .unwrap();
 
-    // 2a. Force PG rebuild and prove page_acls and hot state parity survive rebuild + cold eviction.
+    // 2a. Force PG rebuild and prove page ACL reads (via SQL) and hot state parity survive rebuild + cold eviction.
     {
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
@@ -5389,12 +5381,27 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
     }
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let rebuilt_page = projected
+        .reader()
+        .page_by_id(page)
+        .await
+        .unwrap()
+        .expect("PG rebuild must preserve proj_pages row");
     {
         let shared = projected.shared_state();
         let rebuilt = shared.read().unwrap();
         assert!(
-            rebuilt.page_readable(page, owner),
-            "PG rebuild must preserve page_acls after evict_cold_history"
+            rebuilt.page_acls.is_empty(),
+            "PG rebuild must keep page_acls evicted from Hot State"
+        );
+        assert!(
+            rebuilt.can_read_page(
+                &rebuilt_page.access,
+                rebuilt_page.owner,
+                rebuilt_page.chat,
+                owner
+            ),
+            "PG rebuild must preserve page readability via SQL proj_pages + Hot memberships"
         );
         neha_record::entities::verify_hot_state_parity(&rebuilt, &expected_base_state).unwrap();
     }
@@ -5445,12 +5452,27 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         projected.last_seq().await.unwrap(),
         Seq::from_i64(7).unwrap()
     );
+    let caught_up_page = projected
+        .reader()
+        .page_by_id(page)
+        .await
+        .unwrap()
+        .expect("PG CatchUp must preserve proj_pages row");
     {
         let caught_up = projected.shared_state().read().unwrap().clone();
         assert!(caught_up.users.contains_key(&extra));
         assert!(
-            caught_up.page_readable(page, owner),
-            "PG CatchUp must preserve page_acls after evict_cold_history"
+            caught_up.page_acls.is_empty(),
+            "PG CatchUp must keep page_acls evicted from Hot State"
+        );
+        assert!(
+            caught_up.can_read_page(
+                &caught_up_page.access,
+                caught_up_page.owner,
+                caught_up_page.chat,
+                owner
+            ),
+            "PG CatchUp must preserve page readability via SQL proj_pages + Hot memberships"
         );
         let (replayed, replayed_seq) =
             crate::store::postgres::read_projection_with_cursor(&pool, space)
@@ -6459,4 +6481,1028 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
     crate::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserves_wakeup_and_grants()
+ {
+    let (_directory, home, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let root_msg = Id::new();
+    let task = Id::new();
+    let page = Id::new();
+    let memory = Id::new();
+    let entry = Id::new();
+    let granted_entry = Id::new();
+    let approval_run = Id::new();
+    let vault_run = Id::new();
+    let grant_run = Id::new();
+    let denied_run = Id::new();
+    let approval = Id::new();
+    let denied_approval = Id::new();
+    let vault_req = Id::new();
+    let grant_req = Id::new();
+    let approval_exp = Timestamp::from_microseconds(1_800_000_000_000_000).unwrap();
+    let vault_exp = Timestamp::from_microseconds(1_900_000_000_000_000).unwrap();
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "v50:cold-open-corpus".to_owned(),
+            vec![
+                joined(owner, "Ada"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Ops"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": root_msg, "chat": group, "text": "ship"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": task,
+                        "group": group,
+                        "root_message": root_msg,
+                        "owner": owner,
+                        "assignee": bot,
+                        "tags": ["v50"],
+                        "needs": [],
+                        "state": "ready",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "owner": owner,
+                        "bot": bot,
+                        "source_chat": chat,
+                        "title": "Runbook",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MemoryAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "memory": memory,
+                        "bot": bot,
+                        "kind": "note",
+                        "scope": "owner",
+                        "scope_id": null,
+                        "author": bot,
+                        "author_bot": true,
+                        "acting": owner,
+                        "source": approval_run,
+                        "source_kind": "run",
+                        "text": "persist in SQL",
+                        "replaces": [],
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "used-key",
+                        "label": "Used",
+                        "hint": "Used on computer",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultUsed,
+                    Author::Bot(bot),
+                    json!({"entry": entry, "bot": bot, "computer": computer}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultRemoved,
+                    Author::User(owner),
+                    json!({"entry": entry}),
+                ),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": granted_entry,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "grant-key",
+                        "label": "Grant",
+                        "hint": "One-off grant",
+                        "bots": {"chosen": []},
+                        "request": null,
+                        "replaced": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": approval_run, "chat": chat, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": approval_run, "chat": chat, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": approval,
+                        "run": approval_run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "c1",
+                        "tool": "shell",
+                        "arguments": {"command": "echo hi"},
+                        "summary": "echo hi",
+                        "reason": "rule",
+                        "expires_at": approval_exp,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": vault_run, "chat": chat, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": vault_run, "chat": chat, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "request": vault_req,
+                        "run": vault_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "index": 0,
+                        "step": 1,
+                        "call": "c2",
+                        "kind": "secret",
+                        "name": "pending-key",
+                        "label": "Pending",
+                        "purpose": "test",
+                        "replace": null,
+                        "expires_at": vault_exp,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": grant_run, "chat": chat, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": grant_run, "chat": chat, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "request": grant_req,
+                        "run": grant_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "index": 0,
+                        "step": 1,
+                        "call": "c3",
+                        "kind": "secret",
+                        "name": "grant-key",
+                        "label": "Grant",
+                        "purpose": "test",
+                        "replace": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultRequestGranted,
+                    Author::User(owner),
+                    json!({
+                        "request": grant_req,
+                        "run": grant_run,
+                        "entry": granted_entry,
+                        "bot": bot,
+                        "persistent": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": denied_run, "chat": chat, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": denied_run, "chat": chat, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": denied_approval,
+                        "run": denied_run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "c4",
+                        "tool": "shell",
+                        "arguments": {"command": "rm -rf /"},
+                        "summary": "rm -rf /",
+                        "reason": "rule",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(owner),
+                    json!({
+                        "approval": denied_approval,
+                        "run": denied_run,
+                        "allow": false,
+                        "lasting": false,
+                        "user": owner,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, projected).await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(crate::schema::build_schema_version()),
+        neha_record::projection::ProjectionTrust::Trusted
+    );
+    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    {
+        let shared = reopened.shared_state();
+        let hot = shared.read().unwrap();
+        assert!(hot.tasks.is_empty());
+        assert!(hot.approvals.is_empty());
+        assert!(hot.page_acls.is_empty());
+        assert!(hot.memories.is_empty());
+        assert!(hot.vault_requests.is_empty());
+        assert!(hot.vault_uses_on(computer).is_empty());
+        assert!(
+            hot.vault_run_grants.contains(&(grant_run, granted_entry)),
+            "active Run one-off Vault grant must hydrate into Hot State"
+        );
+    }
+    {
+        let shared = reopened.shared_state();
+        let hot = shared.read().unwrap();
+        let wakeup = reopened.wakeup();
+        assert_eq!(
+            wakeup.next_wakeup_at(&*hot, Timestamp::UNIX_EPOCH),
+            Some(approval_exp),
+            "WakeupState must preserve pending Approval expiry"
+        );
+        assert!(
+            wakeup.has_passivation_blocking_runs(&hot, approval_exp),
+            "due pending Approval expiry blocks passivation"
+        );
+    }
+    // Expiring the Approval must leave the VaultRequest expiry next in WakeupState.
+    reopened
+        .append(AppendRequest::new(
+            Id::new(),
+            "v50:expire-approval".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalExpired,
+                    Author::Bot(bot),
+                    json!({"approval": approval, "run": approval_run}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    {
+        let shared = reopened.shared_state();
+        let hot = shared.read().unwrap();
+        assert_eq!(
+            reopened
+                .wakeup()
+                .next_wakeup_at(&*hot, Timestamp::UNIX_EPOCH),
+            Some(vault_exp),
+            "WakeupState must preserve pending VaultRequest expiry"
+        );
+    }
+    {
+        let shared = reopened.shared_state();
+        let hot = shared.read().unwrap();
+        assert_eq!(
+            hot.runs[&denied_run].status,
+            neha_record::state::RunStatus::Running
+        );
+        assert!(
+            hot.was_denied_in_run(denied_run, "shell", None, &json!({"command": "rm -rf /"})),
+            "denied call key survives cold reopen even with Hot state.approvals evicted"
+        );
+    }
+    assert!(reopened.denied_waiting_runs().unwrap().is_empty());
+    assert!(reopened.reader().task_by_id(task).await.unwrap().is_some());
+    assert!(
+        reopened
+            .reader()
+            .approval_by_id(approval)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(reopened.reader().page_by_id(page).await.unwrap().is_some());
+    assert_eq!(
+        reopened
+            .reader()
+            .bot_memories(bot, true)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        reopened
+            .reader()
+            .vault_request(vault_req)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        reopened
+            .reader()
+            .vault_uses_on_computer(computer)
+            .await
+            .unwrap(),
+        vec![entry],
+        "vault_uses survives VaultRemoved for shared-Computer redaction"
+    );
+    close_sqlite(record, reopened).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_n_minus_one_rolling_upgrade_reconciles_v50_tables_on_failover() {
+    use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+    use neha_record::entities::dto::{EntityPayload, MemoryDto, VaultUseDto};
+
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    // Simulate an expanded 49/49 cluster during a schema 49 -> 50 rolling upgrade.
+    sqlx::query("UPDATE neha_schema SET version = 49, min_reader_version = 49")
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let space = Id::new();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let mem_dual = Id::new();
+    let mem_from_n_minus_one = Id::new();
+    let entry_dual = Id::new();
+    let entry_n_minus_one = Id::new();
+
+    // 1. Schema 50 pod writes under min_reader_version = 49: must dual-write
+    //    into BOTH the v50 tables and `space_entities`, and stamp `v50_tables_seq`.
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "pg-v50:dual-write".to_owned(),
+            vec![
+                joined(owner, "Ada"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MemoryAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "memory": mem_dual,
+                        "bot": bot,
+                        "kind": "note",
+                        "scope": "owner",
+                        "scope_id": null,
+                        "author": bot,
+                        "author_bot": true,
+                        "acting": owner,
+                        "source": run,
+                        "source_kind": "run",
+                        "text": "from v50 pod",
+                        "replaces": [],
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry_dual,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "dual-key",
+                        "label": "Dual",
+                        "hint": "Dual write",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultUsed,
+                    Author::Bot(bot),
+                    json!({"entry": entry_dual, "bot": bot, "computer": computer}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let seq1 = projected.seq();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // Verify dual-write wrote to BOTH `memories`/`vault_uses` AND `space_entities`.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
+            .await
+            .unwrap();
+        let ent_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE space_id = $1 AND kind IN ('memory', 'vault_use')",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(
+            ent_count, 2,
+            "expanded 49/49 must dual-write memory and vault_use into space_entities"
+        );
+        tx.commit().await.unwrap();
+    }
+
+    // 2. Simulate an N-1 (schema 49) pod taking ownership and mutating ONLY
+    //    `space_entities`: delete `mem_dual`, insert `mem_from_n_minus_one`,
+    //    insert `entry_n_minus_one` vault_use, and advance `projection_seq`
+    //    while leaving `v50_tables_seq` behind at `seq1`.
+    let lag_seq = seq1.as_i64() + 1;
+    let new_mem_view = neha_record::state::MemoryView {
+        memory: mem_from_n_minus_one,
+        bot,
+        kind: MemoryKind::Note,
+        scope: MemoryScope::Owner,
+        scope_id: None,
+        author: bot,
+        author_bot: true,
+        acting: owner,
+        source: run,
+        source_kind: MemorySourceKind::Run,
+        text: "written by N-1 pod".to_owned(),
+        at: Timestamp::from_microseconds(2_000_000).unwrap(),
+        seq: Seq::from_i64(lag_seq).unwrap(),
+        superseded: false,
+        superseded_by: None,
+    };
+    let new_mem_json =
+        serde_json::to_string(&EntityPayload::Memory(MemoryDto::from(&new_mem_view))).unwrap();
+    let new_use_json = serde_json::to_string(&EntityPayload::VaultUse(VaultUseDto {
+        entry: entry_n_minus_one,
+        computer,
+    }))
+    .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "DELETE FROM space_entities \
+             WHERE space_id = $1 AND kind = 'memory' AND entity_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(mem_dual.to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ($1, 'memory', $2, 1, $3, $4), ($1, 'vault_use', $5, 1, $6, $4)",
+        )
+        .bind(*space.as_uuid())
+        .bind(mem_from_n_minus_one.to_string())
+        .bind(&new_mem_json)
+        .bind(lag_seq)
+        .bind(format!("{entry_n_minus_one}:{computer}"))
+        .bind(&new_use_json)
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             VALUES ($1, $2, $3, $4, 1, 2000000, $5, $6, NULL, $7)",
+        )
+        .bind(*space.as_uuid())
+        .bind(lag_seq)
+        .bind(EventKind::MemoryAdded.as_str())
+        .bind(EventKind::MemoryAdded.class().as_str())
+        .bind(format!("bot:{bot}"))
+        .bind(owner.to_string())
+        .bind(
+            json!({
+                "memory": mem_from_n_minus_one,
+                "bot": bot,
+                "kind": "note",
+                "scope": "owner",
+                "source": run,
+                "text": "written by N-1 pod",
+            })
+            .to_string(),
+        )
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .bind(lag_seq.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .bind(lag_seq)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // 3. Failover open on schema 50 pod must reconcile `memories` and
+    //    `vault_uses` (both inserts AND deletes) and advance `v50_tables_seq`.
+    let reopened_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let reopened = ProjectedStore::open(reopened_record.clone()).await.unwrap();
+    {
+        let shared = reopened.shared_state();
+        let state = shared.read().unwrap();
+        assert!(state.memories.is_empty());
+        assert!(state.vault_requests.is_empty());
+        assert!(state.vault_uses_on(computer).is_empty());
+    }
+    let memories = reopened.reader().bot_memories(bot, false).await.unwrap();
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0].memory, mem_from_n_minus_one);
+    assert_eq!(memories[0].text, "written by N-1 pod");
+    let uses = reopened
+        .reader()
+        .vault_uses_on_computer(computer)
+        .await
+        .unwrap();
+    assert!(uses.contains(&entry_dual));
+    assert!(uses.contains(&entry_n_minus_one));
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
+            .await
+            .unwrap();
+        let v50_seq: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'v50_tables_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(v50_seq, lag_seq.to_string());
+        tx.commit().await.unwrap();
+    }
+    drop(reopened);
+    Arc::try_unwrap(reopened_record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // 4. After contract (`50/50`), new commits write ONLY to v50 tables and
+    //    stop dual-writing retired kinds into `space_entities`.
+    sqlx::query("UPDATE neha_schema SET version = 50, min_reader_version = 50")
+        .execute(&admin)
+        .await
+        .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "DELETE FROM space_entities \
+             WHERE space_id = $1 AND kind IN ('memory', 'vault_request', 'vault_use')",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let post_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let post_projected = ProjectedStore::open(post_record.clone()).await.unwrap();
+    let mem_post = Id::new();
+    post_projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "pg-v50:post-contract".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::MemoryAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "memory": mem_post,
+                        "bot": bot,
+                        "kind": "note",
+                        "scope": "owner",
+                        "scope_id": null,
+                        "author": bot,
+                        "author_bot": true,
+                        "acting": owner,
+                        "source": run,
+                        "source_kind": "run",
+                        "text": "post-contract SQL only",
+                        "replaces": [],
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        post_projected
+            .reader()
+            .memory(mem_post)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
+            .await
+            .unwrap();
+        let retired_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE space_id = $1 AND kind IN ('memory', 'vault_request', 'vault_use')",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(
+            retired_after, 0,
+            "contracted 50/50 must not dual-write retired kinds into space_entities"
+        );
+        tx.commit().await.unwrap();
+    }
+    drop(post_projected);
+    Arc::try_unwrap(post_record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // 5. Reopening on a contracted `50/50` cluster with 0 retired rows in
+    //    `space_entities` and no `v50_tables_seq` marker must skip reconcile
+    //    and preserve every canonical v50 row (`memories` + `vault_uses`).
+    let verify_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let verify_projected = ProjectedStore::open(verify_record.clone()).await.unwrap();
+    assert!(
+        verify_projected
+            .reader()
+            .memory(mem_post)
+            .await
+            .unwrap()
+            .is_some(),
+        "reopening on contracted 50/50 must never wipe memories when space_entities is drained"
+    );
+    assert!(
+        verify_projected
+            .reader()
+            .memory(mem_from_n_minus_one)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    drop(verify_projected);
+    Arc::try_unwrap(verify_record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    admin.close().await;
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_sql_and_wakeup() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("record.sqlite");
+    let record = Arc::new(Store::open(&db_path).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+
+    let (owner, computer, bot, chat, msg, run) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    let (req1, req2) = (Id::new(), Id::new());
+    let exp1 = Timestamp::from_microseconds(10_000_000).unwrap();
+    let exp2 = Timestamp::from_microseconds(20_000_000).unwrap();
+
+    // Batch 1: commit req1 (call "c1"); post-commit eviction removes it from Hot State.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "v50:vault-batch-1".to_owned(),
+            vec![
+                joined(owner, "Owner"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": msg, "chat": chat, "text": "go"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": msg}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "request": req1,
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 0,
+                        "call": "c1",
+                        "kind": "secret",
+                        "name": "k1",
+                        "label": "K1",
+                        "purpose": "first call",
+                        "expires_at": exp1,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .vault_requests
+            .is_empty(),
+        "req1 must be evicted from Hot State after commit"
+    );
+
+    // Batch 2: decline req1 so the Run returns to Running; post-commit eviction
+    // removes req1 from Hot State so Batch 3 must preload req1 from SQL.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "v50:vault-batch-2-decline".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::VaultDeclined,
+                    Author::User(owner),
+                    json!({
+                        "request": req1,
+                        "run": run,
+                        "user": owner,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .vault_requests
+            .is_empty(),
+        "req1 must stay evicted from Hot State after VaultDeclined commit"
+    );
+
+    // Batch 3: request sibling req2 (call "c2") AND answer earlier-batch req1 (call "c1")
+    // in the same commit batch.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "v50:vault-batch-3".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "request": req2,
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 1,
+                        "call": "c2",
+                        "kind": "secret",
+                        "name": "k2",
+                        "label": "K2",
+                        "purpose": "second call",
+                        "expires_at": exp2,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::VaultAnswered,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "call": "c1",
+                        "answer": "done",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let loaded_req1 = projected
+        .reader()
+        .vault_request(req1)
+        .await
+        .unwrap()
+        .expect("req1 must remain in SQL vault_requests");
+    assert!(
+        loaded_req1.answered,
+        "VaultAnswered for earlier-batch call c1 must mark req1.answered = true in SQL"
+    );
+    let shared = projected.shared_state();
+    let hot = shared.read().unwrap();
+    assert_eq!(
+        projected
+            .wakeup()
+            .next_wakeup_at(&*hot, Timestamp::UNIX_EPOCH),
+        Some(exp2),
+        "WakeupState must clear req1's earlier expiry and advance to req2's expiry"
+    );
 }

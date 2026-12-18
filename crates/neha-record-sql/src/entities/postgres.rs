@@ -25,8 +25,41 @@ pub async fn write_entities(
     mutations: &[EntityMutation],
 ) -> Result<(), StoreError> {
     for mutation in mutations {
-        if let EntityChange::DeleteRunScope { scope } = &mutation.change {
-            delete_run_scope(transaction, space_id, scope).await?;
+        match &mutation.change {
+            EntityChange::DeleteRunScope { scope } => {
+                delete_run_scope(transaction, space_id, scope).await?;
+            }
+            EntityChange::DeleteMemoryBot { bot_id } => {
+                sqlx::query(
+                    "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'memory' \
+                     AND entity_id IN (SELECT memory_id FROM memories WHERE space_id = $1 AND bot_id = $2)",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(bot_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            }
+            EntityChange::DeleteVaultRequestBot { bot_id } => {
+                sqlx::query(
+                    "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'vault_request' \
+                     AND entity_id IN (SELECT request_id FROM vault_requests WHERE space_id = $1 AND bot_id = $2)",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(bot_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            }
+            EntityChange::DeleteVaultRequestScope { chat_id } => {
+                sqlx::query(
+                    "DELETE FROM space_entities WHERE space_id = $1 AND kind = 'vault_request' \
+                     AND entity_id IN (SELECT request_id FROM vault_requests WHERE space_id = $1 AND chat_id = $2)",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(chat_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            }
+            _ => {}
         }
     }
     for mutation in mutations {

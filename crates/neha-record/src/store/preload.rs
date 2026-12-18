@@ -37,8 +37,9 @@ use neha::time::Timestamp;
 
 use crate::projection::{RunScope, manifest_version_compatible};
 use crate::state::{
-    CompactionView, FileView, HistoryCollection, MessageView, PageRecord, QuestionView, ReadSet,
-    RunView, StandingWorkFireView, State, StateAccess, ThreadView,
+    ApprovalView, CompactionView, FileView, HistoryCollection, MemoryView, MessageView, PageAcl,
+    PageRecord, QuestionView, ReadSet, RunView, StandingWorkFireView, State, StateAccess, TaskView,
+    ThreadView, VaultRequestView,
 };
 
 use super::StoreError;
@@ -98,6 +99,30 @@ pub struct PreloadRequest {
     pub sql_messages: BTreeSet<(Id, Id)>,
     /// Page IDs to fetch from `proj_pages` + `proj_page_versions`.
     pub sql_pages: BTreeSet<Id>,
+    /// Owner IDs whose Pages must be loaded from `proj_pages` on `UserRemoved`.
+    pub page_owner_scopes: BTreeSet<Id>,
+    /// Task IDs to fetch from `proj_tasks`.
+    pub sql_tasks: BTreeSet<Id>,
+    /// Task IDs whose direct `needs` must also be loaded from `proj_tasks`.
+    pub chase_task_needs_direct: BTreeSet<Id>,
+    /// Task IDs whose transitive `needs` closure must be loaded for cycle checks.
+    pub chase_task_needs_transitive: BTreeSet<Id>,
+    /// Completed Task IDs whose 1-hop `Waiting` dependents (and their direct `needs`)
+    /// must be loaded from `proj_tasks` for `unlock()`.
+    pub chase_task_unlocks: BTreeSet<Id>,
+    /// Run IDs whose bound Task (`active_run_id = run`) must be loaded from `proj_tasks`.
+    pub sql_tasks_by_active_run: BTreeSet<Id>,
+    /// Legacy `RunFinished(Succeeded, subagents_pending = None)` Run IDs whose bound
+    /// Task's 1-hop `Waiting` dependents must also be loaded for `unlock()`.
+    pub chase_run_task_unlocks: BTreeSet<Id>,
+    /// Approval IDs to fetch from `proj_approvals`.
+    pub sql_approvals: BTreeSet<Id>,
+    /// Memory IDs to fetch from `memories`.
+    pub sql_memories: BTreeSet<Id>,
+    /// Vault request IDs to fetch from `vault_requests` (also chases `request.run`).
+    pub sql_vault_requests: BTreeSet<Id>,
+    /// `(run, step, call)` keys to fetch from `vault_requests` for `VaultAnswered`.
+    pub sql_vault_requests_by_call: BTreeSet<(Id, u32, String)>,
     /// Run IDs not present in Hot `base.runs` to fetch from `proj_runs`.
     pub sql_runs: BTreeSet<Id>,
     /// Question IDs not present in Hot `base.questions` to fetch from `proj_questions`.
@@ -141,6 +166,17 @@ impl Default for PreloadRequest {
             message_cursors: BTreeSet::new(),
             sql_messages: BTreeSet::new(),
             sql_pages: BTreeSet::new(),
+            page_owner_scopes: BTreeSet::new(),
+            sql_tasks: BTreeSet::new(),
+            chase_task_needs_direct: BTreeSet::new(),
+            chase_task_needs_transitive: BTreeSet::new(),
+            chase_task_unlocks: BTreeSet::new(),
+            sql_tasks_by_active_run: BTreeSet::new(),
+            chase_run_task_unlocks: BTreeSet::new(),
+            sql_approvals: BTreeSet::new(),
+            sql_memories: BTreeSet::new(),
+            sql_vault_requests: BTreeSet::new(),
+            sql_vault_requests_by_call: BTreeSet::new(),
             sql_runs: BTreeSet::new(),
             sql_questions: BTreeSet::new(),
             sql_standing_firing_occurrences: BTreeSet::new(),
@@ -169,6 +205,17 @@ impl PreloadRequest {
             || !self.message_cursors.is_empty()
             || !self.sql_messages.is_empty()
             || !self.sql_pages.is_empty()
+            || !self.page_owner_scopes.is_empty()
+            || !self.sql_tasks.is_empty()
+            || !self.chase_task_needs_direct.is_empty()
+            || !self.chase_task_needs_transitive.is_empty()
+            || !self.chase_task_unlocks.is_empty()
+            || !self.sql_tasks_by_active_run.is_empty()
+            || !self.chase_run_task_unlocks.is_empty()
+            || !self.sql_approvals.is_empty()
+            || !self.sql_memories.is_empty()
+            || !self.sql_vault_requests.is_empty()
+            || !self.sql_vault_requests_by_call.is_empty()
             || !self.sql_runs.is_empty()
             || !self.sql_questions.is_empty()
             || !self.sql_standing_firing_occurrences.is_empty()
@@ -225,6 +272,11 @@ impl PreloadRequest {
         let mut batch_messages: HashSet<(Id, Id)> = HashSet::new();
         let mut batch_questions: HashMap<Id, Id> = HashMap::new();
         let mut batch_vault_requests: HashMap<Id, Id> = HashMap::new();
+        let mut batch_vault_request_calls: HashSet<(Id, u32, String)> = HashSet::new();
+        let mut batch_tasks: HashSet<Id> = HashSet::new();
+        let mut batch_task_needs: HashMap<Id, Vec<Id>> = HashMap::new();
+        let mut batch_approvals: HashSet<Id> = HashSet::new();
+        let mut batch_memories: HashSet<Id> = HashSet::new();
         let mut any_decoded = false;
 
         for draft in drafts {
@@ -311,10 +363,51 @@ impl PreloadRequest {
                 }
                 EventData::TaskCreated(created) => {
                     request.message(created.group, created.root_message, &batch_messages);
+                    request.task(base, &batch_tasks, created.task);
+                    for need in &created.needs {
+                        request.task(base, &batch_tasks, *need);
+                    }
+                    batch_tasks.insert(created.task);
+                    batch_task_needs.insert(created.task, created.needs);
+                }
+                EventData::TaskUpdated(updated) => {
+                    request.task(base, &batch_tasks, updated.task);
+                    if let Some(needs) = &updated.needs {
+                        let mut queue: Vec<Id> = needs.clone();
+                        let mut visited: HashSet<Id> = HashSet::new();
+                        while let Some(need) = queue.pop() {
+                            if !visited.insert(need) {
+                                continue;
+                            }
+                            request.task(base, &batch_tasks, need);
+                            if batch_tasks.contains(&need) {
+                                if let Some(children) = batch_task_needs.get(&need) {
+                                    queue.extend(children.iter().copied());
+                                }
+                            } else if !base.tasks.contains_key(&need) {
+                                request.chase_task_needs_transitive.insert(need);
+                            }
+                        }
+                        batch_task_needs.insert(updated.task, needs.clone());
+                    } else if !base.tasks.contains_key(&updated.task)
+                        && !batch_tasks.contains(&updated.task)
+                    {
+                        request.chase_task_needs_direct.insert(updated.task);
+                    }
+                }
+                EventData::TaskStateChanged(changed) => {
+                    request.task(base, &batch_tasks, changed.task);
+                    if !base.tasks.contains_key(&changed.task)
+                        && !batch_tasks.contains(&changed.task)
+                    {
+                        request.chase_task_needs_direct.insert(changed.task);
+                    }
+                    if changed.state == neha::record::TaskState::Completed {
+                        request.chase_task_unlocks.insert(changed.task);
+                    }
                 }
                 EventData::PageCreated(created) => {
-                    let exists = base.page_acls.contains_key(&created.page);
-                    request.page(created.page, exists);
+                    request.page(created.page, true);
                 }
                 EventData::PageSaved(saved) => request.page(saved.page, true),
                 EventData::PageRenamed(renamed) => request.page(renamed.page, true),
@@ -344,6 +437,14 @@ impl PreloadRequest {
                 EventData::RunAccess(data) => request.run(base, &batch_runs, data.run),
                 EventData::RunFinished(finished) => {
                     request.run(base, &batch_runs, finished.run);
+                    if draft.data.get("subagents_pending").is_none() {
+                        request.task_by_active_run(base, &batch_runs, &batch_groups, finished.run);
+                        if finished.status == neha::record::RunStatus::Succeeded
+                            && request.sql_tasks_by_active_run.contains(&finished.run)
+                        {
+                            request.chase_run_task_unlocks.insert(finished.run);
+                        }
+                    }
                     if let Some(work) = base
                         .runs
                         .get(&finished.run)
@@ -393,22 +494,53 @@ impl PreloadRequest {
                     }
                 }
                 EventData::SubagentAnswered(data) => request.run(base, &batch_runs, data.run),
-                EventData::RunWaiting(data) => request.run(base, &batch_runs, data.run),
-                EventData::RunResumed(data) => request.run(base, &batch_runs, data.run),
+                EventData::RunWaiting(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
+                }
+                EventData::RunResumed(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
+                }
                 EventData::RunPlanned(data) => request.run(base, &batch_runs, data.run),
+                EventData::MemoryAdded(added) => {
+                    request.memory(base, &batch_memories, added.memory);
+                    for replaced in &added.replaces {
+                        request.memory(base, &batch_memories, *replaced);
+                    }
+                    batch_memories.insert(added.memory);
+                }
+                EventData::MemoryRemoved(removed) => {
+                    request.memory(base, &batch_memories, removed.memory);
+                }
                 EventData::MemoryAnswered(data) => request.run(base, &batch_runs, data.run),
-                EventData::ApprovalRequested(data) => request.run(base, &batch_runs, data.run),
-                EventData::ApprovalDecided(data) => request.run(base, &batch_runs, data.run),
-                EventData::ApprovalExpired(data) => request.run(base, &batch_runs, data.run),
+                EventData::ApprovalRequested(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.approval(base, &batch_approvals, data.approval);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
+                    batch_approvals.insert(data.approval);
+                }
+                EventData::ApprovalDecided(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.approval(base, &batch_approvals, data.approval);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
+                }
+                EventData::ApprovalExpired(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.approval(base, &batch_approvals, data.approval);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
+                }
                 EventData::QuestionRequested(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.question(base, &batch_questions, data.question);
                     request.message(data.chat, data.message, &batch_messages);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                     batch_questions.insert(data.question, data.chat);
                 }
                 EventData::QuestionDecided(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.question(base, &batch_questions, data.question);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                     if let Some(message) = data.message {
                         if let Some(chat) = base
                             .questions
@@ -427,15 +559,18 @@ impl PreloadRequest {
                 EventData::QuestionExpired(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.question(base, &batch_questions, data.question);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::VaultRequested(data) => {
                     request.run(base, &batch_runs, data.run);
-                    request.read_set.insert_vault_request(data.request);
+                    request.vault_request(base, &batch_vault_requests, data.request);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                     batch_vault_requests.insert(data.request, data.run);
+                    batch_vault_request_calls.insert((data.run, data.step, data.call));
                 }
                 EventData::VaultSaved(data) => {
                     if let Some(req) = data.request {
-                        request.read_set.insert_vault_request(req);
+                        request.vault_request(base, &batch_vault_requests, req);
                         if let Some(run) = base
                             .vault_requests
                             .get(&req)
@@ -443,23 +578,41 @@ impl PreloadRequest {
                             .or_else(|| batch_vault_requests.get(&req).copied())
                         {
                             request.run(base, &batch_runs, run);
+                            request.task_by_active_run(base, &batch_runs, &batch_groups, run);
                         }
                     }
                 }
                 EventData::VaultAnswered(data) => {
                     request.run(base, &batch_runs, data.run);
+                    let in_base = base.vault_requests.values().any(|view| {
+                        view.run == data.run && view.step == data.step && view.call == data.call
+                    });
+                    if !in_base
+                        && !batch_vault_request_calls.contains(&(
+                            data.run,
+                            data.step,
+                            data.call.clone(),
+                        ))
+                    {
+                        request
+                            .sql_vault_requests_by_call
+                            .insert((data.run, data.step, data.call));
+                    }
                 }
                 EventData::VaultDeclined(data) => {
                     request.run(base, &batch_runs, data.run);
-                    request.read_set.insert_vault_request(data.request);
+                    request.vault_request(base, &batch_vault_requests, data.request);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::VaultRequestGranted(data) => {
                     request.run(base, &batch_runs, data.run);
-                    request.read_set.insert_vault_request(data.request);
+                    request.vault_request(base, &batch_vault_requests, data.request);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::CredentialExpired(data) => {
                     request.run(base, &batch_runs, data.run);
-                    request.read_set.insert_vault_request(data.request);
+                    request.vault_request(base, &batch_vault_requests, data.request);
+                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::StandingWorkFired(fired) => {
                     request.standing_firing_occurrence(fired.work, fired.scheduled_at);
@@ -479,6 +632,7 @@ impl PreloadRequest {
                     file_scopes.extend(chats.iter().copied());
                     request.message_scopes.extend(chats.iter().copied());
                     request.run_scopes.push(RunScope::Chats(chats));
+                    request.page_owner_scopes.insert(removed.user);
                     for (page, acl) in &base.page_acls {
                         if acl.owner == removed.user && acl.access != PageAccess::OwnerOnly {
                             request.page(*page, true);
@@ -509,6 +663,9 @@ impl PreloadRequest {
             }
             for vault_request in base.vault_requests.keys() {
                 request.read_set.insert_vault_request(*vault_request);
+            }
+            for memory in base.memories.keys() {
+                request.read_set.insert_memory(*memory);
             }
         }
         request.file_scopes = file_scopes;
@@ -568,6 +725,57 @@ impl PreloadRequest {
         self.read_set.insert_group_thread(group, thread);
         self.sql_group_threads.insert((group, thread));
     }
+
+    fn task(&mut self, base: &State, batch_tasks: &HashSet<Id>, task: Id) {
+        if !base.tasks.contains_key(&task) && !batch_tasks.contains(&task) {
+            self.sql_tasks.insert(task);
+        }
+    }
+
+    fn task_by_active_run(
+        &mut self,
+        base: &State,
+        batch_runs: &HashMap<Id, (Id, Id, Option<Id>)>,
+        batch_groups: &HashSet<Id>,
+        run: Id,
+    ) {
+        let known_chat = base
+            .runs
+            .get(&run)
+            .map(|view| view.chat)
+            .or_else(|| batch_runs.get(&run).map(|(chat, _, _)| *chat));
+        if let Some(chat) = known_chat
+            && !base.is_threaded_container(chat)
+            && !batch_groups.contains(&chat)
+        {
+            return;
+        }
+        self.sql_tasks_by_active_run.insert(run);
+    }
+
+    fn approval(&mut self, base: &State, batch_approvals: &HashSet<Id>, approval: Id) {
+        if !base.approvals.iter().any(|view| view.approval == approval)
+            && !batch_approvals.contains(&approval)
+        {
+            self.sql_approvals.insert(approval);
+        }
+    }
+
+    fn memory(&mut self, base: &State, batch_memories: &HashSet<Id>, memory: Id) {
+        self.read_set.insert_memory(memory);
+        if !base.memories.contains_key(&memory) && !batch_memories.contains(&memory) {
+            self.sql_memories.insert(memory);
+        }
+    }
+
+    fn vault_request(&mut self, base: &State, batch_vault_requests: &HashMap<Id, Id>, request: Id) {
+        self.read_set.insert_vault_request(request);
+        if !base.vault_requests.contains_key(&request)
+            && !batch_vault_requests.contains_key(&request)
+        {
+            self.sql_vault_requests.insert(request);
+        }
+    }
 }
 
 /// Removes and returns the sorted Chats one cascade event deletes.
@@ -606,6 +814,16 @@ pub struct PreloadBatch {
     pub messages: Option<HistoryCollection<MessageView>>,
     /// The projected Pages and their immutable versions.
     pub pages: HashMap<Id, PageRecord>,
+    /// The projected Page ACLs (for `UserRemoved` ACL sync & `PageCreated` checks).
+    pub page_acls: HashMap<Id, PageAcl>,
+    /// The projected Tasks not resident in Hot `State::tasks`.
+    pub tasks: BTreeMap<Id, TaskView>,
+    /// The projected Approvals not resident in Hot `State::approvals`.
+    pub approvals: HashMap<Id, ApprovalView>,
+    /// The projected Memories not resident in Hot `State::memories`.
+    pub memories: HashMap<Id, MemoryView>,
+    /// The projected Vault requests not resident in Hot `State::vault_requests`.
+    pub vault_requests: HashMap<Id, VaultRequestView>,
     /// The projected terminal Runs not resident in Hot `State::runs`.
     pub runs: HashMap<Id, RunView>,
     /// The projected historical Questions not resident in Hot `State::questions`.
@@ -648,6 +866,11 @@ impl PreloadBatch {
             ),
             messages: None,
             pages: HashMap::new(),
+            page_acls: HashMap::new(),
+            tasks: BTreeMap::new(),
+            approvals: HashMap::new(),
+            memories: HashMap::new(),
+            vault_requests: HashMap::new(),
             runs: HashMap::new(),
             questions: HashMap::new(),
             standing_firings: HashMap::new(),
@@ -685,6 +908,11 @@ impl PreloadBatch {
                     .with_complete_cursors(message_cursors),
             ),
             pages: HashMap::new(),
+            page_acls: HashMap::new(),
+            tasks: BTreeMap::new(),
+            approvals: HashMap::new(),
+            memories: HashMap::new(),
+            vault_requests: HashMap::new(),
             runs: HashMap::new(),
             questions: HashMap::new(),
             standing_firings: HashMap::new(),
@@ -728,10 +956,57 @@ impl PreloadBatch {
         self
     }
 
-    /// Attaches preloaded Pages.
+    /// Attaches preloaded Pages (and populates their `page_acls` entries).
     #[must_use]
     pub fn with_pages(mut self, pages: HashMap<Id, PageRecord>) -> Self {
+        for (id, record) in &pages {
+            self.page_acls.insert(
+                *id,
+                PageAcl {
+                    owner: record.view.owner,
+                    access: record.view.access.clone(),
+                    source_chat: record.view.chat,
+                    bot: record.view.bot,
+                    read_only: record.view.read_only,
+                },
+            );
+        }
         self.pages = pages;
+        self
+    }
+
+    /// Attaches preloaded Page ACLs.
+    #[must_use]
+    pub fn with_page_acls(mut self, page_acls: HashMap<Id, PageAcl>) -> Self {
+        self.page_acls.extend(page_acls);
+        self
+    }
+
+    /// Attaches preloaded Tasks.
+    #[must_use]
+    pub fn with_tasks(mut self, tasks: BTreeMap<Id, TaskView>) -> Self {
+        self.tasks = tasks;
+        self
+    }
+
+    /// Attaches preloaded Approvals.
+    #[must_use]
+    pub fn with_approvals(mut self, approvals: HashMap<Id, ApprovalView>) -> Self {
+        self.approvals = approvals;
+        self
+    }
+
+    /// Attaches preloaded Memories.
+    #[must_use]
+    pub fn with_memories(mut self, memories: HashMap<Id, MemoryView>) -> Self {
+        self.memories = memories;
+        self
+    }
+
+    /// Attaches preloaded Vault requests.
+    #[must_use]
+    pub fn with_vault_requests(mut self, vault_requests: HashMap<Id, VaultRequestView>) -> Self {
+        self.vault_requests = vault_requests;
         self
     }
 
@@ -802,6 +1077,11 @@ impl PreloadBatch {
             ),
             messages: None,
             pages: HashMap::new(),
+            page_acls: HashMap::new(),
+            tasks: BTreeMap::new(),
+            approvals: HashMap::new(),
+            memories: HashMap::new(),
+            vault_requests: HashMap::new(),
             runs: HashMap::new(),
             questions: HashMap::new(),
             standing_firings: HashMap::new(),
@@ -1244,6 +1524,68 @@ mod tests {
             projection_snapshot(None, Some(HOT_STATE_MANIFEST_VERSION)).unwrap_err(),
             PreloadError::MissingCursor
         ));
+    }
+
+    #[test]
+    fn vault_answered_still_preloads_by_call_when_another_request_for_same_run_is_in_batch() {
+        let state = State::default();
+        let (run, chat, bot, owner, req2) = (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let drafts = vec![
+            EventDraft::new(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                json!({
+                    "request": req2,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 1,
+                    "call": "c2",
+                    "kind": "secret",
+                    "name": "k2",
+                    "label": "K2",
+                    "purpose": "second parallel call",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::VaultAnswered,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "c1",
+                    "answer": "ok",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::VaultAnswered,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "c2",
+                    "answer": "ok",
+                }),
+            )
+            .acting(owner),
+        ];
+        let request = PreloadRequest::for_batch(&state, seq(10), &drafts);
+        assert!(
+            request
+                .sql_vault_requests_by_call
+                .contains(&(run, 1, "c1".to_owned())),
+            "VaultAnswered for earlier-batch call c1 must still preload from SQL even when sibling c2 was requested in this batch"
+        );
+        assert!(
+            !request
+                .sql_vault_requests_by_call
+                .contains(&(run, 1, "c2".to_owned())),
+            "VaultAnswered for in-batch call c2 needs no SQL preload"
+        );
     }
 
     #[test]

@@ -1076,10 +1076,11 @@ async fn member_leave_deletes_solo_board_and_its_pages_while_keeping_shared_boar
     let (shared_page, shared_run) = save_page(shared_board, "Shared Team Output").await;
     fixture.running.finish_run_for_test(shared_run);
 
-    // Check departure_impact_for_state counts before leaving.
+    // Check departure_impact counts before leaving.
     {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        let impact = neha_space::test_support::server::departure_impact(&state, fixture.member_id);
+        let impact =
+            neha_space::test_support::server::departure_impact(&fixture.running, fixture.member_id)
+                .await;
         assert_eq!(
             impact.private_pages_deleted, 1,
             "solo Board Page must count as private_pages_deleted: {impact:?}"

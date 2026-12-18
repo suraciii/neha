@@ -926,6 +926,41 @@ pub fn prepare_resume(
     ),
     BotError,
 > {
+    let vault_requests: Vec<neha_record::state::VaultRequestView> = state
+        .vault_requests
+        .values()
+        .filter(|request| request.run == run.id)
+        .cloned()
+        .collect();
+    prepare_resume_with(
+        state,
+        run,
+        &state.approvals,
+        &vault_requests,
+        input,
+        pictures,
+    )
+}
+
+/// Rebuilds the Messages and the [`Resume`] one waiting run continues from,
+/// using SQL-loaded Approval and Vault request rows for `run` instead of Hot
+/// `State::approvals` / `State::vault_requests`.
+pub fn prepare_resume_with(
+    state: &State,
+    run: &neha_record::state::RunView,
+    run_approvals: &[neha_record::state::ApprovalView],
+    run_vault_requests: &[neha_record::state::VaultRequestView],
+    input: RecoveryInput<'_>,
+    pictures: &HashMap<String, Picture>,
+) -> Result<
+    (
+        Vec<neha_loop::Message>,
+        Vec<crate::run::HistoryCursor>,
+        Resume,
+        neha::usage::Usage,
+    ),
+    BotError,
+> {
     let RecoveryInput {
         history: mut messages,
         history_cursors,
@@ -984,7 +1019,7 @@ pub fn prepare_resume(
         let mut after_wait = false;
         for (index, call) in recorded.calls.iter().enumerate() {
             let position = u32::try_from(index).unwrap_or(u32::MAX);
-            let approval = state.approvals.iter().find(|approval| {
+            let approval = run_approvals.iter().find(|approval| {
                 approval.run == run.id
                     && approval.step == recorded.step
                     && approval.index == position
@@ -1007,7 +1042,7 @@ pub fn prepare_resume(
                     "the Question does not name its position's call",
                 ));
             }
-            if state.vault_requests.values().any(|request| {
+            if run_vault_requests.iter().any(|request| {
                 request.run == run.id
                     && request.step == recorded.step
                     && request.index == position
@@ -1214,7 +1249,7 @@ pub fn prepare_resume(
                 }
                 return Err(BotError::internal("a pending Question cannot resume a run"));
             }
-            let request = state.vault_requests.values().find(|request| {
+            let request = run_vault_requests.iter().find(|request| {
                 request.run == run.id && request.step == recorded.step && request.index == position
             });
             if let Some(request) = request {

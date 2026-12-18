@@ -16,8 +16,7 @@ pub use manifest::validate_append_marker;
 pub use manifest::validate_legacy_append_marker;
 pub use manifest::{
     HotProjectionRows, HydratedProjectionTrust, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata,
-    StoredActiveRunChildrenRow, StoredApprovalRow, StoredEntityRow, StoredPageAclRow,
-    StoredTaskRow,
+    StoredActiveRunChildrenRow, StoredEntityRow, StoredVaultRunGrantRow,
 };
 pub use mutate::ProjectionBase;
 pub use mutate::{ProjectionMaterializeError, ProjectionPlanner};
@@ -94,10 +93,13 @@ pub enum ProjectionTable {
     StandingFirings,
     GroupBotActivity,
     Threads,
+    Memories,
+    VaultRequests,
+    VaultUses,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 18] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
@@ -113,6 +115,9 @@ impl ProjectionTable {
         Self::StandingFirings,
         Self::GroupBotActivity,
         Self::Threads,
+        Self::Memories,
+        Self::VaultRequests,
+        Self::VaultUses,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -132,6 +137,9 @@ impl ProjectionTable {
             Self::Tasks => "proj_tasks",
             Self::StandingFirings => "proj_standing_firings",
             Self::GroupBotActivity => "proj_group_bot_activity",
+            Self::Memories => "memories",
+            Self::VaultRequests => "vault_requests",
+            Self::VaultUses => "vault_uses",
         }
     }
 
@@ -180,6 +188,9 @@ impl ProjectionTable {
             Self::Tasks => &["task_id"],
             Self::StandingFirings => &["work_id", "scheduled_at"],
             Self::GroupBotActivity => &["group_id", "bot_id"],
+            Self::Memories => &["memory_id"],
+            Self::VaultRequests => &["request_id"],
+            Self::VaultUses => &["entry_id", "computer_id"],
         }
     }
 
@@ -237,6 +248,21 @@ impl ProjectionTable {
             Self::Tasks => matches!(column, "created" | "changed_seq"),
             Self::StandingFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
             Self::GroupBotActivity => matches!(column, "last_seq"),
+            Self::Memories => matches!(column, "author_bot" | "at" | "seq" | "superseded"),
+            Self::VaultRequests => matches!(
+                column,
+                "step"
+                    | "call_index"
+                    | "ephemeral_only"
+                    | "granted_persistent"
+                    | "saved"
+                    | "declined"
+                    | "expired"
+                    | "answered"
+                    | "expires_at"
+                    | "seq"
+            ),
+            Self::VaultUses => false,
         }
     }
 }
@@ -1014,6 +1040,199 @@ projection_row!(
     [group_id, bot_id, last_message_id, last_seq]
 );
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MemoryRow {
+    pub memory_id: String,
+    pub bot_id: String,
+    pub kind: String,
+    pub scope: String,
+    pub scope_id: Option<String>,
+    pub author_id: String,
+    pub author_bot: i64,
+    pub acting_id: String,
+    pub source_id: String,
+    pub source_kind: String,
+    pub text: String,
+    pub at: i64,
+    pub seq: i64,
+    pub superseded: i64,
+    pub superseded_by: Option<String>,
+}
+projection_row!(
+    MemoryRow,
+    Memories,
+    MemoryUpsert,
+    [
+        memory_id,
+        bot_id,
+        kind,
+        scope,
+        scope_id,
+        author_id,
+        author_bot,
+        acting_id,
+        source_id,
+        source_kind,
+        text,
+        at,
+        seq,
+        superseded,
+        superseded_by
+    ]
+);
+
+fn scalar_str(value: &impl Serialize) -> Result<String, ProjectionMaterializeError> {
+    match serde_json::to_value(value)
+        .map_err(|error| ProjectionMaterializeError::Json(error.to_string()))?
+    {
+        Value::String(text) => Ok(text),
+        other => Err(ProjectionMaterializeError::Json(format!(
+            "expected scalar string, got {other}"
+        ))),
+    }
+}
+
+impl MemoryRow {
+    pub fn from_view(view: &crate::state::MemoryView) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            memory_id: view.memory.to_string(),
+            bot_id: view.bot.to_string(),
+            kind: scalar_str(&view.kind)?,
+            scope: scalar_str(&view.scope)?,
+            scope_id: view.scope_id.map(|id| id.to_string()),
+            author_id: view.author.to_string(),
+            author_bot: i64::from(view.author_bot),
+            acting_id: view.acting.to_string(),
+            source_id: view.source.to_string(),
+            source_kind: scalar_str(&view.source_kind)?,
+            text: view.text.clone(),
+            at: view.at.as_microseconds(),
+            seq: view.seq.as_i64(),
+            superseded: i64::from(view.superseded),
+            superseded_by: view.superseded_by.map(|id| id.to_string()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VaultRequestRow {
+    pub request_id: String,
+    pub run_id: String,
+    pub chat_id: String,
+    pub bot_id: String,
+    pub acting_id: String,
+    pub step: i64,
+    pub call_index: i64,
+    pub call_id: String,
+    pub kind: String,
+    pub name: String,
+    pub label: String,
+    pub purpose: String,
+    pub replace_id: Option<String>,
+    pub template: Option<String>,
+    pub schema_json: Option<String>,
+    pub defaults_json: Option<String>,
+    pub ephemeral_only: i64,
+    pub granted_entry_id: Option<String>,
+    pub granted_persistent: i64,
+    pub saved: i64,
+    pub declined: i64,
+    pub expired: i64,
+    pub answered: i64,
+    pub expires_at: Option<i64>,
+    pub seq: i64,
+}
+projection_row!(
+    VaultRequestRow,
+    VaultRequests,
+    VaultRequestUpsert,
+    [
+        request_id,
+        run_id,
+        chat_id,
+        bot_id,
+        acting_id,
+        step,
+        call_index,
+        call_id,
+        kind,
+        name,
+        label,
+        purpose,
+        replace_id,
+        template,
+        schema_json,
+        defaults_json,
+        ephemeral_only,
+        granted_entry_id,
+        granted_persistent,
+        saved,
+        declined,
+        expired,
+        answered,
+        expires_at,
+        seq
+    ]
+);
+
+impl VaultRequestRow {
+    pub fn from_view(
+        view: &crate::state::VaultRequestView,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        let template = view.template.as_ref().map(scalar_str).transpose()?;
+        let schema_json = view.schema.as_ref().map(encode_json).transpose()?;
+        let defaults_json = view.defaults.as_ref().map(encode_json).transpose()?;
+        Ok(Self {
+            request_id: view.request.to_string(),
+            run_id: view.run.to_string(),
+            chat_id: view.chat.to_string(),
+            bot_id: view.bot.to_string(),
+            acting_id: view.acting.to_string(),
+            step: i64::from(view.step),
+            call_index: i64::from(view.index),
+            call_id: view.call.clone(),
+            kind: scalar_str(&view.kind)?,
+            name: view.name.clone(),
+            label: view.label.clone(),
+            purpose: view.purpose.clone(),
+            replace_id: view.replace.map(|id| id.to_string()),
+            template,
+            schema_json,
+            defaults_json,
+            ephemeral_only: i64::from(view.ephemeral_only),
+            granted_entry_id: view.granted_entry.map(|id| id.to_string()),
+            granted_persistent: i64::from(view.granted_persistent),
+            saved: i64::from(view.saved),
+            declined: i64::from(view.declined),
+            expired: i64::from(view.expired),
+            answered: i64::from(view.answered),
+            expires_at: view.expires_at.map(|ts| ts.as_microseconds()),
+            seq: view.seq.as_i64(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VaultUseRow {
+    pub entry_id: String,
+    pub computer_id: String,
+}
+projection_row!(
+    VaultUseRow,
+    VaultUses,
+    VaultUseUpsert,
+    [entry_id, computer_id]
+);
+
+impl VaultUseRow {
+    pub fn from_pair(entry: Id, computer: Id) -> Self {
+        Self {
+            entry_id: entry.to_string(),
+            computer_id: computer.to_string(),
+        }
+    }
+}
+
 /// One coalesced backend-neutral projection change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProjectionMutation {
@@ -1114,6 +1333,13 @@ pub enum ProjectionMutation {
     PageUpsert(Box<PageRow>),
     /// Deletes the page and every immutable version by `page_id`.
     PageDelete(Id),
+    /// Deletes every writable Page (and its immutable versions) belonging to a
+    /// deleted Bot, excluding any Page archived to `read_only` in the same
+    /// batch (since deletes run before upserts).
+    PageBotDelete {
+        bot_id: Id,
+        keep_page_ids: Vec<Id>,
+    },
     /// Deletes old immutable versions while retaining a recreated Page row.
     PageVersionsDelete(Id),
     PageVersionUpsert(Box<PageVersionRow>),
@@ -1125,8 +1351,29 @@ pub enum ProjectionMutation {
     },
     TaskUpsert(Box<TaskRow>),
     TaskDelete(Id),
+    /// Deletes every Task of a deleted standalone Board.
+    TaskScopeDelete {
+        group_id: Id,
+    },
     StandingFiringUpsert(Box<StandingFiringRow>),
     GroupBotActivityUpsert(Box<GroupBotActivityRow>),
+    MemoryUpsert(Box<MemoryRow>),
+    MemoryDelete(Id),
+    /// Deletes every Memory entry of a deleted Bot.
+    MemoryBotDelete {
+        bot_id: Id,
+    },
+    VaultRequestUpsert(Box<VaultRequestRow>),
+    VaultRequestDelete(Id),
+    /// Deletes every Vault request of a deleted Bot.
+    VaultRequestBotDelete {
+        bot_id: Id,
+    },
+    /// Deletes every Vault request of a deleted standalone Board.
+    VaultRequestScopeDelete {
+        chat_id: Id,
+    },
+    VaultUseUpsert(Box<VaultUseRow>),
 }
 
 impl ProjectionMutation {
@@ -1152,8 +1399,15 @@ impl ProjectionMutation {
                 | Self::ApprovalDelete(_)
                 | Self::QuestionDelete(_)
                 | Self::PageDelete(_)
+                | Self::PageBotDelete { .. }
                 | Self::CompactionDelete { .. }
                 | Self::TaskDelete(_)
+                | Self::TaskScopeDelete { .. }
+                | Self::MemoryDelete(_)
+                | Self::MemoryBotDelete { .. }
+                | Self::VaultRequestDelete(_)
+                | Self::VaultRequestBotDelete { .. }
+                | Self::VaultRequestScopeDelete { .. }
         )
     }
 
@@ -1247,6 +1501,10 @@ impl ProjectionMutation {
             Self::QuestionDelete(id) => ProjectionRowKey::text(ProjectionTable::Questions, *id),
             Self::PageUpsert(row) => row.key(),
             Self::PageDelete(id) => ProjectionRowKey::text(ProjectionTable::Pages, *id),
+            Self::PageBotDelete { bot_id, .. } => ProjectionRowKey {
+                table: ProjectionTable::Pages,
+                parts: vec![ProjectionKey::Reconcile(format!("bot:{bot_id}"))],
+            },
             Self::PageVersionsDelete(id) => ProjectionRowKey {
                 table: ProjectionTable::PageVersions,
                 parts: vec![ProjectionKey::Text(id.to_string())],
@@ -1267,8 +1525,31 @@ impl ProjectionMutation {
             },
             Self::TaskUpsert(row) => row.key(),
             Self::TaskDelete(id) => ProjectionRowKey::text(ProjectionTable::Tasks, *id),
+            Self::TaskScopeDelete { group_id } => ProjectionRowKey {
+                table: ProjectionTable::Tasks,
+                parts: vec![ProjectionKey::Reconcile(format!("group:{group_id}"))],
+            },
             Self::StandingFiringUpsert(row) => row.key(),
             Self::GroupBotActivityUpsert(row) => row.key(),
+            Self::MemoryUpsert(row) => row.key(),
+            Self::MemoryDelete(id) => ProjectionRowKey::text(ProjectionTable::Memories, *id),
+            Self::MemoryBotDelete { bot_id } => ProjectionRowKey {
+                table: ProjectionTable::Memories,
+                parts: vec![ProjectionKey::Reconcile(format!("bot:{bot_id}"))],
+            },
+            Self::VaultRequestUpsert(row) => row.key(),
+            Self::VaultRequestDelete(id) => {
+                ProjectionRowKey::text(ProjectionTable::VaultRequests, *id)
+            }
+            Self::VaultRequestBotDelete { bot_id } => ProjectionRowKey {
+                table: ProjectionTable::VaultRequests,
+                parts: vec![ProjectionKey::Reconcile(format!("bot:{bot_id}"))],
+            },
+            Self::VaultRequestScopeDelete { chat_id } => ProjectionRowKey {
+                table: ProjectionTable::VaultRequests,
+                parts: vec![ProjectionKey::Reconcile(format!("chat:{chat_id}"))],
+            },
+            Self::VaultUseUpsert(row) => row.key(),
         }
     }
 
@@ -1289,6 +1570,9 @@ impl ProjectionMutation {
             Self::TaskUpsert(row) => Some(row.as_ref()),
             Self::StandingFiringUpsert(row) => Some(row.as_ref()),
             Self::GroupBotActivityUpsert(row) => Some(row.as_ref()),
+            Self::MemoryUpsert(row) => Some(row.as_ref()),
+            Self::VaultRequestUpsert(row) => Some(row.as_ref()),
+            Self::VaultUseUpsert(row) => Some(row.as_ref()),
             _ => None,
         }
     }

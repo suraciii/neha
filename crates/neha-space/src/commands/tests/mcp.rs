@@ -7874,11 +7874,13 @@ async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
         "the first Local Computer use asks its existing first-use card"
     );
     {
-        let state = space.plane.state.read().unwrap();
-        let approval = state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == run)
+        let approval = space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(run, action)
+            .await
+            .unwrap()
             .expect("a card was recorded");
         assert_eq!(approval.reason, neha::record::ApprovalReason::FirstUseLocal);
         assert_eq!(approval.computer, computer);
@@ -8080,13 +8082,11 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
     let review = fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(run, review_action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == review_action)
-        .cloned()
         .expect("a review card was recorded");
     assert_eq!(review.reason, ApprovalReason::Review);
     assert_eq!(review.computer, computer);
@@ -8175,13 +8175,11 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     let ask_card = fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(run, ask_action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == ask_action)
-        .cloned()
         .expect("a rule card was recorded");
     assert_eq!(ask_card.reason, ApprovalReason::Rule);
     assert_eq!(ask_card.rule, Some(ask.rule));
@@ -8231,13 +8229,11 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     let tainted_allow_card = tainted_fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(tainted_fixture.run, tainted_allow_action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == tainted_allow_action)
-        .cloned()
         .expect("a review card was recorded");
     assert_eq!(tainted_allow_card.reason, ApprovalReason::Review);
     assert!(tainted_allow_card.rule.is_none());
@@ -8335,13 +8331,11 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     let strict_card = strict_fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(strict_fixture.run, strict_action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == strict_action)
-        .cloned()
         .expect("an Ask every card was recorded");
     assert_eq!(strict_card.reason, ApprovalReason::Rule);
     assert!(strict_card.rule.is_none());

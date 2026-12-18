@@ -2560,10 +2560,18 @@ async fn a_restart_keeps_a_board_task_claimed_until_its_subagent_delivers() {
     );
     assert_eq!(held["active_run"], json!(run));
     {
-        // The repair happens in Hot state and in the projection together.
-        let state = running.test_fields().state.read().unwrap();
-        assert_eq!(state.tasks[&task].state, neha::record::TaskState::Claimed);
-        assert_eq!(state.tasks[&task].active_run, Some(run));
+        // Hot state keeps tasks evicted; SQL projection holds the bound Task.
+        assert!(running.test_fields().state.read().unwrap().tasks.is_empty());
+        let stored = running
+            .test_fields()
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks");
+        assert_eq!(stored.state, neha::record::TaskState::Claimed);
+        assert_eq!(stored.active_run, Some(run));
     }
 
     // The held child answer arrives after the restart: it delivers and settles.
@@ -2854,12 +2862,19 @@ async fn a_restart_keeps_a_blocked_task_blocked_until_its_child_approval_is_answ
 
     let (running, mut socket) = restart_board_space(running, socket).await;
     {
-        // The restart settles nothing: Hot state still binds the Task to its
-        // ended parent, and the child's card still waits.
-        let state = running.test_fields().state.read().unwrap();
-        let task = &state.tasks[&task];
-        assert_eq!(task.state, neha::record::TaskState::Blocked);
-        assert_eq!(task.active_run, Some(run));
+        // The restart settles nothing: SQL proj_tasks still binds the Task to
+        // its ended parent, and the child's card still waits.
+        assert!(running.test_fields().state.read().unwrap().tasks.is_empty());
+        let stored = running
+            .test_fields()
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks");
+        assert_eq!(stored.state, neha::record::TaskState::Blocked);
+        assert_eq!(stored.active_run, Some(run));
     }
     assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
 

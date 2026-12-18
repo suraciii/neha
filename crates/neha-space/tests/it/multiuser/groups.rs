@@ -1924,13 +1924,19 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         CommandCall::TaskCancel { task: third_task },
     )
     .await;
-    {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        assert_eq!(
-            state.tasks[&third_task].state,
-            neha::record::TaskState::Canceled
-        );
-    }
+    assert_eq!(
+        fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .task_by_id(third_task)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks")
+            .state,
+        neha::record::TaskState::Canceled
+    );
     assert_eq!(
         fixture
             .running

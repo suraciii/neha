@@ -19,7 +19,7 @@ use neha::vault::{
     VaultBots, VaultFieldFormat, VaultFieldType, VaultKind, VaultSchema, VaultTemplate,
     VaultVariable, decode_secret_values_clearing, entry_variables,
 };
-use neha_record::state::{State, StateRef, VaultView};
+use neha_record::state::{RunStatus, State, StateRef, VaultRequestView, VaultView};
 use neha_record::store::{RecordBackend, StoreError, StoredVaultValue};
 use serde_json::{Value, json};
 
@@ -267,11 +267,19 @@ pub struct VaultListing {
     requests: Vec<VaultListRequest>,
 }
 
-/// Reads the entries and requests a listing shows from the projection.
+/// Reads the entries and filters pre-fetched SQL credential requests against
+/// live Hot Run status under the state lock.
 ///
-/// The caller holds the state lock; the readable flags are filled in later by
-/// [`vault_list_json`], outside it.
-pub fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> VaultListing {
+/// The caller fetches `requests` from SQL before acquiring the state lock
+/// (`vault_requests_in_chat` when `chat` is `Some`, or `pending_vault_requests`
+/// when `chat` is `None`); the readable flags are filled in later by
+/// [`vault_list_json`], outside the lock.
+pub fn vault_listing(
+    state: &State,
+    viewer: Id,
+    chat: Option<Id>,
+    requests: &[VaultRequestView],
+) -> VaultListing {
     let entries = state
         .vault_entries_of(viewer)
         .into_iter()
@@ -308,10 +316,31 @@ pub fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> VaultListin
             }
         })
         .collect();
-    let requests = match chat {
-        Some(chat) => state.vault_requests_in(viewer, chat),
-        None => state.vault_requests_for(viewer),
+    let mut requests: Vec<&VaultRequestView> = match chat {
+        Some(chat) => requests
+            .iter()
+            .filter(|view| view.acting == viewer && view.chat == chat)
+            .filter(|view| {
+                !view.pending()
+                    || state
+                        .runs
+                        .get(&view.run)
+                        .is_some_and(|run| run.status == RunStatus::Waiting)
+            })
+            .collect(),
+        None => requests
+            .iter()
+            .filter(|view| {
+                view.acting == viewer
+                    && view.pending()
+                    && state
+                        .runs
+                        .get(&view.run)
+                        .is_some_and(|run| run.status == RunStatus::Waiting)
+            })
+            .collect(),
     };
+    requests.sort_by_key(|view| view.seq);
     let requests = requests
         .into_iter()
         .map(|request| VaultListRequest {

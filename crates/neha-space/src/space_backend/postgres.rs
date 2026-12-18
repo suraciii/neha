@@ -1383,9 +1383,16 @@ mod tests {
             private_pages_deleted: 1,
             groups_needing_successor: 1,
         };
+        let owned_pages = fixture
+            .projected
+            .reader()
+            .pages_by_owner(fixture.member)
+            .await
+            .unwrap();
         assert_eq!(
-            crate::space_backend::departure_impact_for_state(
+            crate::space_backend::departure_impact_for_state_and_pages(
                 &fixture.projected.shared_state().read().unwrap(),
+                &owned_pages,
                 fixture.member,
             ),
             expected

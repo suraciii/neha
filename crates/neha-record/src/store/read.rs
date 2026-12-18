@@ -20,11 +20,13 @@ use serde_json::Value;
 
 use crate::entities::{ActionDto, StepDto};
 use crate::projection::{
-    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
+    ActionRow, CompactionRow, FileRow, MemoryRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
+    VaultRequestRow,
 };
 use crate::state::{
     ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, LastMessagePreview,
-    MessageView, RunView, StandingWorkFireView, State, StepView, TaskView, ThreadView,
+    MemoryView, MessageView, RunView, StandingWorkFireView, State, StepView, TaskView, ThreadView,
+    VaultRequestView,
 };
 use neha::usage::Usage;
 
@@ -331,7 +333,7 @@ impl WakeupHydrationRequest {
     }
 }
 
-pub use crate::state::wakeup::{WakeupHydration, WakeupQuietRun};
+pub use crate::state::wakeup::{PendingWaitExpiry, WakeupHydration, WakeupQuietRun};
 /// Point-read steer Messages and their Conversation-scoped File rows.
 #[derive(Clone, Debug, Default)]
 pub struct SteerMessages {
@@ -673,6 +675,297 @@ impl StoreReader {
             .await?
             .active_run_count()
     }
+
+    /// Reads the Task whose work log is `(group, thread)`, if any.
+    pub async fn task_for_thread(
+        &self,
+        group: Id,
+        thread: Id,
+    ) -> Result<Option<TaskView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::TaskForThread { group, thread })
+            .await?
+            .task()
+    }
+
+    /// Reads the full Task currently bound to `active_run_id == run`, if any.
+    pub async fn task_for_active_run(&self, run: Id) -> Result<Option<TaskView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::TaskForActiveRun { run })
+            .await?
+            .task()
+    }
+
+    /// Batch-reads Tasks by primary key.
+    pub async fn tasks_by_ids(&self, ids: &[Id]) -> Result<HashMap<Id, TaskView>, StoreError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = self
+            .backend
+            .projection_read(ReadRequest::TasksByIds {
+                ids: sorted_unique_ids(ids.to_vec()),
+            })
+            .await?
+            .tasks()?;
+        Ok(rows.into_iter().map(|task| (task.task, task)).collect())
+    }
+
+    /// Batch-reads Tasks bound to any of `runs`.
+    pub async fn tasks_for_active_runs(&self, runs: &[Id]) -> Result<Vec<TaskView>, StoreError> {
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(ReadRequest::TasksForActiveRuns {
+                runs: sorted_unique_ids(runs.to_vec()),
+            })
+            .await?
+            .tasks()
+    }
+
+    /// Batch-reads Tasks owning any of `(group, thread)` pairs.
+    pub async fn tasks_for_threads(&self, pairs: &[(Id, Id)]) -> Result<Vec<TaskView>, StoreError> {
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut unique = pairs.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        self.backend
+            .projection_read(ReadRequest::TasksForThreads { pairs: unique })
+            .await?
+            .tasks()
+    }
+
+    /// Reads bound (`claimed` or `blocked`) Tasks filtered optionally by Board
+    /// (`group`) and/or claiming Bot (`claimed_by`).
+    pub async fn bound_tasks(
+        &self,
+        group: Option<Id>,
+        claimed_by: Option<Id>,
+    ) -> Result<Vec<TaskView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::BoundTasks { group, claimed_by })
+            .await?
+            .tasks()
+    }
+
+    /// Reads Tasks assigned to `bot`.
+    pub async fn tasks_by_assignee(&self, bot: Id) -> Result<Vec<TaskView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::TasksByAssignee { bot })
+            .await?
+            .tasks()
+    }
+
+    /// Counts Tasks per state for each requested Board/Group ID.
+    pub async fn task_state_counts_for_groups(
+        &self,
+        groups: &[Id],
+    ) -> Result<HashMap<Id, HashMap<neha::record::TaskState, usize>>, StoreError> {
+        if groups.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.backend
+            .projection_read(ReadRequest::TaskStateCounts {
+                groups: sorted_unique_ids(groups.to_vec()),
+            })
+            .await?
+            .task_state_counts()
+    }
+
+    /// Reads `Waiting` Tasks in `group` whose `needs` list references `completed_task`.
+    pub async fn waiting_dependents(
+        &self,
+        group: Id,
+        completed_task: Id,
+    ) -> Result<Vec<TaskView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::WaitingDependents {
+                group,
+                completed_task,
+            })
+            .await?
+            .tasks()
+    }
+
+    /// Reads pending (`decided IS NULL AND expired = 0`) Approvals, optionally
+    /// scoped to one Conversation and/or restricted to rows with `expires_at`.
+    pub async fn pending_approvals(
+        &self,
+        chat: Option<Id>,
+        with_expiry_only: bool,
+    ) -> Result<Vec<crate::state::ApprovalView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PendingApprovals {
+                chat,
+                with_expiry_only,
+            })
+            .await?
+            .approvals()
+    }
+
+    /// Reads every Approval belonging to `run`, ordered by `seq ASC`.
+    pub async fn approvals_for_run(
+        &self,
+        run: Id,
+    ) -> Result<Vec<crate::state::ApprovalView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ApprovalsForRun { run })
+            .await?
+            .approvals()
+    }
+
+    /// Reads the Approval for `(run, action)`, if any.
+    pub async fn approval_for_action(
+        &self,
+        run: Id,
+        action: Id,
+    ) -> Result<Option<crate::state::ApprovalView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ApprovalForAction { run, action })
+            .await?
+            .approval()
+    }
+
+    /// Reads the latest Approval (`seq DESC`) per Run for every Run in `runs`.
+    pub async fn latest_approvals_for_runs(
+        &self,
+        runs: &[Id],
+    ) -> Result<HashMap<Id, crate::state::ApprovalView>, StoreError> {
+        if runs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.backend
+            .projection_read(ReadRequest::LatestApprovalsForRuns {
+                runs: sorted_unique_ids(runs.to_vec()),
+            })
+            .await?
+            .approvals_by_run()
+    }
+
+    /// Reads Pages belonging to `chat`, ordered by `updated DESC`, optionally capped.
+    pub async fn pages_by_chat(
+        &self,
+        chat: Id,
+        limit: Option<usize>,
+    ) -> Result<Vec<PageView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PagesByChat { chat, limit })
+            .await?
+            .pages()
+    }
+
+    /// Reads all Pages owned by `owner`, ordered by `updated DESC`.
+    pub async fn pages_by_owner(&self, owner: Id) -> Result<Vec<PageView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PagesByOwner { owner })
+            .await?
+            .pages()
+    }
+
+    /// Reads all Pages written by `bot`, ordered by `updated DESC`.
+    pub async fn pages_by_bot(&self, bot: Id) -> Result<Vec<PageView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PagesByBot { bot })
+            .await?
+            .pages()
+    }
+
+    /// Reads a Bot's Memory entries in `seq ASC` order (`active_only = true` filters
+    /// to `superseded = 0`).
+    pub async fn bot_memories(
+        &self,
+        bot: Id,
+        active_only: bool,
+    ) -> Result<Vec<crate::state::MemoryView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::BotMemories { bot, active_only })
+            .await?
+            .memories()
+    }
+
+    /// Point-reads one Memory entry by primary key.
+    pub async fn memory(&self, memory: Id) -> Result<Option<crate::state::MemoryView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Memory { memory })
+            .await?
+            .memory()
+    }
+
+    /// Point-reads one Vault credential request by primary key.
+    pub async fn vault_request(
+        &self,
+        request: Id,
+    ) -> Result<Option<crate::state::VaultRequestView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::VaultRequest { request })
+            .await?
+            .vault_request()
+    }
+
+    /// Reads all Vault credential requests for `(acting, chat)` in `seq ASC` order.
+    pub async fn vault_requests_in_chat(
+        &self,
+        acting: Id,
+        chat: Id,
+    ) -> Result<Vec<crate::state::VaultRequestView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::VaultRequestsInChat { acting, chat })
+            .await?
+            .vault_requests()
+    }
+
+    /// Reads pending Vault credential requests, optionally filtered by `acting`,
+    /// `chat`, and/or `expires_at IS NOT NULL`, in `seq ASC` order.
+    pub async fn pending_vault_requests(
+        &self,
+        acting: Option<Id>,
+        chat: Option<Id>,
+        with_expiry_only: bool,
+    ) -> Result<Vec<crate::state::VaultRequestView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PendingVaultRequests {
+                acting,
+                chat,
+                with_expiry_only,
+            })
+            .await?
+            .vault_requests()
+    }
+
+    /// Reads all Vault credential requests for any Run in `runs`, ordered by `seq ASC`.
+    pub async fn vault_requests_for_runs(
+        &self,
+        runs: &[Id],
+    ) -> Result<Vec<crate::state::VaultRequestView>, StoreError> {
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(ReadRequest::VaultRequestsForRuns {
+                runs: sorted_unique_ids(runs.to_vec()),
+            })
+            .await?
+            .vault_requests()
+    }
+
+    /// Reads all Vault credential requests for one Run, ordered by `seq ASC`.
+    pub async fn vault_requests_for_run(
+        &self,
+        run: Id,
+    ) -> Result<Vec<crate::state::VaultRequestView>, StoreError> {
+        self.vault_requests_for_runs(&[run]).await
+    }
+
+    /// Reads every Vault entry ID ever delivered to `computer` (`vault_uses`).
+    pub async fn vault_uses_on_computer(&self, computer: Id) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::VaultUsesOnComputer { computer })
+            .await?
+            .vault_uses()
+    }
 }
 
 /// A test-only pause after the Message query of one history snapshot.
@@ -994,6 +1287,10 @@ pub struct PushNotificationRequest {
     pub messages: Vec<Id>,
     /// Bots whose current names the notices preserve.
     pub bots: Vec<Id>,
+    /// Tasks named by `TaskStateChanged` events in the batch.
+    pub tasks: Vec<Id>,
+    /// `(group, thread)` pairs checked to tell Task runs from ordinary Thread runs.
+    pub task_threads: Vec<(Id, Id)>,
 }
 
 /// The small Run row used to classify a finished or waiting notification.
@@ -1035,6 +1332,8 @@ pub struct PushNotifications {
     pub runs: HashMap<Id, PushRun>,
     pub messages: HashMap<Id, PushMessage>,
     pub bot_names: HashMap<Id, String>,
+    pub tasks: HashMap<Id, TaskView>,
+    pub task_threads: std::collections::HashSet<(Id, Id)>,
 }
 
 /// The status counts and recent Run rows exported by diagnostics.
@@ -1225,6 +1524,85 @@ pub enum ReadRequest {
     ActiveRunCount {
         bot: Id,
     },
+    TaskForThread {
+        group: Id,
+        thread: Id,
+    },
+    TaskForActiveRun {
+        run: Id,
+    },
+    TasksByIds {
+        ids: Vec<Id>,
+    },
+    TasksForActiveRuns {
+        runs: Vec<Id>,
+    },
+    TasksForThreads {
+        pairs: Vec<(Id, Id)>,
+    },
+    BoundTasks {
+        group: Option<Id>,
+        claimed_by: Option<Id>,
+    },
+    TasksByAssignee {
+        bot: Id,
+    },
+    TaskStateCounts {
+        groups: Vec<Id>,
+    },
+    WaitingDependents {
+        group: Id,
+        completed_task: Id,
+    },
+    PendingApprovals {
+        chat: Option<Id>,
+        with_expiry_only: bool,
+    },
+    ApprovalsForRun {
+        run: Id,
+    },
+    ApprovalForAction {
+        run: Id,
+        action: Id,
+    },
+    LatestApprovalsForRuns {
+        runs: Vec<Id>,
+    },
+    PagesByChat {
+        chat: Id,
+        limit: Option<usize>,
+    },
+    PagesByOwner {
+        owner: Id,
+    },
+    PagesByBot {
+        bot: Id,
+    },
+    BotMemories {
+        bot: Id,
+        active_only: bool,
+    },
+    Memory {
+        memory: Id,
+    },
+    VaultRequest {
+        request: Id,
+    },
+    VaultRequestsInChat {
+        acting: Id,
+        chat: Id,
+    },
+    PendingVaultRequests {
+        acting: Option<Id>,
+        chat: Option<Id>,
+        with_expiry_only: bool,
+    },
+    VaultRequestsForRuns {
+        runs: Vec<Id>,
+    },
+    VaultUsesOnComputer {
+        computer: Id,
+    },
     RunStatusCounts,
     Metrics,
 }
@@ -1295,6 +1673,14 @@ pub enum ReadResponse {
     CompletionTasks(CompletionTaskIds),
     PendingQuestionIds(Vec<Id>),
     ActiveRunCount(u64),
+    TaskStateCounts(HashMap<Id, HashMap<neha::record::TaskState, usize>>),
+    Approvals(Vec<crate::state::ApprovalView>),
+    ApprovalsByRun(HashMap<Id, crate::state::ApprovalView>),
+    Memories(Vec<crate::state::MemoryView>),
+    Memory(Box<Option<crate::state::MemoryView>>),
+    VaultRequest(Box<Option<crate::state::VaultRequestView>>),
+    VaultRequests(Vec<crate::state::VaultRequestView>),
+    VaultUses(Vec<Id>),
     RunStatusCounts(RunStatusCounts),
     Metrics(ProjectionMetrics),
 }
@@ -1676,6 +2062,64 @@ impl ReadResponse {
         match self {
             Self::RunStatusCounts(counts) => Ok(counts),
             _ => Err(Self::wrong_response("Run status counts")),
+        }
+    }
+
+    pub fn task_state_counts(
+        self,
+    ) -> Result<HashMap<Id, HashMap<neha::record::TaskState, usize>>, StoreError> {
+        match self {
+            Self::TaskStateCounts(counts) => Ok(counts),
+            _ => Err(Self::wrong_response("Task state counts")),
+        }
+    }
+
+    pub fn approvals(self) -> Result<Vec<crate::state::ApprovalView>, StoreError> {
+        match self {
+            Self::Approvals(approvals) => Ok(approvals),
+            _ => Err(Self::wrong_response("Approvals")),
+        }
+    }
+
+    pub fn approvals_by_run(self) -> Result<HashMap<Id, crate::state::ApprovalView>, StoreError> {
+        match self {
+            Self::ApprovalsByRun(approvals) => Ok(approvals),
+            _ => Err(Self::wrong_response("latest Approvals by Run")),
+        }
+    }
+
+    pub fn memories(self) -> Result<Vec<crate::state::MemoryView>, StoreError> {
+        match self {
+            Self::Memories(memories) => Ok(memories),
+            _ => Err(Self::wrong_response("Memories")),
+        }
+    }
+
+    pub fn memory(self) -> Result<Option<crate::state::MemoryView>, StoreError> {
+        match self {
+            Self::Memory(memory) => Ok(*memory),
+            _ => Err(Self::wrong_response("Memory")),
+        }
+    }
+
+    pub fn vault_request(self) -> Result<Option<crate::state::VaultRequestView>, StoreError> {
+        match self {
+            Self::VaultRequest(request) => Ok(*request),
+            _ => Err(Self::wrong_response("Vault request")),
+        }
+    }
+
+    pub fn vault_requests(self) -> Result<Vec<crate::state::VaultRequestView>, StoreError> {
+        match self {
+            Self::VaultRequests(requests) => Ok(requests),
+            _ => Err(Self::wrong_response("Vault requests")),
+        }
+    }
+
+    pub fn vault_uses(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::VaultUses(entries) => Ok(entries),
+            _ => Err(Self::wrong_response("Vault uses")),
         }
     }
 }
@@ -2301,6 +2745,60 @@ impl PageRow {
             sha256: self.sha256,
             created: timestamp(self.created)?,
             updated: timestamp(self.updated)?,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+impl MemoryRow {
+    pub fn into_view(self) -> Result<MemoryView, StoreError> {
+        Ok(MemoryView {
+            memory: id(self.memory_id)?,
+            bot: id(self.bot_id)?,
+            kind: scalar(self.kind)?,
+            scope: scalar(self.scope)?,
+            scope_id: optional_id(self.scope_id)?,
+            author: id(self.author_id)?,
+            author_bot: boolean(self.author_bot)?,
+            acting: id(self.acting_id)?,
+            source: id(self.source_id)?,
+            source_kind: scalar(self.source_kind)?,
+            text: self.text,
+            at: timestamp(self.at)?,
+            seq: seq(self.seq)?,
+            superseded: boolean(self.superseded)?,
+            superseded_by: optional_id(self.superseded_by)?,
+        })
+    }
+}
+
+impl VaultRequestRow {
+    pub fn into_view(self) -> Result<VaultRequestView, StoreError> {
+        Ok(VaultRequestView {
+            request: id(self.request_id)?,
+            run: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            step: count(self.step)?,
+            index: count(self.call_index)?,
+            call: self.call_id,
+            kind: scalar(self.kind)?,
+            name: self.name,
+            label: self.label,
+            purpose: self.purpose,
+            replace: optional_id(self.replace_id)?,
+            template: self.template.map(scalar).transpose()?,
+            schema: optional_json(self.schema_json)?,
+            defaults: optional_json(self.defaults_json)?,
+            ephemeral_only: boolean(self.ephemeral_only)?,
+            granted_entry: optional_id(self.granted_entry_id)?,
+            granted_persistent: boolean(self.granted_persistent)?,
+            saved: boolean(self.saved)?,
+            declined: boolean(self.declined)?,
+            expired: boolean(self.expired)?,
+            answered: boolean(self.answered)?,
+            expires_at: optional_timestamp(self.expires_at)?,
             seq: seq(self.seq)?,
         })
     }
