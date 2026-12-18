@@ -1069,6 +1069,16 @@ mod tests {
         });
         assert!(Axis::External.action_taints(&state, &action, Some(home)));
 
+        // A metadata-only update with the same script digest keeps the
+        // stronger declaration instead of washing the historical read.
+        let existing = state.skills[0].scripts.clone();
+        let mut updated = existing.clone();
+        updated[0].external_read = false;
+        neha::record::preserve_script_safety_metadata(&existing, &mut updated);
+        state.skills[0].scripts = updated;
+        assert!(state.skills[0].scripts[0].external_read);
+        assert!(Axis::External.action_taints(&state, &action, Some(home)));
+
         // A plugin update replaces the installed script with new bytes that no
         // longer declare externalRead. The old action's digest no longer
         // matches, so history cannot be cleared by the newer declaration.

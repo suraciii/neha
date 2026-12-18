@@ -58,83 +58,6 @@ use neha_record::store::{
     VaultValueWrite,
 };
 
-/// What one installed plugin archive says about MCP outgoing drafts.
-enum ArchivedMcpOutgoingDrafts {
-    /// The package declares no MCP outgoing drafts.
-    Absent,
-    /// The archive or its declaration exists but cannot be trusted.
-    Malformed,
-    /// The declaration parsed cleanly.
-    Valid(std::collections::BTreeMap<String, OutgoingDraftSpec>),
-}
-
-/// Reads the MCP outgoing-draft declarations of one stored Plugin package.
-///
-/// The declaration lives in `plugin.json` inside the installed archive. A
-/// missing declaration leaves ordinary approvals alone; an unreadable or
-/// malformed archive or declaration fails closed so a tagged MCP call cannot
-/// fall back to an older auto-allow shortcut.
-fn archive_mcp_outgoing_drafts(bytes: &[u8]) -> ArchivedMcpOutgoingDrafts {
-    use std::io::Read as _;
-
-    let decoder = flate2::read::GzDecoder::new(bytes);
-    let mut archive = tar::Archive::new(decoder);
-    let Ok(entries) = archive.entries() else {
-        return ArchivedMcpOutgoingDrafts::Malformed;
-    };
-    for entry in entries {
-        let Ok(mut entry) = entry else {
-            return ArchivedMcpOutgoingDrafts::Malformed;
-        };
-        let Ok(path) = entry.path() else {
-            return ArchivedMcpOutgoingDrafts::Malformed;
-        };
-        if path != std::path::Path::new("package/plugin.json") {
-            continue;
-        }
-        if entry.size() > 256 * 1024 {
-            return ArchivedMcpOutgoingDrafts::Malformed;
-        }
-        let mut manifest = String::new();
-        if entry.read_to_string(&mut manifest).is_err() {
-            return ArchivedMcpOutgoingDrafts::Malformed;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&manifest) else {
-            return ArchivedMcpOutgoingDrafts::Malformed;
-        };
-        let Some(extension) = value.get("extensions") else {
-            return ArchivedMcpOutgoingDrafts::Absent;
-        };
-        let Some(extension) = extension.as_object() else {
-            return ArchivedMcpOutgoingDrafts::Malformed;
-        };
-        let Some(neha) = extension.get("ai.neha") else {
-            return ArchivedMcpOutgoingDrafts::Absent;
-        };
-        let Some(neha) = neha.as_object() else {
-            return ArchivedMcpOutgoingDrafts::Malformed;
-        };
-        let Some(declared) = neha.get("mcpOutgoingDrafts") else {
-            return ArchivedMcpOutgoingDrafts::Absent;
-        };
-        let Some(object) = declared.as_object() else {
-            return ArchivedMcpOutgoingDrafts::Malformed;
-        };
-        let mut drafts = std::collections::BTreeMap::new();
-        for (tool, value) in object {
-            if tool.is_empty() || tool.len() > 128 || tool.chars().any(char::is_control) {
-                return ArchivedMcpOutgoingDrafts::Malformed;
-            }
-            let Ok(spec) = OutgoingDraftSpec::parse_manifest(value, false) else {
-                return ArchivedMcpOutgoingDrafts::Malformed;
-            };
-            drafts.insert(tool.clone(), spec);
-        }
-        return ArchivedMcpOutgoingDrafts::Valid(drafts);
-    }
-    ArchivedMcpOutgoingDrafts::Malformed
-}
-
 /// Finds the declaration for one MCP tool, accepting its bare name, a
 /// server-qualified name, or a plugin-qualified name.
 fn lookup_mcp_outgoing_draft(
@@ -1679,7 +1602,13 @@ async fn approve_mcp(
                 .plugins
                 .iter()
                 .find(|view| view.plugin == plugin)
-                .map(|view| (view.digest.clone(), view.name.clone()))
+                .map(|view| {
+                    (
+                        view.name.clone(),
+                        view.mcp_outgoing_drafts.clone(),
+                        view.mcp_outgoing_drafts_forced,
+                    )
+                })
         });
         (
             run.bot,
@@ -1694,21 +1623,14 @@ async fn approve_mcp(
         )
     };
     let (outgoing_declared, outgoing_spec) = match plugin_meta {
-        Some(Some((digest, plugin_name))) => {
-            let archived = match recorder.log.blobs().get_plugin_archive(&digest).await {
-                Ok(bytes) => archive_mcp_outgoing_drafts(&bytes),
-                Err(_) => ArchivedMcpOutgoingDrafts::Malformed,
-            };
-            match archived {
-                ArchivedMcpOutgoingDrafts::Valid(drafts) => {
-                    let spec =
-                        lookup_mcp_outgoing_draft(&drafts, &server_name, &plugin_name, &tool.tool);
-                    let declared = spec.is_some();
-                    (declared, spec)
-                }
-                ArchivedMcpOutgoingDrafts::Malformed => (true, None),
-                ArchivedMcpOutgoingDrafts::Absent => (false, None),
-            }
+        Some(Some((plugin_name, drafts, true))) => {
+            let _ = (&plugin_name, &drafts);
+            (true, None)
+        }
+        Some(Some((plugin_name, drafts, false))) => {
+            let spec = lookup_mcp_outgoing_draft(&drafts, &server_name, &plugin_name, &tool.tool);
+            let declared = spec.is_some();
+            (declared, spec)
         }
         Some(None) => (true, None),
         None => (false, None),
@@ -5978,99 +5900,30 @@ pub fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
 }
 
 #[cfg(test)]
-mod mcp_outgoing_archive_tests {
-    use super::{
-        ArchivedMcpOutgoingDrafts, archive_mcp_outgoing_drafts, lookup_mcp_outgoing_draft,
-    };
-
-    /// Builds the deterministic stored archive shape the File store uses.
-    fn stored_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
-        use std::io::Write as _;
-
-        let mut tar = tar::Builder::new(Vec::new());
-        for (path, bytes) in files {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(bytes.len() as u64);
-            header.set_mode(0o600);
-            header.set_mtime(0);
-            header.set_cksum();
-            tar.append_data(&mut header, format!("package/{path}"), *bytes)
-                .unwrap();
-        }
-        let tar = tar.into_inner().unwrap();
-        let mut gzip = flate2::GzBuilder::new().write(Vec::new(), flate2::Compression::default());
-        gzip.write_all(&tar).unwrap();
-        gzip.finish().unwrap()
-    }
+mod mcp_outgoing_lookup_tests {
+    use super::lookup_mcp_outgoing_draft;
+    use neha::record::{OutgoingDraftKind, OutgoingDraftSpec};
+    use std::collections::BTreeMap;
 
     #[test]
-    fn an_installed_archive_declares_mcp_outgoing_drafts_by_tool_name() {
-        let manifest = r#"{
-            "name": "fastmail",
-            "extensions": {
-                "ai.neha": {
-                    "mcpOutgoingDrafts": {
-                        "send_email": {
-                            "source": "fastmail",
-                            "kind": "email",
-                            "keys": {"to": "to", "subject": "subject", "body": "body"}
-                        }
-                    }
-                }
-            }
-        }"#;
-        let archive = stored_archive(&[("plugin.json", manifest.as_bytes())]);
-        let ArchivedMcpOutgoingDrafts::Valid(drafts) = archive_mcp_outgoing_drafts(&archive) else {
-            panic!("a valid declaration parses");
+    fn a_persisted_declaration_resolves_by_bare_or_qualified_tool_name() {
+        let spec = OutgoingDraftSpec {
+            source: "fastmail".to_owned(),
+            kind: OutgoingDraftKind::Email,
+            flags: BTreeMap::new(),
+            keys: BTreeMap::from([
+                ("to".to_owned(), "to".to_owned()),
+                ("subject".to_owned(), "subject".to_owned()),
+                ("body".to_owned(), "body".to_owned()),
+            ]),
+            reply_link: None,
         };
-        let spec =
-            lookup_mcp_outgoing_draft(&drafts, "fastmail", "fastmail", "send_email").unwrap();
-        assert_eq!(spec.source, "fastmail");
+        let drafts = BTreeMap::from([("send_email".to_owned(), spec.clone())]);
+        assert_eq!(
+            lookup_mcp_outgoing_draft(&drafts, "fastmail", "fastmail", "send_email"),
+            Some(spec)
+        );
         assert!(lookup_mcp_outgoing_draft(&drafts, "fastmail", "fastmail", "list_email").is_none());
-
-        let compact = r#"{
-            "extensions": {"ai.neha": {"mcpOutgoingDrafts": {
-                "send_email": {
-                    "source": "fastmail",
-                    "kind": "email",
-                    "to": "to",
-                    "subject": "subject",
-                    "body": "body",
-                    "replyLink": "https://app.fastmail.com/mail/Sent"
-                }
-            }}}
-        }"#;
-        let archive = stored_archive(&[("plugin.json", compact.as_bytes())]);
-        assert!(matches!(
-            archive_mcp_outgoing_drafts(&archive),
-            ArchivedMcpOutgoingDrafts::Valid(_)
-        ));
-        let absent = r#"{"name": "plain", "extensions": {"ai.neha": {}}}"#;
-        let archive = stored_archive(&[("plugin.json", absent.as_bytes())]);
-        assert!(matches!(
-            archive_mcp_outgoing_drafts(&archive),
-            ArchivedMcpOutgoingDrafts::Absent
-        ));
-        let malformed = r#"{
-            "extensions": {"ai.neha": {"mcpOutgoingDrafts": {
-                "send_email": {"source": "fastmail", "kind": "email", "keys": {"to": "to"}}
-            }}}
-        }"#;
-        let archive = stored_archive(&[("plugin.json", malformed.as_bytes())]);
-        assert!(matches!(
-            archive_mcp_outgoing_drafts(&archive),
-            ArchivedMcpOutgoingDrafts::Malformed
-        ));
-        let not_object = r#"{"extensions": {"ai.neha": {"mcpOutgoingDrafts": []}}}"#;
-        let archive = stored_archive(&[("plugin.json", not_object.as_bytes())]);
-        assert!(matches!(
-            archive_mcp_outgoing_drafts(&archive),
-            ArchivedMcpOutgoingDrafts::Malformed
-        ));
-        assert!(matches!(
-            archive_mcp_outgoing_drafts(b"not an archive"),
-            ArchivedMcpOutgoingDrafts::Malformed
-        ));
     }
 }
 

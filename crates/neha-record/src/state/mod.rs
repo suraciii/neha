@@ -253,6 +253,13 @@ pub struct PluginView {
     pub servers: Vec<Id>,
     /// The skills it brought.
     pub skills: Vec<Id>,
+    /// MCP tools whose calls become editable outgoing drafts.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp_outgoing_drafts: std::collections::BTreeMap<String, neha::record::OutgoingDraftSpec>,
+    /// The package declared MCP outgoing drafts that could not be trusted, so
+    /// every MCP tool it brought keeps an ordinary forced approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_outgoing_drafts_forced: bool,
     /// The parts the install skipped, one line each.
     #[serde(default)]
     pub skipped: Vec<String>,

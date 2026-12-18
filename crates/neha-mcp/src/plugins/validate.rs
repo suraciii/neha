@@ -139,6 +139,11 @@ pub struct Package {
     pub engines: Option<VersionReq>,
     /// MCP tools whose calls become editable outgoing drafts.
     pub mcp_outgoing_drafts: BTreeMap<String, OutgoingDraftSpec>,
+    /// The package declares `mcpOutgoingDrafts` but it cannot be trusted.
+    ///
+    /// An unreadable declaration must force ordinary approval for every tool
+    /// of the package instead of silently dropping the gate.
+    pub mcp_outgoing_drafts_forced: bool,
     /// What was reported and ignored while loading, one line each.
     pub skipped: Vec<String>,
 }
@@ -424,7 +429,8 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
         icon: client.icon,
         preview: client.preview,
         engines: client.engines,
-        mcp_outgoing_drafts: client.mcp_outgoing_drafts,
+        mcp_outgoing_drafts: client.mcp_outgoing_drafts.0,
+        mcp_outgoing_drafts_forced: client.mcp_outgoing_drafts.1,
         skipped,
     })
 }
@@ -453,7 +459,7 @@ struct ClientExtension {
     /// Per-script safety and outgoing-draft declarations.
     scripts: std::collections::BTreeMap<String, ScriptDeclaration>,
     /// Per-MCP-tool outgoing-draft declarations.
-    mcp_outgoing_drafts: std::collections::BTreeMap<String, OutgoingDraftSpec>,
+    mcp_outgoing_drafts: (std::collections::BTreeMap<String, OutgoingDraftSpec>, bool),
 }
 
 /// Reads `extensions["ai.neha"]`.
@@ -473,7 +479,7 @@ fn read_client_extension(
         engines: None,
         auth_required_servers: std::collections::BTreeSet::new(),
         scripts: std::collections::BTreeMap::new(),
-        mcp_outgoing_drafts: std::collections::BTreeMap::new(),
+        mcp_outgoing_drafts: (std::collections::BTreeMap::new(), false),
     };
     let Some(manifest) = files.get("plugin.json") else {
         return none;
@@ -529,7 +535,7 @@ fn read_script_declarations(
             "*".to_owned(),
             ScriptDeclaration {
                 always_ask: true,
-                external_read: false,
+                external_read: true,
                 outgoing_draft: None,
             },
         );
@@ -545,7 +551,7 @@ fn read_script_declarations(
                 key.clone(),
                 ScriptDeclaration {
                     always_ask: true,
-                    external_read: false,
+                    external_read: true,
                     outgoing_draft: None,
                 },
             );
@@ -564,7 +570,7 @@ fn read_script_declarations(
                         key.clone(),
                         ScriptDeclaration {
                             always_ask: true,
-                            external_read: false,
+                            external_read: true,
                             outgoing_draft: None,
                         },
                     );
@@ -657,37 +663,42 @@ fn read_script_declarations(
 fn read_mcp_outgoing_drafts(
     extension: &serde_json::Map<String, serde_json::Value>,
     skipped: &mut Vec<String>,
-) -> std::collections::BTreeMap<String, OutgoingDraftSpec> {
+) -> (std::collections::BTreeMap<String, OutgoingDraftSpec>, bool) {
     let mut drafts = std::collections::BTreeMap::new();
     let Some(value) = extension.get("mcpOutgoingDrafts") else {
-        return drafts;
+        return (drafts, false);
     };
     let Some(object) = value.as_object() else {
         skipped.push(format!(
             "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].mcpOutgoingDrafts` is not an object, \
-             so it is ignored"
+             so every MCP tool of the package forces an Approval"
         ));
-        return drafts;
+        return (drafts, true);
     };
+    let mut forced = false;
     for (tool, value) in object {
         if tool.is_empty() || tool.chars().any(char::is_control) {
             skipped.push(format!(
                 "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].mcpOutgoingDrafts` names an \
                  invalid tool, so it is ignored"
             ));
+            forced = true;
             continue;
         }
         match parse_outgoing_draft_spec(value, false) {
             Ok(spec) => {
                 drafts.insert(tool.clone(), spec);
             }
-            Err(reason) => skipped.push(format!(
-                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].mcpOutgoingDrafts[{tool:?}]` is \
-                 ignored because {reason}"
-            )),
+            Err(reason) => {
+                forced = true;
+                skipped.push(format!(
+                    "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].mcpOutgoingDrafts[{tool:?}]` \
+                     is ignored because {reason}"
+                ));
+            }
         }
     }
-    drafts
+    (drafts, forced)
 }
 
 /// Parses one `outgoingDraft` object from the client extension.

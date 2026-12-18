@@ -2397,7 +2397,16 @@ servers: Array<string>,
 /**
  * The skills it brought into the Space's library.
  */
-skills: Array<string>, };
+skills: Array<string>,
+/**
+ * MCP tools whose calls become editable outgoing drafts.
+ */
+mcp_outgoing_drafts?: { [key in string]: OutgoingDraftSpec },
+/**
+ * The package declared MCP outgoing drafts that could not be trusted, so
+ * every MCP tool it brought keeps an ordinary forced approval.
+ */
+mcp_outgoing_drafts_forced?: boolean, };
 
 /**
  * The data of `neha.plugin.removed`.
@@ -2466,7 +2475,16 @@ servers: Array<string>,
 /**
  * The skills it brings now.
  */
-skills: Array<string>, };
+skills: Array<string>,
+/**
+ * MCP tools whose calls become editable outgoing drafts.
+ */
+mcp_outgoing_drafts?: { [key in string]: OutgoingDraftSpec },
+/**
+ * The package declared MCP outgoing drafts that could not be trusted, so
+ * every MCP tool it brought keeps an ordinary forced approval.
+ */
+mcp_outgoing_drafts_forced?: boolean, };
 
 /**
  * The data of `neha.provider.added`.

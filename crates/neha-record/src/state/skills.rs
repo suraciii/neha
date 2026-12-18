@@ -58,7 +58,7 @@ where
 pub(super) fn apply_updated<S>(
     state: &mut S,
     _event: &Event,
-    data: SkillUpdated,
+    mut data: SkillUpdated,
 ) -> Result<(), String>
 where
     S: StateAccess,
@@ -66,6 +66,7 @@ where
     let current = state
         .skill(&data.skill)
         .ok_or("an updated skill must exist")?;
+    let existing_scripts = current.scripts.clone();
     if current.library != data.library || current.bot != data.bot || current.plugin != data.plugin {
         return Err("a skill update keeps its library and package".to_owned());
     }
@@ -83,6 +84,7 @@ where
     skill.name = data.name;
     skill.description = data.description;
     skill.body = data.body;
+    neha::record::preserve_script_safety_metadata(&existing_scripts, &mut data.scripts);
     skill.scripts = data.scripts;
     skill.references = data.references;
     skill.assets = data.assets;

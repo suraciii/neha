@@ -580,24 +580,25 @@ pub fn apply_outgoing_draft_override(
                 .as_str()
                 .ok_or_else(|| "a script outgoing argument is not text".to_owned())?;
             if declared.contains(token) {
-                index += 1;
-                if index < original.len() {
-                    index += 1;
+                // A declared flag is a real pair only when it is followed by a
+                // value that is not itself a declared flag. Otherwise the
+                // token may be the value of an undeclared boolean or option
+                // flag (for example `--folder --to`), so keep it verbatim
+                // instead of consuming the following token.
+                let value_is_plain = original
+                    .get(index + 1)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|value| !declared.contains(value));
+                if value_is_plain {
+                    index += 2;
+                    continue;
                 }
+                tokens.push(token.to_owned());
+                index += 1;
                 continue;
             }
             tokens.push(token.to_owned());
             index += 1;
-            // A value belongs to the preceding token. A value that happens to
-            // spell a declared flag is kept with its undeclared flag instead
-            // of being mistaken for a new pair.
-            if token.starts_with('-') && token != "-" && index < original.len() {
-                let value = original[index]
-                    .as_str()
-                    .ok_or_else(|| "a script outgoing argument is not text".to_owned())?;
-                tokens.push(value.to_owned());
-                index += 1;
-            }
         }
         let mut push_pair = |field: &str, value: &str| {
             if let Some(flag) = draft.binding.flags.get(field)
@@ -1927,6 +1928,31 @@ mod tests {
                 "1",
                 "--folder",
                 "--to",
+                "--to",
+                "new@example.com",
+                "--subject",
+                "New subject",
+                "--body",
+                "new body",
+            ])
+        );
+        let verbose_original = serde_json::json!({
+            "arguments": [
+                "send",
+                "--verbose",
+                "--to", "old@example.com",
+                "--subject", "Old subject",
+                "--body", "old body",
+            ],
+        });
+        let verbose_draft = spec.draft_from_arguments(&verbose_original).unwrap();
+        let effective =
+            apply_outgoing_draft_override(&verbose_original, &verbose_draft, &edited).unwrap();
+        assert_eq!(
+            effective["arguments"],
+            serde_json::json!([
+                "send",
+                "--verbose",
                 "--to",
                 "new@example.com",
                 "--subject",

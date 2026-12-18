@@ -431,6 +431,8 @@ copy_dto!(PluginDto, PluginView {
     enabled: bool = "Default::default",
     servers: Vec<Id> = "Default::default",
     skills: Vec<Id> = "Default::default",
+    mcp_outgoing_drafts: BTreeMap<String, neha::record::OutgoingDraftSpec> = "Default::default",
+    mcp_outgoing_drafts_forced: bool = "Default::default",
     skipped: Vec<String> = "Default::default",
     seq: Seq = "seq_zero",
 } + ordinal: u32);

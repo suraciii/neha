@@ -2272,6 +2272,52 @@ mod approval {
     }
 
     #[tokio::test]
+    async fn an_external_read_script_reviews_a_later_allow_local_write() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        let skill = add_script_skill(&panel, "email", "mail-read.sh", false, true, false);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the Run")
+                .actions
+                .push(neha_record::state::ActionView {
+                    id: Id::new(),
+                    step: 1,
+                    tool: neha_loop::tools::RUN_SKILL_SCRIPT.to_owned(),
+                    arguments: json!({
+                        "skill": "email",
+                        "script": "mail-read.sh",
+                        "arguments": ["folders"],
+                    }),
+                    server: None,
+                    computer: Some(panel.computer),
+                    skill: Some(skill),
+                    script: Some("mail-read.sh".to_owned()),
+                    script_sha256: Some("a".repeat(64)),
+                    finished: true,
+                    status: neha::record::ActionStatus::Succeeded,
+                    output: "mail body".to_owned(),
+                    shell: None,
+                    truncated: false,
+                    omitted_bytes: 0,
+                    error: None,
+                    image: None,
+                });
+        }
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "from mail"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert!(card.lasting_scope.is_none());
+    }
+
+    #[tokio::test]
     async fn a_windows_quoted_shell_remains_a_tainted_mutation() {
         let panel = panel_with("local", false, None).await;
         {

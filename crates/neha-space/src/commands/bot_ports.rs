@@ -104,15 +104,6 @@ impl BotBlobPort for CommandPlane {
         })
     }
 
-    fn get_plugin_archive<'a>(&'a self, digest: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>> {
-        Box::pin(async move {
-            self.blobs
-                .get_plugin_archive(digest)
-                .await
-                .map_err(|error| error.to_string())
-        })
-    }
-
     fn vision_picture<'a>(
         &'a self,
         sha256: &'a str,

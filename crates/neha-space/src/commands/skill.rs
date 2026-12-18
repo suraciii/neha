@@ -348,10 +348,11 @@ pub(super) async fn skill_update(
     validate_description_and_body(&arguments.description, &arguments.body)?;
     // Every refusal precedes the first write. `None` keeps the recorded list,
     // `Some([])` clears it, and a non-empty list replaces it.
-    let scripts = match arguments.scripts {
+    let mut scripts = match arguments.scripts {
         Some(scripts) => store_scripts(context, validate_scripts(scripts)?).await?,
         None => view.scripts.clone(),
     };
+    neha::record::preserve_script_safety_metadata(&view.scripts, &mut scripts);
     let result = json!({
         "skill": view.id,
         "name": view.name,

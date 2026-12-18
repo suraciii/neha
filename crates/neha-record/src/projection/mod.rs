@@ -2401,7 +2401,16 @@ impl PluginRow {
             source: view.source.clone(),
             source_identity: view.source_identity.clone(),
             enabled: i64::from(view.enabled),
-            servers_json: encode_sorted_json(&view.servers)?,
+            servers_json: if view.mcp_outgoing_drafts.is_empty() && !view.mcp_outgoing_drafts_forced
+            {
+                encode_sorted_json(&view.servers)?
+            } else {
+                encode_sorted_json(&serde_json::json!({
+                    "servers": view.servers,
+                    "mcp_outgoing_drafts": view.mcp_outgoing_drafts,
+                    "mcp_outgoing_drafts_forced": view.mcp_outgoing_drafts_forced,
+                }))?
+            },
             skills_json: encode_sorted_json(&view.skills)?,
             skipped_json: encode_sorted_json(&view.skipped)?,
             seq: view.seq.as_i64(),

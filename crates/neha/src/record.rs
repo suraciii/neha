@@ -404,6 +404,15 @@ impl EventKind {
             // predates it refuses the event instead of silently dropping the
             // metadata and running a script without its approval gate.
             Self::SkillAdded | Self::SkillUpdated => 3,
+            // Version 2 adds the package's MCP outgoing-draft declarations
+            // (or its forced-approval marker). A reader that predates them
+            // refuses the event instead of silently running the tool without
+            // its draft gate; the MCP server events it accompanies carry the
+            // same version so no component lands alone.
+            Self::PluginInstalled
+            | Self::PluginUpdated
+            | Self::McpServerAdded
+            | Self::McpServerUpdated => 2,
             // Version 2 added the app Card's server and sandbox permissions.
             // Version 3 adds the app context a Message carries for its Run. A
             // reader that predates either refuses the event as a newer version
@@ -476,6 +485,22 @@ impl EventKind {
         {
             return Err(EventDataError::Data(
                 "a skill whose scripts carry safety metadata requires version 3".to_owned(),
+            ));
+        }
+        if matches!(self, Self::PluginInstalled | Self::PluginUpdated)
+            && version < 2
+            && data.as_object().is_some_and(|plugin| {
+                plugin
+                    .get("mcp_outgoing_drafts")
+                    .is_some_and(|drafts| !drafts.is_null())
+                    || plugin
+                        .get("mcp_outgoing_drafts_forced")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+            })
+        {
+            return Err(EventDataError::Data(
+                "a package with MCP outgoing drafts requires version 2".to_owned(),
             ));
         }
         if matches!(
@@ -3177,6 +3202,29 @@ pub struct SkillScript {
     pub outgoing_draft: Option<OutgoingDraftSpec>,
 }
 
+/// Keeps safety metadata a script already had while its bytes stay unchanged.
+///
+/// A package update may refresh a script's manifest while reusing the exact
+/// same bytes. Historical actions still point at that digest, so an update
+/// must not silently remove `external_read`, `always_ask`, or an outgoing
+/// draft gate from a script whose bytes did not change. Changes that add
+/// protection or replace the script bytes apply normally.
+pub fn preserve_script_safety_metadata(existing: &[SkillScript], incoming: &mut [SkillScript]) {
+    for script in incoming {
+        let Some(previous) = existing
+            .iter()
+            .find(|candidate| candidate.name == script.name && candidate.sha256 == script.sha256)
+        else {
+            continue;
+        };
+        script.external_read |= previous.external_read;
+        script.always_ask |= previous.always_ask;
+        if script.outgoing_draft.is_none() {
+            script.outgoing_draft = previous.outgoing_draft.clone();
+        }
+    }
+}
+
 /// A reference or asset a skill carries, stored in the File store by digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -3473,6 +3521,13 @@ pub struct PluginInstalled {
     /// The skills it brought into the Space's library.
     #[serde(default)]
     pub skills: Vec<Id>,
+    /// MCP tools whose calls become editable outgoing drafts.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp_outgoing_drafts: std::collections::BTreeMap<String, OutgoingDraftSpec>,
+    /// The package declared MCP outgoing drafts that could not be trusted, so
+    /// every MCP tool it brought keeps an ordinary forced approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_outgoing_drafts_forced: bool,
 }
 
 impl PluginInstalled {
@@ -3485,7 +3540,8 @@ impl PluginInstalled {
             self.commit.as_deref(),
             &self.source,
             self.source_identity.as_deref(),
-        )
+        )?;
+        validate_plugin_outgoing_drafts(&self.mcp_outgoing_drafts, self.mcp_outgoing_drafts_forced)
     }
 }
 
@@ -3563,6 +3619,13 @@ pub struct PluginUpdated {
     /// The skills it brings now.
     #[serde(default)]
     pub skills: Vec<Id>,
+    /// MCP tools whose calls become editable outgoing drafts.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp_outgoing_drafts: std::collections::BTreeMap<String, OutgoingDraftSpec>,
+    /// The package declared MCP outgoing drafts that could not be trusted, so
+    /// every MCP tool it brought keeps an ordinary forced approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_outgoing_drafts_forced: bool,
 }
 
 impl PluginUpdated {
@@ -3575,8 +3638,29 @@ impl PluginUpdated {
             self.commit.as_deref(),
             &self.source,
             self.source_identity.as_deref(),
-        )
+        )?;
+        validate_plugin_outgoing_drafts(&self.mcp_outgoing_drafts, self.mcp_outgoing_drafts_forced)
     }
+}
+
+/// Checks the MCP outgoing-draft declarations a package records.
+fn validate_plugin_outgoing_drafts(
+    drafts: &std::collections::BTreeMap<String, OutgoingDraftSpec>,
+    forced: bool,
+) -> Result<(), EventDataError> {
+    let _ = forced;
+    for (tool, spec) in drafts {
+        if tool.is_empty()
+            || tool.len() > 128
+            || tool.chars().any(char::is_control)
+            || spec.validate_mcp().is_err()
+        {
+            return Err(EventDataError::Data(
+                "a package declares an invalid MCP outgoing draft".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The data of `neha.plugin.reported`.

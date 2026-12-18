@@ -69,6 +69,70 @@ fn a_package_source_identity_is_optional_and_bounded() {
 }
 
 #[test]
+fn plugin_mcp_outgoing_drafts_require_version_two_and_validate() {
+    let author = Author::User(Id::new());
+    let data = serde_json::json!({
+        "plugin": Id::new(),
+        "name": "fastmail",
+        "version": "1.0.1",
+        "digest": "a".repeat(64),
+        "source": "builtin://official",
+        "servers": [],
+        "skills": [],
+        "mcp_outgoing_drafts": {
+            "send_email": {
+                "source": "fastmail",
+                "kind": "email",
+                "keys": {"to": "to", "subject": "subject", "body": "body"}
+            }
+        }
+    });
+    assert!(matches!(
+        EventDraft::new(EventKind::PluginInstalled, author, data.clone()).validate(),
+        Err(EventDataError::Data(_))
+    ));
+    assert!(
+        EventDraft::new(EventKind::PluginInstalled, author, data.clone())
+            .at_version(2)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        EventDraft::new(EventKind::PluginUpdated, author, data.clone())
+            .at_version(2)
+            .validate()
+            .is_ok()
+    );
+    let forced = serde_json::json!({
+        "plugin": Id::new(),
+        "name": "fastmail",
+        "digest": "a".repeat(64),
+        "source": "builtin://official",
+        "servers": [],
+        "skills": [],
+        "mcp_outgoing_drafts_forced": true
+    });
+    assert!(matches!(
+        EventDraft::new(EventKind::PluginUpdated, author, forced.clone()).validate(),
+        Err(EventDataError::Data(_))
+    ));
+    assert!(
+        EventDraft::new(EventKind::PluginUpdated, author, forced)
+            .at_version(2)
+            .validate()
+            .is_ok()
+    );
+    let mut invalid = data;
+    invalid["mcp_outgoing_drafts"]["send_email"] = serde_json::json!({"source": "fastmail"});
+    assert!(matches!(
+        EventDraft::new(EventKind::PluginInstalled, author, invalid)
+            .at_version(2)
+            .validate(),
+        Err(EventDataError::Data(_))
+    ));
+}
+
+#[test]
 fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
     let data = serde_json::json!({
         "skill": Id::new(),
@@ -81,7 +145,10 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
     let author = Author::User(Id::new());
     assert_eq!(EventKind::SkillAdded.supported_version(), 3);
     assert_eq!(EventKind::SkillUpdated.supported_version(), 3);
-    assert_eq!(EventKind::PluginUpdated.supported_version(), 1);
+    assert_eq!(EventKind::PluginUpdated.supported_version(), 2);
+    assert_eq!(EventKind::PluginInstalled.supported_version(), 2);
+    assert_eq!(EventKind::McpServerAdded.supported_version(), 2);
+    assert_eq!(EventKind::McpServerUpdated.supported_version(), 2);
     assert!(
         EventDraft::new(EventKind::SkillAdded, author, data.clone())
             .validate()

@@ -1649,7 +1649,7 @@ fn reads_script_safety_metadata_and_mcp_outgoing_drafts() {
     assert_eq!(draft.flags.get("to").map(String::as_str), Some("--to"));
     // A malformed declaration is reported and conservatively forces approval.
     assert!(script("broken.sh").always_ask);
-    assert!(!script("broken.sh").external_read);
+    assert!(script("broken.sh").external_read);
     assert!(loaded.skipped.iter().any(|line| line.contains("broken.sh")));
     assert!(
         loaded
@@ -1669,6 +1669,7 @@ fn reads_script_safety_metadata_and_mcp_outgoing_drafts() {
             .iter()
             .any(|line| line.contains("mcpOutgoingDrafts"))
     );
+    assert!(loaded.mcp_outgoing_drafts_forced);
 }
 
 #[test]
@@ -1685,6 +1686,7 @@ fn malformed_script_metadata_never_silently_allows_a_script() {
     ]);
     let loaded = validate(&files).expect("malformed scripts metadata still loads");
     assert!(loaded.skills[0].scripts[0].always_ask);
+    assert!(loaded.skills[0].scripts[0].external_read);
     assert!(loaded.skipped.iter().any(|line| line.contains("scripts")));
 }
 

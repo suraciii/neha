@@ -514,6 +514,7 @@ type ApprovalDecidedAudience = {
   subagent_title?: string | null;
   thread?: string | null;
   decided: boolean | null;
+  outgoing_draft?: OutgoingDraftValues | null;
   can_answer: boolean;
 };
 type ApprovalExpiredAudience = {

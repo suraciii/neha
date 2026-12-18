@@ -2122,7 +2122,9 @@ pub(super) async fn install_read(
 
     let plan = plan_install(context, &prepared, expected_installed_digest.as_deref())?;
     let published = publish_package(context, &prepared, &plan).await?;
-    let components = component_events(&plan, &published, account.id);
+    let mcp_outgoing_drafts_declared = !prepared.package.mcp_outgoing_drafts.is_empty()
+        || prepared.package.mcp_outgoing_drafts_forced;
+    let components = component_events(&plan, &published, account.id, mcp_outgoing_drafts_declared);
     let secret_writes = components
         .removed_server_ids
         .iter()
@@ -2455,6 +2457,7 @@ fn component_events(
     plan: &InstallPlan,
     published: &PublishedPackage,
     account: Id,
+    mcp_outgoing_drafts_declared: bool,
 ) -> ComponentEvents {
     let InstallPlan {
         plugin,
@@ -2486,11 +2489,12 @@ fn component_events(
                 "scope": McpScope::Space,
             });
             put_server_configuration(server, &mut data);
-            server_drafts.push(EventDraft::new(
-                EventKind::McpServerUpdated,
-                Author::User(account),
-                data,
-            ));
+            let mut draft =
+                EventDraft::new(EventKind::McpServerUpdated, Author::User(account), data);
+            if mcp_outgoing_drafts_declared {
+                draft = draft.at_version(2);
+            }
+            server_drafts.push(draft);
         } else {
             let mut data = json!({
                 "server": id,
@@ -2501,11 +2505,11 @@ fn component_events(
                 "plugin": plugin,
             });
             put_server_configuration(server, &mut data);
-            server_drafts.push(EventDraft::new(
-                EventKind::McpServerAdded,
-                Author::User(account),
-                data,
-            ));
+            let mut draft = EventDraft::new(EventKind::McpServerAdded, Author::User(account), data);
+            if mcp_outgoing_drafts_declared {
+                draft = draft.at_version(2);
+            }
+            server_drafts.push(draft);
         }
         // A package may declare a lazy-auth server: the handshake and tool
         // list succeed anonymously, but every tool call needs a bearer. The
@@ -2555,26 +2559,24 @@ fn component_events(
         });
         let id = existing.map_or_else(Id::new, |old| old.id);
         skill_ids.push(id);
-        let safety_metadata = files.scripts.iter().any(|script| {
+        let mut scripts = files.scripts.clone();
+        if let Some(old) = existing {
+            neha::record::preserve_script_safety_metadata(&old.scripts, &mut scripts);
+        }
+        let safety_metadata = scripts.iter().any(|script| {
             script.external_read || script.always_ask || script.outgoing_draft.is_some()
         });
+        let mut data = skill_event_data(skill, id, *plugin, files);
+        data["scripts"] = json!(scripts);
         if existing.is_some() {
             matched_skills.insert(id);
-            let mut draft = EventDraft::new(
-                EventKind::SkillUpdated,
-                Author::User(account),
-                skill_event_data(skill, id, *plugin, files),
-            );
+            let mut draft = EventDraft::new(EventKind::SkillUpdated, Author::User(account), data);
             if safety_metadata {
                 draft = draft.at_version(3);
             }
             skill_drafts.push(draft);
         } else {
-            let mut draft = EventDraft::new(
-                EventKind::SkillAdded,
-                Author::User(account),
-                skill_event_data(skill, id, *plugin, files),
-            );
+            let mut draft = EventDraft::new(EventKind::SkillAdded, Author::User(account), data);
             if safety_metadata {
                 draft = draft.at_version(3);
             } else if !files.references.is_empty() || !files.assets.is_empty() {
@@ -2650,6 +2652,8 @@ fn install_record(
     rule_drafts: Vec<EventDraft>,
     account: Id,
 ) -> (Vec<EventDraft>, Value) {
+    let mcp_outgoing_drafts_declared = !prepared.package.mcp_outgoing_drafts.is_empty()
+        || prepared.package.mcp_outgoing_drafts_forced;
     let result = json!({
         "plugin": plan.plugin,
         "name": prepared.name,
@@ -2681,25 +2685,36 @@ fn install_record(
     });
     let mut drafts = Vec::with_capacity(2 + rule_drafts.len() + events.drafts.len());
     drafts.extend(rule_drafts);
-    drafts.push(EventDraft::new(
+    let mut data = json!({
+        "plugin": plan.plugin,
+        "name": prepared.name,
+        "version": prepared.version,
+        "digest": prepared.digest,
+        "commit": prepared.commit,
+        "source": prepared.source,
+        "source_identity": prepared.source_identity,
+        "servers": events.server_ids,
+        "skills": events.skill_ids,
+    });
+    if !prepared.package.mcp_outgoing_drafts.is_empty() {
+        data["mcp_outgoing_drafts"] = json!(prepared.package.mcp_outgoing_drafts);
+    }
+    if prepared.package.mcp_outgoing_drafts_forced {
+        data["mcp_outgoing_drafts_forced"] = json!(true);
+    }
+    let mut plugin_draft = EventDraft::new(
         if plan.replaced.is_some() {
             EventKind::PluginUpdated
         } else {
             EventKind::PluginInstalled
         },
         Author::User(account),
-        json!({
-            "plugin": plan.plugin,
-            "name": prepared.name,
-            "version": prepared.version,
-            "digest": prepared.digest,
-            "commit": prepared.commit,
-            "source": prepared.source,
-            "source_identity": prepared.source_identity,
-            "servers": events.server_ids,
-            "skills": events.skill_ids,
-        }),
-    ));
+        data,
+    );
+    if mcp_outgoing_drafts_declared {
+        plugin_draft = plugin_draft.at_version(2);
+    }
+    drafts.push(plugin_draft);
     drafts.extend(events.drafts.iter().cloned());
     if !plan.skipped.is_empty()
         || plan

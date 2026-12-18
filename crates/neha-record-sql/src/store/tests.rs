@@ -1471,7 +1471,7 @@ async fn skill_added_v2_replays_and_a_future_version_requires_an_upgrade() {
     assert_eq!(collector.0.len(), 1);
     assert_eq!(collector.0[0].version, 2);
 
-    let future = draft(EventKind::SkillAdded).at_version(3);
+    let future = draft(EventKind::SkillAdded).at_version(4);
     assert!(matches!(
         store.append(request(vec![future.clone()])).await,
         Err(StoreError::UpgradeRequired { .. })
@@ -1486,7 +1486,7 @@ async fn skill_added_v2_replays_and_a_future_version_requires_an_upgrade() {
         store.events_from(Seq::ZERO, 10).await,
         Err(StoreError::Corrupt(_))
     ));
-    sqlx::query("UPDATE events SET version = 3 WHERE seq = 1")
+    sqlx::query("UPDATE events SET version = 4 WHERE seq = 1")
         .execute(&mut connection)
         .await
         .unwrap();
