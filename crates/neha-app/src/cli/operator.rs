@@ -538,40 +538,60 @@ pub(super) enum OperatorMailCommand {
     },
 }
 
+impl OperatorCommand {
+    /// Whether this command requires an Operator Account.
+    ///
+    /// Every command under `neha operator` is Operator-only except `accept`,
+    /// which lets any signed-in deployment Member claim an Account invitation.
+    fn requires_operator(&self) -> bool {
+        !matches!(self, Self::Accept { .. })
+    }
+}
+
 pub(super) async fn run(command: OperatorCommand) -> Result<()> {
+    if !command.requires_operator() {
+        let OperatorCommand::Accept { link_or_token } = command else {
+            unreachable!("only `operator accept` runs without Operator authority");
+        };
+        return accept(&link_or_token).await;
+    }
+    let credential = load_operator().await?;
     match command {
-        OperatorCommand::Accounts => accounts().await,
-        OperatorCommand::Account { command } => account(command).await,
-        OperatorCommand::Spaces => spaces().await,
-        OperatorCommand::Space { command } => space(command).await,
-        OperatorCommand::Address { command } => address(command).await,
-        OperatorCommand::Invite { quota } => invite(quota).await,
-        OperatorCommand::Invitations => invitations().await,
-        OperatorCommand::Revoke { id } => revoke(&id).await,
-        OperatorCommand::Accept { link_or_token } => accept(&link_or_token).await,
-        OperatorCommand::Mail { command } => operator_mail(command).await,
-        OperatorCommand::Provider { command } => operator_provider(command).await,
-        OperatorCommand::Model { command } => operator_model(command).await,
-        OperatorCommand::Credit { command } => operator_credit(command).await,
-        OperatorCommand::Compute { command } => operator_compute(command).await,
+        OperatorCommand::Accept { .. } => {
+            unreachable!("handled before the Operator gate")
+        }
+        OperatorCommand::Accounts => accounts(credential).await,
+        OperatorCommand::Account { command } => account(credential, command).await,
+        OperatorCommand::Spaces => spaces(credential).await,
+        OperatorCommand::Space { command } => space(credential, command).await,
+        OperatorCommand::Address { command } => address(credential, command).await,
+        OperatorCommand::Invite { quota } => invite(credential, quota).await,
+        OperatorCommand::Invitations => invitations(credential).await,
+        OperatorCommand::Revoke { id } => revoke(credential, &id).await,
+        OperatorCommand::Mail { command } => operator_mail(credential, command).await,
+        OperatorCommand::Provider { command } => operator_provider(credential, command).await,
+        OperatorCommand::Model { command } => operator_model(credential, command).await,
+        OperatorCommand::Credit { command } => operator_credit(credential, command).await,
+        OperatorCommand::Compute { command } => operator_compute(credential, command).await,
         OperatorCommand::Admission {
             mode,
             default_space_quota,
             json,
-        } => operator_admission(mode, default_space_quota, json).await,
+        } => operator_admission(credential, mode, default_space_quota, json).await,
         OperatorCommand::Usage {
             space,
             period,
             kind,
             json,
-        } => operator_usage(space, &period, kind, json).await,
-        OperatorCommand::Plugins { command } => operator_plugins(command).await,
-        OperatorCommand::OAuthClient { command } => operator_oauth_client(command).await,
+        } => operator_usage(credential, space, &period, kind, json).await,
+        OperatorCommand::Plugins { command } => operator_plugins(credential, command).await,
+        OperatorCommand::OAuthClient { command } => {
+            operator_oauth_client(credential, command).await
+        }
     }
 }
 
-async fn accounts() -> Result<()> {
-    let credential = load_operator().await?;
+async fn accounts(credential: HostCredential) -> Result<()> {
     let accounts = host::admin_accounts(&credential).await?;
     if accounts.is_empty() {
         println!("No Accounts.");
@@ -599,8 +619,7 @@ async fn accounts() -> Result<()> {
     Ok(())
 }
 
-async fn account(command: AccountCommand) -> Result<()> {
-    let credential = load_operator().await?;
+async fn account(credential: HostCredential, command: AccountCommand) -> Result<()> {
     let (target, disabled) = match command {
         AccountCommand::ResetAuthenticator { account } => {
             let id = match account.parse::<Id>() {
@@ -645,8 +664,7 @@ async fn account_id(credential: &HostCredential, target: &str) -> Result<String>
         .with_context(|| format!("no Account with identifier {target}"))
 }
 
-async fn spaces() -> Result<()> {
-    let credential = load_operator().await?;
+async fn spaces(credential: HostCredential) -> Result<()> {
     let spaces = host::admin_spaces(&credential).await?;
     if spaces.is_empty() {
         println!("No Spaces.");
@@ -671,8 +689,7 @@ async fn spaces() -> Result<()> {
     Ok(())
 }
 
-async fn space(command: SpaceCommand) -> Result<()> {
-    let credential = load_operator().await?;
+async fn space(credential: HostCredential, command: SpaceCommand) -> Result<()> {
     if let SpaceCommand::Restore { space } = command {
         let id = space_target(&credential, &space).await?;
         host::restore_deleted_space(&credential, &id).await?;
@@ -723,9 +740,8 @@ async fn space_target(credential: &HostCredential, target: &str) -> Result<Strin
         .ok_or_else(|| anyhow::anyhow!("no Space with address or identifier {target}"))
 }
 
-async fn address(command: AddressCommand) -> Result<()> {
+async fn address(credential: HostCredential, command: AddressCommand) -> Result<()> {
     let AddressCommand::Release { address } = command;
-    let credential = load_operator().await?;
     host::release_sealed_address(&credential, &address).await?;
     println!(
         "Released address {}. A retained deleted Space still holds it until purge; only then may a new Space use it.",
@@ -734,8 +750,7 @@ async fn address(command: AddressCommand) -> Result<()> {
     Ok(())
 }
 
-async fn invite(quota: u32) -> Result<()> {
-    let credential = load_operator().await?;
+async fn invite(credential: HostCredential, quota: u32) -> Result<()> {
     let (url, invitation) = host::invite(&credential, quota).await?;
     println!("Invitation: {url}");
     println!("Quota: {}", invitation.quota);
@@ -743,8 +758,7 @@ async fn invite(quota: u32) -> Result<()> {
     Ok(())
 }
 
-async fn invitations() -> Result<()> {
-    let credential = load_operator().await?;
+async fn invitations(credential: HostCredential) -> Result<()> {
     let invitations = host::invitations(&credential).await?;
     if invitations.is_empty() {
         println!("No Account invitations.");
@@ -768,8 +782,7 @@ async fn invitations() -> Result<()> {
     Ok(())
 }
 
-async fn revoke(id: &str) -> Result<()> {
-    let credential = load_operator().await?;
+async fn revoke(credential: HostCredential, id: &str) -> Result<()> {
     let id: Id = id
         .parse()
         .context("an invitation identifier looks like an Id")?;
@@ -798,9 +811,8 @@ async fn accept(link_or_token: &str) -> Result<()> {
     Ok(())
 }
 
-async fn operator_mail(command: OperatorMailCommand) -> Result<()> {
+async fn operator_mail(credential: HostCredential, command: OperatorMailCommand) -> Result<()> {
     let OperatorMailCommand::Test { to, json } = command;
-    let credential = load_operator().await?;
     let answer = host::mail_test(&credential, &to).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&answer)?);
@@ -814,14 +826,22 @@ async fn load_operator() -> Result<HostCredential> {
     let mut credential = HostCredential::load()?;
     credential.account = host::me(&credential).await?;
     credential.save()?;
-    if !credential.account.is_operator {
-        bail!("only an Operator can manage Accounts, Spaces, and Account invitations");
-    }
+    ensure_operator(&credential.account)?;
     Ok(credential)
 }
 
-async fn operator_provider(command: OperatorProviderCommand) -> Result<()> {
-    let credential = load_operator().await?;
+/// Refuses a non-Operator Account before any Operator route is called.
+fn ensure_operator(account: &host::HostAccount) -> Result<()> {
+    if !account.is_operator {
+        bail!("only an Operator can manage Accounts, Spaces, and Account invitations");
+    }
+    Ok(())
+}
+
+async fn operator_provider(
+    credential: HostCredential,
+    command: OperatorProviderCommand,
+) -> Result<()> {
     match command {
         OperatorProviderCommand::List => {
             let body = host::admin_providers(&credential).await?;
@@ -927,8 +947,7 @@ async fn resolve_operator_model(credential: &HostCredential, target: &str) -> Re
     }
 }
 
-async fn operator_model(command: OperatorModelCommand) -> Result<()> {
-    let credential = load_operator().await?;
+async fn operator_model(credential: HostCredential, command: OperatorModelCommand) -> Result<()> {
     match command {
         OperatorModelCommand::List => {
             let body = host::admin_models(&credential).await?;
@@ -1057,8 +1076,7 @@ async fn operator_model(command: OperatorModelCommand) -> Result<()> {
     Ok(())
 }
 
-async fn operator_credit(command: OperatorCreditCommand) -> Result<()> {
-    let credential = load_operator().await?;
+async fn operator_credit(credential: HostCredential, command: OperatorCreditCommand) -> Result<()> {
     match command {
         OperatorCreditCommand::List { json } => {
             let overview = host::admin_credits(&credential).await?;
@@ -1212,8 +1230,10 @@ async fn operator_credit(command: OperatorCreditCommand) -> Result<()> {
     Ok(())
 }
 
-async fn operator_compute(command: OperatorComputeCommand) -> Result<()> {
-    let credential = load_operator().await?;
+async fn operator_compute(
+    credential: HostCredential,
+    command: OperatorComputeCommand,
+) -> Result<()> {
     match command {
         OperatorComputeCommand::Show => {
             let overview = host::admin_credits(&credential).await?;
@@ -1300,12 +1320,12 @@ fn hosted_compute_text(overview: &AdminCreditsOverview) -> String {
 }
 
 async fn operator_usage(
+    credential: HostCredential,
     space: Option<String>,
     period: &str,
     kind: UsageKind,
     json: bool,
 ) -> Result<()> {
-    let credential = load_operator().await?;
     let space_id = match space.as_deref() {
         Some(target) => Some(space_target(&credential, target).await?),
         None => None,
@@ -1474,11 +1494,11 @@ fn operator_usage_text(summary: &AdminUsageSummary, period: &str, kind: UsageKin
 }
 
 async fn operator_admission(
+    credential: HostCredential,
     mode: Option<String>,
     default_space_quota: Option<u32>,
     raw_json: bool,
 ) -> Result<()> {
-    let credential = load_operator().await?;
     let settings = if mode.is_none() && default_space_quota.is_none() {
         host::admin_admission(&credential).await?
     } else {
@@ -1828,8 +1848,10 @@ fn print_plugin_settings(view: &AdminPluginSettingsView, json: bool) -> Result<(
     Ok(())
 }
 
-async fn operator_plugins(command: OperatorPluginsCommand) -> Result<()> {
-    let credential = load_operator().await?;
+async fn operator_plugins(
+    credential: HostCredential,
+    command: OperatorPluginsCommand,
+) -> Result<()> {
     match command {
         OperatorPluginsCommand::Show { json } => {
             let view = host::admin_plugin_settings(&credential).await?;
@@ -2069,8 +2091,10 @@ fn print_oauth_clients(clients: &[AdminMcpOAuthClientView], json: bool) -> Resul
     Ok(())
 }
 
-async fn operator_oauth_client(command: OperatorOAuthClientCommand) -> Result<()> {
-    let credential = load_operator().await?;
+async fn operator_oauth_client(
+    credential: HostCredential,
+    command: OperatorOAuthClientCommand,
+) -> Result<()> {
     match command {
         OperatorOAuthClientCommand::List { json } => {
             let clients = host::admin_oauth_clients(&credential).await?;
@@ -3557,5 +3581,74 @@ mod tests {
         assert!(text.contains("label: -"), "{text}");
         assert!(text.contains("scopes: discovery default"), "{text}");
         assert!(text.contains("send_resource: no"), "{text}");
+    }
+
+    #[test]
+    fn every_operator_management_command_requires_an_operator_except_accept() {
+        let id = Id::new().to_string();
+        for args in [
+            vec!["operator", "invite"],
+            vec!["operator", "invitations"],
+            vec!["operator", "revoke", id.as_str()],
+            vec!["operator", "accounts"],
+            vec!["operator", "spaces"],
+            vec!["operator", "account", "disable", id.as_str()],
+            vec!["operator", "account", "resume", "member@example.com"],
+            vec!["operator", "account", "reset-authenticator", id.as_str()],
+            vec!["operator", "space", "disable", "work"],
+            vec!["operator", "space", "resume", id.as_str()],
+            vec!["operator", "space", "restore", "work"],
+            vec!["operator", "address", "release", "work"],
+            vec!["operator", "mail", "test", "ops@example.test"],
+            vec!["operator", "provider", "list"],
+            vec!["operator", "model", "list"],
+            vec!["operator", "credit", "list"],
+            vec!["operator", "compute", "show"],
+            vec!["operator", "admission"],
+            vec!["operator", "usage"],
+            vec!["operator", "plugins", "show"],
+            vec!["operator", "oauth-client", "list"],
+        ] {
+            let Top::Operator { command } =
+                Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
+                    .unwrap_or_else(|error| panic!("{args:?}: {error}"))
+                    .command
+            else {
+                panic!("expected operator command for {args:?}");
+            };
+            assert!(
+                command.requires_operator(),
+                "{args:?} must be gated by the Operator check"
+            );
+        }
+
+        let Top::Operator { command } =
+            Cli::try_parse_from(["neha", "operator", "accept", "token"])
+                .unwrap()
+                .command
+        else {
+            panic!("expected operator accept");
+        };
+        assert!(
+            !command.requires_operator(),
+            "members may accept an Account invitation"
+        );
+
+        let member: crate::host::HostAccount = serde_json::from_value(json!({
+            "id": Id::new(),
+            "email": "member@example.com",
+            "display_name": "Member",
+            "is_operator": false,
+            "space_quota": 0,
+            "status": "active",
+            "created_at": 1,
+        }))
+        .unwrap();
+        let error = super::ensure_operator(&member).unwrap_err().to_string();
+        assert!(error.contains("only an Operator"), "{error}");
+
+        let mut operator = member;
+        operator.is_operator = true;
+        super::ensure_operator(&operator).unwrap();
     }
 }

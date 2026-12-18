@@ -1734,27 +1734,6 @@ async fn offline_password_and_authenticator_recovery_revoke_the_old_credentials(
 }
 
 #[test]
-fn reset_password_never_accepts_the_password_on_the_command_line() {
-    let output = Command::new(BIN)
-        .args([
-            "deployment",
-            "reset-password",
-            "--account",
-            "ada",
-            "--password",
-            "hunter2hunter2",
-        ])
-        .env("NEHA_HOME", "/nonexistent")
-        .env_remove("NEHA_TARGET")
-        .output()
-        .expect("the CLI runs");
-    assert_failure(&output);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--password"), "{stderr}");
-    assert!(!stderr.contains("hunter2hunter2"), "{stderr}");
-}
-
-#[test]
 fn offline_recovery_refuses_a_missing_host_database() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let output = deployment_command(

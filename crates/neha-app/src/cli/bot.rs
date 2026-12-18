@@ -707,22 +707,27 @@ async fn revoke(
     // itself stays one atomic remove command.
     let shown: BotShowResult =
         client::command_typed(credential, CommandCall::BotShow { bot }).await?;
-    // A named Computer's grants live in its own entry. The top-level lists
-    // are the Home Computer's, so they answer only when no Computer was
-    // named.
-    let scoped = computer.and_then(|computer| shown.bot.bot.computer_access.get(&computer));
-    let recorded = match (read_only, scoped) {
-        (true, Some(access)) => access.read_grants.as_slice(),
-        (true, None) => shown.bot.bot.read_grants.as_slice(),
-        (false, Some(access)) => access.grants.as_slice(),
-        (false, None) => shown.bot.bot.grants.as_slice(),
-    };
+    let recorded = recorded_grants_for(&shown.bot.bot, read_only, computer);
     let revoked = revocable_grant(&path, recorded)?;
     let result =
         update_access(credential, revoke_change(bot, revoked, read_only, computer)).await?;
     print_shown_access(credential, &result)?;
 
     Ok(())
+}
+
+/// Selects the recorded grant list that `bot revoke` matches against.
+///
+/// A named Computer's grants live in its own entry; the top-level lists are
+/// the Home Computer's and apply when no Computer was named.
+fn recorded_grants_for(bot: &BotView, read_only: bool, computer: Option<Id>) -> &[String] {
+    let scoped = computer.and_then(|computer| bot.computer_access.get(&computer));
+    match (read_only, scoped) {
+        (true, Some(access)) => access.read_grants.as_slice(),
+        (true, None) => bot.read_grants.as_slice(),
+        (false, Some(access)) => access.grants.as_slice(),
+        (false, None) => bot.grants.as_slice(),
+    }
 }
 
 /// The one access change a grant writes.
@@ -1188,5 +1193,65 @@ mod tests {
         let write_revoke = revoke_change(bot, "/data/project".to_owned(), false, None);
         assert_eq!(write_revoke.grant_remove.as_deref(), Some("/data/project"));
         assert!(write_revoke.read_grant_remove.is_none());
+
+        let granted = Id::new();
+        let scoped_revoke = revoke_change(bot, "/data/shared".to_owned(), false, Some(granted));
+        assert_eq!(scoped_revoke.computer, Some(granted));
+        assert_eq!(scoped_revoke.grant_remove.as_deref(), Some("/data/shared"));
+
+        let mut view = neha_space::state::BotView {
+            workspace_dir: None,
+            id: bot,
+            owner: Id::new(),
+            access: neha::record::BotAccess::OwnerOnly,
+            manage_bots: false,
+            name: "Scout".to_owned(),
+            description: None,
+            instructions: None,
+            computer: Id::new(),
+            chat: Id::new(),
+            created: neha::time::Timestamp::UNIX_EPOCH,
+            full_access: false,
+            grants: vec!["/home/write".to_owned()],
+            read_grants: vec!["/home/read".to_owned()],
+            thinking: None,
+            model: None,
+            model_name: None,
+            skills: Vec::new(),
+            mcps: Vec::new(),
+            picture: None,
+            response_mode: Default::default(),
+            usage: neha_space::state::BotUsage::default(),
+            computer_access: std::collections::HashMap::from([(
+                granted,
+                neha_space::state::ComputerAccess {
+                    full_access: false,
+                    grants: vec!["/data/shared".to_owned()],
+                    read_grants: vec!["/data/ref".to_owned()],
+                },
+            )]),
+            granted_computers: vec![granted],
+        };
+        assert_eq!(
+            super::recorded_grants_for(&view, false, None),
+            &["/home/write"]
+        );
+        assert_eq!(
+            super::recorded_grants_for(&view, true, None),
+            &["/home/read"]
+        );
+        assert_eq!(
+            super::recorded_grants_for(&view, false, Some(granted)),
+            &["/data/shared"]
+        );
+        assert_eq!(
+            super::recorded_grants_for(&view, true, Some(granted)),
+            &["/data/ref"]
+        );
+        view.computer_access.clear();
+        assert_eq!(
+            super::recorded_grants_for(&view, false, Some(granted)),
+            &["/home/write"]
+        );
     }
 }

@@ -2747,6 +2747,23 @@ fn cli_exposes_no_raw_secret_value_flags() {
             "stale LEGACY_RAW_SECRET_FLAGS entry: {cmd_path} --{flag} — remove it to tighten the ratchet"
         );
     }
+
+    // Rejecting a raw password flag on `deployment reset-password` names the
+    // unknown flag and never echoes the supplied secret value.
+    let error = Cli::try_parse_from([
+        "neha",
+        "deployment",
+        "reset-password",
+        "--account",
+        "ada",
+        "--password",
+        "hunter2hunter2",
+    ])
+    .err()
+    .expect("deployment reset-password must refuse --password")
+    .to_string();
+    assert!(error.contains("--password"), "{error}");
+    assert!(!error.contains("hunter2hunter2"), "{error}");
 }
 
 #[test]
@@ -2862,6 +2879,20 @@ fn a_bot_shell_reads_threads_before_a_cursor() {
 
 #[test]
 fn page_save_names_the_html_file_once_as_positional_or_option() {
+    use clap::CommandFactory as _;
+
+    // The help recommends `--file` and keeps the positional path visible.
+    let mut root = super::Cli::command();
+    let help = root
+        .find_subcommand_mut("page")
+        .expect("page subcommand")
+        .find_subcommand_mut("save")
+        .expect("page save subcommand")
+        .render_help()
+        .to_string();
+    assert!(help.contains("--file <PATH>"), "{help}");
+    assert!(help.contains("[FILE]"), "{help}");
+
     for line in [
         &["page", "save", "--file", "page.html", "--title", "Report"][..],
         &["page", "save", "page.html", "--title", "Report"][..],

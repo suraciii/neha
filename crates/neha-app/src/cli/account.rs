@@ -1985,4 +1985,155 @@ mod tests {
         assert!(!liveness.due(started + 2 * DEVICE_REPORT_INTERVAL - Duration::from_secs(1)));
         assert!(liveness.due(started + 2 * DEVICE_REPORT_INTERVAL));
     }
+
+    #[test]
+    fn invitation_refusal_maps_every_backend_code_and_list_hint() {
+        use reqwest::StatusCode;
+
+        use super::{InvitationList, invitation_refusal};
+        use crate::host::HostRefusal;
+
+        let map = |status, code, message, list| {
+            let error = anyhow::Error::new(HostRefusal::for_test_code(status, code, message));
+            format!("{:#}", invitation_refusal(error, list))
+        };
+
+        // Sent-invitation refusals (`invitation create --to` and `invitation revoke`).
+        for (status, code, message, hint) in [
+            (
+                StatusCode::BAD_REQUEST,
+                "direct_invitations_unavailable",
+                "this deployment does not offer direct invitations",
+                "create an invitation link instead",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "already_member",
+                "that Account is already a Member of this Space",
+                "already a Member of this Space",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "invitation_already_pending",
+                "an invitation for that recipient is already pending",
+                "already pending",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "invitation_limit_reached",
+                "this Space has too many pending direct invitations",
+                "limit of pending direct invitations",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "invitation_not_pending",
+                "the invitation is no longer pending",
+                "the invitation is no longer pending; run `neha invitation list`",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "conflict",
+                "the invitation is no longer pending",
+                "the invitation is no longer pending; run `neha invitation list`",
+            ),
+            (
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "the invitation was not found",
+                "the invitation was not found; run `neha invitation list`",
+            ),
+        ] {
+            let rendered = map(status, code, message, InvitationList::Sent);
+            for expected in [code, message, hint] {
+                assert!(rendered.contains(expected), "{code}: {rendered}");
+            }
+            assert!(
+                !rendered.contains("neha invitation received"),
+                "sent refusals never point at received: {code}: {rendered}"
+            );
+        }
+
+        // Received-invitation refusals (`invitation received`, `accept`, `decline`).
+        for (status, code, message, hint) in [
+            (
+                StatusCode::FORBIDDEN,
+                "email_unverified",
+                "verify your email before answering Space invitations",
+                "neha email verify",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "name_taken",
+                "that display name is already taken",
+                "--display-name",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "membership_cleanup_pending",
+                "the previous Membership is still being cleaned up; try again",
+                "wait a moment and run this command again",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "already_member",
+                "that Account is already a Member of this Space",
+                "already a Member of this Space",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "invitation_already_pending",
+                "an invitation for that recipient is already pending",
+                "already pending",
+            ),
+            (
+                StatusCode::BAD_REQUEST,
+                "direct_invitations_unavailable",
+                "this deployment does not offer direct invitations",
+                "create an invitation link instead",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "invitation_limit_reached",
+                "this Space has too many pending direct invitations",
+                "limit of pending direct invitations",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "invitation_not_pending",
+                "the invitation is no longer pending",
+                "the invitation is no longer pending; run `neha invitation received`",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "conflict",
+                "the invitation is no longer pending",
+                "the invitation is no longer pending; run `neha invitation received`",
+            ),
+            (
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "the invitation was not found",
+                "the invitation was not found; run `neha invitation received`",
+            ),
+            (
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "session expired",
+                "neha login --url",
+            ),
+        ] {
+            let rendered = map(status, code, message, InvitationList::Received);
+            for expected in [code, message, hint] {
+                assert!(rendered.contains(expected), "{code}: {rendered}");
+            }
+            assert!(
+                !rendered.contains("neha invitation list"),
+                "received refusals never point at sent: {code}: {rendered}"
+            );
+        }
+
+        // Unmapped non-refusal errors pass through unchanged.
+        let plain = invitation_refusal(anyhow::anyhow!("network down"), InvitationList::Sent);
+        assert_eq!(plain.to_string(), "network down");
+    }
 }

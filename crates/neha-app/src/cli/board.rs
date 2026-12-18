@@ -646,27 +646,15 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             clear_bots,
             clear_tags,
         } => {
-            if name.is_none()
-                && bots.is_empty()
-                && !clear_bots
-                && tags.is_empty()
-                && !clear_tags
-                && description.is_none()
-                && !clear_description
-            {
-                bail!(
-                    "a Board update names --name, --description, --clear-description, --claimant, --clear-bots, --tag, or --clear-tags"
-                );
-            }
-            if clear_bots && !bots.is_empty() {
-                bail!("--clear-bots and --bot cannot be combined");
-            }
-            if clear_tags && !tags.is_empty() {
-                bail!("--clear-tags and --tag cannot be combined");
-            }
-            if description.is_some() && clear_description {
-                bail!("--description and --clear-description cannot be combined");
-            }
+            validate_board_update(
+                name.as_deref(),
+                description.as_deref(),
+                clear_description,
+                &bots,
+                &tags,
+                clear_bots,
+                clear_tags,
+            )?;
             let claimants = if clear_bots {
                 Some(Vec::new())
             } else if bots.is_empty() {
@@ -868,6 +856,40 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
     Ok(())
 }
 
+/// Validates `neha board update` options before sending any command to the Space.
+fn validate_board_update(
+    name: Option<&str>,
+    description: Option<&str>,
+    clear_description: bool,
+    bots: &[String],
+    tags: &[String],
+    clear_bots: bool,
+    clear_tags: bool,
+) -> Result<()> {
+    if name.is_none()
+        && bots.is_empty()
+        && !clear_bots
+        && tags.is_empty()
+        && !clear_tags
+        && description.is_none()
+        && !clear_description
+    {
+        bail!(
+            "a Board update names --name, --description, --clear-description, --claimant, --clear-bots, --tag, or --clear-tags"
+        );
+    }
+    if clear_bots && !bots.is_empty() {
+        bail!("--clear-bots and --bot cannot be combined");
+    }
+    if clear_tags && !tags.is_empty() {
+        bail!("--clear-tags and --tag cannot be combined");
+    }
+    if description.is_some() && clear_description {
+        bail!("--description and --clear-description cannot be combined");
+    }
+    Ok(())
+}
+
 fn print_task(task: &TaskView) -> Result<()> {
     println!("{}  {}", task.task, task.state.as_str());
     Ok(())
@@ -986,5 +1008,36 @@ mod tests {
         let fields = shown.as_object_mut().unwrap();
         assert_eq!(fields.remove("tasks"), Some(serde_json::json!({})));
         assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn board_update_validation_refuses_empty_and_conflicting_changes() {
+        let empty = validate_board_update(None, None, false, &[], &[], false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(empty.contains("a Board update names"), "{empty}");
+
+        let bot_conflict =
+            validate_board_update(None, None, false, &["ada".to_owned()], &[], true, false)
+                .unwrap_err()
+                .to_string();
+        assert!(bot_conflict.contains("--clear-bots"), "{bot_conflict}");
+
+        let tag_conflict =
+            validate_board_update(None, None, false, &[], &["ops".to_owned()], false, true)
+                .unwrap_err()
+                .to_string();
+        assert!(tag_conflict.contains("--clear-tags"), "{tag_conflict}");
+
+        let desc_conflict =
+            validate_board_update(None, Some("summary"), true, &[], &[], false, false)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            desc_conflict.contains("--clear-description"),
+            "{desc_conflict}"
+        );
+
+        validate_board_update(None, None, true, &[], &[], false, false).unwrap();
     }
 }

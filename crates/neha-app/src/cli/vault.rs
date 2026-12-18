@@ -971,6 +971,15 @@ async fn vault_replace(credential: &Credential, args: VaultReplaceArgs) -> Resul
 async fn vault_submit(credential: &Credential, args: VaultSubmitArgs) -> Result<CommandCall> {
     let card = credential_card(credential, args.request).await?;
     println!("{}", card.render());
+    build_vault_submit(&card, args, interactive_input())
+}
+
+/// Builds the `CommandCall` for one `neha vault submit` against a loaded card.
+fn build_vault_submit(
+    card: &super::CredentialCard,
+    args: VaultSubmitArgs,
+    interactive: bool,
+) -> Result<CommandCall> {
     let field_pairs = parse_pairs(&args.field, "--field")?;
     let secret_pairs = parse_pairs(&args.secret_file, "--secret-file")?;
 
@@ -1044,7 +1053,6 @@ async fn vault_submit(credential: &Credential, args: VaultSubmitArgs) -> Result<
     };
 
     let mut values = submit_values(&schema, card.defaults(), &field_pairs)?;
-    let interactive = interactive_input();
     fill_missing_public(&schema, &mut values, interactive)?;
     let mut secret_texts = secret_values(&schema, &secret_pairs)?;
     fill_missing_secrets(&schema, &mut secret_texts, interactive)?;
@@ -2517,5 +2525,316 @@ mod tests {
         assert!(card.ephemeral_only());
         let rendered = card.render();
         assert!(rendered.contains("never saved to the Vault"), "{rendered}");
+    }
+
+    #[test]
+    fn vault_submit_builds_legacy_structured_and_grant_commands_and_refuses_contradictions() {
+        use neha::surface::CommandCall;
+        use neha_space::commands::responses::VaultSubmitResult;
+
+        let directory = tempfile::tempdir().unwrap();
+        let value_file = write(&directory, "value", "file-secret-4f2c\n");
+        let key_body =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-body\n-----END OPENSSH PRIVATE KEY-----\n";
+        let key_file = write(&directory, "id_ed25519", key_body);
+
+        // 1. Legacy permanent save uses the old `VaultSubmit` command and consumes `--secret-file value=...`.
+        let legacy_view = vault_request();
+        let legacy_card = crate::cli::CredentialCard::from_view(&legacy_view);
+        let call = super::build_vault_submit(
+            &legacy_card,
+            super::VaultSubmitArgs {
+                request: legacy_view.request,
+                grant_entry: None,
+                persistent: false,
+                ephemeral: false,
+                field: Vec::new(),
+                secret_file: vec![format!("value={value_file}")],
+            },
+            false,
+        )
+        .unwrap();
+        match call {
+            CommandCall::VaultSubmit { request, value } => {
+                assert_eq!(request, legacy_view.request);
+                assert_eq!(value.as_str(), "file-secret-4f2c");
+            }
+            other => panic!("expected legacy VaultSubmit, got {other:?}"),
+        }
+
+        // 2. Legacy one-off (`--ephemeral`) uses `VaultSubmitScoped` so an older Space refuses it.
+        let call = super::build_vault_submit(
+            &legacy_card,
+            super::VaultSubmitArgs {
+                request: legacy_view.request,
+                grant_entry: None,
+                persistent: false,
+                ephemeral: true,
+                field: Vec::new(),
+                secret_file: vec![format!("value={value_file}")],
+            },
+            false,
+        )
+        .unwrap();
+        match call {
+            CommandCall::VaultSubmitScoped(submission) => {
+                assert_eq!(submission.request, legacy_view.request);
+                assert!(submission.ephemeral);
+                assert_eq!(
+                    submission.value.as_ref().map(|v| v.as_str()),
+                    Some("file-secret-4f2c")
+                );
+                assert!(submission.secrets.is_none() && submission.grant.is_none());
+            }
+            other => panic!("expected VaultSubmitScoped, got {other:?}"),
+        }
+
+        // 3. Structured request merges card defaults over schema defaults, and `--field` over both.
+        let mut ssh_view = vault_request();
+        ssh_view.template = Some(VaultTemplate::Ssh);
+        ssh_view.defaults = Some(BTreeMap::from([
+            ("host".to_owned(), serde_json::json!("10.0.1.5")),
+            ("port".to_owned(), serde_json::json!(2200)),
+            ("username".to_owned(), serde_json::json!("ubuntu")),
+        ]));
+        let ssh_card = crate::cli::CredentialCard::from_view(&ssh_view);
+        let card_default = super::build_vault_submit(
+            &ssh_card,
+            super::VaultSubmitArgs {
+                request: ssh_view.request,
+                grant_entry: None,
+                persistent: false,
+                ephemeral: true,
+                field: Vec::new(),
+                secret_file: vec![format!("private_key={key_file}")],
+            },
+            false,
+        )
+        .unwrap();
+        match card_default {
+            CommandCall::VaultSubmitScoped(submission) => {
+                assert!(submission.ephemeral);
+                assert!(submission.value.is_none());
+                assert_eq!(
+                    submission.values,
+                    Some(BTreeMap::from([
+                        ("host".to_owned(), serde_json::json!("10.0.1.5")),
+                        ("port".to_owned(), serde_json::json!(2200)),
+                        ("username".to_owned(), serde_json::json!("ubuntu")),
+                    ]))
+                );
+                let secrets: BTreeMap<String, String> = submission
+                    .secrets
+                    .unwrap()
+                    .into_iter()
+                    .map(|(k, v)| (k, v.as_str().to_owned()))
+                    .collect();
+                assert_eq!(
+                    secrets,
+                    BTreeMap::from([("private_key".to_owned(), key_body.to_owned())])
+                );
+            }
+            other => panic!("expected VaultSubmitScoped, got {other:?}"),
+        }
+        let field_override = super::build_vault_submit(
+            &ssh_card,
+            super::VaultSubmitArgs {
+                request: ssh_view.request,
+                grant_entry: None,
+                persistent: false,
+                ephemeral: true,
+                field: vec!["port=2222".to_owned()],
+                secret_file: vec![format!("private_key={key_file}")],
+            },
+            false,
+        )
+        .unwrap();
+        match field_override {
+            CommandCall::VaultSubmitScoped(submission) => {
+                assert_eq!(
+                    submission.values,
+                    Some(BTreeMap::from([
+                        ("host".to_owned(), serde_json::json!("10.0.1.5")),
+                        ("port".to_owned(), serde_json::json!(2222)),
+                        ("username".to_owned(), serde_json::json!("ubuntu")),
+                    ]))
+                );
+            }
+            other => panic!("expected VaultSubmitScoped, got {other:?}"),
+        }
+
+        // 4. Grant uses `VaultSubmitScoped`, keeps grant scope separate from one-off entry save.
+        let entry = Id::new();
+        let grant_call = super::build_vault_submit(
+            &legacy_card,
+            super::VaultSubmitArgs {
+                request: legacy_view.request,
+                grant_entry: Some(entry),
+                persistent: false,
+                ephemeral: true,
+                field: Vec::new(),
+                secret_file: Vec::new(),
+            },
+            false,
+        )
+        .unwrap();
+        match grant_call {
+            CommandCall::VaultSubmitScoped(submission) => {
+                let grant = submission.grant.expect("grant names entry");
+                assert_eq!(grant.entry, entry);
+                assert!(!grant.persistent, "--ephemeral makes a one-off grant");
+                assert!(!submission.ephemeral, "a grant saves no one-off entry");
+                assert!(submission.value.is_none() && submission.secrets.is_none());
+            }
+            other => panic!("expected VaultSubmitScoped grant, got {other:?}"),
+        }
+
+        // 5. Contradictory options are refused before any command is sent.
+        let grant_with_secret = super::build_vault_submit(
+            &legacy_card,
+            super::VaultSubmitArgs {
+                request: legacy_view.request,
+                grant_entry: Some(entry),
+                persistent: false,
+                ephemeral: false,
+                field: Vec::new(),
+                secret_file: vec![format!("value={value_file}")],
+            },
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            grant_with_secret.contains("takes no"),
+            "{grant_with_secret}"
+        );
+
+        let legacy_with_field = super::build_vault_submit(
+            &legacy_card,
+            super::VaultSubmitArgs {
+                request: legacy_view.request,
+                grant_entry: None,
+                persistent: false,
+                ephemeral: false,
+                field: vec!["host=x".to_owned()],
+                secret_file: Vec::new(),
+            },
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            legacy_with_field.contains("no public field"),
+            "{legacy_with_field}"
+        );
+
+        let legacy_with_wrong_secret_key = super::build_vault_submit(
+            &legacy_card,
+            super::VaultSubmitArgs {
+                request: legacy_view.request,
+                grant_entry: None,
+                persistent: false,
+                ephemeral: false,
+                field: Vec::new(),
+                secret_file: vec![format!("private_key={value_file}")],
+            },
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            legacy_with_wrong_secret_key.contains("value="),
+            "{legacy_with_wrong_secret_key}"
+        );
+
+        let persistent_without_grant = super::build_vault_submit(
+            &legacy_card,
+            super::VaultSubmitArgs {
+                request: legacy_view.request,
+                grant_entry: None,
+                persistent: true,
+                ephemeral: false,
+                field: Vec::new(),
+                secret_file: vec![format!("value={value_file}")],
+            },
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            persistent_without_grant.contains("--persistent"),
+            "{persistent_without_grant}"
+        );
+
+        let mut otp_view = vault_request();
+        otp_view.ephemeral_only = Some(true);
+        let otp_card = crate::cli::CredentialCard::from_view(&otp_view);
+        let grant_on_one_off = super::build_vault_submit(
+            &otp_card,
+            super::VaultSubmitArgs {
+                request: otp_view.request,
+                grant_entry: Some(entry),
+                persistent: false,
+                ephemeral: false,
+                field: Vec::new(),
+                secret_file: Vec::new(),
+            },
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            grant_on_one_off.contains("--grant-entry"),
+            "{grant_on_one_off}"
+        );
+
+        // 6. Output formatting distinguishes saved, one-off, and granted entries.
+        let run = Id::new();
+        let user = Id::new();
+        let req = legacy_view.request;
+        let saved: VaultSubmitResult = serde_json::from_value(serde_json::json!({
+            "request": req,
+            "entry": entry,
+            "run": run,
+            "user": user,
+            "granted": false,
+            "ephemeral": false,
+        }))
+        .unwrap();
+        assert!(
+            crate::cli::submitted_line(&saved, req)
+                .unwrap()
+                .contains(&format!("Saved Vault entry {entry} for request {req}"))
+        );
+        let one_off: VaultSubmitResult = serde_json::from_value(serde_json::json!({
+            "request": req,
+            "entry": entry,
+            "run": run,
+            "user": user,
+            "granted": false,
+            "ephemeral": true,
+        }))
+        .unwrap();
+        assert!(
+            crate::cli::submitted_line(&one_off, req)
+                .unwrap()
+                .contains(&format!(
+                    "Saved one-off Vault entry {entry} for request {req}"
+                ))
+        );
+        let granted: VaultSubmitResult = serde_json::from_value(serde_json::json!({
+            "request": req,
+            "entry": entry,
+            "run": run,
+            "user": user,
+            "granted": true,
+            "ephemeral": false,
+        }))
+        .unwrap();
+        assert!(
+            crate::cli::submitted_line(&granted, req)
+                .unwrap()
+                .contains(&format!("Granted Vault entry {entry} for request {req}"))
+        );
     }
 }
