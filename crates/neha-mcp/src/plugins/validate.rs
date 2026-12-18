@@ -9,8 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use neha::record::{
-    MAX_SKILL_BODY_BYTES, OutgoingDraftKind, OutgoingDraftSpec, valid_script_name,
-    valid_skill_file_path,
+    MAX_SKILL_BODY_BYTES, OutgoingDraftSpec, valid_script_name, valid_skill_file_path,
 };
 use semver::{Version, VersionReq};
 
@@ -701,86 +700,7 @@ fn parse_outgoing_draft_spec(
     value: &serde_json::Value,
     script: bool,
 ) -> Result<OutgoingDraftSpec, String> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| "it is not an object".to_owned())?;
-    let source = object
-        .get("source")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "it names no source".to_owned())?
-        .to_owned();
-    let kind = object
-        .get("kind")
-        .and_then(serde_json::Value::as_str)
-        .and_then(OutgoingDraftKind::parse)
-        .ok_or_else(|| "it names no known kind".to_owned())?;
-    let mut flags = BTreeMap::new();
-    let mut keys = BTreeMap::new();
-    if let Some(value) = object.get("flags") {
-        let map = value
-            .as_object()
-            .ok_or_else(|| "its flags are not an object".to_owned())?;
-        for (field, target) in map {
-            let target = target
-                .as_str()
-                .ok_or_else(|| "a flags target is not text".to_owned())?;
-            flags.insert(field.clone(), target.to_owned());
-        }
-    }
-    if let Some(value) = object.get("keys") {
-        let map = value
-            .as_object()
-            .ok_or_else(|| "its keys are not an object".to_owned())?;
-        for (field, target) in map {
-            let target = target
-                .as_str()
-                .ok_or_else(|| "a keys target is not text".to_owned())?;
-            keys.insert(field.clone(), target.to_owned());
-        }
-    }
-    // Accept the compact form: `{source, kind, to: "--to", subject: ...}`.
-    for (field, target) in object {
-        if matches!(
-            field.as_str(),
-            "source" | "kind" | "flags" | "keys" | "replyLink" | "reply_link"
-        ) {
-            continue;
-        }
-        if !neha::record::OUTGOING_DRAFT_FIELDS.contains(&field.as_str()) {
-            return Err(format!("it names unknown field {field:?}"));
-        }
-        let target = target
-            .as_str()
-            .ok_or_else(|| format!("its {field:?} target is not text"))?;
-        if script {
-            flags.insert(field.clone(), target.to_owned());
-        } else {
-            keys.insert(field.clone(), target.to_owned());
-        }
-    }
-    let reply_link = object
-        .get("replyLink")
-        .or_else(|| object.get("reply_link"))
-        .map(|value| {
-            value
-                .as_str()
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| "its reply link is not text".to_owned())
-        })
-        .transpose()?;
-    let spec = OutgoingDraftSpec {
-        source,
-        kind,
-        flags,
-        keys,
-        reply_link,
-    };
-    if script {
-        spec.validate_script()?;
-    } else {
-        spec.validate_mcp()?;
-    }
-    Ok(spec)
+    OutgoingDraftSpec::parse_manifest(value, script)
 }
 
 /// Reads the `authRequiredServers` names from the client extension.

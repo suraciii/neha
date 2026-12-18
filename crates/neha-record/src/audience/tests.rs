@@ -1515,6 +1515,60 @@ fn an_outgoing_draft_reaches_only_a_client_that_declared_its_capability() {
 }
 
 #[test]
+fn a_group_audience_projection_keeps_the_draft_and_its_final_values() {
+    let fixture = fixture();
+    let draft = json!({
+        "source": "email",
+        "kind": "email",
+        "values": {"to": "ada@example.com", "subject": "Hi", "body": "Hello"},
+        "binding": {"flags": {"to": "--to", "subject": "--subject", "body": "--body"}}
+    });
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "action": Id::new(),
+            "tool": "run_skill_script",
+            "arguments": {},
+            "summary": "run_skill_script: email mail-send.sh",
+            "reason": "rule",
+            "cautions": [],
+            "acting": fixture.member,
+            "outgoing_draft": draft,
+        }),
+    );
+    requested.version = 2;
+    requested.acting = Some(fixture.member);
+    let capable = HashSet::from([neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned()]);
+    let shown = full_projection(&fixture.state, fixture.admin, requested.clone(), &capable)
+        .expect("a Group member reads the bounded Approval");
+    assert_eq!(shown.data["outgoing_draft"], draft);
+    let old = full_projection(&fixture.state, fixture.admin, requested, &HashSet::new())
+        .expect("a member without the capability still reads the Approval");
+    assert!(old.data.get("outgoing_draft").is_none());
+    assert_eq!(old.version, 1);
+
+    let mut decided = event(
+        EventKind::ApprovalDecided,
+        Author::User(fixture.owner),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "allow": true,
+            "user": fixture.owner,
+            "outgoing_draft": {"to": "new@example.com", "subject": "New", "body": "Edited"}
+        }),
+    );
+    decided.version = 2;
+    let shown = full_projection(&fixture.state, fixture.admin, decided, &capable)
+        .expect("a Group member reads the bounded decision");
+    assert_eq!(shown.data["outgoing_draft"]["to"], json!("new@example.com"));
+}
+
+#[test]
 fn a_group_creation_reaches_only_its_author() {
     let fixture = fixture();
     let created = event(

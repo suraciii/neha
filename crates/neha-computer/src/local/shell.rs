@@ -2520,24 +2520,29 @@ fn script_command(path: &str, arguments: &[String]) -> String {
 /// text the script's author wrote, and no other word from it may name a
 /// program.
 #[cfg(unix)]
-const CONTAINER_INTERPRETERS: [&str; 12] = [
-    "/bin/sh",
-    "/usr/bin/sh",
-    "sh",
-    "/bin/bash",
-    "/usr/bin/bash",
-    "bash",
-    "/usr/bin/python3",
-    "/usr/local/bin/python3",
-    "python3",
-    "/usr/bin/node",
-    "/usr/local/bin/node",
-    "node",
+const CONTAINER_INTERPRETERS: [(&str, &str); 12] = [
+    ("/bin/sh", "/bin/sh"),
+    ("/usr/bin/sh", "/usr/bin/sh"),
+    ("sh", "/bin/sh"),
+    ("/bin/bash", "/bin/bash"),
+    ("/usr/bin/bash", "/usr/bin/bash"),
+    ("bash", "/bin/bash"),
+    ("/usr/bin/python3", "/usr/bin/python3"),
+    ("/usr/local/bin/python3", "/usr/local/bin/python3"),
+    ("python3", "/usr/bin/python3"),
+    ("/usr/bin/node", "/usr/bin/node"),
+    ("/usr/local/bin/node", "/usr/local/bin/node"),
+    ("node", "/usr/local/bin/node"),
 ];
 
 /// The programs `#!/usr/bin/env` may look up for a Worker container's script.
 #[cfg(unix)]
-const CONTAINER_ENV_INTERPRETERS: [&str; 4] = ["sh", "bash", "python3", "node"];
+const CONTAINER_ENV_INTERPRETERS: [(&str, &str); 4] = [
+    ("sh", "/bin/sh"),
+    ("bash", "/bin/bash"),
+    ("python3", "/usr/bin/python3"),
+    ("node", "/usr/local/bin/node"),
+];
 
 /// The one program that resolves an interpreter by name.
 #[cfg(unix)]
@@ -2602,15 +2607,13 @@ fn container_script_interpreter(name: &str, content: &str) -> Result<Vec<&'stati
     match (words.next(), words.next(), words.next()) {
         (Some(interpreter), None, None) => CONTAINER_INTERPRETERS
             .iter()
-            .copied()
-            .find(|allowed| *allowed == interpreter)
-            .map(|interpreter| vec![interpreter])
+            .find(|(allowed, _)| *allowed == interpreter)
+            .map(|(_, resolved)| vec![*resolved])
             .ok_or_else(|| refused.to_owned()),
         (Some(env), Some(lookup), None) if env == CONTAINER_ENV => CONTAINER_ENV_INTERPRETERS
             .iter()
-            .copied()
-            .find(|allowed| *allowed == lookup)
-            .map(|lookup| vec![CONTAINER_ENV, lookup])
+            .find(|(allowed, _)| *allowed == lookup)
+            .map(|(_, resolved)| vec![*resolved])
             .ok_or_else(|| refused.to_owned()),
         _ => Err(refused.to_owned()),
     }
@@ -4636,19 +4639,19 @@ mod script_tests {
             ("#!/usr/local/bin/python3", "'/usr/local/bin/python3'"),
             ("#!/usr/bin/node", "'/usr/bin/node'"),
             ("#!/usr/local/bin/node", "'/usr/local/bin/node'"),
-            ("#!sh", "'sh'"),
-            ("#!bash", "'bash'"),
-            ("#!python3", "'python3'"),
-            ("#!node", "'node'"),
-            ("#!/usr/bin/env sh", "'/usr/bin/env' 'sh'"),
-            ("#!/usr/bin/env bash", "'/usr/bin/env' 'bash'"),
-            ("#!/usr/bin/env python3", "'/usr/bin/env' 'python3'"),
-            ("#!/usr/bin/env node", "'/usr/bin/env' 'node'"),
+            ("#!sh", "'/bin/sh'"),
+            ("#!bash", "'/bin/bash'"),
+            ("#!python3", "'/usr/bin/python3'"),
+            ("#!node", "'/usr/local/bin/node'"),
+            ("#!/usr/bin/env sh", "'/bin/sh'"),
+            ("#!/usr/bin/env bash", "'/bin/bash'"),
+            ("#!/usr/bin/env python3", "'/usr/bin/python3'"),
+            ("#!/usr/bin/env node", "'/usr/local/bin/node'"),
             // What the kernel reads the same way: a blank after the `#!`,
             // a tab between `env` and its lookup, and a Windows line ending.
             ("#! /bin/sh", "'/bin/sh'"),
             ("#!/bin/sh  ", "'/bin/sh'"),
-            ("#!/usr/bin/env\tsh", "'/usr/bin/env' 'sh'"),
+            ("#!/usr/bin/env\tsh", "'/bin/sh'"),
             ("#!/bin/sh\r", "'/bin/sh'"),
         ] {
             let content = format!("{line}\nexit 0\n");

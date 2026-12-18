@@ -244,7 +244,7 @@ pub(crate) async fn approval_decide(
     let final_draft: Option<neha::record::OutgoingDraftValues> = if allow {
         match (&view.outgoing_draft, outgoing_draft) {
             (Some(original), Some(edited)) => {
-                let mut edited = edited;
+                let mut edited = original.normalized_edited(edited);
                 edited.subject = edited
                     .subject
                     .and_then(|subject| (!subject.trim().is_empty()).then_some(subject));

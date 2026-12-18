@@ -399,7 +399,11 @@ impl EventKind {
     #[must_use]
     pub const fn supported_version(self) -> u16 {
         match self {
-            Self::SkillAdded => 2,
+            // Version 3 adds the safety metadata on a skill's scripts
+            // (`external_read`, `always_ask`, `outgoing_draft`). A reader that
+            // predates it refuses the event instead of silently dropping the
+            // metadata and running a script without its approval gate.
+            Self::SkillAdded | Self::SkillUpdated => 3,
             // Version 2 added the app Card's server and sandbox permissions.
             // Version 3 adds the app context a Message carries for its Run. A
             // reader that predates either refuses the event as a newer version
@@ -454,6 +458,24 @@ impl EventKind {
         {
             return Err(EventDataError::Data(
                 "a skill with references or assets requires version 2".to_owned(),
+            ));
+        }
+        if matches!(self, Self::SkillAdded | Self::SkillUpdated)
+            && version < 3
+            && data
+                .as_object()
+                .and_then(|event| event.get("scripts"))
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|scripts| {
+                    scripts.iter().any(|script| {
+                        script.get("external_read").is_some()
+                            || script.get("always_ask").is_some()
+                            || script.get("outgoing_draft").is_some()
+                    })
+                })
+        {
+            return Err(EventDataError::Data(
+                "a skill whose scripts carry safety metadata requires version 3".to_owned(),
             ));
         }
         if matches!(

@@ -147,6 +147,14 @@ export function normalizeOutgoingDraftValues(values: OutgoingDraftValues): Outgo
   };
 }
 
+/** Whether the draft's declaration actually maps one canonical field. */
+export function outgoingDraftMapsField(
+  binding: OutgoingDraftBinding,
+  field: "to" | "subject" | "body",
+): boolean {
+  return Object.hasOwn(binding.flags ?? {}, field) || Object.hasOwn(binding.keys ?? {}, field);
+}
+
 // Plain text a copy control writes: the recipient, optional subject, and body.
 export function outgoingDraftCopyText(values: OutgoingDraftValues, language?: Locale): string {
   const lines = [`${t("outgoingDraft.to", undefined, language)}: ${values.to}`];

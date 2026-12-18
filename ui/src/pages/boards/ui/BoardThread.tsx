@@ -354,6 +354,9 @@ export default function BoardThread(props: BoardThreadProps) {
           {
             decided: decision.decided,
             ...(decision.lasting === undefined ? {} : { lasting: decision.lasting }),
+            ...(decision.outgoingDraft === undefined
+              ? {}
+              : { outgoingDraft: decision.outgoingDraft }),
           },
         ]),
       );
@@ -479,7 +482,18 @@ export default function BoardThread(props: BoardThreadProps) {
     readableApprovals().filter(
       (approval) => approval.decided === true || approval.decided === false,
     );
-  const shownApprovals = () => [...waitingApprovals(), ...answeredApprovals()];
+  const expiredDraftApprovals = () =>
+    readableApprovals().filter(
+      (approval) =>
+        approval.expired === true &&
+        approval.outgoing_draft !== undefined &&
+        approval.outgoing_draft !== null,
+    );
+  const shownApprovals = () => [
+    ...waitingApprovals(),
+    ...expiredDraftApprovals(),
+    ...answeredApprovals(),
+  ];
   const waitingQuestions = () => {
     const ids = messageIds();
     return questions().filter(
@@ -526,7 +540,8 @@ export default function BoardThread(props: BoardThreadProps) {
       waitingCredentials().length +
       (takeover() === null ? 0 : 1) >
     0;
-  const requestCards = () => waitingCards() || answeredApprovals().length > 0;
+  const requestCards = () =>
+    waitingCards() || expiredDraftApprovals().length > 0 || answeredApprovals().length > 0;
 
   async function decideApproval(
     approval: Approval | ApprovalAudienceView,

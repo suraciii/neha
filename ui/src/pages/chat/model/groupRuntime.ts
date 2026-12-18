@@ -189,7 +189,16 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     deps.setChatState((draft) => {
       const cards = draft.groupApprovals[conversation] ?? [];
       if (!deps.isGroupConversation(conversation)) {
-        const remaining = cards.filter((card) => card.approval !== approval);
+        // A Board hides outer Cards once they expire, but an outgoing draft
+        // keeps its original text read-only as a record of what was not sent.
+        const keepsDraft = (card: GroupApproval) =>
+          "outgoing_draft" in card &&
+          card.outgoing_draft !== undefined &&
+          card.outgoing_draft !== null;
+        for (const card of cards) {
+          if (card.approval === approval && keepsDraft(card)) card.expired = true;
+        }
+        const remaining = cards.filter((card) => card.approval !== approval || keepsDraft(card));
         if (remaining.length === 0) delete draft.groupApprovals[conversation];
         else draft.groupApprovals[conversation] = remaining;
         return;

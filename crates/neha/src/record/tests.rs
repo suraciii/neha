@@ -79,7 +79,8 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
         "scripts": [],
     });
     let author = Author::User(Id::new());
-    assert_eq!(EventKind::SkillAdded.supported_version(), 2);
+    assert_eq!(EventKind::SkillAdded.supported_version(), 3);
+    assert_eq!(EventKind::SkillUpdated.supported_version(), 3);
     assert_eq!(EventKind::PluginUpdated.supported_version(), 1);
     assert!(
         EventDraft::new(EventKind::SkillAdded, author, data.clone())
@@ -107,10 +108,34 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
         Err(EventDataError::Data(_))
     ));
     assert!(matches!(
-        EventDraft::new(EventKind::SkillAdded, author, data)
-            .at_version(3)
+        EventDraft::new(EventKind::SkillAdded, author, data.clone())
+            .at_version(4)
             .validate(),
-        Err(EventDataError::Version(3))
+        Err(EventDataError::Version(4))
+    ));
+    let mut script_metadata = data;
+    script_metadata["scripts"] = serde_json::json!([{
+        "name": "mail-send.sh",
+        "sha256": "a".repeat(64),
+        "external_read": true,
+    }]);
+    assert!(matches!(
+        EventDraft::new(EventKind::SkillAdded, author, script_metadata.clone())
+            .at_version(2)
+            .validate(),
+        Err(EventDataError::Data(_))
+    ));
+    assert!(
+        EventDraft::new(EventKind::SkillAdded, author, script_metadata.clone())
+            .at_version(3)
+            .validate()
+            .is_ok()
+    );
+    assert!(matches!(
+        EventDraft::new(EventKind::SkillUpdated, author, script_metadata)
+            .at_version(2)
+            .validate(),
+        Err(EventDataError::Data(_))
     ));
 }
 

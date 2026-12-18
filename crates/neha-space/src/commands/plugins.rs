@@ -2555,20 +2555,29 @@ fn component_events(
         });
         let id = existing.map_or_else(Id::new, |old| old.id);
         skill_ids.push(id);
+        let safety_metadata = files.scripts.iter().any(|script| {
+            script.external_read || script.always_ask || script.outgoing_draft.is_some()
+        });
         if existing.is_some() {
             matched_skills.insert(id);
-            skill_drafts.push(EventDraft::new(
+            let mut draft = EventDraft::new(
                 EventKind::SkillUpdated,
                 Author::User(account),
                 skill_event_data(skill, id, *plugin, files),
-            ));
+            );
+            if safety_metadata {
+                draft = draft.at_version(3);
+            }
+            skill_drafts.push(draft);
         } else {
             let mut draft = EventDraft::new(
                 EventKind::SkillAdded,
                 Author::User(account),
                 skill_event_data(skill, id, *plugin, files),
             );
-            if !files.references.is_empty() || !files.assets.is_empty() {
+            if safety_metadata {
+                draft = draft.at_version(3);
+            } else if !files.references.is_empty() || !files.assets.is_empty() {
                 draft = draft.at_version(2);
             }
             skill_drafts.push(draft);

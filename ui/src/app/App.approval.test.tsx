@@ -176,7 +176,9 @@ describe("App with approvals", () => {
       lasting: false,
       outgoing_draft: { to: "ada@example.com", body: "Edited in Chat." },
     });
-    await waitFor(() => expect(element(view, ".approval__outcome").textContent).toBe("Sent"));
+    await waitFor(() =>
+      expect(element(view, ".approval__outcome").textContent).toBe("Approved to send"),
+    );
     expect(
       view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]')?.value,
     ).toBe("Edited in Chat.");

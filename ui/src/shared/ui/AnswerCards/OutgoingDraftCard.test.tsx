@@ -121,7 +121,9 @@ describe("OutgoingDraftCard", () => {
       body: "Updated body.",
     });
     // The card freezes on the final sent values and offers no further edits.
-    expect(view.container.querySelector(".approval__outcome")?.textContent).toBe("Sent");
+    expect(view.container.querySelector(".approval__outcome")?.textContent).toBe(
+      "Approved to send",
+    );
     expect(field(view.container, "outgoing_draft_to").value).toBe("bob@example.com");
     expect(field(view.container, "outgoing_draft_subject").value).toBe("");
     expect(field(view.container, "outgoing_draft_body").value).toBe("Updated body.");
@@ -146,6 +148,28 @@ describe("OutgoingDraftCard", () => {
     expect(button(view.container, "Publish")).toBeTruthy();
     expect(view.container.querySelector("button")?.textContent).toContain("Publish");
     expect(field(view.container, "outgoing_draft_to").placeholder).toBe("Recipient or target");
+  });
+
+  it("only edits and validates the fields its binding maps", () => {
+    const view = liveDraft(
+      draft({
+        source: "chat",
+        kind: "message",
+        values: { to: "general", body: "Original message." },
+        binding: { flags: { to: "--to", body: "--body" } },
+      }),
+    );
+    expect(view.container.querySelector('input[name="outgoing_draft_subject"]')).toBeNull();
+    solidFlush(() =>
+      fireEvent.input(field(view.container, "outgoing_draft_body"), {
+        target: { value: "Edited message." },
+      }),
+    );
+    solidFlush(() => fireEvent.click(button(view.container, "Send")));
+    expect(view.onSent).toHaveBeenCalledWith({
+      to: "general",
+      body: "Edited message.",
+    });
   });
 
   it("disables sending while invalid and explains each fix", () => {
@@ -213,7 +237,9 @@ describe("OutgoingDraftCard", () => {
         onSend={() => undefined}
       />
     ));
-    expect(view.container.querySelector(".approval__outcome")?.textContent).toBe("Sent");
+    expect(view.container.querySelector(".approval__outcome")?.textContent).toBe(
+      "Approved to send",
+    );
     expect(field(view.container, "outgoing_draft_to").value).toBe("final@example.com");
     expect(field(view.container, "outgoing_draft_subject").value).toBe("Final");
     expect(field(view.container, "outgoing_draft_body").value).toBe("Final body.");

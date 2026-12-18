@@ -723,7 +723,7 @@ fn write_outgoing_draft(
     }
     writeln!(out, "{indent}body {}", escape_text(&values.body))?;
     if final_values.is_some() {
-        writeln!(out, "{indent}sent true")?;
+        writeln!(out, "{indent}send approved; the Run reports the result")?;
     }
     Ok(())
 }

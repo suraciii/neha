@@ -65,20 +65,38 @@ pub fn skill_script_external_read(
     state: &crate::state::State,
     skill: Option<Id>,
     script: Option<&str>,
+    script_sha256: Option<&str>,
 ) -> bool {
     let (Some(skill), Some(script)) = (skill, script) else {
         return false;
     };
-    state
-        .skills
+    let Some(view) = state.skills.iter().find(|view| view.id == skill) else {
+        // The Skill left the record after the action ran. Its metadata is no
+        // longer available, so history cannot prove the script was not an
+        // external read: fail closed.
+        return true;
+    };
+    let Some(candidate) = view
+        .scripts
         .iter()
-        .find(|view| view.id == skill)
-        .and_then(|view| {
-            view.scripts
-                .iter()
-                .find(|candidate| candidate.name == script)
-        })
-        .is_some_and(|script| script.external_read)
+        .find(|candidate| candidate.name == script)
+    else {
+        return true;
+    };
+    match script_sha256 {
+        Some(sha256) if candidate.sha256 == sha256 => candidate.external_read,
+        Some(_) => {
+            // The installed script changed after this action; the current
+            // declaration describes different bytes, so it cannot clear the
+            // recorded read. Fail closed.
+            true
+        }
+        None => {
+            // A record written without the digest cannot be checked against
+            // the installed declaration: treat the historical read as external.
+            true
+        }
+    }
 }
 
 /// Returns whether one built-in tool reads the open web.
@@ -383,8 +401,12 @@ impl Axis {
         action: &ActionView,
         home: Option<Id>,
     ) -> bool {
-        let external_script =
-            skill_script_external_read(state, action.skill, action.script.as_deref());
+        let external_script = skill_script_external_read(
+            state,
+            action.skill,
+            action.script.as_deref(),
+            action.script_sha256.as_deref(),
+        );
         match self {
             Self::Tainted => {
                 external_script || action_taints(&action.tool, action.server, action.computer, home)
@@ -950,6 +972,7 @@ mod tests {
         let home = Id::new();
         let skill = Id::new();
         let script = "mail-read.sh";
+        let sha256 = "a".repeat(64);
         let action: ActionView = serde_json::from_value(serde_json::json!({
             "id": Id::new(),
             "step": 1,
@@ -958,6 +981,7 @@ mod tests {
             "computer": home,
             "skill": skill,
             "script": script,
+            "script_sha256": sha256,
             "status": "succeeded",
             "output": "mail body",
             "truncated": false,
@@ -974,7 +998,7 @@ mod tests {
             body: "Mail".to_owned(),
             scripts: vec![neha::record::SkillScript {
                 name: script.to_owned(),
-                sha256: "a".repeat(64),
+                sha256: sha256.clone(),
                 external_read: false,
                 always_ask: false,
                 outgoing_draft: None,
@@ -999,6 +1023,63 @@ mod tests {
             "a declared external-read script is external even on its Home"
         );
         assert!(Axis::Tainted.action_taints(&state, &action, Some(home)));
+    }
+
+    #[test]
+    fn historical_external_read_metadata_cannot_be_washed_by_updating_or_deleting_the_skill() {
+        let home = Id::new();
+        let skill = Id::new();
+        let script = "mail-read.sh";
+        let sha256 = "a".repeat(64);
+        let action: ActionView = serde_json::from_value(serde_json::json!({
+            "id": Id::new(),
+            "step": 1,
+            "tool": "run_skill_script",
+            "arguments": {},
+            "computer": home,
+            "skill": skill,
+            "script": script,
+            "script_sha256": sha256,
+            "status": "succeeded",
+            "output": "mail body",
+            "truncated": false,
+            "omitted_bytes": 0,
+        }))
+        .expect("an action view");
+        let mut state = State::default();
+        state.skills.push(SkillView {
+            id: skill,
+            library: neha::record::SkillLibrary::Space,
+            bot: None,
+            name: "email".to_owned(),
+            description: "Mail".to_owned(),
+            body: "Mail".to_owned(),
+            scripts: vec![neha::record::SkillScript {
+                name: script.to_owned(),
+                sha256,
+                external_read: true,
+                always_ask: false,
+                outgoing_draft: None,
+            }],
+            references: Vec::new(),
+            assets: Vec::new(),
+            by: Id::new(),
+            plugin: None,
+            seq: Seq::ZERO,
+        });
+        assert!(Axis::External.action_taints(&state, &action, Some(home)));
+
+        // A plugin update replaces the installed script with new bytes that no
+        // longer declare externalRead. The old action's digest no longer
+        // matches, so history cannot be cleared by the newer declaration.
+        state.skills[0].scripts[0].sha256 = "b".repeat(64);
+        state.skills[0].scripts[0].external_read = false;
+        assert!(Axis::External.action_taints(&state, &action, Some(home)));
+
+        // Removing the Skill entirely leaves no historical metadata: fail
+        // closed as an external read.
+        state.skills.clear();
+        assert!(Axis::External.action_taints(&state, &action, Some(home)));
     }
 
     #[test]

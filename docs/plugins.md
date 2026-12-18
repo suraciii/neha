@@ -757,13 +757,19 @@ one of these paths instead:
    `"--oauth", "--token-mode", "user_access_token"` to `args`:
 
    ```bash
+   read -rsp 'Lark app secret: ' LARK_APP_SECRET; echo
    npx -y @larksuiteoapi/lark-mcp login \
-     -a cli_xxxxxxxxx -s '<app-secret>'
+     -a cli_xxxxxxxxx -s "$LARK_APP_SECRET"
+   unset LARK_APP_SECRET
    ```
 
-   Run the login in your own terminal on the Local Computer and clear your
-   shell history afterwards; the secret stays on that machine. Without a user
-   login, the server calls APIs with the application identity.
+   The official tool takes the secret as an argument, so while this one-time
+   login runs, another process owned by the same machine user can see it in
+   the command line. Run the login only on a trusted Local Computer (not a
+   shared machine), do not put the secret in shell history or scripts, and use
+   the self-hosted server below with `APP_SECRET` in the environment for shared
+   deployments. Without a user login, the server calls APIs with the
+   application identity.
 
 ### Self-hosted HTTPS server
 

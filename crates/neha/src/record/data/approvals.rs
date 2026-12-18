@@ -237,19 +237,34 @@ impl OutgoingDraftSpec {
         }
         if !self.flags.is_empty() {
             validate_binding_map(&self.flags, true)?;
-            Ok(OutgoingDraftBinding {
+            let binding = OutgoingDraftBinding {
                 flags: self.flags.clone(),
                 keys: Default::default(),
-            })
+            };
+            self.check_binding_kind(&binding)?;
+            Ok(binding)
         } else if !self.keys.is_empty() {
             validate_binding_map(&self.keys, false)?;
-            Ok(OutgoingDraftBinding {
+            let binding = OutgoingDraftBinding {
                 flags: Default::default(),
                 keys: self.keys.clone(),
-            })
+            };
+            self.check_binding_kind(&binding)?;
+            Ok(binding)
         } else {
             Err("an outgoing draft binding needs a flags or keys map".to_owned())
         }
+    }
+
+    /// Checks that a binding names the fields its kind must send.
+    fn check_binding_kind(&self, binding: &OutgoingDraftBinding) -> Result<(), String> {
+        if self.kind != OutgoingDraftKind::Email
+            && !binding.flags.contains_key("body")
+            && !binding.keys.contains_key("body")
+        {
+            return Err("a message or post outgoing draft maps the body field".to_owned());
+        }
+        Ok(())
     }
 
     /// Validates a script's declaration: it maps canonical fields to flags.
@@ -272,6 +287,95 @@ impl OutgoingDraftSpec {
             return Err("an MCP outgoing draft needs a keys map".to_owned());
         }
         self.binding().map(|_| ())
+    }
+
+    /// Reads one declaration from a plugin manifest's outgoing-draft object.
+    ///
+    /// Accepts the documented `{source, kind, flags}` / `{source, kind, keys}`
+    /// shape, the compact `{source, kind, to, subject, body}` shape, and either
+    /// spelling of the optional reply link. Unknown fields are refused so a
+    /// malformed declaration can fall back to a forced approval instead of
+    /// silently permitting an outgoing call.
+    pub fn parse_manifest(value: &serde_json::Value, script: bool) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "it is not an object".to_owned())?;
+        let source = object
+            .get("source")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "it names no source".to_owned())?
+            .to_owned();
+        let kind = object
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .and_then(OutgoingDraftKind::parse)
+            .ok_or_else(|| "it names no known kind".to_owned())?;
+        let mut flags = std::collections::BTreeMap::new();
+        let mut keys = std::collections::BTreeMap::new();
+        if let Some(value) = object.get("flags") {
+            let map = value
+                .as_object()
+                .ok_or_else(|| "its flags are not an object".to_owned())?;
+            for (field, target) in map {
+                let target = target
+                    .as_str()
+                    .ok_or_else(|| "a flags target is not text".to_owned())?;
+                flags.insert(field.clone(), target.to_owned());
+            }
+        }
+        if let Some(value) = object.get("keys") {
+            let map = value
+                .as_object()
+                .ok_or_else(|| "its keys are not an object".to_owned())?;
+            for (field, target) in map {
+                let target = target
+                    .as_str()
+                    .ok_or_else(|| "a keys target is not text".to_owned())?;
+                keys.insert(field.clone(), target.to_owned());
+            }
+        }
+        for (field, target) in object {
+            if matches!(
+                field.as_str(),
+                "source" | "kind" | "flags" | "keys" | "replyLink" | "reply_link"
+            ) {
+                continue;
+            }
+            if !OUTGOING_DRAFT_FIELDS.contains(&field.as_str()) {
+                return Err(format!("it names unknown field {field:?}"));
+            }
+            let target = target
+                .as_str()
+                .ok_or_else(|| format!("its {field:?} target is not text"))?;
+            if script {
+                flags.insert(field.clone(), target.to_owned());
+            } else {
+                keys.insert(field.clone(), target.to_owned());
+            }
+        }
+        let reply_link = object
+            .get("replyLink")
+            .or_else(|| object.get("reply_link"))
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| "its reply link is not text".to_owned())
+            })
+            .transpose()?;
+        let spec = Self {
+            source,
+            kind,
+            flags,
+            keys,
+            reply_link,
+        };
+        if script {
+            spec.validate_script()?;
+        } else {
+            spec.validate_mcp()?;
+        }
+        Ok(spec)
     }
 
     /// Builds the concrete draft a call carries, when its arguments hold valid
@@ -356,6 +460,26 @@ impl OutgoingDraft {
         self.values.validate(self.kind)?;
         self.binding.validate()
     }
+
+    /// Clears edited fields the binding does not declare.
+    ///
+    /// Only mapped canonical fields can be rewritten or validated for sending;
+    /// an unmapped field is ignored instead of passing content checks the tool
+    /// never receives.
+    #[must_use]
+    pub fn normalized_edited(&self, mut edited: OutgoingDraftValues) -> OutgoingDraftValues {
+        if !self.binding.flags.contains_key("to") && !self.binding.keys.contains_key("to") {
+            edited.to.clear();
+        }
+        if !self.binding.flags.contains_key("subject") && !self.binding.keys.contains_key("subject")
+        {
+            edited.subject = None;
+        }
+        if !self.binding.flags.contains_key("body") && !self.binding.keys.contains_key("body") {
+            edited.body.clear();
+        }
+        edited
+    }
 }
 
 fn validate_draft_link(link: &str) -> Result<(), String> {
@@ -432,6 +556,7 @@ pub fn apply_outgoing_draft_override(
     edited: &OutgoingDraftValues,
 ) -> Result<serde_json::Value, String> {
     draft.validate()?;
+    let edited = &draft.normalized_edited(edited.clone());
     edited.validate(draft.kind)?;
     let mut object = original_args
         .as_object()
@@ -457,15 +582,22 @@ pub fn apply_outgoing_draft_override(
             if declared.contains(token) {
                 index += 1;
                 if index < original.len() {
-                    let next = original[index].as_str().unwrap_or_default();
-                    if !declared.contains(next) {
-                        index += 1;
-                    }
+                    index += 1;
                 }
                 continue;
             }
             tokens.push(token.to_owned());
             index += 1;
+            // A value belongs to the preceding token. A value that happens to
+            // spell a declared flag is kept with its undeclared flag instead
+            // of being mistaken for a new pair.
+            if token.starts_with('-') && token != "-" && index < original.len() {
+                let value = original[index]
+                    .as_str()
+                    .ok_or_else(|| "a script outgoing argument is not text".to_owned())?;
+                tokens.push(value.to_owned());
+                index += 1;
+            }
         }
         let mut push_pair = |field: &str, value: &str| {
             if let Some(flag) = draft.binding.flags.get(field)
@@ -1769,6 +1901,103 @@ mod tests {
                 .draft_from_arguments(&serde_json::json!({"subject": "s", "body": "b"}))
                 .is_none()
         );
+
+        // A value that happens to spell a declared flag belongs to its
+        // undeclared flag and must not be mistaken for a pair to replace.
+        let tricky_original = serde_json::json!({
+            "skill": "email",
+            "script": "mail-send.sh",
+            "arguments": [
+                "send",
+                "--reply-to", "1",
+                "--folder", "--to",
+                "--to", "old@example.com",
+                "--subject", "Old subject",
+                "--body", "old body",
+            ],
+        });
+        let tricky_draft = spec.draft_from_arguments(&tricky_original).unwrap();
+        let effective =
+            apply_outgoing_draft_override(&tricky_original, &tricky_draft, &edited).unwrap();
+        assert_eq!(
+            effective["arguments"],
+            serde_json::json!([
+                "send",
+                "--reply-to",
+                "1",
+                "--folder",
+                "--to",
+                "--to",
+                "new@example.com",
+                "--subject",
+                "New subject",
+                "--body",
+                "new body",
+            ])
+        );
+
+        // A partial binding only edits and validates the fields it maps; an
+        // unmapped subject is ignored instead of faking content the tool never
+        // receives.
+        let partial_spec = OutgoingDraftSpec {
+            source: "email".to_owned(),
+            kind: OutgoingDraftKind::Email,
+            flags: BTreeMap::from([
+                ("to".to_owned(), "--to".to_owned()),
+                ("body".to_owned(), "--body".to_owned()),
+            ]),
+            keys: BTreeMap::new(),
+            reply_link: None,
+        };
+        let partial_original = serde_json::json!({
+            "arguments": [
+                "send",
+                "--to", "old@example.com",
+                "--subject", "Kept original",
+                "--body", "old body",
+            ],
+        });
+        let partial_draft = partial_spec
+            .draft_from_arguments(&partial_original)
+            .unwrap();
+        assert_eq!(partial_draft.values.subject, None);
+        let partial_edited = OutgoingDraftValues {
+            to: "new@example.com".to_owned(),
+            subject: Some("Unmapped\nsubject".to_owned()),
+            body: "new body".to_owned(),
+        };
+        assert_eq!(
+            partial_draft
+                .normalized_edited(partial_edited.clone())
+                .subject,
+            None
+        );
+        let effective =
+            apply_outgoing_draft_override(&partial_original, &partial_draft, &partial_edited)
+                .unwrap();
+        assert_eq!(
+            effective["arguments"],
+            serde_json::json!([
+                "send",
+                "--subject",
+                "Kept original",
+                "--to",
+                "new@example.com",
+                "--body",
+                "new body",
+            ])
+        );
+        let message_without_body = OutgoingDraftSpec {
+            source: "chat".to_owned(),
+            kind: OutgoingDraftKind::Message,
+            flags: BTreeMap::from([
+                ("to".to_owned(), "--to".to_owned()),
+                ("subject".to_owned(), "--subject".to_owned()),
+            ]),
+            keys: BTreeMap::new(),
+            reply_link: None,
+        };
+        assert!(message_without_body.validate_script().is_err());
     }
 
     #[test]

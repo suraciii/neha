@@ -188,7 +188,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
         ),
         package(
             "fastmail",
-            "1.0.0",
+            "1.0.1",
             "Triage your Fastmail inbox, draft replies, and review them before sending.",
             "communication",
             &["fastmail", "email", "inbox", "mail", "triage"],

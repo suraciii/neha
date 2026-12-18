@@ -6,6 +6,7 @@ import {
   normalizeOutgoingDraftValues,
   OUTGOING_DRAFT_ERROR_KEYS,
   outgoingDraftCopyText,
+  outgoingDraftMapsField,
   outgoingDraftSourceLabel,
   safeReplyLink,
   validateOutgoingDraft,
@@ -82,11 +83,13 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   const shownTo = () => (frozen() ? finalValues().to : to());
   const shownSubject = () => (frozen() ? (finalValues().subject ?? "") : subject());
   const shownBody = () => (frozen() ? finalValues().body : body());
+  const mapped = (field: "to" | "subject" | "body") =>
+    outgoingDraftMapsField(props.draft.binding, field);
 
   const currentValues = (): OutgoingDraftValues => ({
-    to: to(),
-    subject: subject(),
-    body: body(),
+    to: mapped("to") ? to() : props.draft.values.to,
+    subject: mapped("subject") ? subject() : undefined,
+    body: mapped("body") ? body() : "",
   });
   const validation = () => validateOutgoingDraft(currentValues(), props.draft.kind);
   const errorText = (error: keyof typeof OUTGOING_DRAFT_ERROR_KEYS | null) =>
@@ -166,7 +169,13 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
       class={`outgoing-draft${props.embedded ? " outgoing-draft--embedded" : ""}`}
       data-draft-kind={props.draft.kind}
       data-draft-state={
-        frozen() ? (props.expired ? "expired" : props.decided ? "sent" : "discarded") : "waiting"
+        frozen()
+          ? props.expired
+            ? "expired"
+            : props.decided
+              ? "approved"
+              : "discarded"
+          : "waiting"
       }
     >
       <Show when={!props.embedded}>
@@ -214,30 +223,34 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
             onInput={(event) => setTo(event.currentTarget.value)}
           />
         </Field>
-        <Field label={t("outgoingDraft.subject")} error={errorText(validation().subject)}>
-          <Input
-            name="outgoing_draft_subject"
-            type="text"
-            autocomplete="off"
-            value={shownSubject()}
-            readonly={!editableNow()}
-            disabled={props.pending === true && editableNow()}
-            placeholder={t("outgoingDraft.subject.placeholder")}
-            onInput={(event) => setSubject(event.currentTarget.value)}
-          />
-        </Field>
-        <Field label={t("outgoingDraft.body")} error={errorText(validation().body)}>
-          <Textarea
-            name="outgoing_draft_body"
-            rows={6}
-            class="outgoing-draft__body"
-            value={shownBody()}
-            readonly={!editableNow()}
-            disabled={props.pending === true && editableNow()}
-            placeholder={t("outgoingDraft.body.placeholder")}
-            onInput={(event) => setBody(event.currentTarget.value)}
-          />
-        </Field>
+        <Show when={mapped("subject")}>
+          <Field label={t("outgoingDraft.subject")} error={errorText(validation().subject)}>
+            <Input
+              name="outgoing_draft_subject"
+              type="text"
+              autocomplete="off"
+              value={shownSubject()}
+              readonly={!editableNow()}
+              disabled={props.pending === true && editableNow()}
+              placeholder={t("outgoingDraft.subject.placeholder")}
+              onInput={(event) => setSubject(event.currentTarget.value)}
+            />
+          </Field>
+        </Show>
+        <Show when={mapped("body")}>
+          <Field label={t("outgoingDraft.body")} error={errorText(validation().body)}>
+            <Textarea
+              name="outgoing_draft_body"
+              rows={6}
+              class="outgoing-draft__body"
+              value={shownBody()}
+              readonly={!editableNow()}
+              disabled={props.pending === true && editableNow()}
+              placeholder={t("outgoingDraft.body.placeholder")}
+              onInput={(event) => setBody(event.currentTarget.value)}
+            />
+          </Field>
+        </Show>
       </div>
 
       <Show when={status()}>
@@ -247,6 +260,9 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
             {line().text}
           </p>
         )}
+      </Show>
+      <Show when={props.decided === true}>
+        <p class="outgoing-draft__note">{t("outgoingDraft.sentNote")}</p>
       </Show>
       <Show when={props.expired === true}>
         <p class="outgoing-draft__note">{t("outgoingDraft.expiredNote")}</p>
