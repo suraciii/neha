@@ -992,9 +992,12 @@ fn ensure_lasting_target_exists(
                     })
             );
         if !known && !scoped {
-            return Err(ApiError::invalid_argument(
-                "the approved MCP server is no longer available to this Bot",
-            ));
+            let message = if neha_record::state::approvals::is_legacy_computer_mcp_card(view) {
+                "this approval was recorded before Computer MCP rules named their server, and that server is no longer available; allow this action once and try again"
+            } else {
+                "the approved MCP server is no longer available to this Bot"
+            };
+            return Err(ApiError::invalid_argument(message));
         }
     }
     if let Some(skill) = derived.skill {

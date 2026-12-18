@@ -3037,7 +3037,8 @@ impl Recorder for RunRecorder<'_> {
             || self
                 .mcp
                 .mcp_tool(&call.tool)
-                .is_some_and(|tool| tool.computer.is_some());
+                .is_some_and(|tool| tool.computer.is_some())
+            || neha_record::state::approvals::is_legacy_computer_mcp_card(&approval);
         if computer_mcp {
             let Some(tool) = self
                 .mcp

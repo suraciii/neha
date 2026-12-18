@@ -9127,6 +9127,614 @@ async fn computer_mcp_always_allow_isolates_server_rules_from_builtins_and_other
     }
 }
 
+/// Records one pre-fix Computer MCP approval card, whose server field was
+/// absent and whose summary carried `computer:<server>: <tool>`.
+async fn record_legacy_computer_mcp_card(
+    fixture: &ComputerMcpApproval,
+    approval: Id,
+    action: Id,
+    tool: &str,
+    arguments: serde_json::Value,
+    summary: &str,
+) {
+    use neha::record::{Author, EventDraft, EventKind};
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "legacy-computer-mcp-card",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "chat": fixture.chat,
+                        "acting": fixture.owner,
+                        "action": action,
+                        "index": 0,
+                        "step": 1,
+                        "call": "legacy-call",
+                        "tool": tool,
+                        "arguments": arguments,
+                        "summary": summary,
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": { "tool": { "tool": tool } },
+                        "lasting_scope_display": { "tool": { "tool": tool } },
+                        "cwd": null,
+                        "path_style": "posix",
+                        "cautions": [],
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+}
+
+async fn always_allow_legacy(
+    fixture: &ComputerMcpApproval,
+    approval: Id,
+    fingerprint: &str,
+) -> Result<(), String> {
+    let mut user = account(true);
+    user.id = fixture.owner;
+    crate::commands::approvals::approval_decide(
+        &fixture.space.context(),
+        &user,
+        Id::new(),
+        fingerprint.to_owned(),
+        approval,
+        true,
+        true,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| error.message().to_owned())
+}
+
+#[tokio::test]
+async fn legacy_computer_mcp_always_allow_resolves_the_server_instead_of_builtins() {
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    for (tool, arguments) in [
+        (
+            "app_act",
+            json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ),
+        ("shell", json!({"command": "echo hi"})),
+    ] {
+        let fixture = computer_mcp_approval_fixture().await;
+        fixture._link.set_mcp_servers(vec![McpServerInfo {
+            name: "fake".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }]);
+        let approval = Id::new();
+        record_legacy_computer_mcp_card(
+            &fixture,
+            approval,
+            Id::new(),
+            tool,
+            arguments.clone(),
+            &format!("computer:fake: {tool}"),
+        )
+        .await;
+        always_allow_legacy(&fixture, approval, &format!("legacy-allow-{tool}"))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("Always allow on a legacy Computer MCP {tool} card failed: {error}")
+            });
+        let rule = {
+            let state = fixture.space.plane.state.read().unwrap();
+            state
+                .rules
+                .iter()
+                .find(|rule| rule.bot == fixture.bot && rule.tool == tool)
+                .cloned()
+                .expect("the legacy card wrote a rule")
+        };
+        assert_eq!(rule.effect, neha::record::RuleEffect::Allow);
+        assert_eq!(
+            rule.server,
+            Some(fixture.server),
+            "the old card resolves its exact Computer MCP server"
+        );
+        let builtin = LoopCall {
+            call: format!("builtin-{tool}"),
+            tool: tool.to_owned(),
+            arguments,
+            ..LoopCall::default()
+        };
+        assert!(
+            !neha_bot::approval::rule_matches_at_for_target(
+                &rule,
+                &builtin,
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                false,
+            ),
+            "a legacy Computer MCP {tool} rule never allows the built-in tool"
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_computer_mcp_cards_without_an_exact_server_fail_closed() {
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let malformed = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        malformed,
+        Id::new(),
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:broken",
+    )
+    .await;
+    let error = always_allow_legacy(&fixture, malformed, "legacy-malformed")
+        .await
+        .expect_err("a malformed legacy card cannot make a lasting rule");
+    assert!(
+        error.contains("recorded before Computer MCP rules named their server"),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .rules
+            .iter()
+            .all(|rule| rule.server.is_some() || rule.tool != "app_act"),
+        "no serverless app_act rule was written"
+    );
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let stale = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        stale,
+        Id::new(),
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:gone: app_act",
+    )
+    .await;
+    let error = always_allow_legacy(&fixture, stale, "legacy-stale")
+        .await
+        .expect_err("a legacy card for a missing server cannot last");
+    assert!(error.contains("no longer available"), "{error}");
+    assert!(
+        fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .rules
+            .iter()
+            .all(|rule| rule.tool != "app_act"),
+        "no lasting app_act rule was written"
+    );
+}
+
+#[tokio::test]
+async fn an_existing_serverless_rule_from_legacy_computer_mcp_is_repaired_to_its_server() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let approval = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        approval,
+        Id::new(),
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:fake: app_act",
+    )
+    .await;
+    let rule_id = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "legacy-serverless-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": true,
+                        "user": fixture.owner,
+                        "rule": rule_id,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": rule_id,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let repaired = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|recorded| recorded.rule == rule_id)
+            .cloned()
+            .expect("the old rule is still recorded")
+    };
+    assert_eq!(
+        repaired.server,
+        Some(fixture.server),
+        "the old rule is repaired to its exact synthetic server"
+    );
+    assert_eq!(repaired.tool, "app_act");
+    let builtin = LoopCall {
+        call: "builtin-app-act".to_owned(),
+        tool: "app_act".to_owned(),
+        arguments: json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ..LoopCall::default()
+    };
+    assert!(
+        !neha_bot::approval::rule_matches_at_for_target(
+            &repaired,
+            &builtin,
+            None,
+            None,
+            neha::folder::PathStyle::Posix,
+            false,
+        ),
+        "the repaired rule never allows the built-in app_act"
+    );
+    let other_server = LoopCall {
+        call: "other-app-act".to_owned(),
+        tool: "mcp__computer_other__app_act".to_owned(),
+        arguments: json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ..LoopCall::default()
+    };
+    assert!(
+        !neha_bot::approval::rule_matches_at_for_target(
+            &repaired,
+            &other_server,
+            None,
+            None,
+            neha::folder::PathStyle::Posix,
+            false,
+        ),
+        "the repaired rule belongs only to its own Computer MCP server"
+    );
+
+    // A restart hydrates the still-serverless projection row and repairs it
+    // from the retained decision and card during open.
+    let record = std::sync::Arc::new(
+        crate::store::Store::open(&fixture.space.home)
+            .await
+            .expect("the fixture record opens again"),
+    );
+    let reopened = crate::store::ProjectedStore::open(record)
+        .await
+        .expect("the restarted projection opens");
+    let restarted = {
+        let state = reopened.shared_state();
+        let state = state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|recorded| recorded.rule == rule_id)
+            .cloned()
+            .expect("the old rule survives a restart")
+    };
+    assert_eq!(
+        restarted.server,
+        Some(fixture.server),
+        "open repairs an existing legacy serverless rule before it can match"
+    );
+    assert!(!neha_bot::approval::rule_matches_at_for_target(
+        &restarted,
+        &builtin,
+        None,
+        None,
+        neha::folder::PathStyle::Posix,
+        false,
+    ));
+}
+
+#[tokio::test]
+async fn a_legacy_computer_mcp_allow_once_resumes_only_its_offered_tool() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let model = computer_mcp_model();
+    let approval = Id::new();
+    let action = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        approval,
+        action,
+        "echo",
+        json!({"text": "hi"}),
+        "computer:fake: echo",
+    )
+    .await;
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "legacy-allow-once",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": false,
+                        "user": fixture.owner,
+                        "rule": null,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let mut resume = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![fixture.call.clone()],
+    );
+    resume.mcp = fixture.catalog.clone();
+    match resume
+        .authorized_action(action, &fixture.call)
+        .await
+        .unwrap()
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(
+                dispatched.mcp,
+                Some(neha_loop::McpIdentity {
+                    server: fixture.server,
+                    tool: "echo".to_owned(),
+                })
+            );
+            assert_eq!(dispatched.computer, Some(fixture.computer));
+        }
+        _ => panic!("a legacy Computer MCP Allow once resumes its offered tool"),
+    }
+
+    // If the catalog no longer offers that tool, a legacy card must not fall
+    // through to the built-in path and allow an unbound call.
+    let mut gone = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![fixture.call.clone()],
+    );
+    gone.mcp = McpCatalog::build(vec![]);
+    match gone.authorized_action(action, &fixture.call).await.unwrap() {
+        neha_loop::Authorization::Refuse(reason) => {
+            assert!(reason.contains("no longer offered"), "{reason}")
+        }
+        _ => panic!("a legacy Computer MCP card must fail closed when its tool is gone"),
+    }
+}
+
+#[tokio::test]
+async fn legitimate_builtin_and_manual_serverless_rules_stay_working() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let approval = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "builtin-approval-card",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "chat": fixture.chat,
+                        "acting": fixture.owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "builtin-call",
+                        "tool": "app_act",
+                        "arguments": {"app": "Notes", "action": "type", "text": "hi"},
+                        "summary": "app_act on this Computer",
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": { "tool": { "tool": "app_act" } },
+                        "lasting_scope_display": { "tool": { "tool": "app_act" } },
+                        "cwd": null,
+                        "path_style": "posix",
+                        "cautions": [],
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let rule_id = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "builtin-serverless-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": true,
+                        "user": fixture.owner,
+                        "rule": rule_id,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": rule_id,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let builtin_call = LoopCall {
+        call: "builtin-app-act".to_owned(),
+        tool: "app_act".to_owned(),
+        arguments: json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ..LoopCall::default()
+    };
+    let builtin_rule = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|recorded| recorded.rule == rule_id)
+            .cloned()
+            .expect("the built-in rule is recorded")
+    };
+    assert_eq!(builtin_rule.server, None);
+    assert!(
+        neha_bot::approval::rule_matches_at_for_target(
+            &builtin_rule,
+            &builtin_call,
+            None,
+            None,
+            neha::folder::PathStyle::Posix,
+            false,
+        ),
+        "a legitimate built-in Allow rule still matches"
+    );
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let manual = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "manual-serverless-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": manual,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let manual_rule = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|rule| rule.rule == manual)
+            .cloned()
+            .expect("the manual rule is recorded")
+    };
+    assert_eq!(manual_rule.server, None);
+    assert!(neha_bot::approval::rule_matches_at_for_target(
+        &manual_rule,
+        &builtin_call,
+        None,
+        None,
+        neha::folder::PathStyle::Posix,
+        false,
+    ));
+}
+
 /// A loopback review Provider for Auto review tests.
 ///
 /// `status` other than 0/200 makes the Provider fail; `delay` delays a normal

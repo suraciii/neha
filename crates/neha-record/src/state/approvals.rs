@@ -14,6 +14,34 @@ use super::access::Lookup;
 use super::waits::{self, WaitTransition};
 use super::*;
 
+/// Whether a card is an older Computer MCP card whose summary names its server.
+///
+/// Before Computer MCP cards carried the synthetic server id their summary was
+/// `computer:<server>: <tool>` and their `server` field was absent. A built-in
+/// card's summary always starts with its tool name, so this shape identifies
+/// the legacy Computer MCP card without trusting a bare tool name.
+#[must_use]
+pub fn is_legacy_computer_mcp_card(view: &ApprovalView) -> bool {
+    view.server.is_none() && view.summary.starts_with("computer:")
+}
+
+/// The configured Computer MCP server a legacy Computer MCP card names.
+///
+/// The old writer formatted the summary as `computer:<server>: <tool>`, and
+/// the card's tool is exact, so stripping that suffix recovers the server
+/// name. A card whose summary lacks the exact shape returns `None` and the
+/// caller must not fall back to a built-in tool scope.
+#[must_use]
+pub fn legacy_computer_mcp_server(view: &ApprovalView) -> Option<&str> {
+    if !is_legacy_computer_mcp_card(view) {
+        return None;
+    }
+    let rest = view.summary.strip_prefix("computer:")?;
+    let suffix = format!(": {}", view.tool);
+    let server = rest.strip_suffix(&suffix)?;
+    (!server.is_empty()).then_some(server)
+}
+
 /// Records an Approval card and parks the Run on it.
 pub(super) fn apply_requested<S>(
     state: &mut S,
