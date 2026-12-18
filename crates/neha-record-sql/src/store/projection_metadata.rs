@@ -1173,24 +1173,29 @@ async fn load_hot_active_run_entities(
 pub async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
-    read_projection_metadata_inner(exec, false).await
+    read_projection_metadata_inner(exec, crate::schema::SCHEMA_VERSION).await
 }
 
 /// Reads projection metadata from a stopped SQLite source whose schema version
-/// may be N-1 (schema 53, carrying legacy `proj_*` table names) or current
-/// (schema 54, clean canonical names).
+/// may be N-1 (schema 53 carrying legacy `proj_*` table names, or schema 55
+/// without the `page_public_links` table) or current.
 pub async fn read_projection_metadata_for_schema(
     exec: &mut DbExec<'_>,
     schema_version: i64,
 ) -> Result<ProjectionMetadata, StoreError> {
-    let legacy_proj_names = schema_version < crate::schema::PROJ_TABLES_RENAMED_SCHEMA_VERSION;
-    read_projection_metadata_inner(exec, legacy_proj_names).await
+    read_projection_metadata_inner(exec, schema_version).await
 }
 
 async fn read_projection_metadata_inner(
     exec: &mut DbExec<'_>,
-    legacy_proj_names: bool,
+    schema_version: i64,
 ) -> Result<ProjectionMetadata, StoreError> {
+    let legacy_proj_names = schema_version < crate::schema::PROJ_TABLES_RENAMED_SCHEMA_VERSION;
+    // A source older than the public-link table predates its events too (an
+    // older reader refuses the Authority kinds), so its absence is a correct
+    // empty projection rather than corruption.
+    let predates_page_public_links =
+        schema_version < crate::schema::PAGE_PUBLIC_LINKS_SCHEMA_VERSION;
     let last_seq = auxiliary::read_last_seq(exec).await?;
 
     let mut marker_q = exec.sql();
@@ -1252,7 +1257,8 @@ async fn read_projection_metadata_inner(
         .map(|row| row.col_str(0))
         .collect::<Result<HashSet<String>, sqlx::Error>>()?;
     if let Some(missing) = ProjectionTable::missing_core(|name| {
-        tables.contains(resolve_table_name(name, legacy_proj_names))
+        (predates_page_public_links && name == "page_public_links")
+            || tables.contains(resolve_table_name(name, legacy_proj_names))
     }) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"

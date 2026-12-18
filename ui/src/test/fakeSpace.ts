@@ -3570,6 +3570,18 @@ export class FakeCommands {
         emit("neha.page.deleted", { page: known.id, access: known.access });
         return { page: known.id, user: account.id } satisfies CommandResultMap["page_delete"];
       }
+      case "page_public_link_enable":
+      case "page_public_link_revoke": {
+        const asked = args as { page: string };
+        const known = space.pages.find((page) => page.id === asked.page);
+        if (!known || known.owner !== space.account.id) {
+          throw refuseCommand("not_found", "no such Page");
+        }
+        return {
+          ...copyPage(known),
+          user: account.id,
+        } satisfies CommandResultMap["page_public_link_enable"];
+      }
       case "approval_list": {
         // Like the Space's JSON, each answer carries its own copies, and names
         // only the approvals the User may still answer: the asked Chat's, or

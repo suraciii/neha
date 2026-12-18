@@ -10,6 +10,7 @@ use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use super::origin::OriginKind;
 use super::{ApiError, MatchedRoute, SpaceServer, resolve, same_authority};
 use crate::error::ErrorCause;
 
@@ -157,14 +158,25 @@ pub(super) async fn guard(
         .map(str::to_owned);
     let Some(host) = host.as_deref() else {
         tracing::warn!(target: "neha::security", event = "security.reject", reason = "host", "a request named no valid Host");
+        if path.starts_with("/p/") {
+            return ApiError::not_found("no such route").into_response();
+        }
         return ApiError::forbidden("the Host header must name this Space").into_response();
     };
     // The resolver is the one authority for which origins this Space serves;
     // a Host it refuses is a request for another site.
     let Some(resolved) = resolve(&server, host) else {
         tracing::warn!(target: "neha::security", event = "security.reject", reason = "host", "a request named no valid Host");
+        if path.starts_with("/p/") {
+            return ApiError::not_found("no such route").into_response();
+        }
         return ApiError::forbidden("the Host header must name this Space").into_response();
     };
+    // The public-pages origin serves only token snapshots; no API, session,
+    // health check, or other Space route is reachable through it.
+    if resolved.kind == OriginKind::PublicPages && !is_public_snapshot_path(&path) {
+        return ApiError::not_found("no such route").into_response();
+    }
     let origin = request
         .headers()
         .get(ORIGIN)
@@ -182,7 +194,14 @@ pub(super) async fn guard(
     };
     if let Some(origin) = origin {
         let same_site = same_authority(origin, host, resolved.scheme);
-        if (!same_site || !resolved.is_browser()) && !bearer {
+        // Public snapshots are read-only, cookie-less responses served to
+        // anyone holding the link, so another site's Origin cannot make them
+        // a cross-site state change. Every non-`/p/` route on that origin has
+        // already been refused above.
+        if resolved.kind != OriginKind::PublicPages
+            && (!same_site || !resolved.is_browser())
+            && !bearer
+        {
             tracing::warn!(target: "neha::security", event = "security.reject", reason = "origin", "a browser Origin did not name this Space");
             return ApiError::forbidden("a browser Origin must name this Space").into_response();
         }
@@ -202,6 +221,13 @@ pub(super) async fn guard(
         }
     }
     response
+}
+
+/// Whether one request path is exactly a public snapshot route
+/// (`/p/<one token segment>`); every other path on that origin stays 404.
+fn is_public_snapshot_path(path: &str) -> bool {
+    path.strip_prefix("/p/")
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
 }
 
 /// Adds the headers every Space response uses, and HSTS on a public origin.

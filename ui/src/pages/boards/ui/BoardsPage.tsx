@@ -38,6 +38,9 @@ interface BoardsPageProps {
   // Whether this is a one-person Local Deployment, so the Board forms drop
   // their human sharing controls. Absent keeps the full collaboration form.
   soloLocal?: () => boolean;
+  // Whether the Space serves public Pages, so a Page viewer may offer an
+  // owner a public read-only link. Absent reads as no.
+  publicPagesEnabled?: () => boolean;
   // The Board an open Board view shows, and where a Search result lands.
   boardId: () => string | null;
   // The Board Task whose Thread is open, as a route step.
@@ -95,6 +98,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             focus={props.focus}
             account={props.account()}
             soloLocal={props.soloLocal?.() === true}
+            publicPagesEnabled={props.publicPagesEnabled?.() === true}
             boards={[...props.boards(), ...props.archivedBoards()]}
             users={props.users()}
             bots={props.bots()}

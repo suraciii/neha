@@ -1372,6 +1372,52 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
         .await
         .unwrap();
     assert_eq!(unauthenticated.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let print = client
+        .get(format!("{}/api/pages/{page}/print", running.url()))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(print.status(), reqwest::StatusCode::OK);
+    let print_policy = print
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        print_policy.contains("sandbox allow-scripts allow-modals"),
+        "{print_policy}"
+    );
+    let print_body = print.text().await.unwrap();
+    assert!(print_body.starts_with("<h1>Q3</h1>"));
+    assert!(print_body.contains("window.print()"));
+    let print_unauthenticated = client
+        .get(format!("{}/api/pages/{page}/print", running.url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        print_unauthenticated.status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let download = client
+        .get(format!("{}/api/pages/{page}/download", running.url()))
+        .bearer_auth(&session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), reqwest::StatusCode::OK);
+    assert!(
+        download.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;"),
+        "{:?}",
+        download.headers()
+    );
+    assert_eq!(download.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(download.text().await.unwrap(), "<h1>Q3</h1>");
 
     command(&mut socket, Id::new(), CommandCall::PageDelete { page }).await;
     let gone = client
@@ -1805,6 +1851,198 @@ fn an_upload_to_a_store_that_is_down_answers_unavailable() {
         socket.close(None).await.unwrap();
         running.shutdown().await;
     });
+}
+
+#[test]
+fn a_browser_uploads_through_presigned_s3_staging_and_downloads_directly() {
+    test_s3::block_on(async {
+        let (endpoint, store) = neha_blob::test_fake_s3::fake_s3().await;
+        neha_space::blobs::set_test_s3_credentials_for_endpoint(
+            &endpoint,
+            "test-key",
+            "test-secret",
+        );
+        let prefix = format!("spaces/test-{}", Id::new());
+        let config = format!(
+            "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"us-east-1\"\n\
+             prefix = \"{prefix}\"\nendpoint = \"{endpoint}\"\n"
+        );
+        let (_dir, running, invite) = running_with_config(&config).await;
+        let (mut socket, token) = admin(&running, &invite).await;
+        let (_bot, chat, _computer) = create_bot(&mut socket).await;
+        let payload = b"read me directly through S3".to_vec();
+
+        let started: Value = http_client()
+            .post(format!("{}/api/files/staging", running.url()))
+            .bearer_auth(&token)
+            .json(&json!({
+                "chat": chat,
+                "name": "notes.txt",
+                "media_type": "text/plain",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(started["method"], "PUT");
+        let staging = started["staging"].as_str().unwrap().to_owned();
+        let upload_url = started["upload_url"].as_str().unwrap().to_owned();
+        let mut upload = http_client().put(upload_url);
+        for (name, value) in started["headers"].as_object().unwrap() {
+            upload = upload.header(name, value.as_str().unwrap());
+        }
+        let uploaded = upload.body(payload.clone()).send().await.unwrap();
+        assert!(
+            uploaded.status().is_success(),
+            "the presigned PUT failed: {}",
+            uploaded.status()
+        );
+        assert!(
+            store
+                .objects
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|key| key.contains("staging/uploads/")),
+            "the direct upload lands on a staging key first"
+        );
+
+        let promoted: Value = http_client()
+            .post(format!(
+                "{}/api/files/staging/{staging}/promote",
+                running.url()
+            ))
+            .bearer_auth(&token)
+            .json(&json!({
+                "chat": chat,
+                "name": "notes.txt",
+                "media_type": "text/plain",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let file: Id = serde_json::from_value(promoted["id"].clone()).unwrap();
+        let sha = promoted["sha256"].as_str().unwrap().to_owned();
+        assert_eq!(promoted["size"].as_u64().unwrap(), payload.len() as u64);
+        {
+            let objects = store.objects.lock().unwrap();
+            assert!(
+                objects.keys().any(|key| key.ends_with(&format!("/{sha}"))),
+                "the promoted object sits under its content key: {:?}",
+                objects.keys().collect::<Vec<_>>()
+            );
+            assert!(
+                !objects.keys().any(|key| key.contains("staging/uploads/")),
+                "a promoted upload leaves no staging object"
+            );
+        }
+
+        // A plain attachment download redirects to a signed response with
+        // overridden type and filename, and the store serves the bytes.
+        let no_redirect = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only(std::iter::empty())
+            .build()
+            .unwrap();
+        let direct = no_redirect
+            .get(format!("{}/api/files/{file}", running.url()))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(direct.status(), reqwest::StatusCode::FOUND);
+        let location = direct.headers()["location"].to_str().unwrap().to_owned();
+        assert!(
+            location.contains("response-content-disposition="),
+            "{location}"
+        );
+        assert!(location.contains("response-content-type="), "{location}");
+        let fetched = no_redirect.get(location).send().await.unwrap();
+        assert_eq!(fetched.status(), reqwest::StatusCode::OK);
+        assert_eq!(fetched.bytes().await.unwrap().as_ref(), payload.as_slice());
+        // Same-origin fetch consumers (MCP Cards) cannot read a cross-origin
+        // S3 redirect without bucket CORS, so the Space streams those and an
+        // explicit stream request instead.
+        let card_fetch = no_redirect
+            .get(format!("{}/api/files/{file}", running.url()))
+            .bearer_auth(&token)
+            .header("sec-fetch-mode", "cors")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(card_fetch.status(), reqwest::StatusCode::OK);
+        assert!(card_fetch.headers().get("location").is_none());
+        assert_eq!(
+            card_fetch.bytes().await.unwrap().as_ref(),
+            payload.as_slice()
+        );
+        let forced_stream = no_redirect
+            .get(format!("{}/api/files/{file}?stream=1", running.url()))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forced_stream.status(), reqwest::StatusCode::OK);
+        assert!(forced_stream.headers().get("location").is_none());
+        assert_eq!(
+            forced_stream.bytes().await.unwrap().as_ref(),
+            payload.as_slice()
+        );
+
+        // Inline bodies keep the Space's own headers instead of redirecting.
+        let uploaded_png: Value = http_client()
+            .post(format!("{}/api/chats/{chat}/files", running.url()))
+            .query(&[("name", "pixel.png"), ("media_type", "image/png")])
+            .bearer_auth(&token)
+            .body(b"png".to_vec())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let png: Id = serde_json::from_value(uploaded_png["id"].clone()).unwrap();
+        let inline = no_redirect
+            .get(format!("{}/api/files/{png}?inline=1", running.url()))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inline.status(), reqwest::StatusCode::OK);
+        assert_eq!(inline.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(inline.bytes().await.unwrap().as_ref(), b"png");
+
+        socket.close(None).await.unwrap();
+        running.shutdown().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_store_refuses_direct_s3_staging() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let refused = http_client()
+        .post(format!("{}/api/files/staging", running.url()))
+        .bearer_auth(&token)
+        .json(&json!({
+            "chat": chat,
+            "name": "notes.txt",
+            "media_type": "text/plain",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body: Value = refused.json().await.unwrap();
+    assert_eq!(body["code"], "invalid_argument");
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

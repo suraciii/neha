@@ -7,7 +7,7 @@ import type { DeploymentMode } from "./deployment";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
-import type { BotPicture, BotResponseMode, FileSummary, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, FileSummary, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
 /**
@@ -2434,7 +2434,14 @@ updated: string,
 /**
  * The cursor of the latest event that changed it.
  */
-seq: string, };
+seq: string,
+/**
+ * The owner's active public read-only link, when one exists.
+ *
+ * Only the owner's `page_show` fills this; every other reader sees it
+ * omitted. The URL is derived from the origin the deployment configured.
+ */
+public_link?: PagePublicLinkView, };
 
 /**
  * The package an enable or pause changed.
@@ -4445,6 +4452,8 @@ export type CommandResultMap = {
   page_sharing: PageWriteResult;
   page_rename: PageWriteResult;
   page_delete: PageDeleteResult;
+  page_public_link_enable: PageWriteResult;
+  page_public_link_revoke: PageWriteResult;
   chat_read: MessagePage;
   conversation_read: MessagePage;
   search: SearchResults;

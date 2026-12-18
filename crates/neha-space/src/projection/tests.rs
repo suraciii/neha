@@ -27,7 +27,7 @@ use neha_record::entities::{EntityKindName, EntityPayload};
 
 use super::*;
 
-const PROJECTION_TABLES: [&str; 44] = [
+const PROJECTION_TABLES: [&str; 45] = [
     "messages",
     "threads",
     "files",
@@ -72,6 +72,7 @@ const PROJECTION_TABLES: [&str; 44] = [
     "screen_moves",
     "active_runs",
     "active_run_entries",
+    "page_public_links",
 ];
 
 #[test]
@@ -179,6 +180,7 @@ fn state_page(id: Id, chat: Id) -> PageRecord {
             created: Timestamp::UNIX_EPOCH,
             updated: Timestamp::UNIX_EPOCH,
             seq: Seq::ZERO,
+            public_link: None,
         },
         versions: Default::default(),
     }
@@ -4502,6 +4504,11 @@ fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft>
             EventKind::RunSteered,
             Author::User(group.owner),
             json!({"run": warmup_local_run, "message": warmup_steer_msg}),
+        ),
+        EventDraft::new(
+            EventKind::PagePublicLinkEnabled,
+            Author::User(private.owner),
+            json!({"page": private.page, "token_hash": "a".repeat(64)}),
         ),
     ]
 }

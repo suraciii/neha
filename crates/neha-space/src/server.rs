@@ -76,7 +76,8 @@ pub(crate) use fanout::FanoutRouter;
 use files::{
     bot_board_read, bot_file_download, bot_file_upload, bot_library, bot_message, bot_page_create,
     bot_page_download, bot_page_save, bot_task_get, bot_task_list, bot_thread_read, file_download,
-    file_upload, page_content, run_action_image,
+    file_staging_promote, file_staging_start, file_upload, page_content, page_download, page_print,
+    run_action_image,
 };
 #[doc(hidden)]
 pub use guard::add_space_security_headers;
@@ -143,6 +144,7 @@ mod models;
 mod origin;
 mod pairing;
 mod proxy;
+mod public_pages;
 mod push;
 mod sessions;
 mod sign_in;

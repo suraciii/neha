@@ -12,6 +12,8 @@ export function isPageEvent(kind: string): boolean {
     kind === "neha.page.access.changed" ||
     kind === "neha.page.transferred" ||
     kind === "neha.page.archived" ||
+    kind === "neha.page.public_link_enabled" ||
+    kind === "neha.page.public_link_revoked" ||
     kind === "neha.page.deleted"
   );
 }

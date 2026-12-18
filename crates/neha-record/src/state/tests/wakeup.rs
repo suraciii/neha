@@ -1952,6 +1952,8 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::NotificationMuted
             | EventKind::UserInFlightMode
             | EventKind::UserPrimaryBotSet
+            | EventKind::PagePublicLinkEnabled
+            | EventKind::PagePublicLinkRevoked
             | EventKind::SpaceReviewModel => (false, false),
         };
         assert_eq!(

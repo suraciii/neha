@@ -5,8 +5,10 @@
 //! module records a pending request; the Desktop shell's Local Space poller
 //! fetches the Page's HTML with its own session cookie, renders it in a
 //! hidden sandboxed Electron window, and POSTs the PNG back here. Results
-//! live only in memory, keyed by the Page, its current version, and the
-//! requester, and are bounded in count and bytes.
+//! then live twice: in memory, keyed by the Page, its current version, and the
+//! requester, bounded in count and bytes; and in the blob store under the
+//! version's content digest, where every requester of the same content shares
+//! one durable copy.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -23,6 +25,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::watch;
 
+use crate::blobs::{Blobs, DerivedKind};
 use crate::error::ApiError;
 use crate::server::{Authed, SpaceServer};
 
@@ -62,9 +65,11 @@ impl PagePreviews {
     /// A cached preview returns immediately. Otherwise the request is made
     /// pending for the Desktop shell and this call waits up to six seconds for
     /// the POST that completes it. Both the pending request and its cached
-    /// result belong to `requester`, and only that signed-in account can list,
-    /// complete, or read them, so a reader who cannot deliver the Page cannot
-    /// poison another member's preview.
+    /// result in memory belong to `requester`, and only that signed-in
+    /// account can list, complete, or read them, so a reader who cannot
+    /// deliver the Page cannot poison another member's preview. The durable
+    /// copy is keyed by content alone, so it is read only for a requester who
+    /// may read the Page; a store error counts as a miss.
     pub(crate) async fn preview(
         &self,
         server: &crate::server::SpaceServer,
@@ -75,21 +80,26 @@ impl PagePreviews {
             Ok(Some(view)) => view,
             Ok(None) | Err(_) => return None,
         };
-        let key = (page, view.current_version, requester);
-        let receiver = {
-            let mut inner = self.inner();
-            if let Some(bytes) = inner.cache.get(&key) {
-                return Some(bytes.clone());
+        // The durable copy below is shared by every requester of the same
+        // content, so only a member who may read the Page gets a byte of it.
+        {
+            let state = server.state.read().ok()?;
+            if !state.can_read_page(&view.access, view.owner, view.chat, requester) {
+                return None;
             }
-            inner.request_pending(page, view.current_version, view.title, requester)
-        };
-        self.wait_for(
-            (page, view.current_version, requester),
-            key,
-            receiver,
-            PREVIEW_TIMEOUT,
-        )
-        .await
+        }
+        let key = (page, view.current_version, requester);
+        if let Some(bytes) = self.inner().cache.get(&key).cloned() {
+            return Some(bytes);
+        }
+        if let Some(bytes) = durable_preview(&server.blobs, &view.sha256).await {
+            self.inner().cache_insert(key, bytes.clone());
+            return Some(bytes);
+        }
+        let receiver =
+            self.inner()
+                .request_pending(page, view.current_version, view.title, requester);
+        self.wait_for(key, key, receiver, PREVIEW_TIMEOUT).await
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -377,13 +387,63 @@ pub(crate) async fn upload(
     }
     if !server
         .page_previews
-        .complete_pending(page, query.version, account.id, bytes)
+        .complete_pending(page, query.version, account.id, bytes.clone())
     {
         return Err(ApiError::conflict(
             "no Page preview was requested for this Page",
         ));
     }
+    cache_durably(&server.blobs, &current.sha256, bytes).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Returns the durable cache name of one Page version's preview.
+fn preview_cache_name(sha256: &str) -> String {
+    format!("{sha256}.png")
+}
+
+/// Reads one Page version's preview from the durable cache.
+///
+/// The cache is content-addressed, so the bytes answer every requester of
+/// that version. An absent entry is a miss, and so is a store error: the
+/// preview is rendered again rather than the delivery failing.
+async fn durable_preview(blobs: &Blobs, sha256: &str) -> Option<Bytes> {
+    match blobs
+        .get_derived(DerivedKind::PagePreview, &preview_cache_name(sha256))
+        .await
+    {
+        Ok(Some(bytes)) if !bytes.is_empty() => Some(Bytes::from(bytes)),
+        Ok(_) => None,
+        Err(error) => {
+            tracing::debug!(
+                target: "neha::page_preview",
+                event = "page_preview.cache_read_failed",
+                error_kind = error.kind(),
+                "the durable Page preview could not be read"
+            );
+            None
+        }
+    }
+}
+
+/// Writes one Page version's preview to the durable cache, best effort.
+///
+/// The bytes are already validated and in memory for the requester; a store
+/// that cannot keep them only costs the next requester a render, so the
+/// upload still succeeds. Only the error kind is logged: a store's message
+/// can quote a remote response body.
+async fn cache_durably(blobs: &Blobs, sha256: &str, bytes: Bytes) {
+    if let Err(error) = blobs
+        .put_derived(DerivedKind::PagePreview, &preview_cache_name(sha256), bytes)
+        .await
+    {
+        tracing::debug!(
+            target: "neha::page_preview",
+            event = "page_preview.cache_write_failed",
+            error_kind = error.kind(),
+            "the Page preview could not be cached"
+        );
+    }
 }
 
 /// Reads an uploaded preview body, refusing empty or oversized bytes.
@@ -637,5 +697,62 @@ mod tests {
             PreviewState::Ready(bytes) => Some(bytes.clone()),
             PreviewState::Waiting | PreviewState::Abandoned => None,
         }
+    }
+
+    /// Opens a local blob store on a fresh temporary directory.
+    fn local_blobs() -> (tempfile::TempDir, Blobs) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("blobs");
+        std::fs::create_dir_all(&root).unwrap();
+        let blobs = Blobs::open(&root, &crate::config::Storage::Local).unwrap();
+        (dir, blobs)
+    }
+
+    #[tokio::test]
+    async fn a_preview_is_kept_under_its_content_and_read_back_for_any_requester() {
+        let (_dir, blobs) = local_blobs();
+        let sha256 = neha::blob::digest(b"<html>report</html>");
+        assert!(
+            durable_preview(&blobs, &sha256).await.is_none(),
+            "nothing is cached before a render"
+        );
+
+        cache_durably(&blobs, &sha256, Bytes::from_static(PNG)).await;
+
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::PagePreview, &format!("{sha256}.png"))
+                .await
+                .unwrap(),
+            Some(PNG.to_vec()),
+            "the preview lives under the version's content digest"
+        );
+        assert_eq!(
+            durable_preview(&blobs, &sha256).await,
+            Some(Bytes::from_static(PNG))
+        );
+        assert!(
+            durable_preview(&blobs, &neha::blob::digest(b"<html>edited</html>"))
+                .await
+                .is_none(),
+            "another version's content has no preview yet"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_hold_the_preview_costs_only_a_render() {
+        let (dir, blobs) = local_blobs();
+        // A file where the derived directory belongs makes every write and
+        // read of the cache fail the way a full disk would.
+        std::fs::write(dir.path().join("blobs").join("derived"), b"not a directory").unwrap();
+        let sha256 = neha::blob::digest(b"<html>report</html>");
+
+        cache_durably(&blobs, &sha256, Bytes::from_static(PNG)).await;
+
+        assert_eq!(
+            durable_preview(&blobs, &sha256).await,
+            None,
+            "a store error is a cache miss, never a failed upload"
+        );
     }
 }

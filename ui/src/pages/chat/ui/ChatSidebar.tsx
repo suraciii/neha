@@ -15,6 +15,9 @@ export type SidebarTab = (typeof tabs)[number];
 export default function ChatSidebar(props: {
   bot: Bot;
   soloLocal?: boolean;
+  // Whether the Space serves public Pages, so the Library's Page viewer may
+  // offer an owner a public read-only link.
+  publicPagesEnabled?: boolean;
   account: Account;
   users: User[];
   boards?: BoardView[];
@@ -119,6 +122,7 @@ export default function ChatSidebar(props: {
           <BotLibrary
             bot={props.bot}
             soloLocal={props.soloLocal}
+            publicPagesEnabled={props.publicPagesEnabled}
             account={props.account}
             users={props.users}
             boards={props.boards ?? []}

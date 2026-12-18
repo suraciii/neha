@@ -385,7 +385,7 @@ describe("a personal Local Deployment", () => {
     expect(labels).not.toContain("Share");
   });
 
-  it("drops Share and the access label from a Page while keeping Rename, Delete, and version", async () => {
+  it("drops Share and the access label from a Page while keeping the exports, Rename, Delete, and version", async () => {
     soloUsers();
     const shown = pageOf();
     space.pages = [shown];
@@ -396,11 +396,18 @@ describe("a personal Local Deployment", () => {
     flush(() => fireEvent.click(element(view, "button.page-card")));
     await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
 
+    // The one popover is named Export alone: it offers the exports and no way
+    // into sharing, and Rename and Delete sit in the more menu.
     const actions = [
       ...view.container.querySelectorAll<HTMLButtonElement>(".page-viewer__actions button"),
-    ].map((known) => known.textContent?.trim());
-    expect(actions).toEqual(["Rename", "Delete"]);
-    expect(() => button(view, "Share")).toThrow();
+    ].map((known) => known.getAttribute("aria-label"));
+    expect(actions).toEqual(["Export", "Fullscreen", "More actions"]);
+    flush(() => fireEvent.click(element(view, '[aria-label="Export"]')));
+    await waitFor(() => expect(document.querySelector(".page-export")).toBeTruthy());
+    const popover = document.querySelector(".page-export")?.textContent ?? "";
+    expect(popover).toContain("Download HTML");
+    expect(popover).not.toContain("Who can read this page");
+    expect(popover).not.toContain("Public read-only link");
     const meta = element(view, ".page-viewer__meta").textContent ?? "";
     expect(meta).toContain("Page");
     expect(meta).toContain("Version 1");

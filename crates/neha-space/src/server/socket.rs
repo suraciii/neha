@@ -261,7 +261,7 @@ async fn handle_socket(
     // log line short even when the greeting names a huge string.
     let client_release =
         client_release.map(|release| release.chars().take(120).collect::<String>());
-    let hello_frame = match negotiate_hello(
+    let mut hello_frame = match negotiate_hello(
         hello,
         MIN_PROTOCOL_VERSION,
         PROTOCOL_VERSION,
@@ -283,6 +283,11 @@ async fn handle_socket(
             return;
         }
     };
+    if matches!(server.storage, crate::config::Storage::S3(_))
+        && let ServerFrame::Hello { capabilities, .. } = &mut hello_frame
+    {
+        capabilities.push(neha::surface::FILE_STAGING_CAPABILITY.to_owned());
+    }
     server.presence.connect(
         account.id,
         session.id,

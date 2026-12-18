@@ -14,6 +14,7 @@ use crate::schema::{
     CONFIG_ENTITIES_SOT_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, RETIRED_V39_TABLES,
     SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
     V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
+    V56_TABLES,
 };
 
 pub use super::v54_rename::{
@@ -113,6 +114,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V50_TABLES.len()
     + V51_TABLES.len()
     + V52_TABLES.len()
+    + V56_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -176,6 +178,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = v52_base;
     while index < v52_base + V52_TABLES.len() {
         tables[index] = V52_TABLES[index - v52_base];
+        index += 1;
+    }
+    let v56_base = v52_base + V52_TABLES.len();
+    let mut index = v56_base;
+    while index < v56_base + V56_TABLES.len() {
+        tables[index] = V56_TABLES[index - v56_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -461,6 +469,17 @@ const V52_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS active_runs_bot ON active_runs(space_id, bot_id)",
     "CREATE INDEX IF NOT EXISTS active_runs_chat ON active_runs(space_id, chat_id)",
     "CREATE TABLE IF NOT EXISTS active_run_entries (space_id UUID NOT NULL, run_id TEXT NOT NULL, entry_kind TEXT NOT NULL, entry_key TEXT NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY(space_id, run_id, entry_kind, entry_key))",
+];
+
+/// The additive schema 56 `page_public_links` projection and its unique token
+/// index, also used by `--expand`.
+///
+/// One row per Page whose owner enabled a public link. The row holds only the
+/// digest of the token the link carries; the unique index keeps a digest with
+/// at most one Page of the Space.
+const V56_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS page_public_links (space_id UUID NOT NULL, page_id TEXT NOT NULL, token_hash TEXT NOT NULL, enabled_at BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, page_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS page_public_links_token ON page_public_links(space_id, token_hash)",
 ];
 
 const V38_RUN_SEQ_INDEX: &str =
@@ -990,6 +1009,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(V50_SCHEMA)
         .chain(V51_SCHEMA)
         .chain(V52_SCHEMA)
+        .chain(V56_SCHEMA)
     {
         push(statement);
     }
@@ -1647,9 +1667,10 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v52_schema_present(connection).await?
         || !v54_schema_present(connection).await?
         || !v55_schema_present(connection).await?
+        || !v56_schema_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, or 55 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, or 56 objects; run migrate-schema --expand before startup"
                 .into(),
         ).to_string()));
     }
@@ -1676,6 +1697,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v51_schema(connection).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
     Box::pin(ensure_v55_schema(connection)).await?;
+    ensure_v56_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1726,6 +1748,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v51_schema(connection).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
     Box::pin(ensure_v55_schema(connection)).await?;
+    ensure_v56_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1758,6 +1781,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v51_schema(connection).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
     Box::pin(ensure_v55_schema(connection)).await?;
+    ensure_v56_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -2251,6 +2275,25 @@ pub(super) async fn ensure_v55_schema(connection: &mut PgConnection) -> Result<(
         .execute(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Creates the additive schema 56 `page_public_links` projection without
+/// changing the baseline.
+///
+/// The table belongs to Pages, so a database that has not reached the schema 37
+/// `pages` table is left for the normal expand path instead of being given a
+/// half-installed projection.
+pub(super) async fn ensure_v56_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "pages").await? {
+        return Ok(());
+    }
+    for statement in V56_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
     Ok(())
 }
 
@@ -3619,13 +3662,48 @@ pub async fn v55_schema_present(connection: &mut PgConnection) -> Result<bool, S
            AND a.attname = 'files_json' \
            AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text' \
            AND NOT a.attnotnull \
-           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+            AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
                 OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(present == 1)
+}
+
+/// Checks whether the schema 56 `page_public_links` projection, its columns,
+/// and its valid unique `page_public_links_token` index are present and
+/// accessible to the active role.
+pub async fn v56_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V56_TABLES).await? != V56_TABLES.len() {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "page_public_links",
+        &["space_id", "page_id", "token_hash", "enabled_at", "seq"],
+    )
+    .await?
+        != 5
+    {
+        return Ok(false);
+    }
+    let valid: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_class t ON t.oid = i.indrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND t.relname = 'page_public_links' \
+           AND c.relname = 'page_public_links_token' \
+           AND i.indisvalid \
+           AND i.indisunique",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(valid == 1)
 }
 
 pub async fn check_version(
@@ -4036,11 +4114,11 @@ mod tests {
         V38_SUBAGENT_THREAD_INDEX, V38_TASK_READY_INDEX, V40_SCHEMA, V42_SCHEMA, V44_SCHEMA,
         V45_SCHEMA, V46_APPROVALS_RUN_INDEX, V46_FILE_SCOPES_NAME_TRGM_INDEX,
         V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX, V46_RUNS_CHAT_THREAD_INDEX,
-        V46_RUNS_SUBAGENT_PARENT_INDEX, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA,
+        V46_RUNS_SUBAGENT_PARENT_INDEX, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA,
     };
     use crate::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
-        V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES,
+        V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES,
     };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -4166,11 +4244,13 @@ mod tests {
         let v50_start = v45_start + V45_TABLES.len();
         let v51_start = v50_start + V50_TABLES.len();
         let v52_start = v51_start + V51_TABLES.len();
+        let v56_start = v52_start + V52_TABLES.len();
         assert_eq!(&SPACE_TABLES[v44_start..v45_start], V44_TABLES);
         assert_eq!(&SPACE_TABLES[v45_start..v50_start], V45_TABLES);
         assert_eq!(&SPACE_TABLES[v50_start..v51_start], V50_TABLES);
         assert_eq!(&SPACE_TABLES[v51_start..v52_start], V51_TABLES);
-        assert_eq!(&SPACE_TABLES[v52_start..SPACE_TABLES.len() - 1], V52_TABLES);
+        assert_eq!(&SPACE_TABLES[v52_start..v56_start], V52_TABLES);
+        assert_eq!(&SPACE_TABLES[v56_start..SPACE_TABLES.len() - 1], V56_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -4188,6 +4268,7 @@ mod tests {
                 .chain(V50_SCHEMA)
                 .chain(V51_SCHEMA)
                 .chain(V52_SCHEMA)
+                .chain(V56_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -4335,6 +4416,7 @@ mod tests {
             .chain(V50_SCHEMA)
             .chain(V51_SCHEMA)
             .chain(V52_SCHEMA)
+            .chain(V56_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);

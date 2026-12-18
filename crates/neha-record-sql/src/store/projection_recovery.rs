@@ -98,6 +98,14 @@ struct ParityIds {
     root: Id,
     vault: [Id; 3],
     replacement_vault: Id,
+    /// The Pages whose public links the corpus enables, replaces, revokes,
+    /// and cascades away: `[delete, transfer, archive]`.
+    public_link_pages: [Id; 3],
+}
+
+/// A lowercase hex SHA-256-shaped public-link token digest for the corpus.
+fn public_link_token(number: u8) -> String {
+    format!("{number:064x}")
 }
 
 type SqliteSubagentRunRow = (
@@ -219,6 +227,7 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
         root,
         vault,
         replacement_vault,
+        public_link_pages: [delete_page, transfer_page, archive_page],
     };
 
     let mut setup = vec![
@@ -401,11 +410,14 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
             .acting(owner),
         );
     }
-    for (page, source_chat, page_bot, acting, title) in [
+    for (index, (page, source_chat, page_bot, acting, title)) in [
         (delete_page, chat, bot, owner, "Delete"),
         (transfer_page, member_chat, bot, member, "Transfer"),
         (archive_page, archive_chat, archivist_bot, owner, "Archive"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         setup.push(
             EventDraft::new(
                 EventKind::PageCreated,
@@ -417,6 +429,11 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
             )
             .acting(acting),
         );
+        setup.push(EventDraft::new(
+            EventKind::PagePublicLinkEnabled,
+            Author::User(acting),
+            json!({"page": page, "token_hash": public_link_token(index as u8 + 1)}),
+        ));
         setup.push(
             EventDraft::new(
                 EventKind::PageSaved,
@@ -719,6 +736,25 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
     ];
 
     let mut cascades = vec![
+        // The archive Page's owner revokes its current link; the transfer
+        // Page's owner replaces its link and then revokes the token an earlier
+        // enable already retired, which leaves the new link alone. The delete
+        // Page keeps its link until `PageDeleted` cascades it away.
+        EventDraft::new(
+            EventKind::PagePublicLinkRevoked,
+            Author::User(owner),
+            json!({"page":archive_page,"token_hash":public_link_token(3)}),
+        ),
+        EventDraft::new(
+            EventKind::PagePublicLinkEnabled,
+            Author::User(member),
+            json!({"page":transfer_page,"token_hash":public_link_token(4)}),
+        ),
+        EventDraft::new(
+            EventKind::PagePublicLinkRevoked,
+            Author::User(member),
+            json!({"page":transfer_page,"token_hash":public_link_token(2)}),
+        ),
         EventDraft::new(
             EventKind::PageArchived,
             Author::User(member),
@@ -1545,6 +1581,7 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
     .await
     .unwrap();
     assert_eq!(orphan_actions, 0, "an action outlived its run");
+    assert_public_links_follow_their_events(&pool, &ids).await;
     let status: String =
         sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
             .bind(ids.root.to_string())
@@ -1564,6 +1601,30 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
         "a scoped cascade rebuilds to the same rows"
     );
     pool.close().await;
+}
+
+/// The `page_public_links` rows the corpus leaves: the deleted and revoked
+/// Pages hold no link, the Page whose late revoke named a replaced token keeps
+/// its current link, and no link outlives its Page.
+async fn assert_public_links_follow_their_events(pool: &sqlx::SqlitePool, ids: &ParityIds) {
+    let links: Vec<(String, String)> =
+        sqlx::query_as("SELECT page_id, token_hash FROM page_public_links ORDER BY page_id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        links,
+        vec![(ids.public_link_pages[1].to_string(), public_link_token(4))],
+        "only the transfer Page keeps a link, the one its latest enable named"
+    );
+    let orphans: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM page_public_links l \
+         WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.page_id = l.page_id)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(orphans, 0, "a public link outlived its Page");
 }
 
 #[tokio::test]
@@ -2078,6 +2139,19 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
     .await
     .unwrap();
     assert_eq!(orphan_actions, 0, "an action outlived its run");
+    let links: Vec<(String, String)> = sqlx::query_as(
+        "SELECT page_id, token_hash FROM page_public_links \
+         WHERE space_id = $1 ORDER BY page_id",
+    )
+    .bind(*space.as_uuid())
+    .fetch_all(tx.conn_mut())
+    .await
+    .unwrap();
+    assert_eq!(
+        links,
+        vec![(ids.public_link_pages[1].to_string(), public_link_token(4))],
+        "only the transfer Page keeps a public link after the cascades"
+    );
     let status: String = sqlx::query_scalar(
         "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
     )

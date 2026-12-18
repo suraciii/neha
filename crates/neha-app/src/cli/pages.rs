@@ -84,8 +84,14 @@ pub(super) enum PageCommand {
         #[arg(long, num_args = 1..)]
         people: Vec<Id>,
         /// Share with readers of the Board the Page was created in.
-        #[arg(long, conflicts_with_all = ["space", "people"])]
+        #[arg(long, conflicts_with_all = ["space", "people", "public", "revoke_public"])]
         board: Option<Id>,
+        /// Enable a revocable public read-only link and print its URL.
+        #[arg(long, conflicts_with_all = ["space", "people", "board", "revoke_public"])]
+        public: bool,
+        /// Revoke the Page's public read-only link.
+        #[arg(long, conflicts_with_all = ["space", "people", "board", "public"])]
+        revoke_public: bool,
     },
     /// Delete a Page; only its owner may.
     Delete {
@@ -209,7 +215,29 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
             space,
             people,
             board,
+            public,
+            revoke_public,
         } => {
+            if public {
+                let _: PageWriteResult =
+                    client::command_typed(&credential, CommandCall::PagePublicLinkEnable { page })
+                        .await?;
+                let view: PageView =
+                    client::command_typed(&credential, CommandCall::PageShow { page }).await?;
+                let url = view
+                    .public_link
+                    .map(|link| link.url)
+                    .ok_or_else(|| anyhow::anyhow!("the Page has no public link"))?;
+                println!("{url}");
+                return Ok(());
+            }
+            if revoke_public {
+                let _: PageWriteResult =
+                    client::command_typed(&credential, CommandCall::PagePublicLinkRevoke { page })
+                        .await?;
+                println!("Revoked the public link of Page {page}.");
+                return Ok(());
+            }
             let access = if let Some(board) = board {
                 let view: PageView =
                     client::command_typed(&credential, CommandCall::PageShow { page }).await?;

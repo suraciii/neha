@@ -15,7 +15,7 @@ use neha_space::postgres::schema::{
     table_exists, v37_tables_present, v38_tables_present, v40_tables_present, v42_tables_present,
     v44_tables_present, v45_tables_present, v46_schema_present, v48_schema_present,
     v49_schema_present, v50_schema_present, v51_schema_present, v52_schema_present,
-    v54_clean_indexes_valid, v54_schema_present, v55_schema_present,
+    v54_clean_indexes_valid, v54_schema_present, v55_schema_present, v56_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -394,6 +394,7 @@ async fn verify_contract_objects_present(
         || !v52_schema_present(connection).await?
         || !v54_schema_present(connection).await?
         || !v55_schema_present(connection).await?
+        || !v56_schema_present(connection).await?
         || !v54_clean_indexes_valid(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
@@ -403,7 +404,7 @@ async fn verify_contract_objects_present(
         || !host_v16_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2498,17 +2499,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v53_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51() {
+    async fn v54_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51() {
         use neha::id::Id;
 
         let Some(url) = test_database_url() else {
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V53_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V54_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "v53_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51",
+                    "v54_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -2518,7 +2519,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v53 migrate-schema child failed:\n{}\n{}",
+                "v54 migrate-schema child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -2557,21 +2558,22 @@ mod tests {
             "expected v51 contract refusal: {contract_err}"
         );
 
-        // 2. On a contracted `53/53` cluster that still carries `space_entities`
-        //    alongside live canonical rows, `--expand` preserves
-        //    `space_entities` with forced RLS and keeps `53/53`.
+        // 2. On a contracted `54/54` cluster (the oldest baseline this build
+        //    expands) that still carries `space_entities` alongside live
+        //    canonical rows, `--expand` preserves `space_entities` with forced
+        //    RLS and keeps `54/54`.
         sqlx::raw_sql(CREATE_RETIRED_TABLES_SQL)
             .execute(&mut *conn)
             .await
             .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 53, min_reader_version = 53")
+        sqlx::query("UPDATE neha_schema SET version = 54, min_reader_version = 54")
             .execute(&mut *conn)
             .await
             .unwrap();
         let space = Id::new();
         let owner = Id::new();
         sqlx::query(
-            "INSERT INTO host_spaces              (id, address, name, owner_account_id, status, created_at)              VALUES ($1, 'v53-retire', 'V53 Retire', 'owner', 'active', 0)",
+            "INSERT INTO host_spaces              (id, address, name, owner_account_id, status, created_at)              VALUES ($1, 'v54-retire', 'V54 Retire', 'owner', 'active', 0)",
         )
         .bind(space.to_string())
         .execute(&mut *conn)
@@ -2602,8 +2604,8 @@ mod tests {
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(expanded.space_version, 53);
-        assert_eq!(expanded.space_min_reader_version, 53);
+        assert_eq!(expanded.space_version, 54);
+        assert_eq!(expanded.space_min_reader_version, 54);
         assert!(
             super::table_exists(&mut conn, "space_entities")
                 .await
@@ -2621,8 +2623,8 @@ mod tests {
             "expand must keep forced RLS enabled on retired space_entities"
         );
 
-        // 3. `--contract` drops `space_entities`, advances `neha_schema` to
-        //    `53/53`, and preserves all canonical relational entity rows.
+        // 3. `--contract` drops `space_entities`, advances `neha_schema` to the
+        //    current version, and preserves all canonical relational entity rows.
         let contracted =
             super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
                 .await
@@ -2657,10 +2659,15 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
-    /// Rewinds a fresh schema 54 PostgreSQL schema into an authentic schema 53
-    /// baseline: renames all 14 clean tables + PK constraints + secondary
-    /// indexes back to `proj_*`, restores `proj_runs.actions_json`, and sets
-    /// `neha_schema` to `53/53`.
+    /// Rewinds a fresh PostgreSQL schema into the physical shape of the schema
+    /// 53 baseline: renames all 14 clean tables + PK constraints + secondary
+    /// indexes back to `proj_*` and restores `proj_runs.actions_json`.
+    ///
+    /// The version row says [`OLDEST_SUPPORTED_SPACE_VERSION`], the oldest
+    /// baseline this build expands: the `proj_*` mirror bridge keys on the
+    /// legacy tables rather than the version row, so the oldest supported
+    /// baseline exercises the same bridge a schema 53 reader once rolled
+    /// through.
     async fn rewind_schema_to_v53(conn: &mut sqlx::PgConnection) {
         use neha_space::schema::V54_TABLE_RENAMES;
 
@@ -2704,7 +2711,8 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 53, min_reader_version = 53")
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(OLDEST_SUPPORTED_SPACE_VERSION)
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -2966,8 +2974,11 @@ mod tests {
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(expanded.space_version, 53);
-        assert_eq!(expanded.space_min_reader_version, 53);
+        assert_eq!(expanded.space_version, OLDEST_SUPPORTED_SPACE_VERSION);
+        assert_eq!(
+            expanded.space_min_reader_version,
+            OLDEST_SUPPORTED_SPACE_VERSION
+        );
         assert!(super::v54_schema_present(&mut conn).await.unwrap());
         assert!(super::v54_clean_indexes_valid(&mut conn).await.unwrap());
         let delete_log_gone: bool =

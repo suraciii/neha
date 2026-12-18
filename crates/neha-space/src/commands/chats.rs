@@ -958,6 +958,75 @@ where
     })
 }
 
+/// Checks that an account may upload a named File to a Conversation.
+pub(crate) fn check_file_upload_fields(
+    state: &State,
+    owner: Id,
+    chat: Id,
+    name: &str,
+    media_type: &str,
+) -> Result<(), ApiError> {
+    require_file_post(state, owner, chat)?;
+    FileAdded::check_name(name)
+        .and_then(|()| FileAdded::check_media_type(media_type))
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))
+}
+
+/// Promotes one complete direct-S3 staging object into the content store after
+/// checking the caller and the File's name and media type.
+pub(crate) async fn prepare_staged_file(
+    state: crate::state::StateRef<'_>,
+    blobs: &Blobs,
+    owner: Id,
+    chat: Id,
+    name: String,
+    media_type: String,
+    staging: &str,
+) -> Result<PreparedFile, ApiError> {
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        check_file_upload_fields(&state, owner, chat, &name, &media_type)?;
+    }
+    let stored = match blobs
+        .promote_staging_upload(staging, neha::file::MAX_FILE_BYTES)
+        .await
+    {
+        Ok(stored) => stored,
+        Err(BlobsError::FileTooLarge) => {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::InvalidArgument,
+                "a File must be at most 32 MiB",
+            ));
+        }
+        Err(BlobsError::PresignUnsupported) => {
+            return Err(ApiError::invalid_argument(
+                "direct S3 upload is not configured for this Space",
+            ));
+        }
+        Err(BlobsError::InvalidStagingToken) => {
+            return Err(ApiError::invalid_argument(
+                "the staging upload is not valid",
+            ));
+        }
+        Err(BlobsError::StagingIncomplete) => {
+            return Err(ApiError::invalid_argument(
+                "the staging upload is incomplete",
+            ));
+        }
+        Err(error) if error.is_missing() => {
+            return Err(ApiError::not_found("no such staging upload"));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    Ok(PreparedFile {
+        name,
+        media_type,
+        sha256: stored.sha256,
+        size: stored.size,
+    })
+}
+
 /// Rechecks permission, then deduplicates and records one prepared File.
 ///
 /// The caller holds the Chat's upload lock and, for a Group or Bot Chat, the

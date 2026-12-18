@@ -75,6 +75,48 @@ Set `region` to the value the service expects. A service that ignores the region
 
 Set `virtual_host = true` when the service requires virtual-hosted-style addressing.
 
+## Objects in the store
+
+A Space uses these object layouts in both a local `blobs` directory and its S3 prefix:
+
+| Prefix | Object | Lifecycle |
+| --- | --- | --- |
+| `ab/<sha256>` (the first two hex digits, then the digest) | File bytes, named by their SHA-256 | One copy per content; never overwritten. |
+| `plugins/<digest>.tar.gz` | An installed Plugin's archive | Never overwritten or deleted, including when the Plugin is removed. |
+| `derived/vision/` and `derived/page-preview/` | Rebuildable derived objects, such as a Page's rendered preview image | First writer wins; may be evicted without touching the record. A Page preview is stored under `derived/page-preview/<sha256>.png` and shared by readers who may read that Page. |
+| `public-pages/<token-hash>.html` | A published public snapshot of the current Page version, named by the SHA-256 of its public token | A named object, at most 2 MiB. Enabling or saving the Page replaces it; revoking or deleting the Page removes it. |
+| `staging/uploads/<token>` | One in-flight direct upload | Temporary; the promote step hashes it into a content key and deletes it. |
+
+A public snapshot is never content-addressed and never reachable through the content keys. Its raw token lives only in the link and in the Space's sealed secrets (`page-public-link:<page>`); the record, events, logs, and command results carry only the token hash.
+
+## Direct S3 uploads and downloads
+
+When the File store is S3, the Space advertises the `file_staging_v1` capability. A client starts an upload with `POST /api/files/staging` (`{"chat":...,"name":...,"media_type":...}`), receives a staging token and a short-lived presigned `PUT` request for `staging/uploads/<token>`, uploads the bytes directly to the bucket, then calls `POST /api/files/staging/<staging>/promote` with the same fields. Promote checks the byte bound, streams the object through SHA-256, copies it into its content key (`ab/<sha256>`) without replacing an existing object, removes the staging object, and records the File. A Local store refuses staging with `invalid_argument`; clients keep using `POST /api/chats/<chat>/files` there. The web client tries staging only when `file_staging_v1` was advertised and falls back to the streamed upload if the direct path fails.
+
+The direct upload uses the bucket's S3 CORS rules when a browser performs the `PUT`; allow `PUT` from the Space's browser origin(s). Without that CORS rule the browser upload fails and the web client falls back to the streamed route. A presigned `PUT` cannot bound the object size, so configure a lifecycle expiry for the `staging/` prefix to remove abandoned uploads; `promote` removes its own staging object and its private `staging/promote-<id>` snapshot on every outcome. The private snapshot is what gets hashed and promoted, so a still-valid presigned `PUT` cannot change the bytes between hashing and the content-key copy.
+
+`GET /api/files/<id>` answers a plain attachment request without `Range` or `If-None-Match` with a `302` to a presigned read URL whose signed response overrides the content type and Content-Disposition filename. Navigation and non-browser clients redirect; same-origin script fetches (`Sec-Fetch-Mode: cors`/`same-origin`/`no-cors`) and explicit `?stream=1` requests are streamed by the Space, so consumers such as MCP Cards do not require bucket CORS to read the body. Inline reads (`?inline=1`), byte ranges, and conditional requests also stay on the Space so their CSP, `206`/`304`, and `nosniff` headers stay intact. A Local store, a missing object, or a presign failure falls back to the existing streamed response.
+
+The public Page route does not presign: `GET /p/<token>` on the configured public origin validates the token, hashes it, reads `public-pages/<token-hash>.html` directly, and answers with a strong sandbox CSP (`sandbox allow-scripts`), `noindex`/`nofollow`/`noarchive`, `no-referrer`, `nosniff`, and no session. It touches neither the database nor cookies, and no other path on that origin is served (the Space API returns `404` there). The signed-in Space origin never serves `/p`.
+
+### Public Page origin
+
+Public links are off by default. Configure a separate origin for them:
+
+```toml
+[public_pages]
+origin = "https://pages.example.com"
+allow_public_page_links = true
+```
+
+or set `NEHA_PUBLIC_PAGES_ORIGIN` and `NEHA_ALLOW_PUBLIC_PAGE_LINKS` (`true`/`false`/`1`/`0`). `origin` must be an `https://` origin (an `http://` loopback origin is accepted for tests) with no path, query, fragment, or credentials. Setting an origin makes `allow_public_page_links` default to true unless the switch is set false. A Local deployment never serves public Pages even if both are set. The public origin must differ from the Space's own public origin, so the anonymous `/p/<token>` route can never share a Host with signed-in routes. The TLS proxy for the public origin must forward that Host to the same Space listener and must not expose Space API or session paths on it.
+
+The print route lives on the Space's signed-in origin, not the public origin. `GET /api/pages/<id>/print` checks Page access and returns the Page HTML with the controlled print trigger under a CSP that adds `allow-modals`, so the viewer prints the whole Page without its own controls.
+
+The Hosted request router in this version maps a public snapshot origin only in a single-Space (`SingleOrigin`) deployment. A multi-Space/Cluster deployment that expects a shared public origin needs a deployment-level mapping from that origin to the owning Space (a bare public host does not identify a Space), so multi-Space public Page links are not enabled here; configure the public origin only on a single-Space Hosted or self-hosted deployment whose proxy forwards the Host to that Space.
+
+When a Space is deleted, its purge removes the whole Space prefix, including any `public-pages/`, derived, and leftover staging objects.
+
 ## Store a whole deployment
 
 A Multi-Space or Cluster deployment resolves one File store for every Space it hosts. Set it on the deployment rather than in one Space's `config.toml`. The deployment reads these environment variables:

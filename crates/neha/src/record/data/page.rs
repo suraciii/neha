@@ -37,6 +37,9 @@ pub enum PageError {
     /// The digest is not a lowercase hex SHA-256.
     #[error("a Page's sha256 must be 64 lowercase hexadecimal digits")]
     Digest,
+    /// A public-link token hash is not a lowercase hex SHA-256.
+    #[error("a Page's public-link token hash must be 64 lowercase hexadecimal digits")]
+    Token,
     /// The people named do not make a usable sharing list.
     #[error("a Page may be shared with 1 to 100 distinct people")]
     People,
@@ -264,6 +267,54 @@ impl PageDeleted {
     }
 }
 
+/// The data of `neha.page.public_link_enabled`.
+///
+/// The record keeps only the digest of the secret token the link carries, so
+/// the event stream never holds a usable link.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PagePublicLinkEnabled {
+    /// The Page.
+    pub page: Id,
+    /// The lowercase hex SHA-256 of the token the link carries.
+    pub token_hash: String,
+}
+
+impl PagePublicLinkEnabled {
+    /// Checks the token digest an enabled link carries.
+    pub fn validate(&self) -> Result<(), PageError> {
+        check_public_link_token(&self.token_hash)
+    }
+}
+
+/// The data of `neha.page.public_link_revoked`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PagePublicLinkRevoked {
+    /// The Page.
+    pub page: Id,
+    /// The lowercase hex SHA-256 of the token the revoked link carried.
+    pub token_hash: String,
+}
+
+impl PagePublicLinkRevoked {
+    /// Checks the token digest a revocation names.
+    pub fn validate(&self) -> Result<(), PageError> {
+        check_public_link_token(&self.token_hash)
+    }
+}
+
+/// Checks that a public-link token digest is a lowercase hex SHA-256.
+fn check_public_link_token(token_hash: &str) -> Result<(), PageError> {
+    if is_sha256(token_hash) {
+        Ok(())
+    } else {
+        Err(PageError::Token)
+    }
+}
+
 /// The kind of Card that opens a Page.
 pub const PAGE_CARD_KIND: &str = "page";
 
@@ -387,5 +438,78 @@ mod tests {
             "neha.page.saved",
             "the Page kind keeps its wire name"
         );
+    }
+
+    #[test]
+    fn a_public_link_event_carries_a_lowercase_token_digest() {
+        let page = Id::new();
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for token_hash in [
+            digest.to_owned(),
+            digest.to_ascii_uppercase(),
+            digest[..63].to_owned(),
+            format!("{digest}0"),
+            "g".repeat(64),
+        ] {
+            let enabled = PagePublicLinkEnabled {
+                page,
+                token_hash: token_hash.clone(),
+            };
+            let revoked = PagePublicLinkRevoked {
+                page,
+                token_hash: token_hash.clone(),
+            };
+            let enabled_result = enabled.validate();
+            let revoked_result = revoked.validate();
+            let valid = token_hash == digest;
+            assert_eq!(enabled_result.is_ok(), valid, "{token_hash}");
+            assert_eq!(revoked_result.is_ok(), valid, "{token_hash}");
+            if !valid {
+                assert_eq!(
+                    EventDataError::from(PageError::Token).to_string(),
+                    "event data does not match its kind: a Page's public-link token hash must be 64 lowercase hexadecimal digits"
+                );
+            }
+        }
+        let value = serde_json::json!({
+            "page": page,
+            "token_hash": digest,
+        });
+        assert_eq!(
+            EventKind::PagePublicLinkEnabled.decode(&value).unwrap(),
+            EventData::PagePublicLinkEnabled(PagePublicLinkEnabled {
+                page,
+                token_hash: digest.to_owned(),
+            })
+        );
+        assert_eq!(
+            EventKind::PagePublicLinkRevoked.decode(&value).unwrap(),
+            EventData::PagePublicLinkRevoked(PagePublicLinkRevoked {
+                page,
+                token_hash: digest.to_owned(),
+            })
+        );
+        assert_eq!(
+            EventKind::PagePublicLinkEnabled.as_str(),
+            "neha.page.public_link_enabled"
+        );
+        assert_eq!(
+            EventKind::PagePublicLinkRevoked.as_str(),
+            "neha.page.public_link_revoked"
+        );
+        for kind in [
+            EventKind::PagePublicLinkEnabled,
+            EventKind::PagePublicLinkRevoked,
+        ] {
+            assert_eq!(
+                kind.class(),
+                EventClass::Authority,
+                "a reader that does not know a public link must stop"
+            );
+            assert!(
+                EventKind::ALL.contains(&kind),
+                "the public link kinds belong to the catalog"
+            );
+        }
     }
 }

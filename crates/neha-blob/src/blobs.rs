@@ -34,6 +34,21 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 #[doc(hidden)]
 pub const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The most bytes one public Page snapshot may hold.
+///
+/// A snapshot is the HTML of one Page; 2 MiB leaves room for inline styles
+/// and images while keeping the public prefix from becoming a store of
+/// arbitrary uploads.
+pub const MAX_PUBLIC_PAGE_BYTES: usize = 2 * 1024 * 1024;
+
+/// The longest lifetime of one presigned staging upload or File read.
+///
+/// A presigned URL is a bearer credential for one object and one method. A
+/// client that receives one starts its transfer at once, so an hour covers a
+/// slow link for a File of up to [`neha::file::MAX_FILE_BYTES`] without
+/// leaving a signed URL useful for long.
+pub const MAX_PRESIGN_TTL: Duration = Duration::from_secs(60 * 60);
+
 /// How long one Workspace archive presigned request stays valid.
 ///
 /// The Supervisor's transfer Job may run up to 30 minutes, and the Worker
@@ -61,6 +76,15 @@ const S3_ABORT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest name one derived object may use under its kind's prefix.
 const MAX_DERIVED_NAME_BYTES: usize = 128;
 
+/// The prefix every public Page snapshot lives under.
+const PUBLIC_PAGES_PREFIX: &str = "public-pages/";
+
+/// The prefix one presigned staging upload is written under before promotion.
+const STAGING_UPLOADS_PREFIX: &str = "staging/uploads/";
+
+/// The most bytes one signed response override may carry.
+const MAX_RESPONSE_OVERRIDE_BYTES: usize = 512;
+
 /// How long opening a new S3 connection may take before failing as unavailable.
 ///
 /// The per-operation timeout layer bounds the transfer itself; this bounds
@@ -77,6 +101,40 @@ pub struct PresignedTransfer {
     pub uri: String,
     /// The signed headers, as `(name, value)` pairs.
     pub headers: BTreeMap<String, String>,
+}
+
+impl From<opendal::raw::PresignedRequest> for PresignedTransfer {
+    fn from(signed: opendal::raw::PresignedRequest) -> Self {
+        let headers = signed
+            .header()
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.as_str().to_owned(), value.to_owned()))
+            })
+            .collect();
+        Self {
+            uri: signed.uri().to_string(),
+            headers,
+        }
+    }
+}
+
+/// One presigned staging upload: the token that names the staging object and
+/// the signed `PUT` that writes it.
+///
+/// The token is a bare [`Id`], so it fits one URL path segment. The server
+/// hands it back to [`Blobs::promote_staging_upload`] once the client's `PUT`
+/// has completed. `Debug` is omitted for the same reason as on
+/// [`PresignedTransfer`].
+#[derive(Clone, Eq, PartialEq)]
+pub struct StagedUpload {
+    /// The URL-safe token that names the staging object.
+    pub staging: String,
+    /// The signed single-object `PUT`.
+    pub transfer: PresignedTransfer,
 }
 
 /// Returns the last 12 hex characters of one UUID v7 Id's random suffix.
@@ -161,6 +219,8 @@ pub struct Blobs {
     backend: Backend,
     #[cfg(feature = "test-support")]
     put_pause: std::sync::Mutex<Option<PutPause>>,
+    #[cfg(feature = "test-support")]
+    promote_pause: std::sync::Mutex<Option<PutPause>>,
     #[cfg(any(test, feature = "test-support"))]
     plugin_archive_reads: std::sync::atomic::AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
@@ -199,6 +259,8 @@ impl Blobs {
                     backend: Backend::Local { root, scratch },
                     #[cfg(feature = "test-support")]
                     put_pause: std::sync::Mutex::new(None),
+                    #[cfg(feature = "test-support")]
+                    promote_pause: std::sync::Mutex::new(None),
                     #[cfg(any(test, feature = "test-support"))]
                     plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
                     #[cfg(any(test, feature = "test-support"))]
@@ -210,6 +272,8 @@ impl Blobs {
                 backend: Backend::Remote,
                 #[cfg(feature = "test-support")]
                 put_pause: std::sync::Mutex::new(None),
+                #[cfg(feature = "test-support")]
+                promote_pause: std::sync::Mutex::new(None),
                 #[cfg(any(test, feature = "test-support"))]
                 plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
@@ -260,6 +324,8 @@ impl Blobs {
             backend: Backend::Remote,
             #[cfg(feature = "test-support")]
             put_pause: std::sync::Mutex::new(None),
+            #[cfg(feature = "test-support")]
+            promote_pause: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -285,6 +351,8 @@ impl Blobs {
             backend: Backend::Remote,
             #[cfg(feature = "test-support")]
             put_pause: std::sync::Mutex::new(None),
+            #[cfg(feature = "test-support")]
+            promote_pause: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -570,6 +638,40 @@ impl Blobs {
         }
     }
 
+    /// Pauses one staging promotion after the private snapshot copy, for a
+    /// concurrency test that overwrites the client staging object meanwhile.
+    #[cfg(feature = "test-support")]
+    pub fn pause_next_promote_for_test(
+        &self,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        let pause = (
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        );
+        let mut slot = self.promote_pause.lock().expect("promote pause lock");
+        assert!(
+            slot.replace(pause.clone()).is_none(),
+            "the previous promote pause was not consumed"
+        );
+        pause
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn pause_promote_for_test(&self) {
+        let pause = self
+            .promote_pause
+            .lock()
+            .expect("promote pause lock")
+            .take();
+        if let Some((reached, release)) = pause {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
+
     /// Stores one installed Plugin archive under its package digest.
     ///
     /// A Package digest names its file map, not the archive bytes, so this is a
@@ -608,6 +710,80 @@ impl Blobs {
         Ok(())
     }
 
+    /// Stores one public Page snapshot under the hash of its publish token.
+    ///
+    /// The object is `public-pages/<token_hash>.html`: a named object, not
+    /// content-addressed, so publishing the Page again replaces the previous
+    /// snapshot in one step and a reader never sees a partial write. A local
+    /// store writes a scratch file and renames it into place; a remote store
+    /// writes the object. The hash must be a lowercase hex SHA-256 and the
+    /// bytes at most [`MAX_PUBLIC_PAGE_BYTES`]; both are checked before the
+    /// store is touched.
+    pub async fn put_public_page(&self, token_hash: &str, bytes: Bytes) -> Result<(), BlobsError> {
+        if bytes.len() > MAX_PUBLIC_PAGE_BYTES {
+            return Err(BlobsError::PublicPageTooLarge);
+        }
+        let key = public_page_key(token_hash)?;
+        match &self.backend {
+            Backend::Local { root, scratch } => {
+                local_replace(root, scratch, "public-page", &key, &bytes).await
+            }
+            Backend::Remote => self
+                .operator
+                .write(&key, bytes)
+                .await
+                .map(|_| ())
+                .map_err(BlobsError::Backend),
+        }
+    }
+
+    /// Reads one public Page snapshot, answering `Ok(None)` when it is absent.
+    pub async fn get_public_page(&self, token_hash: &str) -> Result<Option<Vec<u8>>, BlobsError> {
+        let key = public_page_key(token_hash)?;
+        match self.operator.read(&key).await {
+            Ok(buffer) => Ok(Some(buffer.to_vec())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Deletes one public Page snapshot. An already absent object is the
+    /// requested state.
+    pub async fn delete_public_page(&self, token_hash: &str) -> Result<(), BlobsError> {
+        let key = public_page_key(token_hash)?;
+        match self.operator.delete(&key).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Removes every public Page snapshot under `public-pages/`.
+    ///
+    /// Each object is listed and deleted on its own, so the sweep works the
+    /// same on every S3-compatible store. Nothing outside the prefix is
+    /// touched, and an empty prefix is already the requested state.
+    pub async fn delete_all_public_pages(&self) -> Result<(), BlobsError> {
+        let entries = self
+            .operator
+            .list_with(PUBLIC_PAGES_PREFIX)
+            .recursive(true)
+            .await
+            .map_err(BlobsError::Backend)?;
+        for entry in entries {
+            if !entry.metadata().is_file() {
+                continue;
+            }
+            let key = entry.path().trim_start_matches('/').to_owned();
+            self.operator
+                .delete(&key)
+                .await
+                .map_err(BlobsError::Backend)?;
+        }
+
+        Ok(())
+    }
+
     /// Signs one Workspace archive `PUT` for a short-lived transfer Job.
     pub async fn presign_workspace_archive_write(
         &self,
@@ -641,20 +817,208 @@ impl Blobs {
             self.operator.presign_read(key, expire).await
         }
         .map_err(BlobsError::Backend)?;
-        let headers = signed
-            .header()
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|value| (name.as_str().to_owned(), value.to_owned()))
-            })
-            .collect();
-        Ok(PresignedTransfer {
-            uri: signed.uri().to_string(),
-            headers,
+
+        Ok(signed.into())
+    }
+
+    /// Signs one staging `PUT` a client uploads a File to directly.
+    ///
+    /// The staging object is `staging/uploads/<Id>` and is named only by the
+    /// returned token. Once the client's `PUT` completes, the server passes
+    /// the token to [`Self::promote_staging_upload`], which hashes the bytes,
+    /// moves them under their content key, and removes the staging object.
+    /// Only a remote store can sign: a local store answers
+    /// [`BlobsError::PresignUnsupported`]. A lifetime outside
+    /// `(0, MAX_PRESIGN_TTL]` is [`BlobsError::InvalidPresignTtl`].
+    pub async fn presign_staging_upload(
+        &self,
+        expire: Duration,
+    ) -> Result<StagedUpload, BlobsError> {
+        check_presign_ttl(expire)?;
+        self.require_presign()?;
+        let staging = Id::new().to_string();
+        let signed = self
+            .operator
+            .presign_write(&staging_upload_key(&staging)?, expire)
+            .await
+            .map_err(BlobsError::Backend)?;
+
+        Ok(StagedUpload {
+            staging,
+            transfer: signed.into(),
         })
+    }
+
+    /// Promotes one completed staging upload to its content key.
+    ///
+    /// `staging` is the token [`Self::presign_staging_upload`] returned; any
+    /// other shape is [`BlobsError::InvalidStagingToken`], so a caller can
+    /// address nothing but a staging object. It is first copied to a
+    /// server-only snapshot, so a still-valid presigned `PUT` cannot change
+    /// the bytes between hashing and promotion. That snapshot is streamed once
+    /// to compute its SHA-256 and length without buffering it whole, is
+    /// refused with [`BlobsError::FileTooLarge`] when it exceeds `max_bytes`,
+    /// and ends before its advertised length with
+    /// [`BlobsError::StagingIncomplete`]. The bytes are then promoted under
+    /// `<xx>/<sha256>` without replacing an object another writer stored
+    /// first; the same bytes promoted twice succeed. Both the staging and
+    /// private snapshot objects are removed whether promotion succeeds or
+    /// fails, so a client must upload again after any error. A token whose
+    /// object was never uploaded answers a missing backend error
+    /// ([`BlobsError::is_missing`]). A local store cannot stage this way and
+    /// answers [`BlobsError::PresignUnsupported`].
+    pub async fn promote_staging_upload(
+        &self,
+        staging: &str,
+        max_bytes: u64,
+    ) -> Result<StoredBlob, BlobsError> {
+        self.require_presign()?;
+        let staging = staging_upload_key(staging)?;
+        let promoted = self.promote_staging_object(&staging, max_bytes).await;
+        // The staging object has served its purpose whether or not the copy
+        // succeeded; a leftover object is only a cleanup delay, not data loss.
+        self.delete_staging(&staging).await;
+        promoted
+    }
+
+    /// Hashes one bounded staging object and copies it to its content key.
+    async fn promote_staging_object(
+        &self,
+        staging: &str,
+        max_bytes: u64,
+    ) -> Result<StoredBlob, BlobsError> {
+        // The client's presigned PUT can still overwrite the staging object
+        // until it expires, so never hash one object and copy another. Copy
+        // the staging object once to a server-only snapshot; the hash and the
+        // content promotion both read that immutable snapshot.
+        let snapshot = format!("staging/promote-{}", Id::new());
+        match self.operator.copy(staging, &snapshot).await {
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::Unsupported | ErrorKind::ConfigInvalid
+                ) =>
+            {
+                if let Err(error) = self.copy_staging_streamed(staging, &snapshot).await {
+                    self.delete_staging(&snapshot).await;
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(BlobsError::Backend(error)),
+        }
+        #[cfg(feature = "test-support")]
+        self.pause_promote_for_test().await;
+        let promoted = self.hash_and_promote_snapshot(&snapshot, max_bytes).await;
+        self.delete_staging(&snapshot).await;
+        promoted
+    }
+
+    /// Hashes one server-owned snapshot and promotes those same bytes.
+    async fn hash_and_promote_snapshot(
+        &self,
+        snapshot: &str,
+        max_bytes: u64,
+    ) -> Result<StoredBlob, BlobsError> {
+        let length = self
+            .operator
+            .stat(snapshot)
+            .await
+            .map_err(BlobsError::Backend)?
+            .content_length();
+        if length > max_bytes {
+            return Err(BlobsError::FileTooLarge);
+        }
+        let mut hasher = Sha256::new();
+        let mut total = 0_u64;
+        if length > 0 {
+            let mut stream = self
+                .operator
+                .reader_with(snapshot)
+                .content_length_hint(length)
+                .await
+                .map_err(BlobsError::Backend)?
+                .into_bytes_stream(0..length)
+                .await
+                .map_err(BlobsError::Backend)?;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(BlobsError::RemoteRead)?;
+                let next = total.saturating_add(chunk.len() as u64);
+                // Check before hashing: a compatible endpoint may ignore
+                // Range and answer 200 with a body larger than HEAD advertised.
+                if next > max_bytes {
+                    return Err(BlobsError::FileTooLarge);
+                }
+                hasher.update(&chunk);
+                total = next;
+            }
+        }
+        // A digest names complete bytes; a truncated read must never be
+        // recorded as the File's content.
+        if total != length {
+            return Err(BlobsError::StagingIncomplete);
+        }
+
+        let sha256 = hex_digest(hasher.finalize());
+        self.promote_staging(snapshot, &key(&sha256)?).await?;
+        Ok(StoredBlob {
+            sha256,
+            size: total,
+        })
+    }
+
+    /// Signs one File's content `GET` for a short-lived direct download.
+    ///
+    /// The digest must be a lowercase hex SHA-256 and is the only part of the
+    /// request a caller chooses: the URL addresses that File's content object
+    /// and nothing else. Only a remote store can sign.
+    pub async fn presign_blob_read(
+        &self,
+        sha256: &str,
+        expire: Duration,
+    ) -> Result<PresignedTransfer, BlobsError> {
+        self.presign_blob_read_with(sha256, expire, None, None)
+            .await
+    }
+
+    /// Signs one File's content `GET` with response overrides the store applies.
+    ///
+    /// The overrides are signed into the request, so the store answers with
+    /// the given `Content-Type` and `Content-Disposition` (for example
+    /// `attachment; filename="report.pdf"`) and a browser saves the File under
+    /// its name instead of rendering it. Each value is at most 512 bytes
+    /// without control characters, or [`BlobsError::InvalidResponseOverride`].
+    pub async fn presign_blob_read_with(
+        &self,
+        sha256: &str,
+        expire: Duration,
+        content_type: Option<&str>,
+        content_disposition: Option<&str>,
+    ) -> Result<PresignedTransfer, BlobsError> {
+        let key = key(sha256)?;
+        check_presign_ttl(expire)?;
+        let options = opendal::options::ReadOptions {
+            override_content_type: response_override(content_type)?,
+            override_content_disposition: response_override(content_disposition)?,
+            ..Default::default()
+        };
+        self.require_presign()?;
+        let signed = self
+            .operator
+            .presign_read_options(&key, expire, options)
+            .await
+            .map_err(BlobsError::Backend)?;
+
+        Ok(signed.into())
+    }
+
+    /// Refuses the presign surface on a store that cannot sign.
+    fn require_presign(&self) -> Result<(), BlobsError> {
+        if matches!(self.backend, Backend::Local { .. }) {
+            return Err(BlobsError::PresignUnsupported);
+        }
+
+        Ok(())
     }
 
     /// Returns the stored length of one Workspace archive object.
@@ -942,29 +1306,7 @@ impl Blobs {
         let key = derived_key(kind, name)?;
         match &self.backend {
             Backend::Local { root, scratch } => {
-                tokio::fs::create_dir_all(scratch).await?;
-                let temp = scratch.join(format!("derived-{}", Id::new()));
-                let written = write_complete(&temp, &bytes).await;
-                let stored = match written {
-                    Ok(()) => {
-                        let target = root.join(&key);
-                        let prepared = match target.parent() {
-                            Some(parent) => tokio::fs::create_dir_all(parent).await,
-                            None => Ok(()),
-                        };
-                        match prepared {
-                            // A rename replaces an existing derived object in
-                            // one step, so a reader never sees a partial write.
-                            Ok(()) => tokio::fs::rename(&temp, &target)
-                                .await
-                                .map_err(BlobsError::from),
-                            Err(error) => Err(error.into()),
-                        }
-                    }
-                    Err(error) => Err(error),
-                };
-                let _ = tokio::fs::remove_file(&temp).await;
-                stored
+                local_replace(root, scratch, "derived", &key, &bytes).await
             }
             Backend::Remote => self
                 .operator
@@ -1152,6 +1494,42 @@ where
         Ok(stored) => {
             let key = key(&stored.sha256)?;
             publish(&temp, &root.join(key)).await.map(|()| stored)
+        }
+        Err(error) => Err(error),
+    };
+    let _ = tokio::fs::remove_file(&temp).await;
+
+    stored
+}
+
+/// Writes the bytes beside their place, then renames them over the target.
+///
+/// Unlike [`publish`], a rename replaces an existing object in one step, so a
+/// reader sees either the old or the new bytes and never a partial write. The
+/// scratch file is named after `label` and is this write's own, so it is
+/// removed whatever happens.
+async fn local_replace(
+    root: &Path,
+    scratch: &Path,
+    label: &str,
+    key: &str,
+    bytes: &[u8],
+) -> Result<(), BlobsError> {
+    tokio::fs::create_dir_all(scratch).await?;
+    let temp = scratch.join(format!("{label}-{}", Id::new()));
+    let stored = match write_complete(&temp, bytes).await {
+        Ok(()) => {
+            let target = root.join(key);
+            let prepared = match target.parent() {
+                Some(parent) => tokio::fs::create_dir_all(parent).await,
+                None => Ok(()),
+            };
+            match prepared {
+                Ok(()) => tokio::fs::rename(&temp, &target)
+                    .await
+                    .map_err(BlobsError::from),
+                Err(error) => Err(error.into()),
+            }
         }
         Err(error) => Err(error),
     };
@@ -1390,6 +1768,56 @@ fn key(sha256: &str) -> Result<String, BlobsError> {
     Ok(format!("{}/{}", &sha256[..2], sha256))
 }
 
+/// Returns where one public Page snapshot lives under its publish-token hash.
+fn public_page_key(token_hash: &str) -> Result<String, BlobsError> {
+    if !is_sha256(token_hash) {
+        return Err(BlobsError::MalformedDigest(token_hash.to_owned()));
+    }
+
+    Ok(format!("{PUBLIC_PAGES_PREFIX}{token_hash}.html"))
+}
+
+/// Returns the staging object one token names, refusing every other shape.
+///
+/// A token is one canonical [`Id`]: no slash, dot, or dot-dot can be part of
+/// it, so a caller can address nothing under `staging/uploads/` but an object
+/// this store handed out.
+fn staging_upload_key(staging: &str) -> Result<String, BlobsError> {
+    if staging.parse::<Id>().is_err() {
+        return Err(BlobsError::InvalidStagingToken);
+    }
+
+    Ok(format!("{STAGING_UPLOADS_PREFIX}{staging}"))
+}
+
+/// Refuses a presigned lifetime that is no usable credential window.
+fn check_presign_ttl(expire: Duration) -> Result<(), BlobsError> {
+    if expire.is_zero() || expire > MAX_PRESIGN_TTL {
+        return Err(BlobsError::InvalidPresignTtl);
+    }
+
+    Ok(())
+}
+
+/// Returns one signed response override, trimmed and printable.
+///
+/// The value becomes a response header, so a control character could split
+/// it into a second header; an empty value would sign nothing useful.
+fn response_override(value: Option<&str>) -> Result<Option<String>, BlobsError> {
+    value
+        .map(|value| {
+            let value = value.trim();
+            if value.is_empty()
+                || value.len() > MAX_RESPONSE_OVERRIDE_BYTES
+                || value.chars().any(char::is_control)
+            {
+                return Err(BlobsError::InvalidResponseOverride);
+            }
+            Ok(value.to_owned())
+        })
+        .transpose()
+}
+
 /// Returns where an installed Plugin archive lives.
 fn plugin_key(digest: &str) -> Result<String, BlobsError> {
     if !is_sha256(digest) {
@@ -1438,12 +1866,29 @@ pub enum BlobsError {
     /// A streamed File upload exceeds the caller's size limit.
     #[error("the File is larger than the allowed limit")]
     FileTooLarge,
+    /// A public Page snapshot exceeds its fixed size limit.
+    #[error("the public Page snapshot is larger than the allowed limit")]
+    PublicPageTooLarge,
     /// A remote archive ended before its advertised length.
     #[error("the installed package archive is incomplete")]
     PluginArchiveIncomplete,
+    /// A staging upload ended before the length its store advertised, so its
+    /// digest would not name the whole object.
+    #[error("the staging upload is incomplete")]
+    StagingIncomplete,
     /// The deployment's File store cannot sign single-object requests.
     #[error("the blob store cannot sign presigned requests")]
     PresignUnsupported,
+    /// A presigned lifetime is zero or longer than [`MAX_PRESIGN_TTL`].
+    #[error("the presigned request lifetime must be above zero and at most one hour")]
+    InvalidPresignTtl,
+    /// A staging token is not one canonical Id, so it names no staging object.
+    #[error("the staging upload token is not allowed")]
+    InvalidStagingToken,
+    /// A signed response override is empty, too long, or carries a control
+    /// character.
+    #[error("the signed response override is not allowed")]
+    InvalidResponseOverride,
     /// A recorded Workspace archive object is absent from the store.
     #[error("the Workspace archive object is missing")]
     ArchiveMissing,
@@ -1472,8 +1917,13 @@ impl BlobsError {
             Self::ObjectConflict => "conflict",
             Self::PluginArchiveTooLarge => "too_large",
             Self::FileTooLarge => "too_large",
+            Self::PublicPageTooLarge => "too_large",
             Self::PluginArchiveIncomplete => "incomplete",
+            Self::StagingIncomplete => "incomplete",
             Self::PresignUnsupported => "presign_unsupported",
+            Self::InvalidPresignTtl => "presign_ttl",
+            Self::InvalidStagingToken => "staging_token",
+            Self::InvalidResponseOverride => "response_override",
             Self::ArchiveMissing => "archive_missing",
             Self::RangeNotSatisfiable { .. } => "range",
             Self::InvalidDerivedName => "derived_name",
@@ -1493,8 +1943,13 @@ impl BlobsError {
             | Self::ObjectConflict
             | Self::PluginArchiveTooLarge
             | Self::FileTooLarge
+            | Self::PublicPageTooLarge
             | Self::PluginArchiveIncomplete
+            | Self::StagingIncomplete
             | Self::PresignUnsupported
+            | Self::InvalidPresignTtl
+            | Self::InvalidStagingToken
+            | Self::InvalidResponseOverride
             | Self::ArchiveMissing
             | Self::RangeNotSatisfiable { .. }
             | Self::InvalidDerivedName => return false,
@@ -1524,12 +1979,18 @@ impl BlobsError {
 
     /// Returns whether a Plugin archive exceeds the bounded read limit.
     pub fn is_too_large(&self) -> bool {
-        matches!(self, Self::PluginArchiveTooLarge | Self::FileTooLarge)
+        matches!(
+            self,
+            Self::PluginArchiveTooLarge | Self::FileTooLarge | Self::PublicPageTooLarge
+        )
     }
 
     /// Returns whether a remote archive ended before its advertised length.
     pub fn is_incomplete(&self) -> bool {
-        matches!(self, Self::PluginArchiveIncomplete)
+        matches!(
+            self,
+            Self::PluginArchiveIncomplete | Self::StagingIncomplete
+        )
     }
 }
 
@@ -1655,7 +2116,7 @@ mod tests {
     use futures_util::StreamExt as _;
     use neha::config::{S3Storage, Storage};
 
-    use super::{BlobRange, BlobStream, Blobs, BlobsError, DerivedKind, Id, test_s3};
+    use super::{BlobRange, BlobStream, Blobs, BlobsError, DerivedKind, Duration, Id, test_s3};
     use bytes::Bytes;
 
     #[test]
@@ -3015,5 +3476,760 @@ mod tests {
                 Err(BlobsError::InvalidDerivedName)
             ));
         });
+    }
+
+    /// Returns the entry names directly under one directory, sorted.
+    fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn public_page_snapshots_round_trip_replace_and_delete_under_their_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        assert_eq!(blobs.get_public_page(ABC).await.unwrap(), None);
+
+        blobs
+            .put_public_page(ABC, Bytes::from_static(b"<p>one</p>"))
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs.get_public_page(ABC).await.unwrap(),
+            Some(b"<p>one</p>".to_vec())
+        );
+        let object = root.join("public-pages").join(format!("{ABC}.html"));
+        assert_eq!(std::fs::read(&object).unwrap(), b"<p>one</p>");
+
+        // A republish replaces the snapshot in place; no second object and no
+        // scratch file remains.
+        blobs
+            .put_public_page(ABC, Bytes::from_static(b"<p>two</p>"))
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs.get_public_page(ABC).await.unwrap(),
+            Some(b"<p>two</p>".to_vec())
+        );
+        assert_eq!(std::fs::read(&object).unwrap(), b"<p>two</p>");
+        assert_eq!(
+            entries(&root.join("public-pages")),
+            [std::ffi::OsStr::new(&format!("{ABC}.html"))]
+        );
+        assert!(
+            std::fs::read_dir(root.join("tmp")).map_or(true, |mut names| names.next().is_none()),
+            "a stored snapshot leaves no scratch file"
+        );
+
+        blobs.delete_public_page(ABC).await.unwrap();
+        assert_eq!(blobs.get_public_page(ABC).await.unwrap(), None);
+        blobs.delete_public_page(ABC).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_page_snapshots_refuse_other_hashes_and_oversized_bytes_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        for bad in [
+            String::new(),
+            "ab".to_owned(),
+            "AB".repeat(32),
+            "../x".to_owned(),
+            format!("{ABC}/x"),
+            format!("{ABC}.html"),
+        ] {
+            assert!(
+                matches!(
+                    blobs
+                        .put_public_page(&bad, Bytes::from_static(b"html"))
+                        .await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "put {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.get_public_page(&bad).await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "get {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.delete_public_page(&bad).await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "delete {bad:?}"
+            );
+        }
+        let error = blobs
+            .put_public_page(
+                ABC,
+                Bytes::from(vec![b'<'; super::MAX_PUBLIC_PAGE_BYTES + 1]),
+            )
+            .await
+            .expect_err("an oversized snapshot is refused");
+        assert!(
+            matches!(error, BlobsError::PublicPageTooLarge) && error.is_too_large(),
+            "{error}"
+        );
+        assert!(!error.is_unavailable());
+        assert!(
+            !root.join("public-pages").exists(),
+            "a refused snapshot writes nothing"
+        );
+
+        // Exactly the limit is accepted.
+        blobs
+            .put_public_page(ABC, Bytes::from(vec![b'<'; super::MAX_PUBLIC_PAGE_BYTES]))
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs
+                .get_public_page(ABC)
+                .await
+                .unwrap()
+                .map(|bytes| bytes.len()),
+            Some(super::MAX_PUBLIC_PAGE_BYTES)
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_every_public_page_leaves_the_rest_of_the_store_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_root, blobs) = local_blobs(&dir);
+        blobs.put_slice(b"abc").await.unwrap();
+        blobs
+            .put_derived(
+                DerivedKind::PagePreview,
+                "abc.png",
+                Bytes::from_static(b"png"),
+            )
+            .await
+            .unwrap();
+        blobs
+            .put_public_page(ABC, Bytes::from_static(b"one"))
+            .await
+            .unwrap();
+        let other = "00".repeat(32);
+        blobs
+            .put_public_page(&other, Bytes::from_static(b"two"))
+            .await
+            .unwrap();
+
+        blobs.delete_all_public_pages().await.unwrap();
+
+        assert_eq!(blobs.get_public_page(ABC).await.unwrap(), None);
+        assert_eq!(blobs.get_public_page(&other).await.unwrap(), None);
+        assert_eq!(blobs.get(ABC).await.unwrap(), b"abc");
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::PagePreview, "abc.png")
+                .await
+                .unwrap(),
+            Some(b"png".to_vec())
+        );
+        // An empty prefix is already the requested state.
+        blobs.delete_all_public_pages().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_local_store_cannot_sign_staging_uploads_or_blob_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_root, blobs) = local_blobs(&dir);
+        let ttl = Duration::from_secs(60);
+        for error in [
+            blobs.presign_staging_upload(ttl).await.err().unwrap(),
+            blobs
+                .promote_staging_upload(&Id::new().to_string(), 1024)
+                .await
+                .err()
+                .unwrap(),
+            blobs.presign_blob_read(ABC, ttl).await.err().unwrap(),
+        ] {
+            assert!(matches!(error, BlobsError::PresignUnsupported), "{error}");
+            assert!(!error.is_unavailable());
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_public_page_snapshots_round_trip_and_the_sweep_spares_other_objects() {
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("pages").await;
+            blobs.put_slice(b"abc").await.unwrap();
+            assert_eq!(blobs.get_public_page(ABC).await.unwrap(), None);
+            blobs
+                .put_public_page(ABC, Bytes::from_static(b"one"))
+                .await
+                .unwrap();
+            let other = "00".repeat(32);
+            blobs
+                .put_public_page(&other, Bytes::from_static(b"two"))
+                .await
+                .unwrap();
+            // A republish replaces the one object instead of adding another.
+            blobs
+                .put_public_page(ABC, Bytes::from_static(b"three"))
+                .await
+                .unwrap();
+            assert_eq!(
+                blobs.get_public_page(ABC).await.unwrap(),
+                Some(b"three".to_vec())
+            );
+            assert_eq!(
+                store_keys(&store),
+                [
+                    format!("pages/{}/{}", &ABC[..2], ABC),
+                    format!("pages/public-pages/{other}.html"),
+                    format!("pages/public-pages/{ABC}.html"),
+                ]
+            );
+
+            blobs.delete_public_page(&other).await.unwrap();
+            assert_eq!(blobs.get_public_page(&other).await.unwrap(), None);
+            blobs.delete_all_public_pages().await.unwrap();
+            assert_eq!(blobs.get_public_page(ABC).await.unwrap(), None);
+            assert_eq!(
+                store_keys(&store),
+                [format!("pages/{}/{}", &ABC[..2], ABC)],
+                "the sweep removes only the public-pages prefix"
+            );
+            blobs.delete_all_public_pages().await.unwrap();
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_staged_uploads_promote_by_their_hash_and_remove_the_staging_object() {
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("stage").await;
+            let ttl = Duration::from_secs(600);
+            let payload: Vec<u8> = (0..3000).map(|index| (index % 251) as u8).collect();
+
+            let staged = blobs.presign_staging_upload(ttl).await.unwrap();
+            assert!(
+                staged.staging.parse::<Id>().is_ok(),
+                "the staging token is one bare Id: {}",
+                staged.staging
+            );
+            assert!(
+                staged
+                    .transfer
+                    .uri
+                    .contains(&format!("stage/staging/uploads/{}", staged.staging)),
+                "{}",
+                staged.transfer.uri
+            );
+            assert!(
+                staged.transfer.uri.contains("X-Amz-Expires=600"),
+                "{}",
+                staged.transfer.uri
+            );
+            presigned_put(&staged.transfer, payload.clone()).await;
+            let staging_key = format!("stage/staging/uploads/{}", staged.staging);
+            assert_eq!(store.len(&staging_key), Some(payload.len() as u64));
+
+            let stored = blobs
+                .promote_staging_upload(&staged.staging, 64 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(
+                stored,
+                super::StoredBlob {
+                    sha256: neha::blob::digest(&payload),
+                    size: payload.len() as u64,
+                }
+            );
+            assert_eq!(blobs.get(&stored.sha256).await.unwrap(), payload);
+            assert_eq!(
+                store.len(&staging_key),
+                None,
+                "the staging object is removed"
+            );
+            assert_eq!(
+                store_keys(&store),
+                [format!("stage/{}/{}", &stored.sha256[..2], stored.sha256)],
+                "only the content object remains"
+            );
+
+            // The same bytes staged again succeed and stay one object.
+            let again = blobs.presign_staging_upload(ttl).await.unwrap();
+            assert_ne!(again.staging, staged.staging, "every upload stages alone");
+            presigned_put(&again.transfer, payload.clone()).await;
+            assert_eq!(
+                blobs
+                    .promote_staging_upload(&again.staging, 64 * 1024)
+                    .await
+                    .unwrap(),
+                stored
+            );
+            assert_eq!(store.objects.lock().unwrap().len(), 1);
+
+            // Different bytes already sit under this digest; the staged copy
+            // is dropped and the existing object is never replaced.
+            let seeded_key = format!("stage/{}/{}", &ABC[..2], ABC);
+            store
+                .objects
+                .lock()
+                .unwrap()
+                .insert(seeded_key.clone(), b"seeded".to_vec());
+            let conflicting = blobs.presign_staging_upload(ttl).await.unwrap();
+            presigned_put(&conflicting.transfer, b"abc".to_vec()).await;
+            assert_eq!(
+                blobs
+                    .promote_staging_upload(&conflicting.staging, 64 * 1024)
+                    .await
+                    .unwrap(),
+                super::StoredBlob {
+                    sha256: ABC.to_owned(),
+                    size: 3,
+                }
+            );
+            assert_eq!(
+                store
+                    .objects
+                    .lock()
+                    .unwrap()
+                    .get(&seeded_key)
+                    .map(Vec::as_slice),
+                Some(b"seeded".as_slice())
+            );
+            assert_eq!(store.objects.lock().unwrap().len(), 2);
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_staging_promotion_removes_the_staging_object_on_every_failure() {
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("stage-fail").await;
+            let ttl = Duration::from_secs(600);
+            let staging_keys = |store: &crate::test_fake_s3::FakeStore| -> Vec<String> {
+                store
+                    .objects
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .filter(|key| key.contains("staging/uploads/"))
+                    .cloned()
+                    .collect()
+            };
+
+            // Over the bound.
+            let oversized = blobs.presign_staging_upload(ttl).await.unwrap();
+            presigned_put(&oversized.transfer, b"too many bytes".to_vec()).await;
+            let error = blobs
+                .promote_staging_upload(&oversized.staging, 8)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, BlobsError::FileTooLarge) && error.is_too_large(),
+                "{error}"
+            );
+            assert!(
+                staging_keys(&store).is_empty(),
+                "an oversized upload removes its staging object: {:?}",
+                staging_keys(&store)
+            );
+            assert!(
+                store.objects.lock().unwrap().is_empty(),
+                "an oversized upload stores nothing"
+            );
+
+            // A failed copy leaves neither content nor staging.
+            store.set_copy_failure(true);
+            let failed = blobs.presign_staging_upload(ttl).await.unwrap();
+            presigned_put(&failed.transfer, b"abc".to_vec()).await;
+            let error = blobs
+                .promote_staging_upload(&failed.staging, 1024)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, BlobsError::Backend(_)), "{error}");
+            assert!(
+                staging_keys(&store).is_empty(),
+                "a failed promotion removes its staging object: {:?}",
+                staging_keys(&store)
+            );
+            assert!(store.objects.lock().unwrap().is_empty());
+            store.set_copy_failure(false);
+
+            // A token of any other shape names nothing, and a token whose
+            // object was never uploaded is a missing object, not a promotion.
+            let foreign = Id::new().to_string();
+            for bad in [
+                String::new(),
+                "../x".to_owned(),
+                "abc".to_owned(),
+                ABC.to_owned(),
+                format!("staging/uploads/{foreign}"),
+            ] {
+                assert!(
+                    matches!(
+                        blobs.promote_staging_upload(&bad, 1024).await,
+                        Err(BlobsError::InvalidStagingToken)
+                    ),
+                    "{bad:?}"
+                );
+            }
+            let error = blobs
+                .promote_staging_upload(&foreign, 1024)
+                .await
+                .unwrap_err();
+            assert!(error.is_missing(), "{error}");
+            assert!(!error.is_unavailable(), "{error}");
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_staging_promotion_hashes_its_private_snapshot_under_a_staging_overwrite() {
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("stage-race").await;
+            let blobs = std::sync::Arc::new(blobs);
+            let staged = blobs
+                .presign_staging_upload(Duration::from_secs(600))
+                .await
+                .unwrap();
+            let original = b"original staged bytes".to_vec();
+            let replacement = b"attacker replacement".to_vec();
+            presigned_put(&staged.transfer, original.clone()).await;
+
+            let (reached, release) = blobs.pause_next_promote_for_test();
+            let promotion = {
+                let blobs = std::sync::Arc::clone(&blobs);
+                let staging = staged.staging.clone();
+                tokio::spawn(async move { blobs.promote_staging_upload(&staging, 1024).await })
+            };
+            reached.notified().await;
+            let staging_key = format!("stage-race/staging/uploads/{}", staged.staging);
+            store
+                .objects
+                .lock()
+                .unwrap()
+                .insert(staging_key, replacement.clone());
+            release.notify_one();
+
+            let stored = promotion.await.unwrap().unwrap();
+            assert_eq!(stored.sha256, neha::blob::digest(&original));
+            assert_eq!(blobs.get(&stored.sha256).await.unwrap(), original);
+            assert!(
+                blobs.get(&neha::blob::digest(&replacement)).await.is_err(),
+                "the overwritten staging bytes are never promoted"
+            );
+            assert_eq!(
+                store_keys(&store),
+                [format!(
+                    "stage-race/{}/{}",
+                    &stored.sha256[..2],
+                    stored.sha256
+                )],
+                "only the snapshot's content object remains"
+            );
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_presign_refuses_lifetimes_outside_the_credential_window() {
+        test_s3::block_on(async {
+            let (_dir, blobs, _store) = fake_s3_blobs("ttl").await;
+            for ttl in [
+                Duration::ZERO,
+                super::MAX_PRESIGN_TTL + Duration::from_secs(1),
+            ] {
+                assert!(
+                    matches!(
+                        blobs.presign_staging_upload(ttl).await,
+                        Err(BlobsError::InvalidPresignTtl)
+                    ),
+                    "{ttl:?}"
+                );
+                assert!(
+                    matches!(
+                        blobs.presign_blob_read(ABC, ttl).await,
+                        Err(BlobsError::InvalidPresignTtl)
+                    ),
+                    "{ttl:?}"
+                );
+            }
+            let edge = blobs
+                .presign_blob_read(ABC, super::MAX_PRESIGN_TTL)
+                .await
+                .unwrap();
+            assert!(edge.uri.contains("X-Amz-Expires=3600"), "{}", edge.uri);
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_blob_reads_presign_one_validated_content_key_and_sign_response_overrides() {
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("read").await;
+            let ttl = Duration::from_secs(600);
+            let payload = b"report bytes".to_vec();
+            blobs.put_slice(&payload).await.unwrap();
+            let digest = neha::blob::digest(&payload);
+
+            let read = blobs.presign_blob_read(&digest, ttl).await.unwrap();
+            assert!(
+                read.uri
+                    .contains(&format!("read/{}/{}", &digest[..2], digest)),
+                "{}",
+                read.uri
+            );
+            assert!(read.uri.contains("X-Amz-Signature="), "{}", read.uri);
+            assert!(
+                !read.uri.contains("response-content-"),
+                "no override is signed when none is asked: {}",
+                read.uri
+            );
+
+            // The overrides travel as signed query parameters, and the signed
+            // URL still serves the stored bytes.
+            let named = blobs
+                .presign_blob_read_with(
+                    &digest,
+                    ttl,
+                    Some("application/pdf"),
+                    Some("attachment; filename=\"report.pdf\""),
+                )
+                .await
+                .unwrap();
+            assert!(
+                named.uri.contains("response-content-type=application/pdf"),
+                "{}",
+                named.uri
+            );
+            assert!(
+                named.uri.contains(
+                    "response-content-disposition=attachment%3B%20filename%3D%22report.pdf%22"
+                ),
+                "{}",
+                named.uri
+            );
+            assert!(named.uri.contains("X-Amz-Signature="), "{}", named.uri);
+            let mut get = reqwest::Client::new().get(&named.uri);
+            for (name, value) in &named.headers {
+                get = get.header(name, value);
+            }
+            let response = get.send().await.unwrap();
+            assert!(response.status().is_success());
+            assert_eq!(response.bytes().await.unwrap().to_vec(), payload);
+
+            // A digest of any other shape is refused before the store is asked.
+            for bad in [
+                String::new(),
+                "ab".repeat(31),
+                "AB".repeat(32),
+                "../../x".to_owned(),
+                format!("{digest}/x"),
+            ] {
+                assert!(
+                    matches!(
+                        blobs.presign_blob_read(&bad, ttl).await,
+                        Err(BlobsError::MalformedDigest(_))
+                    ),
+                    "{bad:?}"
+                );
+                assert!(
+                    matches!(
+                        blobs.presign_blob_read_with(&bad, ttl, None, None).await,
+                        Err(BlobsError::MalformedDigest(_))
+                    ),
+                    "{bad:?}"
+                );
+            }
+            // An override that is empty, too long, or could split a response
+            // header is refused.
+            for bad in [
+                String::new(),
+                "a".repeat(super::MAX_RESPONSE_OVERRIDE_BYTES + 1),
+                "text/plain\r\nX-Injected: yes".to_owned(),
+            ] {
+                assert!(
+                    matches!(
+                        blobs
+                            .presign_blob_read_with(&digest, ttl, Some(&bad), None)
+                            .await,
+                        Err(BlobsError::InvalidResponseOverride)
+                    ),
+                    "{bad:?}"
+                );
+                assert!(
+                    matches!(
+                        blobs
+                            .presign_blob_read_with(&digest, ttl, None, Some(&bad))
+                            .await,
+                        Err(BlobsError::InvalidResponseOverride)
+                    ),
+                    "{bad:?}"
+                );
+            }
+            assert_eq!(
+                store.objects.lock().unwrap().len(),
+                1,
+                "presigning writes nothing"
+            );
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_staging_upload_shorter_than_its_advertised_length_is_never_promoted() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::Router;
+        use axum::body::Body;
+        use axum::http::{HeaderMap, Method, StatusCode, header};
+        use axum::response::{IntoResponse as _, Response};
+        use axum::routing::any;
+        use opendal::ErrorKind;
+
+        test_s3::block_on(async {
+            let copies = Arc::new(AtomicUsize::new(0));
+            let deletes = Arc::new(AtomicUsize::new(0));
+            let copies_seen = copies.clone();
+            let deletes_seen = deletes.clone();
+            // HEAD advertises ten bytes; every GET answers five.
+            let app = Router::new().fallback(any(
+                move |method: Method, headers: HeaderMap, _body: axum::body::Bytes| {
+                    let copies_seen = copies_seen.clone();
+                    let deletes_seen = deletes_seen.clone();
+                    async move {
+                        if headers.contains_key("x-amz-copy-source") {
+                            copies_seen.fetch_add(1, Ordering::SeqCst);
+                            return Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "application/xml")
+                                .body(Body::from(
+                                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+                                     <CopyObjectResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+                                     <LastModified>2015-10-21T07:28:00.000Z</LastModified>\
+                                     <ETag>\"short\"</ETag></CopyObjectResult>",
+                                ))
+                                .unwrap();
+                        }
+                        match method {
+                            Method::HEAD => Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_LENGTH, "10")
+                                .header(header::ETAG, "\"short\"")
+                                .body(Body::empty())
+                                .unwrap(),
+                            Method::GET => Response::builder()
+                                .status(StatusCode::PARTIAL_CONTENT)
+                                .header(header::CONTENT_LENGTH, "5")
+                                .header(header::CONTENT_RANGE, "bytes 0-4/10")
+                                .body(Body::from("abcde"))
+                                .unwrap(),
+                            Method::DELETE => {
+                                deletes_seen.fetch_add(1, Ordering::SeqCst);
+                                StatusCode::NO_CONTENT.into_response()
+                            }
+                            _ => StatusCode::OK.into_response(),
+                        }
+                    }
+                },
+            ));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "short".to_owned(),
+                endpoint: format!("http://{address}"),
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let blobs = Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+            let staged = blobs
+                .presign_staging_upload(Duration::from_secs(600))
+                .await
+                .unwrap();
+
+            let error = blobs
+                .promote_staging_upload(&staged.staging, 1024)
+                .await
+                .unwrap_err();
+
+            // The store's reader refuses a body shorter than its advertised
+            // range before the length check here runs; either way the upload
+            // is incomplete, never a digest, and the staging object goes.
+            let store_refused_short_body = matches!(
+                &error,
+                BlobsError::RemoteRead(cause) if cause
+                    .get_ref()
+                    .and_then(|source| source.downcast_ref::<opendal::Error>())
+                    .is_some_and(|cause| cause.kind() == ErrorKind::Unexpected)
+            );
+            assert!(error.is_incomplete() || store_refused_short_body, "{error}");
+            assert!(!error.is_unavailable(), "{error}");
+            assert_eq!(
+                copies.load(Ordering::SeqCst),
+                1,
+                "only the private snapshot copy happens before the truncation is seen"
+            );
+            assert_eq!(
+                deletes.load(Ordering::SeqCst),
+                2,
+                "both the truncated staging and private snapshot objects are removed"
+            );
+            task.abort();
+        });
+    }
+
+    /// Opens a store on a fresh fake S3 with its own prefix.
+    #[cfg(feature = "test-support")]
+    async fn fake_s3_blobs(
+        prefix: &str,
+    ) -> (tempfile::TempDir, Blobs, crate::test_fake_s3::FakeStore) {
+        use crate::test_fake_s3::fake_s3;
+
+        let (endpoint, store) = fake_s3().await;
+        super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
+        let storage = S3Storage {
+            bucket: "neha".to_owned(),
+            region: "us-east-1".to_owned(),
+            prefix: prefix.to_owned(),
+            endpoint,
+            profile: None,
+            virtual_host: false,
+            sse_kms_key_id: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+
+        (dir, blobs, store)
+    }
+
+    /// Returns every object key of one fake store, sorted.
+    #[cfg(feature = "test-support")]
+    fn store_keys(store: &crate::test_fake_s3::FakeStore) -> Vec<String> {
+        let mut keys: Vec<String> = store.objects.lock().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Uploads through one presigned `PUT` the way a client would.
+    #[cfg(feature = "test-support")]
+    async fn presigned_put(transfer: &super::PresignedTransfer, body: Vec<u8>) {
+        let mut put = reqwest::Client::new().put(&transfer.uri).body(body);
+        for (name, value) in &transfer.headers {
+            put = put.header(name, value);
+        }
+        assert!(
+            put.send().await.unwrap().status().is_success(),
+            "the presigned PUT reaches the store"
+        );
     }
 }

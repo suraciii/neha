@@ -105,7 +105,8 @@ mod page;
 pub use page::{
     MAX_PAGE_BYTES, MAX_PAGE_PEOPLE, MAX_PAGE_TITLE_BYTES, PAGE_CARD_KIND, PAGE_MEDIA_TYPE,
     PageAccess, PageAccessChanged, PageArchived, PageCardReference, PageCreated, PageDeleted,
-    PageError, PageRenamed, PageSaved, PageTransferred, check_page_title,
+    PageError, PagePublicLinkEnabled, PagePublicLinkRevoked, PageRenamed, PageSaved,
+    PageTransferred, check_page_title,
 };
 
 mod kinds;
@@ -145,7 +146,11 @@ impl EventKind {
             Self::BotAccessChanged
             | Self::BotDeleted
             | Self::PageTransferred
-            | Self::PageArchived => EventClass::Authority,
+            | Self::PageArchived
+            // A public link lets anyone with it read a Page: a reader that
+            // does not know the link cannot know who may read, so it must stop.
+            | Self::PagePublicLinkEnabled
+            | Self::PagePublicLinkRevoked => EventClass::Authority,
             // Memory decides nothing about access or work either: a reader
             // that does not know an entry or an answer skips it and reads on.
             Self::MemoryAdded | Self::MemoryRemoved | Self::MemoryAnswered => {
@@ -665,6 +670,16 @@ impl EventKind {
             }
             Self::PageTransferred => EventData::PageTransferred(decode(data)?),
             Self::PageArchived => EventData::PageArchived(decode(data)?),
+            Self::PagePublicLinkEnabled => {
+                let data: PagePublicLinkEnabled = decode(data)?;
+                data.validate()?;
+                EventData::PagePublicLinkEnabled(data)
+            }
+            Self::PagePublicLinkRevoked => {
+                let data: PagePublicLinkRevoked = decode(data)?;
+                data.validate()?;
+                EventData::PagePublicLinkRevoked(data)
+            }
             Self::RunQueued => EventData::RunQueued(decode(data)?),
             Self::RunStarted => EventData::RunStarted(decode(data)?),
             Self::RunContext => {
@@ -1001,7 +1016,9 @@ impl EventKind {
             | Self::PageAccessChanged
             | Self::PageDeleted
             | Self::PageTransferred
-            | Self::PageArchived => {
+            | Self::PageArchived
+            | Self::PagePublicLinkEnabled
+            | Self::PagePublicLinkRevoked => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }

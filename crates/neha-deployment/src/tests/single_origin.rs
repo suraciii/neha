@@ -367,6 +367,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": fixture.origin,
         })
     );
@@ -2294,6 +2295,7 @@ async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
             "address_mode": "single_origin",
             "deployment_mode": "standalone",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": fixture.origin,
         })
     );

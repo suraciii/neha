@@ -558,6 +558,39 @@ fn apply_workspace_archive_policy(
     store.set_workspace_archive_enabled(policy.enabled && !always_on);
 }
 
+/// Refuses a public-pages origin that would also address the Space's own
+/// listener: the public route is the one place anonymous requests are served,
+/// so it must never share a Host with the signed-in Space origin.
+fn validate_public_pages_origin(
+    public_pages: &crate::config::PublicPagesConfig,
+    browser_host: &str,
+    public_url: Option<&str>,
+) -> Result<(), crate::config::ConfigError> {
+    let Some(origin) = public_pages.origin.as_deref() else {
+        return Ok(());
+    };
+    let public = reqwest::Url::parse(origin).map_err(|_| {
+        crate::config::ConfigError::Invalid(
+            "public_pages.origin must be an http:// or https:// origin".to_owned(),
+        )
+    })?;
+    let host_port = |url: &reqwest::Url| url.host_str().map(|host| (host.to_owned(), url.port()));
+    let collision = if let Some(public_url) = public_url {
+        reqwest::Url::parse(public_url)
+            .ok()
+            .and_then(|space| (host_port(&space) == host_port(&public)).then_some(true))
+            .unwrap_or(false)
+    } else {
+        public.port().is_none() && public.host_str() == Some(browser_host)
+    };
+    if collision {
+        return Err(crate::config::ConfigError::Invalid(
+            "public_pages.origin must differ from the Space's public origin".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses an archive-enabled start that has no store to archive into or no
 /// Supervisor to release the volumes it owns.
 fn validate_workspace_archive_start(
@@ -743,6 +776,8 @@ impl SpaceServer {
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_else(|| browser_host(home.root()));
         let config = Config::load_with_storage(&home, storage_override)?;
+        validate_public_pages_origin(&config.public_pages, &browser_host, public_url.as_deref())
+            .map_err(ServerError::Config)?;
         let space_config = std::sync::Arc::new(config.runtime(policy.clone()));
         let storage = config.storage.clone();
         // Workspace archiving is an explicit deployment switch. Turning it on
@@ -1617,6 +1652,11 @@ impl SpaceServer {
                 "/api/chats/{chat}/files",
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
+            .route("/api/files/staging", post(file_staging_start))
+            .route(
+                "/api/files/staging/{staging}/promote",
+                post(file_staging_promote),
+            )
             .route("/api/files/{id}", get(file_download))
             .route(
                 "/api/runs/{run}/actions/{action}/image",
@@ -1644,6 +1684,9 @@ impl SpaceServer {
                     .layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
             )
             .route("/api/pages/{page}/content", get(page_content))
+            .route("/api/pages/{page}/print", get(page_print))
+            .route("/api/pages/{page}/download", get(page_download))
+            .route("/p/{token}", get(public_pages::public_page))
             .route(
                 "/api/page-previews/pending",
                 get(crate::page_preview::pending),
@@ -2443,6 +2486,12 @@ async fn space_bootstrap(
         // keeps older bootstrap readers byte-compatible.
         allow_private_endpoints: (!server.plane.config.policy.security.allow_private_endpoints)
             .then_some(server.plane.config.policy.security.allow_private_endpoints),
+        public_pages_enabled: Some(
+            server
+                .plane
+                .config
+                .public_pages_enabled(server.proxy.deployment()),
+        ),
     }))
 }
 

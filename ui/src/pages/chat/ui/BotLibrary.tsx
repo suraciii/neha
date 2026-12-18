@@ -47,6 +47,9 @@ interface BotLibraryProps {
   // A one-person Local Deployment has nobody to share with, so the Shared
   // narrowing is left out and a filter left on it falls back to All.
   soloLocal?: boolean;
+  // Whether the Space serves public Pages, so the Page viewer may offer an
+  // owner a public read-only link.
+  publicPagesEnabled?: boolean;
   account: Account;
   users: User[];
   boards: BoardView[];
@@ -453,6 +456,7 @@ export default function BotLibrary(props: BotLibraryProps) {
             users={props.users}
             boards={props.boards}
             soloLocal={props.soloLocal}
+            publicPagesEnabled={props.publicPagesEnabled}
             pageEvents={props.pageEvents}
             onClose={() => closePage(id())}
           />

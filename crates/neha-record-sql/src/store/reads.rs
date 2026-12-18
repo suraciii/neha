@@ -20,7 +20,7 @@ use neha::usage::Usage;
 
 #[cfg(feature = "postgres")]
 use crate::db::DbVal;
-use crate::db::{DbExec, Dialect, Sql, batch_chunks};
+use crate::db::{DbExec, DbRow, Dialect, Sql, batch_chunks};
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MemoryRow, MessageRow, PageRow, RunRow, RunScope, TaskRow,
     ThreadRow, VaultRequestRow,
@@ -44,17 +44,17 @@ use super::read::{
     CompletionTaskIds, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
     FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
     HistoryWindowRequest, LaneRunQuery, LaneRuns, MEMORY_COLUMNS, MESSAGE_COLUMNS, MessagePageRows,
-    MessageSearch, PAGE_COLUMNS, PAGE_VERSION_COLUMNS, PageLibraryRows, PageVersionReadRow,
-    PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun, PushMessage,
-    PushNotificationRequest, PushNotifications, PushRun, QUESTION_COLUMNS, QuestionReadRow,
-    QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
-    RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunStatusCounts,
-    StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch,
-    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
-    ThreadActivity, ThreadActivityRequest, VAULT_REQUEST_COLUMNS, WakeupHydration,
-    WakeupHydrationRequest, WakeupQuietRun, optional_id, ordered_events, read_limit,
-    run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
-    total, truncate_preview_text,
+    MessageSearch, PAGE_COLUMNS, PAGE_PUBLIC_LINK_COLUMNS, PAGE_VERSION_COLUMNS, PageLibraryRows,
+    PagePublicLinkRow, PageVersionReadRow, PendingDeliveryQuery, ProjectionMetrics,
+    ProjectionRecentRun, PushMessage, PushNotificationRequest, PushNotifications, PushRun,
+    QUESTION_COLUMNS, QuestionReadRow, QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool,
+    RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch,
+    RunStatusCounts, StandingBaselineRequest, StandingHistoryRow, StandingOccurrence,
+    SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest,
+    VAULT_REQUEST_COLUMNS, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun, optional_id,
+    ordered_events, read_limit, run_status_count_from_row, scalar, search_like_pattern,
+    sorted_unique_ids, sqlite_fts_query, total, truncate_preview_text,
 };
 use super::rows::event_from_row;
 use super::sql_error::SqlError;
@@ -151,6 +151,17 @@ fn required_id(text: String) -> Result<Id, StoreError> {
 
 fn id_strings(ids: &[Id]) -> Vec<String> {
     ids.iter().map(Id::to_string).collect()
+}
+
+/// Decodes one `page_public_links` row selected with
+/// [`PAGE_PUBLIC_LINK_COLUMNS`].
+fn public_link_row(row: &DbRow) -> Result<PagePublicLinkRow, StoreError> {
+    Ok(PagePublicLinkRow::from_parts(
+        row.get_str("page_id")?,
+        row.get_str("token_hash")?,
+        row.get_i64("enabled_at")?,
+        row.get_i64("seq")?,
+    )?)
 }
 
 /// Executes one typed projection read against an active SQLite or PostgreSQL
@@ -648,6 +659,37 @@ pub async fn read_projection_snapshot(
                 }
             }
             Ok(ReadResponse::Pages(pages))
+        }
+        ReadRequest::PagePublicLink { page } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_PUBLIC_LINK_COLUMNS)
+                .push(" FROM page_public_links WHERE ")
+                .where_space()
+                .push("page_id = ")
+                .bind(page);
+            let link = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(public_link_row)
+                .transpose()?;
+            Ok(ReadResponse::PagePublicLink(link))
+        }
+        ReadRequest::PagePublicLinks => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_PUBLIC_LINK_COLUMNS)
+                .push(" FROM page_public_links")
+                .where_space_only()
+                .push(" ORDER BY page_id");
+            let links = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(public_link_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::PagePublicLinks(links))
         }
         ReadRequest::PageLibrary { bot } => {
             let mut pages_q = exec.sql();

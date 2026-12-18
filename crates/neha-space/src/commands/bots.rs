@@ -1360,6 +1360,13 @@ pub(crate) async fn bot_delete_inner(
         .pages_by_bot(bot)
         .await
         .map_err(store_error)?;
+    // Pages owned by the deleting User are removed by the BotDeleted cascade;
+    // the others get a read-only PageArchived and keep their public link.
+    let deleted_bot_pages: Vec<Id> = bot_pages
+        .iter()
+        .filter(|page| page.owner == account.id && !page.read_only)
+        .map(|page| page.id)
+        .collect();
     let archived_pages = bot_pages
         .into_iter()
         .filter_map(|page| (page.owner != account.id).then_some(page.id))
@@ -1612,6 +1619,19 @@ pub(crate) async fn bot_delete_inner(
                     .all(|other| other.id == bot || other.computer != *computer)
         })
     };
+    // A Page the deletion removes must stop serving its public snapshot
+    // before the event commits; the sealed token goes with it.
+    for page in &deleted_bot_pages {
+        if let Some(link) = context
+            .store
+            .reader()
+            .page_public_link(*page)
+            .await
+            .map_err(store_error)?
+        {
+            super::page::delete_public_link_assets(context, *page, &link.token_hash).await?;
+        }
+    }
     let appended = append_confirming(
         context.store,
         command_id,

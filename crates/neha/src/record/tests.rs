@@ -414,6 +414,14 @@ fn message_and_run_events_are_presentation() {
     assert_eq!(EventKind::UserRemoved.class(), EventClass::Authority);
     assert_eq!(EventKind::PageTransferred.class(), EventClass::Authority);
     assert_eq!(EventKind::PageArchived.class(), EventClass::Authority);
+    assert_eq!(
+        EventKind::PagePublicLinkEnabled.class(),
+        EventClass::Authority
+    );
+    assert_eq!(
+        EventKind::PagePublicLinkRevoked.class(),
+        EventClass::Authority
+    );
     assert_eq!(EventKind::UserUpdated.class(), EventClass::Authority);
     assert_eq!(EventKind::UserTransferred.class(), EventClass::Authority);
     assert_eq!(EventKind::SpaceUpdated.class(), EventClass::Authority);
@@ -3281,6 +3289,8 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::PageDeleted
         | EventKind::PageTransferred
         | EventKind::PageArchived
+        | EventKind::PagePublicLinkEnabled
+        | EventKind::PagePublicLinkRevoked
         | EventKind::RunSteered => AuthorRule::UserOnly,
         EventKind::StandingWorkAdded
         | EventKind::StandingWorkUpdated
@@ -3446,6 +3456,20 @@ fn derived_event_payloads_reject_an_unknown_field() {
                 "bot": bot,
                 "controller": user,
                 "action": "claimed",
+            }),
+        ),
+        (
+            EventKind::PagePublicLinkEnabled,
+            json!({
+                "page": Id::new(),
+                "token_hash": "ab".repeat(32),
+            }),
+        ),
+        (
+            EventKind::PagePublicLinkRevoked,
+            json!({
+                "page": Id::new(),
+                "token_hash": "ab".repeat(32),
             }),
         ),
     ];

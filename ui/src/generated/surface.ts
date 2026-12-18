@@ -850,6 +850,14 @@ title: string, } } | { "name": "page_delete", "args": {
 /**
  * The Page.
  */
+page: string, } } | { "name": "page_public_link_enable", "args": {
+/**
+ * The Page.
+ */
+page: string, } } | { "name": "page_public_link_revoke", "args": {
+/**
+ * The Page.
+ */
 page: string, } } | { "name": "chat_read", "args": {
 /**
  * The Chat.
@@ -2356,6 +2364,19 @@ pages: Array<PageSummary>,
 files: Array<FileSummary>, };
 
 /**
+ * One Page's active public read-only link as its owner reads it.
+ */
+export type PagePublicLinkView = {
+/**
+ * The complete public URL the owner can copy or encode as a QR code.
+ */
+url: string,
+/**
+ * When the link was enabled.
+ */
+enabled_at: string, };
+
+/**
  * One Page as a Library row reads it.
  */
 export type PageSummary = {
@@ -2455,7 +2476,14 @@ updated: string,
 /**
  * The cursor of the latest event that changed it.
  */
-seq: string, };
+seq: string,
+/**
+ * The owner's active public read-only link, when one exists.
+ *
+ * Only the owner's `page_show` fills this; every other reader sees it
+ * omitted. The URL is derived from the origin the deployment configured.
+ */
+public_link?: PagePublicLinkView, };
 
 /**
  * The sixteen companions of the Neha Pixel Guild engine (`pixel_guild`).
