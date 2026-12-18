@@ -1,3 +1,6 @@
+// FFI: Win32 `SendInput`, display metrics, and `INPUT` union fields.
+#![allow(unsafe_code)]
+
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},

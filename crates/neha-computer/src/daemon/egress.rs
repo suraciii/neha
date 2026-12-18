@@ -318,6 +318,7 @@ fn wait_bounded(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
 /// `no_new_privs` set, so a setuid binary inside the container cannot hand
 /// root back to a Bot.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn drop_privileges() -> Result<()> {
     // The order matters: the bounding set is dropped while the process still
     // holds CAP_SETPCAP, then the user changes, which the kernel also clears

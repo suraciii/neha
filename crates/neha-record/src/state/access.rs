@@ -777,24 +777,65 @@ pub trait StateAccess: StateCollections {
         None
     }
 
-    /// Removes the Runs a preload snapshot typed for one cascade scope.
+    /// Clears every transient/active-run side table for a set of discarded Runs.
     ///
-    /// The Base State may not carry a Run the projection still holds, so the
-    /// tombstone is recorded even for an absent key: the committed State must
-    /// never keep a Run the projection deleted. The billing ledger is the one
-    /// piece of reducer working state the old cascade also cleared; everything
-    /// else a Run keeps is live state an inactive Run has already released.
-    fn discard_runs(&mut self, runs: &BTreeSet<Id>) {
+    /// Shared by [`Self::discard_runs`] (live preloaded cascades) and the full
+    /// replay `else` branches in `bots.rs` / `users.rs` so live commits and
+    /// replay stay 100% consistent when an active Run is cascaded away.
+    fn clear_discarded_run_state(&mut self, runs: &BTreeSet<Id>) {
+        if runs.is_empty() {
+            return;
+        }
+        let mut screenshot_actions = Vec::new();
         for run in runs {
-            self.remove_run_known(run);
+            if let Lookup::Loaded(view) = self.run(run) {
+                screenshot_actions.extend(view.actions.iter().map(|action| action.id));
+            }
+        }
+        for action in &screenshot_actions {
+            self.remove_screenshot_generation(action);
+        }
+        for run in runs {
             self.remove_run_usage(run);
+            self.remove_recovered_run(run);
+            self.remove_final_recovered_run(run);
+            self.remove_reply(run);
+            self.remove_run_steer(run);
             self.remove_attended_run(run);
             self.remove_handed_off_run(run);
             self.remove_addressed_by_steer_run(run);
             self.remove_run_app_context(run);
+            self.remove_screen_run(run);
+            self.remove_local_run(run);
+            self.remove_run_denied_calls(run);
+            self.remove_run_decision(run);
+            self.remove_resume_note(run);
+            self.remove_handoff_run(run);
+            self.remove_handoff_since(run);
+            self.remove_handoff_observed(run);
+            self.remove_observation_required(run);
+            self.remove_wait_skip(run);
+            self.remove_run_observation(run);
         }
-        if !runs.is_empty() {
-            self.retain_run_steer_contexts(|(run_id, _), _| !runs.contains(run_id));
+        self.retain_plan_writes(|(run_id, _, _), _| !runs.contains(run_id));
+        self.retain_run_steer_contexts(|(run_id, _), _| !runs.contains(run_id));
+        self.retain_app_control_runs(|(run_id, _)| !runs.contains(run_id));
+        self.retain_vault_answers(|(run_id, _, _), _| !runs.contains(run_id));
+        self.retain_memory_answers(|(run_id, _, _), _| !runs.contains(run_id));
+        self.retain_subagent_answers(|(run_id, _, _), _| !runs.contains(run_id));
+        self.retain_vault_run_grants(|(run_id, _)| !runs.contains(run_id));
+        self.retain_reply_seqs(|(run_id, _), _| !runs.contains(run_id));
+    }
+
+    /// Removes the Runs a preload snapshot typed for one cascade scope.
+    ///
+    /// The Base State may not carry a Run the projection still holds, so the
+    /// tombstone is recorded even for an absent key: the committed State must
+    /// never keep a Run the projection deleted.
+    fn discard_runs(&mut self, runs: &BTreeSet<Id>) {
+        self.clear_discarded_run_state(runs);
+        for run in runs {
+            self.remove_run_known(run);
         }
     }
 }
@@ -1538,6 +1579,7 @@ define_state_access! {
     };
     map screen_generations : ScreenGenerations, (Id, Option<Id>) => u64 {
         get screen_generation_entry; entry screen_generation_entry_or_default;
+        retain retain_screen_generations;
     };
     map run_observations : RunObservations, Id => u64 {
         get run_observation; insert insert_run_observation; remove remove_run_observation;
@@ -1625,6 +1667,7 @@ define_state_access! {
     } |key: &(Id, Id)| ReadEntity::File(*key);
     set primary_bot_initialized : PrimaryBotInitialized, Id {
         contains primary_bot_initialized_contains; insert insert_primary_bot_initialized;
+        remove remove_primary_bot_initialized;
     };
     set first_use_allowed : FirstUseAllowed, (Id, Id, Id) {
         insert insert_first_use_allowed; retain retain_first_use_allowed;

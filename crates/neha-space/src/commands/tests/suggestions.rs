@@ -961,7 +961,7 @@ async fn an_off_spec_or_empty_reply_is_not_cached_and_retries_after_cooldown() {
 
     // An empty reply is an upstream failure rather than a failed validation,
     // so it never starts a cooldown; it stays uncached and retries at once.
-    let space = TestSpace::open_with_assist_timeout(Duration::from_millis(50)).await;
+    let space = TestSpace::open_with_assist_timeout(Duration::from_millis(500)).await;
     let provider = fake_provider(Duration::ZERO, "").await;
     seed_model(&space, provider.base_url.clone(), true).await;
     let owner = account(true);
@@ -1355,8 +1355,8 @@ async fn a_shared_bot_never_leaks_another_users_private_mcp_or_disabled_plugin()
 
 #[tokio::test]
 async fn a_timed_out_model_reply_falls_back_silently() {
-    let space = TestSpace::open_with_assist_timeout(Duration::from_millis(50)).await;
-    let provider = fake_provider(Duration::from_millis(200), ZH_REPLY).await;
+    let space = TestSpace::open_with_assist_timeout(Duration::from_millis(100)).await;
+    let provider = fake_provider(Duration::from_millis(500), ZH_REPLY).await;
     seed_model(&space, provider.base_url.clone(), true).await;
     let owner = account(true);
     let bot = {

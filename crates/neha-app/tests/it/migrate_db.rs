@@ -713,6 +713,172 @@ async fn resume_rolls_back_and_dry_run_detects_tampering() {
     target.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migrating_pruned_spaces_verifies_events_checksum_and_preserves_overdue_wakeup() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("pruned-home");
+    let space_id = Id::new();
+    let home = Home::open(&root).unwrap();
+    let store = Arc::new(
+        Store::open_with_space(&home, Some(&space_id.to_string()))
+            .await
+            .unwrap(),
+    );
+    let projected = neha_space::store::ProjectedStore::open(store.clone())
+        .await
+        .unwrap();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let work = Id::new();
+    let old_ts = neha::time::Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let now = neha::time::Timestamp::from_microseconds(
+        old_ts.as_microseconds() + 30 * 86_400 * 1_000_000,
+    )
+    .unwrap();
+    projected
+        .append(
+            neha_space::AppendRequest::new(
+                Id::new(),
+                "pruned-migrate:seed".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": chat,
+                            "creator": owner,
+                            "name": "Overdue check",
+                            "trigger": {"kind": "watch", "command": "echo ok", "every_seconds": 300},
+                            "prompt": "Ping",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(old_ts),
+        )
+        .await
+        .unwrap();
+    let expected_due = projected
+        .shared_state()
+        .read()
+        .unwrap()
+        .standing_work
+        .get(&work)
+        .and_then(|item| item.next_due)
+        .expect("standing work has overdue next_due");
+    // Partial prune: keep tail (seq 4..=5), prune seq 1..=3 so floor_seq = 3.
+    let report = projected.prune_events(7, 2, now).await.unwrap();
+    assert_eq!(report.floor_seq.as_i64(), 3);
+    assert_eq!(report.deleted_events, 3);
+    drop(projected);
+    Arc::try_unwrap(store)
+        .ok()
+        .expect("store no longer shared")
+        .close()
+        .await
+        .unwrap();
+    let mut checkpoint = open_sqlite(&home.db_path()).await;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut checkpoint)
+        .await
+        .unwrap();
+    checkpoint.close().await.unwrap();
+
+    // 1. Migrate partially pruned Space (floor_seq = 3, events = 4..=5).
+    let migrated = migrate(&target, &root, false, false, &[]);
+    assert_success(&migrated);
+    let out = stdout(&migrated);
+    assert!(out.contains("events: 2 -> 2"), "{out}");
+    assert!(
+        out.contains("projection: match (users=1, bots=1, messages=0)"),
+        "{out}"
+    );
+
+    // Overdue Standing Work wakeup must be preserved in space_next_wakeups.
+    let next_due: Option<i64> =
+        sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+            .bind(*space_id.as_uuid())
+            .fetch_optional(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        next_due,
+        Some(expected_due.as_microseconds()),
+        "overdue Standing Work wakeup must be populated without seq0 replay"
+    );
+    assert_success(&migrate(&target, &root, true, false, &[]));
+
+    // 2. Tampering with a retained events row's payload must fail SHA-256 verification.
+    sqlx::query("UPDATE events SET data = '{\"tampered\":true}' WHERE space_id = $1 AND seq = 5")
+        .bind(*space_id.as_uuid())
+        .execute(&target.admin)
+        .await
+        .unwrap();
+    let tampered = migrate(&target, &root, true, false, &[]);
+    assert!(!tampered.status.success());
+    assert!(
+        stderr(&tampered).contains("table events checksum differs"),
+        "{}",
+        stderr(&tampered)
+    );
+
+    // 3. Fully pruned Space (0 events rows, floor_seq == last_seq == 5) also migrates cleanly.
+    let mut fully_pruned_db = open_sqlite(&home.db_path()).await;
+    sqlx::query("DELETE FROM events")
+        .execute(&mut fully_pruned_db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '5' WHERE key = 'floor_seq'")
+        .execute(&mut fully_pruned_db)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut fully_pruned_db)
+        .await
+        .unwrap();
+    fully_pruned_db.close().await.unwrap();
+
+    let resumed = migrate(&target, &root, false, true, &[]);
+    assert_success(&resumed);
+    assert!(
+        stdout(&resumed).contains("events: 0 -> 0"),
+        "{}",
+        stdout(&resumed)
+    );
+    assert_success(&migrate(&target, &root, true, false, &[]));
+    target.cleanup().await;
+}
+
 #[test]
 fn invalid_cli_arguments_and_missing_configuration_exit_nonzero() {
     let missing_data = Command::new(BIN)

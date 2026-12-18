@@ -940,6 +940,7 @@ async fn a_retry_and_the_next_read_keep_their_boundaries() {
 /// proves no stray signal path ran.
 #[cfg(unix)]
 #[tokio::test]
+#[allow(unsafe_code)]
 async fn an_interrupt_after_the_session_ended_sends_no_signal() {
     let (_directory, runtime) = workspace();
     let manager = ProcessManager::new();
@@ -1566,6 +1567,7 @@ async fn a_stop_that_times_out_keeps_the_record_of_a_live_leader() {
 /// tree ended.
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[allow(unsafe_code)]
 async fn a_worker_session_that_exits_ends_its_reparented_tree() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let runtime = LocalRuntime::worker(directory.path()).expect("a worker runtime");

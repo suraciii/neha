@@ -206,6 +206,9 @@ where
     state.remove_computer(&data.computer);
     state.retain_computer_order(|computer| *computer != data.computer);
     state.retain_computer_grants(|(computer, _)| *computer != data.computer);
+    state.retain_first_use_allowed(|(_, _, computer)| *computer != data.computer);
+    state.retain_owner_computer_allowed(|(_, computer)| *computer != data.computer);
+    state.retain_screen_generations(|(computer, _), _| *computer != data.computer);
     Ok(())
 }
 

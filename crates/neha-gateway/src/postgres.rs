@@ -142,10 +142,12 @@ impl PostgresDirectory {
         }
         let reads_other_tables: bool = sqlx::query_scalar(
             "SELECT EXISTS( \
-             SELECT 1 FROM information_schema.tables t \
-             WHERE t.table_schema = current_schema() \
-             AND t.table_name NOT IN ('cluster_nodes', 'host_spaces', 'space_leases') \
-             AND has_table_privilege(current_user, format('%I.%I', t.table_schema, t.table_name), 'SELECT'))",
+             SELECT 1 FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+             AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+             AND c.relname NOT IN ('cluster_nodes', 'host_spaces', 'space_leases') \
+             AND has_table_privilege(current_user, c.oid, 'SELECT'))",
         )
         .fetch_one(&pool)
         .await
@@ -211,9 +213,14 @@ impl PostgresDirectory {
             for (index, table) in ["cluster_nodes", "host_spaces"].into_iter().enumerate() {
                 present[index] = sqlx::query_scalar(
                     "SELECT EXISTS( \
-                     SELECT 1 FROM information_schema.columns \
-                     WHERE table_schema = current_schema() \
-                     AND table_name = $1 AND column_name = 'compute_pool')",
+                     SELECT 1 FROM pg_catalog.pg_attribute a \
+                     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() \
+                     AND c.relname = $1 \
+                     AND a.attname = 'compute_pool' \
+                     AND a.attnum > 0 \
+                     AND NOT a.attisdropped)",
                 )
                 .bind(table)
                 .fetch_one(&self.pool)

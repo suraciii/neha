@@ -51,6 +51,7 @@ pub(crate) mod test_env {
             }
         }
 
+        #[allow(unsafe_code)]
         pub(crate) fn set(&mut self, key: &str, value: &str) {
             if !self.saved.iter().any(|(saved, _)| saved == key) {
                 self.saved.push((key.to_owned(), std::env::var_os(key)));
@@ -62,6 +63,7 @@ pub(crate) mod test_env {
     }
 
     impl Drop for EnvGuard {
+        #[allow(unsafe_code)]
         fn drop(&mut self) {
             for (key, value) in self.saved.drain(..).rev() {
                 // SAFETY: `_lock` is still held until after `drop` finishes.

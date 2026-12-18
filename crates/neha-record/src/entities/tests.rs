@@ -84,7 +84,8 @@ fn a_deleted_bot_folder_stays_reserved_in_the_plan_and_state() {
     )
     .expect("the creation batch applies");
     assert!(
-        plan.used_bot_workspace_dirs().contains("scout"),
+        plan.used_bot_workspace_dirs()
+            .is_some_and(|dirs| dirs.contains("scout")),
         "creating a Bot reserves its folder for the marker write"
     );
     let mut state = State::default();
@@ -109,7 +110,8 @@ fn a_deleted_bot_folder_stays_reserved_in_the_plan_and_state() {
     )
     .expect("the deletion applies");
     assert!(
-        plan.used_bot_workspace_dirs().contains("scout"),
+        plan.used_bot_workspace_dirs()
+            .is_some_and(|dirs| dirs.contains("scout")),
         "deleting a Bot must keep its recorded folder in the marker write"
     );
     plan.apply(cursor, &mut state, &mut wakeup)
@@ -136,7 +138,7 @@ fn an_old_bot_without_a_folder_keeps_its_identifier_reserved() {
     .expect("the legacy creation batch applies");
     assert!(
         plan.used_bot_workspace_dirs()
-            .contains(&bot.to_string().to_ascii_lowercase())
+            .is_some_and(|dirs| dirs.contains(&bot.to_string().to_ascii_lowercase()))
     );
     plan.apply(Seq::ZERO, &mut state, &mut wakeup)
         .expect("the plan applies");

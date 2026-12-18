@@ -10,6 +10,9 @@
 //! as soon as it is parsed, so an event flood cannot grow memory.
 
 #![cfg_attr(not(unix), allow(dead_code))]
+// FFI: anonymous pipes, descriptor flags, and non-blocking `AsyncFd` I/O use
+// Unix `libc` and raw-fd ownership APIs.
+#![cfg_attr(unix, allow(unsafe_code))]
 
 #[cfg(unix)]
 use std::fmt::Write as _;

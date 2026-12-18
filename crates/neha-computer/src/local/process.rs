@@ -359,6 +359,7 @@ async fn drain(
 }
 
 #[cfg(unix)]
+#[allow(unsafe_code)]
 pub(super) fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
         // The child was spawned as its own process group leader.
@@ -374,6 +375,7 @@ pub(super) fn kill_group(pid: Option<u32>) {
 /// still reserved, so the group it names is the session's and cannot belong to
 /// a reused process id.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 pub(super) fn signal_group(pid: u32, signal: i32) -> std::io::Result<()> {
     // SAFETY: the caller owns the leader, so this group is the session's.
     let outcome = unsafe { libc::kill(-(pid as i32), signal) };
@@ -419,6 +421,7 @@ pub(super) fn kill_descendants(pid: Option<u32>) {
     kill_tree_inner(pid, false);
 }
 
+#[allow(unsafe_code)]
 fn kill_tree_inner(pid: Option<u32>, group: bool) {
     let Some(pid) = pid else {
         return;

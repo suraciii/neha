@@ -1,5 +1,9 @@
 //! Resolve the visible window or keyboard focus, then post to that PID. A
 //! focus change between the two calls must never redirect input to Neha.
+
+// FFI: macOS Accessibility, CoreGraphics, and `libproc` APIs.
+#![allow(unsafe_code)]
+
 use std::{
     mem::MaybeUninit,
     ptr,

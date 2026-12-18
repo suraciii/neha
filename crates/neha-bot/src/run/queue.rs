@@ -18,7 +18,7 @@
 //! start of the Space recovers anything a closing Space left behind.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -161,6 +161,9 @@ pub struct RunQueue {
     bots: Mutex<HashMap<Id, Pump>>,
     /// The pump of each active Subagent lane, by Bot and Subagent.
     subagents: Mutex<HashMap<(Id, Id), Pump>>,
+    /// Monotonic identifier issued to every spawned pump worker task so exit
+    /// cleanup and wake clearing only touch the worker's own slot.
+    next_worker_id: AtomicU64,
     /// Per-Bot admission locks, reclaimed automatically when idle.
     admits: neha_record::locks::KeyedLocks,
     /// Per-Bot lifecycle gates, reclaimed automatically when idle.
@@ -204,19 +207,23 @@ impl Default for RunQueue {
 struct Pump {
     /// Wakes the pump when the record may hold a run for its Bot.
     wake: Arc<Notify>,
+    /// Whether a wake arrived for the currently installed worker and has not
+    /// yet been observed by that worker's lane read.
+    wake_pending: bool,
     /// The Run this pump is executing, if any.
     ///
     /// A send reads it under the Bot's gate. Only one Run of a Bot executes at
     /// a time, so the marker is the unique steer target; a Run whose approval
     /// was allowed while another Run works is `Running` without holding it.
     active_run: Option<Id>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<(u64, JoinHandle<()>)>,
 }
 
 impl Pump {
     fn new() -> Self {
         Self {
             wake: Arc::new(Notify::new()),
+            wake_pending: false,
             active_run: None,
             worker: None,
         }
@@ -269,6 +276,103 @@ impl Drop for ActiveRunGuard<'_> {
     fn drop(&mut self) {
         self.runs.clear_active(self.bot, self.lane, self.run);
     }
+}
+
+/// Clears a pump's worker slot when its task exits or unwinds from a panic,
+/// respawning a replacement worker if a wake arrived while this worker was
+/// exiting or if a panic interrupted a lane with queued work behind it.
+///
+/// Declared at the top of `work_inner` BEFORE any `ActiveRunGuard` so Rust
+/// drops `ActiveRunGuard` first (clearing `active_run`) and `PumpExitGuard`
+/// second during unwind.
+struct PumpExitGuard {
+    deps: RunDeps,
+    bot: Id,
+    lane: Lane,
+    worker_id: u64,
+    stop: watch::Receiver<bool>,
+    started_run: bool,
+}
+
+impl Drop for PumpExitGuard {
+    fn drop(&mut self) {
+        // Never `.expect()` on a mutex inside `Drop`: double-panicking during
+        // unwind aborts the process.
+        let (cleared_self, wake_pending) = match self.lane {
+            Lane::Main => {
+                let Ok(mut bots) = self.deps.plane.runs.bots.lock() else {
+                    return;
+                };
+                if let Some(pump) = bots.get_mut(&self.bot)
+                    && pump
+                        .worker
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == self.worker_id)
+                {
+                    pump.worker = None;
+                    (true, std::mem::take(&mut pump.wake_pending))
+                } else {
+                    (false, false)
+                }
+            }
+            Lane::Subagent(subagent) => {
+                let Ok(mut subagents) = self.deps.plane.runs.subagents.lock() else {
+                    return;
+                };
+                if let Some(pump) = subagents.get_mut(&(self.bot, subagent))
+                    && pump
+                        .worker
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == self.worker_id)
+                {
+                    pump.worker = None;
+                    (true, std::mem::take(&mut pump.wake_pending))
+                } else {
+                    (false, false)
+                }
+            }
+        };
+        if !cleared_self {
+            return;
+        }
+        // If a panic aborted the pump after a Run had already transitioned to
+        // `Running`, another Run queued before `clear_wake_pending` may still
+        // be waiting in `state.runs` even though `wake_pending` is false.
+        let has_queued_after_panic = self.started_run
+            && std::thread::panicking()
+            && self.deps.plane.state.read().is_ok_and(|state| {
+                state.runs.values().any(|run| {
+                    run.bot == self.bot && self.lane.holds(run) && run.status == RunStatus::Queued
+                })
+            });
+        let should_respawn = wake_pending || has_queued_after_panic;
+        if should_respawn
+            && !*self.stop.borrow()
+            && !self.deps.is_closed()
+            && !self.deps.plane.runs.draining()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            match self.lane {
+                Lane::Main => self.deps.plane.runs.wake_main(&self.deps, self.bot),
+                Lane::Subagent(subagent) => {
+                    self.deps
+                        .plane
+                        .runs
+                        .enqueue_subagent_deps(&self.deps, self.bot, subagent);
+                }
+            }
+        }
+    }
+}
+
+/// Outcome of checking whether an idle Subagent lane may retire.
+enum SubagentRetire {
+    /// The lane removed its entry (or was replaced) and the worker must exit.
+    Retired,
+    /// The lane still has active/queued work it cannot start now and may park.
+    Park,
+    /// A wake arrived concurrently; continue the inner loop immediately.
+    Continue,
 }
 
 /// Walks a pump's capped retry delays across repeated failures.
@@ -346,6 +450,7 @@ impl RunQueue {
         Self {
             bots: Mutex::new(HashMap::new()),
             subagents: Mutex::new(HashMap::new()),
+            next_worker_id: AtomicU64::new(0),
             admits: neha_record::locks::KeyedLocks::new(),
             gates: neha_record::locks::KeyedLocks::new(),
             wake_tasks: Mutex::new(Vec::new()),
@@ -357,6 +462,48 @@ impl RunQueue {
             drain_gate: Mutex::new(()),
             active_work: Mutex::new(0),
             drain_idle: Notify::new(),
+        }
+    }
+
+    fn next_worker_id(&self) -> u64 {
+        self.next_worker_id.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn clear_wake_pending(&self, bot: Id, lane: Lane, worker_id: u64) {
+        match lane {
+            Lane::Main => {
+                if let Ok(mut bots) = self.bots.lock()
+                    && let Some(pump) = bots.get_mut(&bot)
+                    && pump.worker.as_ref().is_some_and(|(id, _)| *id == worker_id)
+                {
+                    pump.wake_pending = false;
+                }
+            }
+            Lane::Subagent(subagent) => {
+                if let Ok(mut subagents) = self.subagents.lock()
+                    && let Some(pump) = subagents.get_mut(&(bot, subagent))
+                    && pump.worker.as_ref().is_some_and(|(id, _)| *id == worker_id)
+                {
+                    pump.wake_pending = false;
+                }
+            }
+        }
+    }
+
+    fn has_wake_pending(&self, bot: Id, lane: Lane, worker_id: u64) -> bool {
+        match lane {
+            Lane::Main => self.bots.lock().ok().is_some_and(|bots| {
+                bots.get(&bot).is_some_and(|pump| {
+                    pump.wake_pending
+                        && pump.worker.as_ref().is_some_and(|(id, _)| *id == worker_id)
+                })
+            }),
+            Lane::Subagent(subagent) => self.subagents.lock().ok().is_some_and(|subagents| {
+                subagents.get(&(bot, subagent)).is_some_and(|pump| {
+                    pump.wake_pending
+                        && pump.worker.as_ref().is_some_and(|(id, _)| *id == worker_id)
+                })
+            }),
         }
     }
 
@@ -496,7 +643,7 @@ impl RunQueue {
             let mut bots = self.bots.lock().expect("run queue lock");
             let mut workers = Vec::new();
             if let Some(pump) = bots.remove(&bot)
-                && let Some(worker) = pump.worker
+                && let Some((_, worker)) = pump.worker
             {
                 workers.push(worker);
             }
@@ -508,7 +655,7 @@ impl RunQueue {
                 .collect();
             for key in keys {
                 if let Some(pump) = subagents.remove(&key)
-                    && let Some(worker) = pump.worker
+                    && let Some((_, worker)) = pump.worker
                 {
                     workers.push(worker);
                 }
@@ -734,7 +881,7 @@ impl RunQueue {
             .filter(|pump| {
                 pump.worker
                     .as_ref()
-                    .is_some_and(|worker| !worker.is_finished())
+                    .is_some_and(|(_, worker)| !worker.is_finished())
             })
             .and_then(|pump| pump.active_run)
     }
@@ -747,7 +894,7 @@ impl RunQueue {
                 && pump
                     .worker
                     .as_ref()
-                    .is_some_and(|worker| !worker.is_finished())
+                    .is_some_and(|(_, worker)| !worker.is_finished())
         };
         self.bots.lock().expect("run queue lock").values().any(live)
             || self
@@ -897,9 +1044,10 @@ impl RunQueue {
         deps: &RunDeps,
         bot: Id,
         subagent: Id,
+        worker_id: u64,
         wake: &Arc<Notify>,
         lane: &LaneRuns,
-    ) -> bool {
+    ) -> SubagentRetire {
         let hot_has_work = deps.plane.state.read().ok().is_some_and(|state| {
             let queued_live = lane.queued.is_some_and(|id| {
                 state.runs.get(&id).is_some_and(|run| {
@@ -919,15 +1067,20 @@ impl RunQueue {
             queued_live || active_live
         });
         if hot_has_work {
-            return false;
+            return SubagentRetire::Park;
         }
         {
             let mut subagents = self.subagents.lock().expect("subagent queue lock");
             let Some(pump) = subagents.get(&(bot, subagent)) else {
-                return true;
+                return SubagentRetire::Retired;
             };
-            if !Arc::ptr_eq(&pump.wake, wake) {
-                return false;
+            if !Arc::ptr_eq(&pump.wake, wake)
+                || !pump.worker.as_ref().is_none_or(|(id, _)| *id == worker_id)
+            {
+                return SubagentRetire::Retired;
+            }
+            if pump.wake_pending {
+                return SubagentRetire::Continue;
             }
             subagents.remove(&(bot, subagent));
         }
@@ -941,14 +1094,16 @@ impl RunQueue {
             })
             .await;
         match read {
-            Ok(lane) if lane.queued.is_none() && lane.active_run.is_none() => true,
+            Ok(lane) if lane.queued.is_none() && lane.active_run.is_none() => {
+                SubagentRetire::Retired
+            }
             _ => {
                 // Work appeared after this pass read the lane, or the read
                 // failed. Start the lane again so the Run keeps a pump; a
                 // shutdown refuses the start and leaves the record for the
                 // next Space start.
                 self.enqueue_subagent_deps(deps, bot, subagent);
-                true
+                SubagentRetire::Retired
             }
         }
     }
@@ -998,19 +1153,24 @@ impl RunQueue {
                 return;
             }
             let pump = bots.entry(bot).or_insert_with(Pump::new);
-            if pump.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            if pump
+                .worker
+                .as_ref()
+                .is_some_and(|(_, handle)| handle.is_finished())
+            {
                 pump.worker = None;
             }
             if pump.worker.is_none() {
                 let wake = Arc::clone(&pump.wake);
                 let stop = self.stop.subscribe();
-                pump.worker = Some(tokio::spawn(work(
-                    deps.clone(),
-                    bot,
-                    Lane::Main,
-                    wake,
-                    stop,
-                )));
+                let worker_id = self.next_worker_id();
+                pump.wake_pending = false;
+                pump.worker = Some((
+                    worker_id,
+                    tokio::spawn(work(deps.clone(), bot, Lane::Main, worker_id, wake, stop)),
+                ));
+            } else {
+                pump.wake_pending = true;
             }
             pump.wake.notify_one();
         }
@@ -1110,19 +1270,31 @@ impl RunQueue {
             return;
         }
         let pump = subagents.entry((bot, subagent)).or_insert_with(Pump::new);
-        if pump.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+        if pump
+            .worker
+            .as_ref()
+            .is_some_and(|(_, handle)| handle.is_finished())
+        {
             pump.worker = None;
         }
         if pump.worker.is_none() {
             let wake = Arc::clone(&pump.wake);
             let stop = self.stop.subscribe();
-            pump.worker = Some(tokio::spawn(work(
-                deps.clone(),
-                bot,
-                Lane::Subagent(subagent),
-                wake,
-                stop,
-            )));
+            let worker_id = self.next_worker_id();
+            pump.wake_pending = false;
+            pump.worker = Some((
+                worker_id,
+                tokio::spawn(work(
+                    deps.clone(),
+                    bot,
+                    Lane::Subagent(subagent),
+                    worker_id,
+                    wake,
+                    stop,
+                )),
+            ));
+        } else {
+            pump.wake_pending = true;
         }
         pump.wake.notify_one();
     }
@@ -1232,10 +1404,16 @@ impl RunQueue {
         self.stop();
         let workers: Vec<JoinHandle<()>> = {
             let mut bots = self.bots.lock().expect("run queue lock");
-            let mut workers: Vec<JoinHandle<()>> =
-                bots.drain().filter_map(|(_, pump)| pump.worker).collect();
+            let mut workers: Vec<JoinHandle<()>> = bots
+                .drain()
+                .filter_map(|(_, pump)| pump.worker.map(|(_, worker)| worker))
+                .collect();
             let mut subagents = self.subagents.lock().expect("subagent queue lock");
-            workers.extend(subagents.drain().filter_map(|(_, pump)| pump.worker));
+            workers.extend(
+                subagents
+                    .drain()
+                    .filter_map(|(_, pump)| pump.worker.map(|(_, worker)| worker)),
+            );
             let mut wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
             workers.extend(wake_tasks.drain(..));
             workers
@@ -1254,13 +1432,13 @@ impl RunQueue {
         let _ = self.stop.send_replace(true);
         let bots = self.bots.lock().expect("run queue lock");
         for pump in bots.values() {
-            if let Some(worker) = &pump.worker {
+            if let Some((_, worker)) = &pump.worker {
                 worker.abort();
             }
         }
         let subagents = self.subagents.lock().expect("subagent queue lock");
         for pump in subagents.values() {
-            if let Some(worker) = &pump.worker {
+            if let Some((_, worker)) = &pump.worker {
                 worker.abort();
             }
         }
@@ -1277,10 +1455,14 @@ impl RunQueue {
             let mut bots = self.bots.lock().expect("run queue lock");
             let mut workers: Vec<JoinHandle<()>> = bots
                 .values_mut()
-                .filter_map(|pump| pump.worker.take())
+                .filter_map(|pump| pump.worker.take().map(|(_, worker)| worker))
                 .collect();
             let mut subagents = self.subagents.lock().expect("subagent queue lock");
-            workers.extend(subagents.values_mut().filter_map(|pump| pump.worker.take()));
+            workers.extend(
+                subagents
+                    .values_mut()
+                    .filter_map(|pump| pump.worker.take().map(|(_, worker)| worker)),
+            );
             let mut wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
             workers.extend(wake_tasks.drain(..));
             workers
@@ -1823,19 +2005,35 @@ fn wake_child_slot(deps: &RunDeps, bot: Id, lane: Lane) {
     }
 }
 
-async fn work(deps: RunDeps, bot: Id, lane: Lane, wake: Arc<Notify>, stop: watch::Receiver<bool>) {
+async fn work(
+    deps: RunDeps,
+    bot: Id,
+    lane: Lane,
+    worker_id: u64,
+    wake: Arc<Notify>,
+    stop: watch::Receiver<bool>,
+) {
     // `tokio::spawn` does not inherit task-locals, so the pump enters its own
     // lock-order root here before it can take an admit lock or a gate.
-    neha_record::locks::pump_root(work_inner(deps, bot, lane, wake, stop)).await;
+    neha_record::locks::pump_root(work_inner(deps, bot, lane, worker_id, wake, stop)).await;
 }
 
 async fn work_inner(
     deps: RunDeps,
     bot: Id,
     lane: Lane,
+    worker_id: u64,
     wake: Arc<Notify>,
     mut stop: watch::Receiver<bool>,
 ) {
+    let mut exit_guard = PumpExitGuard {
+        deps: deps.clone(),
+        bot,
+        lane,
+        worker_id,
+        stop: stop.clone(),
+        started_run: false,
+    };
     loop {
         tokio::select! {
             _ = stop.changed() => break,
@@ -1887,6 +2085,8 @@ async fn work_inner(
             let lane_runs = {
                 let mut backoff = RetryBackoff::new();
                 loop {
+                    exit_guard.started_run = false;
+                    deps.plane.runs.clear_wake_pending(bot, lane, worker_id);
                     match read_lane_runs(&deps, bot, lane).await {
                         Ok(lane_runs) => break lane_runs,
                         Err(error) => {
@@ -1997,18 +2197,24 @@ async fn work_inner(
                     continue;
                 }
                 if let Lane::Subagent(subagent) = lane {
-                    if deps
+                    match deps
                         .plane
                         .runs
-                        .retire_subagent_lane(&deps, bot, subagent, &wake, &lane_runs)
+                        .retire_subagent_lane(&deps, bot, subagent, worker_id, &wake, &lane_runs)
                         .await
                     {
-                        return;
+                        SubagentRetire::Retired => return,
+                        SubagentRetire::Continue => continue,
+                        SubagentRetire::Park => {
+                            if deps.plane.runs.has_wake_pending(bot, lane, worker_id) {
+                                continue;
+                            }
+                            // The lane still has work it cannot start (waiting, at the
+                            // limit, or offline). Park until a real wake; the caller
+                            // that queued that work left a permit on this Notify.
+                            break;
+                        }
                     }
-                    // The lane still has work it cannot start (waiting, at the
-                    // limit, or offline). Park until a real wake; the caller
-                    // that queued that work left a permit on this Notify.
-                    break;
                 }
                 // Nothing here can start: `next_queued` skips a Run whose
                 // Computer is offline, so a Run whose member left would stay
@@ -2043,14 +2249,29 @@ async fn work_inner(
                     .read()
                     .is_ok_and(|state| !RunQueue::bot_has_live_state(&state, bot))
                 {
-                    let mut bots = deps.plane.runs.bots.lock().expect("run queue lock");
-                    if bots
-                        .get(&bot)
-                        .is_some_and(|pump| Arc::ptr_eq(&pump.wake, &wake))
-                    {
-                        bots.remove(&bot);
+                    let should_continue = {
+                        let mut bots = deps.plane.runs.bots.lock().expect("run queue lock");
+                        if let Some(pump) = bots.get(&bot)
+                            && Arc::ptr_eq(&pump.wake, &wake)
+                            && pump.worker.as_ref().is_none_or(|(id, _)| *id == worker_id)
+                        {
+                            if pump.wake_pending {
+                                true
+                            } else {
+                                bots.remove(&bot);
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    };
+                    if should_continue {
+                        continue;
                     }
                     return;
+                }
+                if deps.plane.runs.has_wake_pending(bot, lane, worker_id) {
+                    continue;
                 }
                 break;
             };
@@ -2186,6 +2407,12 @@ async fn work_inner(
                         }
                         active_run
                     };
+                    // Only a recovering resume has already cleared its recovery
+                    // marker and made strictly monotonic progress; a plain
+                    // `Resumable` wait has not mutated state/DB yet, so
+                    // respawning on a pre-mutation panic would re-select the
+                    // same Run in a tight loop.
+                    exit_guard.started_run = recovering;
                     let started_at = std::time::Instant::now();
                     let run_span = tracing::info_span!(
                         target: "neha::runs",
@@ -2620,6 +2847,7 @@ async fn work_inner(
                     drop(commit);
                     drop(revoking);
                     drop(admit);
+                    exit_guard.started_run = true;
                     retry_backoff.reset();
                     #[cfg(any(test, feature = "test-support"))]
                     maybe_panic_after_start(bot);
@@ -4678,7 +4906,7 @@ mod tests {
             let mut bots = queue.bots.lock().unwrap();
             let pump = bots.entry(bot).or_insert_with(super::Pump::new);
             pump.active_run = Some(run);
-            pump.worker = Some(worker);
+            pump.worker = Some((1, worker));
         }
         assert_eq!(queue.active_run(bot), Some(run));
         release.send(()).unwrap();
@@ -4690,7 +4918,7 @@ mod tests {
                     .unwrap()
                     .get(&bot)
                     .and_then(|pump| pump.worker.as_ref())
-                    .is_some_and(|worker| worker.is_finished());
+                    .is_some_and(|(_, worker)| worker.is_finished());
                 if finished {
                     break;
                 }
@@ -4972,14 +5200,14 @@ mod tests {
         {
             let mut bots = queue.bots.lock().unwrap();
             let mut pump = super::Pump::new();
-            pump.worker = Some(tokio::spawn(std::future::pending::<()>()));
+            pump.worker = Some((1, tokio::spawn(std::future::pending::<()>())));
             bots.insert(bot, pump);
             bots.insert(other_bot, super::Pump::new());
         }
         {
             let mut subagents = queue.subagents.lock().unwrap();
             let mut pump = super::Pump::new();
-            pump.worker = Some(tokio::spawn(std::future::pending::<()>()));
+            pump.worker = Some((2, tokio::spawn(std::future::pending::<()>())));
             subagents.insert((bot, subagent), pump);
         }
         let claim = queue

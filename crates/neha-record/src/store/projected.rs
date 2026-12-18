@@ -1052,6 +1052,18 @@ impl ProjectedStore {
             .await
     }
 
+    /// Aggregates Hosted Compute cost, seconds, and distinct sessions per
+    /// Member directly in SQL.
+    pub async fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> Result<
+        std::collections::HashMap<neha::id::Id, crate::billing::MemberComputeTotals>,
+        StoreError,
+    > {
+        self.inner.record.compute_totals_by_member(since).await
+    }
+
     /// Sums recorded ledger cost and scope for each requested Run id.
     pub async fn run_costs(
         &self,
@@ -2117,6 +2129,12 @@ impl RecordBackend for ProjectedStore {
         month_key: String,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
         self.inner.record.all_members_month_space_spend(month_key)
+    }
+    fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::MemberComputeTotals>, StoreError>> {
+        self.inner.record.compute_totals_by_member(since)
     }
     fn run_costs(
         &self,

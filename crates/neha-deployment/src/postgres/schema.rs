@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use neha_space::postgres::schema as space_schema;
-use neha_space::schema::{SCHEMA_VERSION, SchemaError};
+use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_database};
 use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
@@ -192,7 +192,7 @@ pub(super) async fn ensure_host_cluster_schema(
          CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at);\n",
     )
     .execute(&mut *connection)
-    .await.map_err(|error| SchemaError::Database(error.to_string()))?;
+    .await.map_err(schema_database)?;
     Ok(())
 }
 
@@ -213,7 +213,7 @@ pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<
     sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
         .execute(&mut *connection)
         .await
-        .map_err(|error| SchemaError::Database(error.to_string()))?;
+        .map_err(schema_database)?;
     if !rate_marker_present && rate_present_before {
         // A pre-#731 row had no rate column at all: the added column's
         // default 0 is not an Operator choice. A #731 row did have the column,
@@ -221,7 +221,7 @@ pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<
         sqlx::query("UPDATE host_deployment_config SET hosted_compute_rate_configured = 1")
             .execute(&mut *connection)
             .await
-            .map_err(|error| SchemaError::Database(error.to_string()))?;
+            .map_err(schema_database)?;
     }
     Ok(())
 }
@@ -236,14 +236,15 @@ pub(super) async fn grant_gateway_host_role(
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await
-        .map_err(|error| SchemaError::Database(error.to_string()))?;
+        .map_err(schema_database)?;
     let current_schema = space_schema::quote_pg_identifier(&current_schema);
+    let quoted_role = space_schema::quote_pg_identifier(&role);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT SELECT ON {current_schema}.host_spaces TO {role};\n"
+        "GRANT SELECT ON {current_schema}.host_spaces TO {quoted_role};\n"
     )))
     .execute(&mut *connection)
     .await
-    .map_err(|error| SchemaError::Database(error.to_string()))?;
+    .map_err(schema_database)?;
     Ok(())
 }
 
@@ -291,7 +292,7 @@ pub(crate) async fn host_v12_schema_present(
                  AND a.attnum > 0 AND NOT a.attisdropped) = 10",
     )
     .fetch_one(&mut *connection)
-    .await.map_err(|error| SchemaError::Database(error.to_string()))
+    .await.map_err(schema_database)
 }
 
 /// Returns whether a Host baseline already has every schema 13 object.
@@ -316,7 +317,7 @@ pub(crate) async fn host_v13_schema_present(
                  AND c.relkind IN ('i', 'I')) = 1",
     )
     .fetch_one(&mut *connection)
-    .await.map_err(|error| SchemaError::Database(error.to_string()))
+    .await.map_err(schema_database)
 }
 
 /// Returns whether a Host baseline already has every schema 14 object.
@@ -342,7 +343,7 @@ pub(crate) async fn host_v14_schema_present(
     )
     .fetch_one(&mut *connection)
     .await
-    .map_err(|error| SchemaError::Database(error.to_string()))
+    .map_err(schema_database)
 }
 
 /// Returns whether a Host baseline already has the schema 15 compute pool
@@ -371,7 +372,7 @@ pub(crate) async fn host_v15_schema_present(
     )
     .fetch_one(&mut *connection)
     .await
-    .map_err(|error| SchemaError::Database(error.to_string()))
+    .map_err(schema_database)
 }
 
 /// Returns whether a Host baseline already has every schema 16 object.
@@ -422,7 +423,7 @@ pub(crate) async fn host_v16_schema_present(
     )
     .fetch_one(&mut *connection)
     .await
-    .map_err(|error| SchemaError::Database(error.to_string()))
+    .map_err(schema_database)
 }
 
 /// Returns whether a Host baseline already has every schema 11 object.
@@ -478,37 +479,28 @@ pub(crate) async fn host_v11_schema_present(
                        AND c.relkind IN ('i', 'I'))",
     )
     .fetch_one(&mut *connection)
-    .await.map_err(|error| SchemaError::Database(error.to_string()))
+    .await.map_err(schema_database)
 }
 
 /// Creates or verifies both the Space and Host baseline schemas in one transaction.
 pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|error| SchemaError::Database(error.to_string()))?;
+    let mut connection = pool.acquire().await.map_err(schema_database)?;
     initialize_connection(&mut connection).await
 }
 
 /// Creates or verifies both the Space and Host baseline schemas on one owner connection.
 pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let mut transaction = connection
-        .begin()
-        .await
-        .map_err(|error| SchemaError::Database(error.to_string()))?;
+    let mut transaction = connection.begin().await.map_err(schema_database)?;
     space_schema::acquire_init_lock(&mut transaction).await?;
     if space_schema::schema_is_empty(&mut transaction).await? {
         space_schema::install_fresh_space_tables_in_tx(&mut transaction).await?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(FRESH_HOST_BASELINE_SQL.as_str()))
             .execute(&mut *transaction)
             .await
-            .map_err(|error| SchemaError::Database(error.to_string()))?;
+            .map_err(schema_database)?;
         space_schema::finalize_fresh_space_in_tx(&mut transaction).await?;
         grant_gateway_host_role(&mut transaction).await?;
-        transaction
-            .commit()
-            .await
-            .map_err(|error| SchemaError::Database(error.to_string()))?;
+        transaction.commit().await.map_err(schema_database)?;
         return Ok(());
     }
     let space_version = space_schema::table_version(&mut transaction, "neha_schema").await?;
@@ -565,10 +557,7 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                 // A shared schema 39 is not proof that contract finalized the
                 // event ACL; only the durable marker is.
                 space_schema::preserve_finalized_event_delete_guard(&mut transaction).await?;
-                transaction
-                    .commit()
-                    .await
-                    .map_err(|error| SchemaError::Database(error.to_string()))?;
+                transaction.commit().await.map_err(schema_database)?;
                 space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
                 return Ok(());
             }
@@ -582,10 +571,7 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
         }
     }
     initialize_convergence(&mut transaction).await?;
-    transaction
-        .commit()
-        .await
-        .map_err(|error| SchemaError::Database(error.to_string()))?;
+    transaction.commit().await.map_err(schema_database)?;
     space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
     Ok(())
 }
@@ -596,7 +582,7 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
         sqlx::query(*statement)
             .execute(&mut *connection)
             .await
-            .map_err(|error| SchemaError::Database(error.to_string()))?;
+            .map_err(schema_database)?;
     }
     ensure_host_schema(connection).await?;
     ensure_host_cluster_schema(connection).await?;

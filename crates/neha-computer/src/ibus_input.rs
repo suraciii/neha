@@ -963,6 +963,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn secret_text_zeroizes_its_plaintext_buffer() {
         let mut secret = SecretText::new("vault-secret-text");
         let pointer = secret.0.as_ptr();

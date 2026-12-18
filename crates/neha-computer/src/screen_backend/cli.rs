@@ -60,6 +60,7 @@ struct Driver {
 }
 
 impl Drop for Driver {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         #[cfg(unix)]
         // SAFETY: process_group(0) made the spawned driver its group leader.
@@ -88,6 +89,7 @@ struct Envelope {
     error: Option<Value>,
 }
 
+#[allow(unsafe_code)]
 pub(super) async fn call(
     binary: &Path,
     home: &Path,
