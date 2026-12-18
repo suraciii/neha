@@ -1349,20 +1349,59 @@ async fn a_replacement_server_never_runs_a_pending_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rule_about_a_misspelt_server_tool_is_refused() {
+async fn mcp_rule_validation_checks_enabled_servers_and_discovered_tools() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
-    // The Bot may call a server, but the server does not answer: a tool name
-    // no reachable server lists is a misspelling, and recording it would make
-    // a rule that can never match.
-    let (url, _reserved) = unreachable_mcp_url();
-    let server = add_mcp_server(&mut socket, "docs", &url, None).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+
+    let (unreachable_docs_url, _reserved_docs) = unreachable_mcp_url();
+    let docs_server = add_mcp_server(&mut socket, "docs", &unreachable_docs_url, None).await;
+    let (unreachable_review_url, _reserved_review) = unreachable_mcp_url();
+    let review_server = add_mcp_server(&mut socket, "review", &unreachable_review_url, None).await;
+    let (weather_url, _weather_log, weather_task) =
+        fake_mcp_server_tool("get_weather", |_call| json!({"content": []})).await;
+    let weather_server =
+        add_mcp_server(&mut socket, "weather", &weather_url, Some("token-1")).await;
+
+    // 1. A Bot that was not given the server cannot add a rule for its tools.
+    let created = command(&mut socket, Id::new(), add_bot("Disabled", None)).await;
+    let bot_disabled: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot_disabled,
+            neha::record::RuleEffect::Allow,
+            "reed_file",
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message == "there is no tool named reed_file"),
+        "a server the Bot may not call offers it nothing: {refused:?}"
+    );
+
+    // 2 & 3. A Bot enabled on unreachable servers refuses misspelt server-less and named rules.
+    let created = command(&mut socket, Id::new(), add_bot("Unreachable", None)).await;
+    let bot_unreachable: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     command(
         &mut socket,
         Id::new(),
-        CommandCall::BotMcpEnable { bot, server },
+        CommandCall::BotMcpEnable {
+            bot: bot_unreachable,
+            server: docs_server,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot: bot_unreachable,
+            server: review_server,
+        },
     )
     .await;
 
@@ -1370,7 +1409,13 @@ async fn a_rule_about_a_misspelt_server_tool_is_refused() {
     let refused = try_command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Ask, "reed_file", None, None),
+        add_rule(
+            bot_unreachable,
+            neha::record::RuleEffect::Ask,
+            "reed_file",
+            None,
+            None,
+        ),
     )
     .await;
     assert!(
@@ -1383,41 +1428,16 @@ async fn a_rule_about_a_misspelt_server_tool_is_refused() {
         before,
         "the refused rule appends nothing"
     );
-    let rules = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
-    )
-    .await;
-    assert!(rules.as_array().unwrap().is_empty());
 
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rule_about_a_named_unreachable_server_tool_is_refused() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    // A rule that names its server matches only that server's tool: a server
-    // that cannot be reached lists nothing, so a name it never offered is
-    // refused as unknown rather than recorded as a rule that cannot match.
-    let (url, _reserved) = unreachable_mcp_url();
-    let server = add_mcp_server(&mut socket, "review", &url, None).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMcpEnable { bot, server },
-    )
-    .await;
-
-    let before = running.test_fields().store.last_seq().await.unwrap();
     let refused = try_command(
         &mut socket,
         Id::new(),
-        add_rule_to_server(bot, neha::record::RuleEffect::Ask, "reed_file", "review"),
+        add_rule_to_server(
+            bot_unreachable,
+            neha::record::RuleEffect::Ask,
+            "reed_file",
+            "review",
+        ),
     )
     .await;
     assert!(
@@ -1428,10 +1448,98 @@ async fn a_rule_about_a_named_unreachable_server_tool_is_refused() {
     assert_eq!(
         running.test_fields().store.last_seq().await.unwrap(),
         before,
-        "the refused rule appends nothing"
+        "the refused named rule appends nothing"
+    );
+    let rules = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleList {
+            bot: Some(bot_unreachable),
+        },
+    )
+    .await;
+    assert!(rules.as_array().unwrap().is_empty());
+
+    // 4. A rule naming a reachable server accepts its discovered tool.
+    let created = command(&mut socket, Id::new(), add_bot("Named", None)).await;
+    let bot_named: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot: bot_named,
+            server: weather_server,
+        },
+    )
+    .await;
+    let made = command(
+        &mut socket,
+        Id::new(),
+        add_rule_to_server(
+            bot_named,
+            neha::record::RuleEffect::Ask,
+            "get_weather",
+            "weather",
+        ),
+    )
+    .await;
+    assert!(made["rule"].is_string(), "{made}");
+    let rules = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleList {
+            bot: Some(bot_named),
+        },
+    )
+    .await;
+    let rules = rules.as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["server"], json!(weather_server));
+    assert_eq!(rules[0]["tool"], "get_weather");
+
+    // 5. A server-less rule accepts a discovered tool and leaves `server` unset.
+    let created = command(&mut socket, Id::new(), add_bot("AnyServer", None)).await;
+    let bot_any_server: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot: bot_any_server,
+            server: weather_server,
+        },
+    )
+    .await;
+    let made = command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot_any_server,
+            neha::record::RuleEffect::Ask,
+            "get_weather",
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert!(made["rule"].is_string(), "{made}");
+    let rules = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleList {
+            bot: Some(bot_any_server),
+        },
+    )
+    .await;
+    let rules = rules.as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["tool"], "get_weather");
+    assert!(
+        rules[0].get("server").is_none_or(Value::is_null),
+        "a rule that names no server covers every server offering it: {rules:?}"
     );
 
     socket.close(None).await.unwrap();
+    weather_task.abort();
     running.shutdown().await;
 }
 
@@ -1480,46 +1588,6 @@ async fn a_rule_never_records_while_its_named_server_becomes_enabled() {
         rules.as_array().unwrap().is_empty(),
         "no rule is recorded against the server: {rules}"
     );
-
-    socket.close(None).await.unwrap();
-    server_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rule_naming_a_server_accepts_its_discovered_tool() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (url, _log, server_task) =
-        fake_mcp_server_tool("get_weather", |_call| json!({"content": []})).await;
-    let server = add_mcp_server(&mut socket, "weather", &url, Some("token-1")).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMcpEnable { bot, server },
-    )
-    .await;
-
-    // The named server's discovery lists the tool, so the rule may name it.
-    let made = command(
-        &mut socket,
-        Id::new(),
-        add_rule_to_server(bot, neha::record::RuleEffect::Ask, "get_weather", "weather"),
-    )
-    .await;
-    assert!(made["rule"].is_string(), "{made}");
-    let rules = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
-    )
-    .await;
-    let rules = rules.as_array().unwrap();
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0]["server"], json!(server));
-    assert_eq!(rules[0]["tool"], "get_weather");
 
     socket.close(None).await.unwrap();
     server_task.abort();
@@ -1604,88 +1672,6 @@ async fn a_rule_is_refused_when_its_server_is_replaced_during_discovery() {
     other.close(None).await.unwrap();
     old.task.abort();
     new_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rule_about_a_server_the_bot_cannot_call_is_refused() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    // The Space holds an unreachable server, but this Bot was not given it:
-    // the tool name is not one the Bot can ever call.
-    let (url, _reserved) = unreachable_mcp_url();
-    add_mcp_server(&mut socket, "docs", &url, None).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        add_rule(
-            bot,
-            neha::record::RuleEffect::Allow,
-            "reed_file",
-            None,
-            None,
-        ),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message == "there is no tool named reed_file"),
-        "a server the Bot may not call offers it nothing: {refused:?}"
-    );
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rule_naming_no_server_is_accepted_for_a_discovered_tool() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (url, _log, server_task) =
-        fake_mcp_server_tool("get_weather", |_call| json!({"content": []})).await;
-    let server = add_mcp_server(&mut socket, "weather", &url, Some("token-1")).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMcpEnable { bot, server },
-    )
-    .await;
-
-    // Discovery lists the tool, so a server-less rule may name it.
-    let made = command(
-        &mut socket,
-        Id::new(),
-        add_rule(
-            bot,
-            neha::record::RuleEffect::Ask,
-            "get_weather",
-            None,
-            None,
-        ),
-    )
-    .await;
-    assert!(made["rule"].is_string(), "{made}");
-    let rules = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
-    )
-    .await;
-    let rules = rules.as_array().unwrap();
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0]["tool"], "get_weather");
-    assert!(
-        rules[0].get("server").is_none_or(Value::is_null),
-        "a rule that names no server covers every server offering it: {rules:?}"
-    );
-
-    socket.close(None).await.unwrap();
-    server_task.abort();
     running.shutdown().await;
 }
 
