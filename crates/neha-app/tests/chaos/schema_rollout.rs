@@ -18,7 +18,7 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 53 baseline, which already writes Host schema 16 (matching this build).
+// 54 baseline, which already writes Host schema 16 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -113,45 +113,11 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 54 baseline. Rewind the
-        // 14 renamed tables (plus their PK constraints and secondary indexes)
-        // back to their schema 53 `proj_*` names with `proj_runs.actions_json`,
-        // and plant the retired pre-contract tables so the fixture matches a
-        // real pre-expand schema 53 (or N-2 schema 52) database that the real
-        // N-1 schema 53 binary can serve directly.
-        for (legacy, clean) in V54_TABLE_RENAMES {
-            let indexes: Vec<String> = sqlx::query_scalar(
-                "SELECT c.relname::text \
-                 FROM pg_catalog.pg_index i \
-                 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
-                 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid \
-                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
-                 WHERE n.nspname = current_schema() \
-                   AND t.relname = $1 \
-                   AND NOT i.indisprimary",
-            )
-            .bind(clean)
-            .fetch_all(&admin)
-            .await?;
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE {clean} RENAME TO {legacy}"
-            )))
-            .execute(&admin)
-            .await?;
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE {legacy} RENAME CONSTRAINT {clean}_pkey TO {legacy}_pkey"
-            )))
-            .execute(&admin)
-            .await?;
-            for idx in indexes {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "ALTER INDEX {idx} RENAME TO proj_{idx}"
-                )))
-                .execute(&admin)
-                .await?;
-            }
-        }
-        sqlx::query("ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'")
+        // The fixture starts from the current schema 55 baseline and rewinds
+        // only the additive schema 55 column so it matches the real N-1 schema
+        // 54 database (clean canonical tables, no `proj_*` tables) that the
+        // pinned N-1 schema 54 binary serves directly.
+        sqlx::query("ALTER TABLE messages DROP COLUMN files_json")
             .execute(&admin)
             .await?;
         let mut setup_sql = String::from(CREATE_RETIRED_V39_SQL);
@@ -170,14 +136,13 @@ impl Rollout {
             setup_sql.push_str(CREATE_SPACE_SNAPSHOTS_SQL);
         }
         // Plant `proj_message_cursors` and `space_entities` as pre-contract
-        // retired tables so expand preserves them and contract drops them
-        // alongside all 14 `proj_*` tables.
+        // retired tables so expand preserves them and contract drops them.
         setup_sql.push_str(CREATE_RETIRED_MESSAGE_CURSORS_SQL);
         setup_sql.push_str(CREATE_RETIRED_SPACE_ENTITIES_SQL);
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space 53 / Host 16 baseline.
+        // The old binary is the pinned N-1 Space 54 / Host 16 baseline.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -411,12 +376,9 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         !rollout.v54_objects_present().await?,
         "the unexpanded N-1 schema 53 fixture must not have schema 54 clean tables before expand"
     );
-    let legacy_before: bool = sqlx::query_scalar("SELECT to_regclass('proj_messages') IS NOT NULL")
-        .fetch_one(&rollout.admin)
-        .await?;
     assert!(
-        legacy_before,
-        "the N-1 schema 53 fixture must carry the legacy proj_* tables before expand"
+        rollout.v54_objects_present().await?,
+        "the unexpanded N-1 schema 54 fixture must have the clean tables and indexes"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -445,7 +407,6 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     for table in RETIRED_V39_TABLES
         .into_iter()
         .chain(["proj_message_cursors", "space_entities"])
-        .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
     {
         let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
             .bind(table)
@@ -514,14 +475,14 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
             OLD_HOST_SCHEMA_VERSION
         )
     );
-    for (legacy, _) in V54_TABLE_RENAMES {
+    for (_, clean) in V54_TABLE_RENAMES {
         let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(legacy)
+            .bind(clean)
             .fetch_one(&rollout.admin)
             .await?;
         assert!(
             present,
-            "fixture removed the previous release's {legacy} before expand"
+            "fixture removed the N-1 release's clean table {clean} before expand"
         );
     }
     let preserved = Id::new();
