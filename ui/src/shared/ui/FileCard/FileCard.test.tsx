@@ -437,8 +437,10 @@ describe("FileCard on the desktop shell", () => {
     // file name ellipsizes inside its own block instead of pushing the
     // actions off the line, and the note takes a full row underneath.
     desktopShell({ open: { ok: true, revealed: true } });
+    // A non-preview, non-PDF File keeps the general desktop card; a PDF has
+    // its own document card with a preview button.
     const view = renderCard(
-      fileOf({ name: "quarterly-report-2026-final.pdf", media_type: "application/pdf" }),
+      fileOf({ name: "quarterly-report-2026-final.zip", media_type: "application/zip" }),
     );
     const head = view.container.querySelector<HTMLElement>(".file-card__head");
     expect(head).not.toBeNull();
@@ -451,7 +453,7 @@ describe("FileCard on the desktop shell", () => {
 
     // The note (a revealed executable, here) sits beside the head, never
     // inside it: it owns a full row of its own below the actions.
-    fireEvent.click(view.getByRole("button", { name: "Open quarterly-report-2026-final.pdf" }));
+    fireEvent.click(view.getByRole("button", { name: "Open quarterly-report-2026-final.zip" }));
     await waitFor(() =>
       expect(view.container.textContent).toContain("Showed the file in the file manager"),
     );
