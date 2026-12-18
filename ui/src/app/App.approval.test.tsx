@@ -794,8 +794,8 @@ describe("App with approvals", () => {
     const view = await openChat();
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
     expect(buttons(view).map((button) => button.textContent)).toEqual([
+      "Allow",
       "Allow all my Bots",
-      "Only this Bot",
       "Deny",
     ]);
 
@@ -803,7 +803,7 @@ describe("App with approvals", () => {
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
     await waitFor(() =>
-      expect(card(view)).toContain("Allowed · all your Bots can run on this computer"),
+      expect(card(view)).toContain("Allowed · all your Bots can use this computer"),
     );
   });
 
@@ -817,7 +817,7 @@ describe("App with approvals", () => {
     const view = await openChat();
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
 
-    press(view, "Only this Bot");
+    press(view, "Allow");
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
     await waitFor(() => expect(card(view)).toContain("Allowed · Scout can use this computer"));
