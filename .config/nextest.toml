@@ -29,7 +29,7 @@ filter = 'package(neha-computer) & kind(test) & test(/^(screen::chromium_|screen
 test-group = "hosted-browser"
 
 [[profile.ci.overrides]]
-filter = '(package(neha-deployment) & binary(it)) | (package(neha-deployment) & binary(host_contract) & test(/^postgres::/)) | (package(neha-deployment) & kind(lib) & test(/^(migrate::tests::|tests::postgres_tests::)/)) | (package(neha-app) & kind(test) & test(/^(migrate_db::|gateway::)/)) | (package(neha-space) & binary(it) & test(/^postgres_cluster::/))'
+filter = '(package(neha-deployment) & binary(it)) | (package(neha-deployment) & binary(host_contract) & test(/^postgres::/)) | (package(neha-deployment) & kind(lib) & test(/^(migrate::tests::|postgres::|runtime::tests::|tests::postgres_tests::)/)) | (package(neha-app) & kind(test) & test(/^(migrate_db::|gateway::)/)) | (package(neha-space) & binary(it) & test(/^postgres_cluster::/))'
 test-group = "postgres-heavy"
 
 [profile.ci.junit]

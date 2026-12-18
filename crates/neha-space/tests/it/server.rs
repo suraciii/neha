@@ -1661,7 +1661,10 @@ async fn wait_status(socket: &mut Socket, run: Id, status: &str) -> Value {
             &mut events,
             deadline,
             |event: &neha::record::Event| event.data["run"] == json!(run),
-            &format!("run {run} never became {status}"),
+            &format!(
+                "run {run} never became {status} (last status: {})",
+                shown["status"]
+            ),
         )
         .await;
     }

@@ -15,12 +15,12 @@ use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 use super::*;
 
 struct LocalFixture {
-    _directory: TempDir,
     hosting: Arc<Hosting>,
     base: String,
     origin: String,
     client: reqwest::Client,
     task: JoinHandle<()>,
+    _directory: TempDir,
 }
 
 impl LocalFixture {

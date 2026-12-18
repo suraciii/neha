@@ -203,6 +203,138 @@ pub async fn test_pool_shared_host(url: &str) -> Result<(Arc<PgPool>, String), P
     .await
 }
 
+/// Ephemeral PostgreSQL database on the same throwaway server for tests that
+/// execute `CREATE/DROP INDEX CONCURRENTLY`.
+///
+/// PostgreSQL's `CONCURRENTLY` index builds wait on `VirtualXactLock` for every
+/// open transaction in the *same database* (even across unrelated schemas). An
+/// isolated database eliminates cross-test lock stalls without changing any
+/// assertion. Falls back to the shared database when the test role lacks
+/// `CREATEDB`.
+#[cfg(test)]
+pub(crate) struct IsolatedTestDatabase {
+    admin_url: String,
+    db_name: Option<String>,
+    url: String,
+}
+
+#[cfg(test)]
+impl IsolatedTestDatabase {
+    pub(crate) async fn create(url: &str) -> Result<Self, PostgresError> {
+        use sqlx::Connection as _;
+
+        let admin_options = url
+            .parse::<sqlx::postgres::PgConnectOptions>()?
+            .statement_cache_capacity(0);
+        let mut admin = sqlx::postgres::PgConnection::connect_with(&admin_options).await?;
+        let (can_create_db, can_create_role): (bool, bool) = sqlx::query_as(
+            "SELECT rolsuper OR rolcreatedb, rolsuper OR rolcreaterole \
+             FROM pg_roles WHERE rolname = current_user",
+        )
+        .fetch_one(&mut admin)
+        .await?;
+        // Ensure the cluster-wide `neha_runtime` test role exists using the
+        // shared base database's advisory lock before any isolated-DB test runs,
+        // because advisory locks are per-database while `pg_roles` is cluster-wide.
+        if can_create_role {
+            neha_sql::postgres::ensure_test_runtime_role(url, &mut admin).await?;
+        }
+        if !can_create_db {
+            admin.close().await?;
+            return Ok(Self {
+                admin_url: url.to_owned(),
+                db_name: None,
+                url: url.to_owned(),
+            });
+        }
+        let Ok(mut parsed) = reqwest::Url::parse(url) else {
+            admin.close().await?;
+            return Ok(Self {
+                admin_url: url.to_owned(),
+                db_name: None,
+                url: url.to_owned(),
+            });
+        };
+        let db_name = format!("neha_test_db_{}", uuid::Uuid::new_v4().simple());
+        // Serialize `CREATE DATABASE` against `template1` across parallel test
+        // processes so two concurrent database creations never collide.
+        sqlx::query("SELECT pg_advisory_lock(734_220_099)")
+            .execute(&mut admin)
+            .await?;
+        let create_result = sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db_name}")))
+            .execute(&mut admin)
+            .await;
+        let _ = sqlx::query("SELECT pg_advisory_unlock(734_220_099)")
+            .execute(&mut admin)
+            .await;
+        admin.close().await?;
+        create_result?;
+
+        parsed.set_path(&format!("/{db_name}"));
+        let isolated_url = parsed.to_string();
+        let guard = Self {
+            admin_url: url.to_owned(),
+            db_name: Some(db_name),
+            url: isolated_url.clone(),
+        };
+        // Pre-install search extensions in `public` just like the shared test
+        // database so non-superuser owner tests can resolve them without needing
+        // `CREATE` on `public`.
+        let setup_result: Result<(), PostgresError> = async {
+            let iso_options = isolated_url
+                .parse::<sqlx::postgres::PgConnectOptions>()?
+                .statement_cache_capacity(0);
+            let mut iso = sqlx::postgres::PgConnection::connect_with(&iso_options).await?;
+            let ext_result = sqlx::raw_sql(
+                "CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public;\n\
+                 CREATE EXTENSION IF NOT EXISTS btree_gin SCHEMA public;\n",
+            )
+            .execute(&mut iso)
+            .await;
+            let _ = iso.close().await;
+            ext_result?;
+            Ok(())
+        }
+        .await;
+        if let Err(err) = setup_result {
+            let _ = guard.drop_database().await;
+            return Err(err);
+        }
+        Ok(guard)
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) async fn drop_database(self) -> Result<(), PostgresError> {
+        use sqlx::Connection as _;
+
+        let Some(db_name) = self.db_name else {
+            return Ok(());
+        };
+        assert!(
+            db_name.starts_with("neha_test_db_")
+                && db_name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
+            "refusing to drop non-test database {db_name:?}"
+        );
+        let options = self
+            .admin_url
+            .parse::<sqlx::postgres::PgConnectOptions>()?
+            .statement_cache_capacity(0);
+        let mut admin = sqlx::postgres::PgConnection::connect_with(&options).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"
+        )))
+        .execute(&mut admin)
+        .await?;
+        admin.close().await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
