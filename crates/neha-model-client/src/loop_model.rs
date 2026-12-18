@@ -8,15 +8,12 @@ use std::sync::Arc;
 use neha::usage::ProviderScope;
 
 use neha::billing::{DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE, UsageMeter};
+use neha::model::NON_VISION_PICTURE_NOTE;
 
 use super::{
     ChatImage, ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, Thinking,
 };
-
-/// The actionable text a non-vision Model reads instead of a tool picture.
-const NON_VISION_PICTURE_NOTE: &str =
-    "[this Model does not read images; use shell tools to inspect it]";
 
 /// The loop's Model seam, backed by this adapter.
 pub struct SpaceModel<'a> {

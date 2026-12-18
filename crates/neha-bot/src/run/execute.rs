@@ -35,8 +35,8 @@ use super::journal::{
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
-    attach_current_turn_pictures, compaction_span_from_snapshot, history_messages_from_snapshot,
-    load_history_snapshot, prompt_for_with_previews_and_memories,
+    attach_current_turn_pictures, compaction_span_from_snapshot, history_has_file_pointer,
+    history_messages_from_snapshot, load_history_snapshot, prompt_for_with_previews_and_memories,
 };
 
 /// The action capabilities the execution loop needs from its Computer adapter.
@@ -1584,12 +1584,15 @@ pub async fn execute_run<R: RunActionRuntime>(
             }
         }
     }
-    // The latest User turn's pictures reach a vision Model directly. The
-    // record snapshot decides which Messages own the turn, and the history
-    // was built from the same snapshot, so the hidden summary and any
-    // trigger prompt keep the indices aligned. A non-vision Model loads no
-    // pixels here; the Model adapter drops them with one note instead.
-    let current_turn = if pending.model.reads_images && pending.subagent.is_none() {
+    // The latest User turn's pictures reach a vision Model directly, and a
+    // non-vision Model gets one note instead of pixels. The record snapshot
+    // decides which Messages own the turn, and the history was built from the
+    // same snapshot, so the hidden summary and any trigger prompt keep the
+    // indices aligned. A text-only turn without a File pointer skips the
+    // snapshot read.
+    let current_turn = if pending.subagent.is_none()
+        && (pending.model.reads_images || history_has_file_pointer(&history))
+    {
         match load_history_snapshot(store, state, pending.run).await {
             Ok((snapshot, state)) => {
                 drop(state);

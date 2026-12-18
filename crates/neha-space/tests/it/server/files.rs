@@ -231,6 +231,8 @@ async fn inline_download_only_accepts_safe_images_audio_and_pdfs() {
 
     for (name, media_type, sandboxed) in [
         ("clip.mp3", "audio/mpeg", false),
+        ("alias.mp3", "audio/mp3", false),
+        ("alias.m4a", "audio/m4a", false),
         ("voice.m4a", "audio/x-m4a; charset=binary", false),
         ("report.pdf", "application/pdf", true),
     ] {

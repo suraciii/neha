@@ -70,6 +70,10 @@ export function createComposer(deps: ComposerDeps): Composer {
     if (!chat || deps.chat.submitting) return "failed";
     if (!isGroup(chat) && !deps.chat.activeBot) return "failed";
     if (!text && files.length === 0) return "failed";
+    if (files.length > 1 && !(deps.commands.supportsMessageFiles?.() ?? true)) {
+      deps.updateShell({ error: { key: "error.multipleFilesUnsupported" } });
+      return "failed";
+    }
     const generation = deps.epochs.run();
     const replyTo = route?.replyTo ?? null;
     const replied = replyTo ? deps.chat.messages.find((message) => message.id === replyTo) : null;

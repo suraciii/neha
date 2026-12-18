@@ -793,6 +793,7 @@ const app = {
   "chat.audio.speed": "Playback speed",
   "chat.failed": "Failed",
   "chat.file.close": "Close image",
+  "chat.file.closePreview": "Close preview",
   "chat.file.counter": "{index} of {count}",
   "chat.file.download": "Download {name}",
   "chat.file.downloadShort": "Download",
@@ -1043,6 +1044,8 @@ const app = {
   "console.invitations.pending.aria": "Invitations, {count} pending",
   "device.unavailable.sub": "On a hosted Space, run {command} on the terminal instead.",
   "error.fileTooLarge": "{name} is larger than {limit}.",
+  "error.multipleFilesUnsupported":
+    "This Space cannot accept several files in one message yet. Update it or send one file at a time.",
   "error.upload": "The file could not be uploaded. Try again.",
   "fault.close": "Close",
   "fault.retry": "Retry",

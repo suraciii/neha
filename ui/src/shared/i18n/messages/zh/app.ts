@@ -767,6 +767,7 @@ const app: Record<AppKey, string> = {
   "chat.audio.speed": "播放速度",
   "chat.failed": "已失败",
   "chat.file.close": "关闭图片",
+  "chat.file.closePreview": "关闭预览",
   "chat.file.counter": "第 {index} 张，共 {count} 张",
   "chat.file.download": "下载 {name}",
   "chat.file.downloadShort": "下载",
@@ -1006,6 +1007,8 @@ const app: Record<AppKey, string> = {
   "console.invitations.pending.aria": "邀请，{count} 个待处理",
   "device.unavailable.sub": "在托管 Space 上，请在终端运行 {command} 登录。",
   "error.fileTooLarge": "{name} 超过 {limit}。",
+  "error.multipleFilesUnsupported":
+    "当前 Space 暂不支持在一条消息中发送多个文件，请升级 Space，或每次发送一个文件。",
   "error.upload": "文件上传失败，请重试。",
   "fault.close": "关闭",
   "fault.retry": "重试",

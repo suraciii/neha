@@ -1218,6 +1218,35 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
         "more than ten Files must be refused: {error:?}"
     );
 
+    // A caller that did not declare the multi-File capability is refused
+    // instead of being narrowed silently to the first File.
+    let mut legacy = super::open_socket_with(&running, &token, &[]).await;
+    let (code, message) = try_command(
+        &mut legacy,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "legacy client".to_owned(),
+            file: None,
+            files: vec![first, second],
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code, ErrorCode::Forbidden);
+    assert!(
+        message.contains(neha::surface::MESSAGE_FILES_CAPABILITY),
+        "the refusal names the capability: {message}"
+    );
+    legacy.close(None).await.unwrap();
+
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;

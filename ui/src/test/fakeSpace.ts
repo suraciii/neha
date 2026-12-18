@@ -2115,6 +2115,8 @@ export const space = {
   helloRelease: null as string | null,
   // When set, the page's protocol is refused and every command fails with it.
   outdatedRelease: null as string | null,
+  // Whether the Space advertises the multi-File Message capability.
+  messageFilesSupported: true,
   // The seq of the last event the client read.
   seq: 100,
   // Puts the Space back where a test expects to find it.
@@ -2133,6 +2135,7 @@ export const space = {
     space.omitReviewModelFields = false;
     space.helloRelease = null;
     space.outdatedRelease = null;
+    space.messageFilesSupported = true;
     space.releaseSends();
     space.releaseCreates();
     space.releaseDecide();
@@ -2852,6 +2855,10 @@ export class FakeCommands {
 
   supportsChatSuggestions(): boolean {
     return space.outdatedRelease === null;
+  }
+
+  supportsMessageFiles(): boolean {
+    return space.messageFilesSupported;
   }
 
   /**

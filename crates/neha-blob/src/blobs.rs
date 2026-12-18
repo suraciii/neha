@@ -1087,8 +1087,6 @@ pub enum DerivedKind {
     Vision,
     /// A rendered first-page preview image.
     PagePreview,
-    /// Extracted plain text for full-text search.
-    Text,
 }
 
 impl DerivedKind {
@@ -1097,7 +1095,6 @@ impl DerivedKind {
         match self {
             Self::Vision => "derived/vision/",
             Self::PagePreview => "derived/page-preview/",
-            Self::Text => "derived/text/",
         }
     }
 }
@@ -2709,10 +2706,6 @@ mod tests {
         );
 
         blobs
-            .put_derived(DerivedKind::Text, "abc.txt.gz", Bytes::from_static(b"text"))
-            .await
-            .unwrap();
-        blobs
             .put_derived(
                 DerivedKind::PagePreview,
                 "abc.png",
@@ -2720,13 +2713,6 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            blobs
-                .get_derived(DerivedKind::Text, "abc.txt.gz")
-                .await
-                .unwrap(),
-            Some(b"text".to_vec())
-        );
         assert_eq!(
             blobs
                 .get_derived(DerivedKind::PagePreview, "abc.png")
@@ -2788,12 +2774,16 @@ mod tests {
 
         let longest = "a".repeat(super::MAX_DERIVED_NAME_BYTES);
         blobs
-            .put_derived(DerivedKind::Text, &longest, Bytes::from_static(b"ok"))
+            .put_derived(
+                DerivedKind::PagePreview,
+                &longest,
+                Bytes::from_static(b"ok"),
+            )
             .await
             .unwrap();
         assert_eq!(
             blobs
-                .get_derived(DerivedKind::Text, &longest)
+                .get_derived(DerivedKind::PagePreview, &longest)
                 .await
                 .unwrap(),
             Some(b"ok".to_vec())

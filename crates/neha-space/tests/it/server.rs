@@ -925,7 +925,7 @@ async fn gated_protocol_provider(
 }
 
 pub(crate) async fn open_socket(running: &Running, token: &str) -> Socket {
-    open_socket_with(running, token, &[]).await
+    open_socket_with(running, token, &[neha::surface::MESSAGE_FILES_CAPABILITY]).await
 }
 
 /// Opens an authenticated socket without greeting the Space, as a client that

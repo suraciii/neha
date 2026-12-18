@@ -10,6 +10,7 @@ use std::sync::RwLockReadGuard;
 use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::memory::MemoryKind;
+use neha::model::NON_VISION_PICTURE_NOTE;
 use neha::record::{Author, ComputerSharing, Handoff, PlanState, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -1556,10 +1557,31 @@ pub const MAX_TURN_PICTURE_BYTES: usize = 3 * 1024 * 1024;
 /// The bytes are checked again by the vision cache; this keeps SVG and types
 /// no encoder supports out of the injection path.
 fn is_vision_image(media_type: &str) -> bool {
+    let media_type = media_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     matches!(
-        media_type,
+        media_type.as_str(),
         "image/png" | "image/jpeg" | "image/webp" | "image/gif"
     )
+}
+
+/// Whether the built history has a User entry carrying a File pointer.
+///
+/// The execute path uses this to avoid loading the full history snapshot for
+/// an ordinary text-only turn while still reaching the current-turn attachments
+/// when the history may name one.
+pub fn history_has_file_pointer(history: &[LoopMessage]) -> bool {
+    history.iter().any(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("[File "))
+    })
 }
 
 /// The history entries the current User turn owns.
@@ -1614,10 +1636,34 @@ pub async fn attach_current_turn_pictures(
     reads_images: bool,
     blobs: &dyn BotBlobPort,
 ) {
+    let turn = current_turn_user_indices(snapshot, run_message);
     if !reads_images {
+        // A non-vision Model gets one note for the current turn instead of
+        // pixels. No blob is read and earlier turns keep their pointers only.
+        for (id, index) in &turn {
+            let Some(message) = snapshot.message(*id) else {
+                continue;
+            };
+            let Some(entry) = history.get_mut(*index) else {
+                continue;
+            };
+            if entry.role != LoopRole::User
+                || !snapshot
+                    .file_views(message)
+                    .iter()
+                    .any(|file| is_vision_image(&file.media_type))
+            {
+                continue;
+            }
+            let content = entry.content.get_or_insert_default();
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            content.push_str(NON_VISION_PICTURE_NOTE);
+            break;
+        }
         return;
     }
-    let turn = current_turn_user_indices(snapshot, run_message);
     let mut total_bytes = 0usize;
     let mut attached = 0usize;
     for (id, index) in &turn {
@@ -3560,6 +3606,34 @@ mod tests {
                 .is_some_and(|text| text.contains("name=\"one.png\""))),
             "the text pointer stays"
         );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|entry| entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| { text.contains(neha::model::NON_VISION_PICTURE_NOTE) }))
+                .count(),
+            1,
+            "the current turn carries the non-vision note once"
+        );
+    }
+
+    #[test]
+    fn a_file_pointer_marks_when_the_snapshot_may_carry_an_attachment() {
+        let plain = LoopMessage::user("hello");
+        assert!(!history_has_file_pointer(&[plain]));
+        let attached =
+            LoopMessage::user("[File id=00000000-0000-0000-0000-000000000001 name=\"a.png\"]");
+        assert!(history_has_file_pointer(&[attached]));
+    }
+
+    #[test]
+    fn vision_image_types_ignore_case_and_parameters() {
+        assert!(is_vision_image("Image/PNG; charset=binary"));
+        assert!(is_vision_image("image/jpeg"));
+        assert!(!is_vision_image("image/svg+xml"));
+        assert!(!is_vision_image("text/plain"));
     }
 
     #[test]

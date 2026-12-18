@@ -310,6 +310,34 @@ describe("App with Files", () => {
     expect(view.baseElement.textContent).toContain("b.txt");
   });
 
+  it("keeps several attachments when the Space cannot accept them together", async () => {
+    const view = await openChat();
+    space.messageFilesSupported = false;
+    const upload = vi.spyOn(api, "uploadFile");
+    const input = element<HTMLInputElement>(view, 'input[type="file"]');
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["a"], "a.txt", { type: "text/plain" }),
+          new File(["b"], "b.txt", { type: "text/plain" }),
+        ],
+      },
+    });
+    await waitFor(() => expect(view.baseElement.querySelectorAll(".attachment")).toHaveLength(2));
+    type(view, "both");
+    submit(view);
+
+    await waitFor(() =>
+      expect(alertText(view)).toBe(
+        "This Space cannot accept several files in one message yet. Update it or send one file at a time.",
+      ),
+    );
+    expect(upload).not.toHaveBeenCalled();
+    expect(space.sent).toEqual([]);
+    expect(view.baseElement.querySelectorAll(".attachment")).toHaveLength(2);
+    expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("both");
+  });
+
   it("keeps the Message and says why when the Space refuses the upload", async () => {
     const view = await openChat();
     vi.spyOn(api, "uploadFile").mockRejectedValue(

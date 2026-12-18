@@ -44,7 +44,7 @@ export default function PdfPreview(props: { id: string; name: string; onClose: (
   return (
     <DialogShell
       title={props.name}
-      closeLabel={t("chat.file.close")}
+      closeLabel={t("chat.file.closePreview")}
       size="lg"
       layerClass="pdf-preview"
       class="pdf-preview__dialog"

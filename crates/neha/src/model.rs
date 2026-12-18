@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::Continuation;
 
+/// The actionable text a non-vision Model reads in place of image pixels.
+///
+/// The Bot loop appends it once to a User turn whose image attachments were
+/// omitted; the model adapters use the same sentence for a tool picture.
+pub const NON_VISION_PICTURE_NOTE: &str =
+    "[this Model does not read images; use shell tools to inspect it]";
+
 /// The role of a Message sent to a Model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

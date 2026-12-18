@@ -79,7 +79,9 @@ Send the Message as usual, with or without text. A Message with Files shows them
 
 For PNG, JPEG, WebP, and GIF files, choose the preview to open the original image. A Message with several images opens them in one viewer: use the arrow keys or the on-screen arrows to move between them. Press **Esc** to close the viewer. If you use the keyboard, the outline follows the card. In a browser, press **Tab** to reach the download control; other file types download directly. In the Neha desktop app, the image card and the image viewer offer **Open** and **Save as…**.
 
-An audio attachment (MP3, M4A, WAV, OGG, WebM, or AAC) plays in the Chat. Play or pause, drag the progress bar, choose `1.0x`, `1.25x`, or `1.5x`, and download the original file. A PDF attachment opens in a preview beside the Chat, with its download and desktop-open controls, so you can read it without saving a copy first. When a Model does not read images, the composer says so beside image attachments before you send.
+An audio attachment (MP3, M4A, WAV, OGG, WebM, or AAC) plays in the Chat. Play or pause, drag the progress bar, choose `1.0x`, `1.25x`, or `1.5x`, and download the original file. A PDF attachment opens in a preview dialog over the Chat, with its download and desktop-open controls, so you can read it without saving a copy first. When a Model does not read images, the composer says so beside image attachments before you send.
+
+If a Space predates multi-File Messages, the app says it cannot accept several files in one message and keeps them in the composer; the CLI refuses the send instead of recording only the first File.
 
 The reply's Copy button copies formatted text for Word, WPS, and Feishu and clean text without Markdown marks for WeChat. Its menu keeps **Copy Markdown** when you want the source.
 

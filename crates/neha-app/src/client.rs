@@ -16,8 +16,9 @@ use neha::surface::MessageSendResult;
 use neha::surface::{
     BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY,
     FileSummary, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
-    MESSAGE_PAGINATION_CAPABILITY, MODEL_PRICING_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
-    PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
+    MESSAGE_FILES_CAPABILITY, MESSAGE_PAGINATION_CAPABILITY, MODEL_PRICING_CAPABILITY,
+    PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
+    VAULT_SECURE_FORMS_CAPABILITY,
 };
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
@@ -1493,10 +1494,35 @@ pub async fn command_message_send(
     credential: &Credential,
     command: CommandCall,
 ) -> Result<SendAnswer> {
-    let mut socket = connect(credential).await?;
+    let (mut socket, capabilities) = connect_with_capabilities(credential).await?;
+    check_message_files_capability(&command, &capabilities)?;
     check_declared_result::<MessageSendResult>(&command)?;
     let result = command_on(&mut socket, command).await?;
     decode_message_send(result)
+}
+
+/// Refuses a multi-File send to a Space that does not advertise the
+/// `message_files_v1` capability. Without this check an older Space accepts the
+/// additive request and records only its first File.
+pub(crate) fn check_message_files_capability(
+    command: &CommandCall,
+    capabilities: &[String],
+) -> Result<()> {
+    let CommandCall::MessageSend(send) = command else {
+        return Ok(());
+    };
+    if neha::record::canonical_message_files(send.file, &send.files).len() <= 1 {
+        return Ok(());
+    }
+    if capabilities
+        .iter()
+        .any(|capability| capability == MESSAGE_FILES_CAPABILITY)
+    {
+        return Ok(());
+    }
+    bail!(
+        "this Space cannot accept several Files in one Message; update the Space or send one File at a time"
+    )
 }
 
 /// Recognizes the v11 receipt, or the two historical result shapes.
@@ -1594,6 +1620,12 @@ fn session_refused(error: &anyhow::Error) -> Option<anyhow::Error> {
 }
 
 async fn connect(credential: &Credential) -> Result<Socket> {
+    connect_with_capabilities(credential)
+        .await
+        .map(|(socket, _)| socket)
+}
+
+async fn connect_with_capabilities(credential: &Credential) -> Result<(Socket, Vec<String>)> {
     let url = socket_url(&credential.url);
     let mut request = format!("{url}/api/socket")
         .into_client_request()
@@ -1630,7 +1662,11 @@ async fn connect(credential: &Credential) -> Result<Socket> {
         bail!("the Space did not greet the CLI");
     };
     match serde_json::from_str::<ServerFrame>(text.as_str()) {
-        Ok(ServerFrame::Hello { version, .. }) if version == PROTOCOL_VERSION => Ok(socket),
+        Ok(ServerFrame::Hello {
+            version,
+            capabilities,
+            ..
+        }) if version == PROTOCOL_VERSION => Ok((socket, capabilities)),
         Ok(ServerFrame::ProtocolError { message, .. }) => {
             bail!("the Space disagreed on the protocol: {message}");
         }
@@ -1732,6 +1768,7 @@ fn hello_capabilities() -> Vec<String> {
         ENTITY_DESCRIPTION_CAPABILITY.to_owned(),
         BOT_PICTURE_GUMMY_CAPABILITY.to_owned(),
         MESSAGE_PAGINATION_CAPABILITY.to_owned(),
+        MESSAGE_FILES_CAPABILITY.to_owned(),
     ]
 }
 
@@ -1776,6 +1813,44 @@ mod tests {
                 .any(|capability| capability == neha::surface::BOT_PICTURE_GUMMY_CAPABILITY),
             "the Hello carries the gummy picture capability: {capabilities:?}"
         );
+        assert!(
+            capabilities
+                .iter()
+                .any(|capability| capability == neha::surface::MESSAGE_FILES_CAPABILITY),
+            "the Hello carries the multi-File capability: {capabilities:?}"
+        );
+    }
+
+    #[test]
+    fn a_multi_file_send_requires_the_message_files_capability() {
+        let first = neha::id::Id::new();
+        let second = neha::id::Id::new();
+        let send = |files: Vec<neha::id::Id>| {
+            neha::surface::CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: neha::id::Id::new(),
+                text: "both".to_owned(),
+                file: files.first().copied(),
+                files,
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            })
+        };
+        let several = send(vec![first, second]);
+        let missing = super::check_message_files_capability(&several, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("cannot accept several Files"), "{missing}");
+        super::check_message_files_capability(
+            &several,
+            &[neha::surface::MESSAGE_FILES_CAPABILITY.to_owned()],
+        )
+        .unwrap();
+        super::check_message_files_capability(&send(vec![first]), &[]).unwrap();
     }
 
     #[test]

@@ -164,7 +164,7 @@ describe("a Message's other Files", () => {
     flush(() => fireEvent.click(trigger!, { detail: 1 }));
     const dialog = await waitFor(() => screen.getByRole("dialog"));
     expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe("/api/files/p1?inline=1");
-    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close image" })));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close preview" })));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 

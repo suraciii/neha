@@ -1183,7 +1183,8 @@ async fn postgres_v37_checksum(
 /// Additive Space columns that an N-1 stopped SQLite source may lack. When
 /// absent from the source, PostgreSQL supplies the column's `DEFAULT`; when
 /// present, migration copies them faithfully.
-const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 1] = [("commands", "created_at")];
+const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 2] =
+    [("commands", "created_at"), ("proj_messages", "files_json")];
 
 #[allow(clippy::too_many_arguments)]
 async fn build_space_plans(

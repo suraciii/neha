@@ -279,6 +279,13 @@ pub const ENTITY_DESCRIPTION_CAPABILITY: &str = "entity_description";
 /// `MessageView` array capped to the newest [`MAX_MESSAGE_PAGE_LIMIT`] entries.
 pub const MESSAGE_PAGINATION_CAPABILITY: &str = "message_pagination_v1";
 
+/// The capability a caller names to send several Files in one Message.
+///
+/// A Space advertises it in its hello answer; a client that sees it may send
+/// `MessageSend.files` with more than one File. Without it, a multi-File send
+/// is refused instead of being silently narrowed to its first File.
+pub const MESSAGE_FILES_CAPABILITY: &str = "message_files_v1";
+
 /// Default page size for paginated `chat_read` and `conversation_read`.
 pub const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
 
