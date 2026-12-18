@@ -17,7 +17,7 @@
 //!    deadlock retry), followed by `_neha_v54_delete_log` replay under
 //!    `REPEATABLE READ` (retrying `40001`/`40P01`) guarded by `AND NOT EXISTS`
 //!    against `proj_*`.
-//! 3. **Autocommit** (`ensure_concurrent_space_indexes`): builds all 53 clean
+//! 3. **Autocommit** (`ensure_concurrent_space_indexes`): builds all 56 clean
 //!    table indexes (`CONCURRENTLY`, recovering any `indisvalid = false` leftovers).
 //! 4. **TX 2** ([`finalize_v54_expand_mirror`]): drops the 14 delete-log triggers
 //!    on `proj_*` FIRST (`DROP TRIGGER` takes `ACCESS EXCLUSIVE` on `proj_*`,
