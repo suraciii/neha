@@ -13,7 +13,7 @@ import {
   directoryVerification,
   directoryVerificationKey,
 } from "../model/directory";
-import type { ServerOAuthInfo } from "../model/library";
+import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
 import { displayPackageDescription, displayPackageName } from "../model/text";
 import PluginBotControls from "./PluginBotControls";
@@ -44,6 +44,8 @@ export interface PackageDetailViewProps {
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
+    authMethod: OAuthAuthMethod,
+    sendResource: boolean,
   ) => Promise<boolean>;
   onOAuthClientClear: (server: string) => Promise<boolean>;
   onBot: (bot: string, enabled: boolean) => Promise<boolean>;

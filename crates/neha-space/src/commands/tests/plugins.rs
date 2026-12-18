@@ -7907,3 +7907,30 @@ async fn plugin_list_bounds_the_icons_it_loads() {
         );
     }
 }
+
+#[tokio::test]
+async fn plugin_preview_refuses_existing_and_absent_directory_paths_uniformly_when_no_local_sources_exist()
+ {
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        sources: vec!["https://github.com/acme/".to_owned()],
+        indexes: Vec::new(),
+        builtin_index: true,
+        ..PluginsConfig::default()
+    });
+    let admin = account(true);
+    let context = space.context();
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("exists");
+    std::fs::create_dir_all(&existing).unwrap();
+    let absent = dir.path().join("absent");
+
+    let existing_err = refused(
+        super::super::plugin_preview(&context, &admin, existing.display().to_string()).await,
+    );
+    let absent_err =
+        refused(super::super::plugin_preview(&context, &admin, absent.display().to_string()).await);
+    assert_eq!(existing_err.code(), ErrorCode::Forbidden);
+    assert_eq!(absent_err.code(), ErrorCode::Forbidden);
+    assert_eq!(existing_err.to_string(), absent_err.to_string());
+}

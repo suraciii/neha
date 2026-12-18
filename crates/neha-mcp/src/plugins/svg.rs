@@ -44,6 +44,10 @@ const FORBIDDEN_VALUE_PARTS: [&str; 8] = [
     "@import",
     "expression(",
 ];
+/// CSS functions inside a `style` attribute that can accept bare string URLs
+/// without `url(...)`. Checked only on `style` so prose attributes such as
+/// `aria-label="Logo image (dark)"` are never misclassified.
+const FORBIDDEN_STYLE_FUNCTIONS: [&str; 3] = ["image-set(", "image(", "src("];
 /// The elements a static SVG icon may contain.
 ///
 /// Active or embedded content is not on this list and is refused with it:
@@ -327,10 +331,10 @@ impl<'a> Document<'a> {
         if root {
             self.root_seen = true;
         }
+        if self.stack.len() >= MAX_DEPTH {
+            return Err(Invalid);
+        }
         if !self_closing {
-            if self.stack.len() >= MAX_DEPTH {
-                return Err(Invalid);
-            }
             self.stack.push(name);
         }
         Ok(())
@@ -452,6 +456,9 @@ impl<'a> Document<'a> {
             if !value_is_safe(value) {
                 return Err(Invalid);
             }
+            if *name == "style" && !style_value_is_safe(value) {
+                return Err(Invalid);
+            }
         }
         // A `use` element names what it reuses; without a local reference it
         // has no static target to draw.
@@ -502,11 +509,15 @@ fn validate_declaration_body(body: &str) -> Check<()> {
     let mut order = 0_u8;
     let mut version_seen = false;
     loop {
+        let space_start = position;
         while position < bytes.len() && is_space_byte(bytes[position]) {
             position += 1;
         }
         if position == bytes.len() {
             break;
+        }
+        if order > 0 && position == space_start {
+            return Err(Invalid);
         }
         let name_start = position;
         while position < bytes.len() && bytes[position].is_ascii_alphabetic() {
@@ -573,11 +584,14 @@ fn validate_declaration_body(body: &str) -> Check<()> {
     Ok(())
 }
 
-/// Whether the text is an encoding name XML allows in a declaration.
+/// Whether the text is an encoding name this UTF-8 reader accepts in a
+/// declaration.
+///
+/// The document bytes were already validated as UTF-8, so declaring another
+/// encoding (such as `Shift_JIS` or `UTF-16`) would disagree with what was
+/// inspected.
 fn valid_encoding(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    value.eq_ignore_ascii_case("utf-8") || value.eq_ignore_ascii_case("us-ascii")
 }
 
 /// Whether the byte is XML whitespace.
@@ -619,6 +633,19 @@ fn value_is_safe(value: &str) -> bool {
         return false;
     }
     urls_are_local(value)
+}
+
+/// Whether a `style` attribute avoids CSS `<image>` / `src()` functions that
+/// can reference URLs without `url(...)`.
+fn style_value_is_safe(value: &str) -> bool {
+    let normalized: String = value
+        .chars()
+        .filter(|character| !(character.is_control() || character.is_whitespace()))
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    !FORBIDDEN_STYLE_FUNCTIONS
+        .iter()
+        .any(|part| normalized.contains(part))
 }
 
 /// Whether every CSS `url(...)` function in the value wraps a local fragment.

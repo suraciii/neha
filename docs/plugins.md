@@ -208,12 +208,13 @@ target/debug/neha plugin install-url https://mcp.example.com/mcp \
 `--from-public-directory` marks a preview or install as claimed by an enabled
 public directory entry; the Space still re-runs the directory search and
 verifies that the directory offers the exact address and its fixed headers
-before accepting the claim. When no `--header` is given, the CLI reads the
-entry's safe fixed headers from the directory itself; `--directory-query`
-supplies the search hint when the endpoint's host or the plugin name would not
-find the entry. `--header 'Name: value'` (repeatable) may pin or override those
-headers explicitly, and the preview reports which headers it will send without
-printing their values.
+before accepting the claim. The CLI reads the matching entry's published
+metadata and safe fixed headers from the directory itself; `--directory-query`
+(requires `--from-public-directory`) supplies the search hint when the
+endpoint's host or the plugin name would not find the entry. `--header 'Name:
+value'` (repeatable) may pin or override those headers explicitly while keeping
+the directory's metadata, and the preview reports which headers it will send
+without printing their values.
 
 The preview reads what the server says about itself: an MCP handshake for its
 name, version, description, website, icon, and public tool list; a server card

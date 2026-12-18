@@ -122,7 +122,6 @@ pub(crate) async fn resume_run(
         };
         return finish_quiet_run(plane, deps, pending).await;
     }
-    let deployment = plane.deployment_plugins().await?;
     let latest_approval = store
         .reader()
         .latest_approvals_for_runs(&[run.id])
@@ -174,6 +173,8 @@ pub(crate) async fn resume_run(
                 return Ok(Finished::Completed(events));
             }
         };
+        let deployment_oauth_clients =
+            super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
         let screens_for_run = screens_offered(state, &pending, links);
         let mut offered = offered_tools(
             state,
@@ -181,7 +182,7 @@ pub(crate) async fn resume_run(
             blobs,
             plane.config.policy.security.clone(),
             &plane.oauth,
-            &deployment.oauth_clients,
+            &deployment_oauth_clients,
             secrets,
             run.bot,
             run.acting,
@@ -259,6 +260,8 @@ pub(crate) async fn resume_run(
         )
         .await
     };
+    let deployment_oauth_clients =
+        super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
     let screens_for_run = pending
         .as_ref()
         .map_or(neha_bot::run::ScreenOffer::None, |pending| {
@@ -270,7 +273,7 @@ pub(crate) async fn resume_run(
         blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
-        &deployment.oauth_clients,
+        &deployment_oauth_clients,
         secrets,
         run.bot,
         run.acting,
