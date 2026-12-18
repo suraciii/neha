@@ -28,8 +28,8 @@ use crate::state::{
 };
 
 use super::dto::{
-    ActionDto, ActiveRunDto, ReplySeqDto, RunAnswerDto, RunAnswerKind, RunReplyDto, RunSteerDto,
-    StepDto, WaitSkipDto,
+    ActiveRunDto, ReplySeqDto, RunAnswerDto, RunAnswerKind, RunReplyDto, RunSteerDto, StepDto,
+    WaitSkipDto,
 };
 
 /// Builds the durable view one recorded Computer describes.
@@ -189,7 +189,7 @@ fn hydrate_hot_projections(
     };
 
     // 0. Active Runs (`active_runs` + `active_run_entries`), needed before
-    //    `proj_runs`, `proj_run_actions`, `vault_requests`, and `proj_questions`.
+    //    `runs`, `run_actions`, `vault_requests`, and `questions`.
     let mut active_runs = BTreeSet::new();
     for row in &hot_projections.active_run_records {
         let run_id = parse_id("active_runs", &row.run_id, "run_id", &row.run_id)?;
@@ -606,41 +606,35 @@ fn hydrate_hot_projections(
             .insert(run_id, skips.into_iter().map(|(_, s)| s).collect());
     }
 
-    // 1. Active Run steps (from proj_runs) and actions + screenshot generations
-    //    (authoritatively from proj_run_actions, with legacy fallback to
-    //    proj_runs.actions_json for in-flight N-1 runs across rolling upgrades).
-    let mut seen_proj_runs = BTreeSet::new();
+    // 1. Active Run steps (from `runs`) and actions + screenshot generations
+    //    (from `run_actions`).
+    let mut seen_runs = BTreeSet::new();
     let mut seen_action_ids = HashSet::new();
     let mut actions_by_run: HashMap<Id, Vec<(ActionView, Option<u64>)>> = HashMap::new();
     for action_row in &hot_projections.active_run_actions {
-        let _seq = check_seq(
-            "proj_run_actions",
-            &action_row.action_id,
-            "seq",
-            action_row.seq,
-        )?;
+        let _seq = check_seq("run_actions", &action_row.action_id, "seq", action_row.seq)?;
         let run_id = parse_id(
-            "proj_run_actions",
+            "run_actions",
             &action_row.action_id,
             "run_id",
             &action_row.run_id,
         )?;
         if !active_runs.contains(&run_id) {
             return Err(invalid(
-                "proj_run_actions",
+                "run_actions",
                 &action_row.action_id,
                 format!("parent active_run {run_id} is missing"),
             ));
         }
         let action_id = parse_id(
-            "proj_run_actions",
+            "run_actions",
             &action_row.action_id,
             "action_id",
             &action_row.action_id,
         )?;
         if !seen_action_ids.insert(action_id) {
             return Err(invalid(
-                "proj_run_actions",
+                "run_actions",
                 &action_row.action_id,
                 format!("duplicate action id {action_id}"),
             ));
@@ -648,51 +642,52 @@ fn hydrate_hot_projections(
         let generation = match action_row.screenshot_generation {
             Some(value) => Some(u64::try_from(value).map_err(|_| {
                 invalid(
-                    "proj_run_actions",
+                    "run_actions",
                     &action_row.action_id,
                     format!("negative screenshot_generation {value}"),
                 )
             })?),
             None => None,
         };
-        let view = action_row.clone().into_view().map_err(|error| {
-            invalid("proj_run_actions", &action_row.action_id, error.to_string())
-        })?;
+        let view = action_row
+            .clone()
+            .into_view()
+            .map_err(|error| invalid("run_actions", &action_row.action_id, error.to_string()))?;
         actions_by_run
             .entry(run_id)
             .or_default()
             .push((view, generation));
     }
     for row in &hot_projections.active_runs {
-        let _seq = check_seq("proj_runs", &row.run_id, "seq", row.seq)?;
-        let run_id = parse_id("proj_runs", &row.run_id, "run_id", &row.run_id)?;
-        if !seen_proj_runs.insert(run_id) {
+        let _seq = check_seq("runs", &row.run_id, "seq", row.seq)?;
+        let run_id = parse_id("runs", &row.run_id, "run_id", &row.run_id)?;
+        if !seen_runs.insert(run_id) {
             return Err(invalid(
-                "proj_runs",
+                "runs",
                 &row.run_id,
                 "duplicate active run_id".to_owned(),
             ));
         }
         let status: RunStatus =
             serde_json::from_value(serde_json::Value::String(row.status.clone()))
-                .map_err(|error| invalid("proj_runs", &row.run_id, format!("status: {error}")))?;
+                .map_err(|error| invalid("runs", &row.run_id, format!("status: {error}")))?;
         if !status.is_active() {
             return Err(invalid(
-                "proj_runs",
+                "runs",
                 &row.run_id,
-                "non-active run returned by active proj_runs query".to_owned(),
+                "non-active run returned by active runs query".to_owned(),
             ));
         }
         let Some(run) = state.runs.get_mut(&run_id) else {
             return Err(invalid(
-                "proj_runs",
+                "runs",
                 &row.run_id,
                 format!("parent active_run {run_id} is missing"),
             ));
         };
         if run.status != status {
             return Err(invalid(
-                "proj_runs",
+                "runs",
                 &row.run_id,
                 format!(
                     "status {:?} disagrees with active_run entity status {:?}",
@@ -701,12 +696,12 @@ fn hydrate_hot_projections(
             ));
         }
         let step_dtos: Vec<StepDto> = serde_json::from_str(&row.steps_json)
-            .map_err(|error| invalid("proj_runs", &row.run_id, format!("steps_json: {error}")))?;
+            .map_err(|error| invalid("runs", &row.run_id, format!("steps_json: {error}")))?;
         let mut steps = Vec::with_capacity(step_dtos.len());
         for dto in step_dtos {
             if dto.run != run_id {
                 return Err(invalid(
-                    "proj_runs",
+                    "runs",
                     &row.run_id,
                     format!("step run {} disagrees with run_id {run_id}", dto.run),
                 ));
@@ -714,71 +709,29 @@ fn hydrate_hot_projections(
             steps.push(StepView::from(dto));
         }
         let mut actions = Vec::new();
-        if let Some(proj_actions) = actions_by_run.remove(&run_id) {
-            let mut legacy_generations = HashMap::new();
-            if row.actions_json != "[]"
-                && let Ok(legacy_dtos) = serde_json::from_str::<Vec<ActionDto>>(&row.actions_json)
-            {
-                for dto in legacy_dtos {
-                    if dto.run == run_id
-                        && let Some(generation) = dto.screenshot_generation
-                    {
-                        legacy_generations.insert(dto.id, generation);
-                    }
-                }
-            }
-            actions.reserve(proj_actions.len());
-            for (action, generation) in proj_actions {
-                if let Some(screenshot_gen) =
-                    generation.or_else(|| legacy_generations.get(&action.id).copied())
-                {
+        if let Some(run_actions) = actions_by_run.remove(&run_id) {
+            actions.reserve(run_actions.len());
+            for (action, generation) in run_actions {
+                if let Some(screenshot_gen) = generation {
                     state
                         .screenshot_generations
                         .insert(action.id, screenshot_gen);
                 }
                 actions.push(action);
             }
-        } else if row.actions_json != "[]" {
-            // Legacy fallback when an older synthetic fixture or N-1 row has
-            // populated `actions_json` without `proj_run_actions` rows.
-            let action_dtos: Vec<ActionDto> =
-                serde_json::from_str(&row.actions_json).map_err(|error| {
-                    invalid("proj_runs", &row.run_id, format!("actions_json: {error}"))
-                })?;
-            actions.reserve(action_dtos.len());
-            for dto in action_dtos {
-                if dto.run != run_id {
-                    return Err(invalid(
-                        "proj_runs",
-                        &row.run_id,
-                        format!("action run {} disagrees with run_id {run_id}", dto.run),
-                    ));
-                }
-                if !seen_action_ids.insert(dto.id) {
-                    return Err(invalid(
-                        "proj_runs",
-                        &row.run_id,
-                        format!("duplicate action id {}", dto.id),
-                    ));
-                }
-                if let Some(generation) = dto.screenshot_generation {
-                    state.screenshot_generations.insert(dto.id, generation);
-                }
-                actions.push(ActionView::from(dto));
-            }
         }
         run.steps = steps;
         run.actions = actions;
     }
-    if seen_proj_runs != active_runs {
+    if seen_runs != active_runs {
         let missing = active_runs
-            .difference(&seen_proj_runs)
+            .difference(&seen_runs)
             .next()
-            .expect("sets differ and seen_proj_runs is a subset of active_runs");
+            .expect("sets differ and seen_runs is a subset of active_runs");
         return Err(invalid(
-            "proj_runs",
+            "runs",
             &missing.to_string(),
-            format!("active_run entity {missing} is missing from active proj_runs"),
+            format!("active_run entity {missing} is missing from active runs"),
         ));
     }
 
@@ -2275,42 +2228,32 @@ fn hydrate_hot_projections(
 
     for row in &hot_projections.active_questions {
         let question = parse_id(
-            "proj_questions",
+            "questions",
             &row.question_id,
             "question_id",
             &row.question_id,
         )?;
         let message = parse_id(
-            "proj_questions",
+            "questions",
             &row.question_id,
             "message_id",
             row.message_id.as_deref().ok_or_else(|| {
                 invalid(
-                    "proj_questions",
+                    "questions",
                     &row.question_id,
                     "message_id is missing".to_owned(),
                 )
             })?,
         )?;
-        let run = parse_id("proj_questions", &row.question_id, "run_id", &row.run_id)?;
-        let chat = parse_id("proj_questions", &row.question_id, "chat_id", &row.chat_id)?;
-        let bot = parse_id("proj_questions", &row.question_id, "bot_id", &row.bot_id)?;
-        let acting = parse_id(
-            "proj_questions",
-            &row.question_id,
-            "acting_id",
-            &row.acting_id,
-        )?;
-        let step = parse_u32("proj_questions", &row.question_id, "step", row.step)?;
-        let index = parse_u32(
-            "proj_questions",
-            &row.question_id,
-            "call_index",
-            row.call_index,
-        )?;
+        let run = parse_id("questions", &row.question_id, "run_id", &row.run_id)?;
+        let chat = parse_id("questions", &row.question_id, "chat_id", &row.chat_id)?;
+        let bot = parse_id("questions", &row.question_id, "bot_id", &row.bot_id)?;
+        let acting = parse_id("questions", &row.question_id, "acting_id", &row.acting_id)?;
+        let step = parse_u32("questions", &row.question_id, "step", row.step)?;
+        let index = parse_u32("questions", &row.question_id, "call_index", row.call_index)?;
         let input = serde_json::from_str(&row.input_json).map_err(|error| {
             invalid(
-                "proj_questions",
+                "questions",
                 &row.question_id,
                 format!("input_json: {error}"),
             )
@@ -2321,7 +2264,7 @@ fn hydrate_hot_projections(
             .map(|text| {
                 serde_json::from_str(text).map_err(|error| {
                     invalid(
-                        "proj_questions",
+                        "questions",
                         &row.question_id,
                         format!("decision_json: {error}"),
                     )
@@ -2331,25 +2274,18 @@ fn hydrate_hot_projections(
         let answer = row
             .answer_id
             .as_deref()
-            .map(|text| parse_id("proj_questions", &row.question_id, "answer_id", text))
+            .map(|text| parse_id("questions", &row.question_id, "answer_id", text))
             .transpose()?;
-        let expired = parse_bool("proj_questions", &row.question_id, "expired", row.expired)?;
-        let closed = parse_bool("proj_questions", &row.question_id, "closed", row.closed)?;
+        let expired = parse_bool("questions", &row.question_id, "expired", row.expired)?;
+        let closed = parse_bool("questions", &row.question_id, "closed", row.closed)?;
         let expires_at = row
             .expires_at
-            .map(|micros| parse_timestamp("proj_questions", &row.question_id, "expires_at", micros))
+            .map(|micros| parse_timestamp("questions", &row.question_id, "expires_at", micros))
             .transpose()?;
-        let seq = check_seq("proj_questions", &row.question_id, "seq", row.seq)?;
+        let seq = check_seq("questions", &row.question_id, "seq", row.seq)?;
         let answer_app_context_seq = row
             .answer_app_context_seq
-            .map(|raw| {
-                check_seq(
-                    "proj_questions",
-                    &row.question_id,
-                    "answer_app_context_seq",
-                    raw,
-                )
-            })
+            .map(|raw| check_seq("questions", &row.question_id, "answer_app_context_seq", raw))
             .transpose()?;
         let answer_app_context: Vec<neha::record::AppContextEntry> = row
             .answer_app_context_json
@@ -2357,7 +2293,7 @@ fn hydrate_hot_projections(
             .map(|text| {
                 serde_json::from_str(text).map_err(|error| {
                     invalid(
-                        "proj_questions",
+                        "questions",
                         &row.question_id,
                         format!("answer_app_context_json: {error}"),
                     )
@@ -2385,7 +2321,7 @@ fn hydrate_hot_projections(
         };
         if !view.pending() && !active_runs.contains(&view.run) {
             return Err(invalid(
-                "proj_questions",
+                "questions",
                 &row.question_id,
                 "terminal question for inactive run returned by active_questions query".to_owned(),
             ));
@@ -2399,7 +2335,7 @@ fn hydrate_hot_projections(
         }
         if state.questions.insert(question, view).is_some() {
             return Err(invalid(
-                "proj_questions",
+                "questions",
                 &row.question_id,
                 "duplicate question_id".to_owned(),
             ));

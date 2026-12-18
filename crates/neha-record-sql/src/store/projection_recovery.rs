@@ -1353,21 +1353,18 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
 
     let pool = sqlite_pool(&directory).await;
     for (table, sql) in [
+        ("tasks", "SELECT COUNT(*) FROM tasks WHERE group_id = ?"),
         (
-            "proj_tasks",
-            "SELECT COUNT(*) FROM proj_tasks WHERE group_id = ?",
+            "approvals",
+            "SELECT COUNT(*) FROM approvals WHERE chat_id = ?",
         ),
         (
-            "proj_approvals",
-            "SELECT COUNT(*) FROM proj_approvals WHERE chat_id = ?",
+            "questions",
+            "SELECT COUNT(*) FROM questions WHERE chat_id = ?",
         ),
         (
-            "proj_questions",
-            "SELECT COUNT(*) FROM proj_questions WHERE chat_id = ?",
-        ),
-        (
-            "proj_compactions",
-            "SELECT COUNT(*) FROM proj_compactions WHERE chat_id = ?",
+            "compactions",
+            "SELECT COUNT(*) FROM compactions WHERE chat_id = ?",
         ),
     ] {
         let count: i64 = sqlx::query_scalar(sql)
@@ -1377,7 +1374,7 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
             .unwrap();
         assert_eq!(count, 0, "{table} must be cleared on BoardDeleted");
     }
-    let pages_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_pages WHERE page_id = ?")
+    let pages_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pages WHERE page_id = ?")
         .bind(page.to_string())
         .fetch_one(&pool)
         .await
@@ -1467,29 +1464,22 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
         ])
     );
 
-    let actions_json: String =
-        sqlx::query_scalar("SELECT actions_json FROM proj_runs WHERE run_id = ?")
-            .bind(ids.screenshot_run.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(actions_json, "[]");
     let screenshot_generations: Vec<Option<i64>> =
-        sqlx::query_scalar("SELECT screenshot_generation FROM proj_run_actions WHERE run_id = ?")
+        sqlx::query_scalar("SELECT screenshot_generation FROM run_actions WHERE run_id = ?")
             .bind(ids.screenshot_run.to_string())
             .fetch_all(&pool)
             .await
             .unwrap();
     assert!(
         !screenshot_generations.is_empty(),
-        "finished screenshot run keeps its proj_run_actions rows"
+        "finished screenshot run keeps its run_actions rows"
     );
     assert!(
         screenshot_generations.iter().all(Option::is_none),
-        "RunFinished must clear proj_run_actions.screenshot_generation: {screenshot_generations:?}"
+        "RunFinished must clear run_actions.screenshot_generation: {screenshot_generations:?}"
     );
 
-    let cards = sqlx::query_scalar::<_, String>("SELECT card_json FROM proj_approvals")
+    let cards = sqlx::query_scalar::<_, String>("SELECT card_json FROM approvals")
         .fetch_all(&pool)
         .await
         .unwrap();
@@ -1517,18 +1507,17 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
     let ids = append_parity_corpus(&projected).await;
     let pool = sqlite_pool(&directory).await;
     for run in [ids.cascade_run, ids.member_run, ids.foreign_run] {
-        let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_runs WHERE run_id = ?")
+        let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE run_id = ?")
             .bind(run.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(runs, 0, "a scoped cascade leaves no run row");
-        let actions: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE run_id = ?")
-                .bind(run.to_string())
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let actions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = ?")
+            .bind(run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(actions, 0, "a scoped cascade leaves no action row");
         let active_runs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM active_runs WHERE run_id = ?")
@@ -1549,15 +1538,15 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
         );
     }
     let orphan_actions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM proj_run_actions a \
-         WHERE NOT EXISTS (SELECT 1 FROM proj_runs r WHERE r.run_id = a.run_id)",
+        "SELECT COUNT(*) FROM run_actions a \
+         WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.run_id = a.run_id)",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(orphan_actions, 0, "an action outlived its run");
     let status: String =
-        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+        sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
             .bind(ids.root.to_string())
             .fetch_one(&pool)
             .await
@@ -1588,7 +1577,7 @@ async fn sqlite_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() 
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE proj_runs SET subagent = NULL, subagent_title = NULL, \
+        "UPDATE runs SET subagent = NULL, subagent_title = NULL, \
          subagent_parent = NULL, input = NULL, result = NULL, delivered = 0 \
          WHERE run_id = ?",
     )
@@ -1611,7 +1600,7 @@ async fn sqlite_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() 
     );
     let child: SqliteSubagentRunRow = sqlx::query_as(
         "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
-             FROM proj_runs WHERE run_id = ?",
+             FROM runs WHERE run_id = ?",
     )
     .bind(ids.child_run.to_string())
     .fetch_one(&pool)
@@ -1695,11 +1684,11 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("DELETE FROM proj_files")
+    sqlx::query("DELETE FROM files")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE proj_file_scopes SET name = 'corrupt', sha256 = 'corrupt'")
+    sqlx::query("UPDATE file_scopes SET name = 'corrupt', sha256 = 'corrupt'")
         .execute(&pool)
         .await
         .unwrap();
@@ -1721,7 +1710,7 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
         Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
-    let scoped: (String, String) = sqlx::query_as("SELECT name, sha256 FROM proj_file_scopes")
+    let scoped: (String, String) = sqlx::query_as("SELECT name, sha256 FROM file_scopes")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -1730,7 +1719,7 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
         "the rebuild must replay the File scope"
     );
     assert_eq!(scoped.1, "a".repeat(64));
-    let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+    let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -1861,7 +1850,7 @@ async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
         .unwrap();
     close_sqlite(record, projected).await;
     let pool = sqlite_pool(&directory).await;
-    sqlx::query("DROP TABLE proj_file_scopes")
+    sqlx::query("DROP TABLE file_scopes")
         .execute(&pool)
         .await
         .unwrap();
@@ -1885,16 +1874,15 @@ async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
         Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
-    let catches: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?",
-    )
-    .bind(chat.to_string())
-    .bind(file.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let catches: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM file_scopes WHERE chat_id = ? AND file_id = ?")
+            .bind(chat.to_string())
+            .bind(file.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(catches, 1);
-    let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+    let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -1908,7 +1896,7 @@ async fn sqlite_empty_v38_without_file_scopes_reads_untrusted_metadata() {
     let (directory, _home, record, projected) = sqlite_fixture().await;
     close_sqlite(record, projected).await;
     let pool = sqlite_pool(&directory).await;
-    sqlx::query("DROP TABLE proj_file_scopes")
+    sqlx::query("DROP TABLE file_scopes")
         .execute(&pool)
         .await
         .unwrap();
@@ -1945,7 +1933,7 @@ async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
     let (directory, home, record, projected) = sqlite_fixture().await;
     close_sqlite(record, projected).await;
     let pool = sqlite_pool(&directory).await;
-    sqlx::query("DROP TABLE proj_questions")
+    sqlx::query("DROP TABLE questions")
         .execute(&pool)
         .await
         .unwrap();
@@ -1953,7 +1941,7 @@ async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
     let error = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("proj_questions"), "{error}");
+    assert!(error.to_string().contains("questions"), "{error}");
     drop(connection);
 
     // The empty Space must not be certified Fresh over a missing core table,
@@ -1963,7 +1951,7 @@ async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
         Ok(_) => panic!("a missing core projection table was served"),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("proj_questions"), "{error}");
+    assert!(error.to_string().contains("questions"), "{error}");
     let markers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE key = 'projection_seq'")
         .fetch_one(&pool)
         .await
@@ -2040,17 +2028,16 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
         .await
         .unwrap();
     for run in [ids.cascade_run, ids.member_run, ids.foreign_run] {
-        let runs: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM proj_runs WHERE space_id = $1 AND run_id = $2",
-        )
-        .bind(*space.as_uuid())
-        .bind(run.to_string())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
+        let runs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1 AND run_id = $2")
+                .bind(*space.as_uuid())
+                .bind(run.to_string())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
         assert_eq!(runs, 0, "a scoped cascade leaves no run row");
         let actions: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM proj_run_actions WHERE space_id = $1 AND run_id = $2",
+            "SELECT COUNT(*) FROM run_actions WHERE space_id = $1 AND run_id = $2",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
@@ -2081,9 +2068,9 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
         );
     }
     let orphan_actions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM proj_run_actions a \
+        "SELECT COUNT(*) FROM run_actions a \
          WHERE a.space_id = $1 \
-           AND NOT EXISTS (SELECT 1 FROM proj_runs r \
+           AND NOT EXISTS (SELECT 1 FROM runs r \
                            WHERE r.space_id = $1 AND r.run_id = a.run_id)",
     )
     .bind(*space.as_uuid())
@@ -2092,7 +2079,7 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
     .unwrap();
     assert_eq!(orphan_actions, 0, "an action outlived its run");
     let status: String = sqlx::query_scalar(
-        "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
+        "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
     )
     .bind(*space.as_uuid())
     .bind(ids.root.to_string())
@@ -2133,12 +2120,12 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
 
     // Without the additive projection the runtime admission refuses and names
     // the owner-side expansion, exactly as a Pod without the owner URL sees it.
-    sqlx::query("DROP TABLE proj_file_scopes")
+    sqlx::query("DROP TABLE file_scopes")
         .execute(&admin)
         .await
         .unwrap();
     let error = match Store::open_postgres((*pool).clone(), space).await {
-        Ok(_) => panic!("startup accepted a schema without proj_file_scopes"),
+        Ok(_) => panic!("startup accepted a schema without file_scopes"),
         Err(error) => error,
     };
     assert!(
@@ -2274,7 +2261,7 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
     assert_eq!(snapshot_seq, rebuilt_seq);
     assert!(incremental_state.files.is_empty());
     // Batched rebuild evicts cold history between pages to keep RSS bounded;
-    // multi-chat File visibility lives in the rebuilt `proj_file_scopes` table.
+    // multi-chat File visibility lives in the rebuilt `file_scopes` table.
     assert!(rebuilt_state.files.is_empty());
     assert!(snapshot_state.files.get_keyed(&(file, chat)).is_some());
     assert!(
@@ -2518,7 +2505,7 @@ async fn postgres_manifest_three_takeover_rebuilds_projections_each_time() {
             .await
             .unwrap();
         sqlx::query_as(
-            "SELECT message_id, text, seq FROM proj_messages \
+            "SELECT message_id, text, seq FROM messages \
              WHERE space_id = $1 ORDER BY seq",
         )
         .bind(*space.as_uuid())
@@ -2552,19 +2539,19 @@ async fn postgres_manifest_three_takeover_rebuilds_projections_each_time() {
             .execute(tx.conn_mut())
             .await
             .unwrap();
-            sqlx::query("UPDATE proj_messages SET text = 'corrupt' WHERE space_id = $1")
+            sqlx::query("UPDATE messages SET text = 'corrupt' WHERE space_id = $1")
                 .bind(*space.as_uuid())
                 .execute(tx.conn_mut())
                 .await
                 .unwrap();
-            sqlx::query("DELETE FROM proj_messages WHERE space_id = $1 AND seq = $2")
+            sqlx::query("DELETE FROM messages WHERE space_id = $1 AND seq = $2")
                 .bind(*space.as_uuid())
                 .bind(second_seq)
                 .execute(tx.conn_mut())
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
                  VALUES ($1, 'stale-message', 'stale-chat', '{}', 'stale', 'stale', 1, 1, \
@@ -2599,7 +2586,7 @@ async fn postgres_manifest_three_takeover_rebuilds_projections_each_time() {
                     neha_record::projection::HOT_STATE_MANIFEST_VERSION
                 );
                 let rebuilt: Vec<(String, String, i64)> = sqlx::query_as(
-                    "SELECT message_id, text, seq FROM proj_messages \
+                    "SELECT message_id, text, seq FROM messages \
                      WHERE space_id = $1 ORDER BY seq",
                 )
                 .bind(*space.as_uuid())
@@ -2629,7 +2616,7 @@ async fn postgres_manifest_three_takeover_rebuilds_projections_each_time() {
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM proj_messages WHERE space_id = $1")
+        sqlx::query("DELETE FROM messages WHERE space_id = $1")
             .bind(*space.as_uuid())
             .execute(tx.conn_mut())
             .await
@@ -2653,19 +2640,19 @@ async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    sqlx::query("DROP TABLE proj_questions")
+    sqlx::query("DROP TABLE questions")
         .execute(&admin)
         .await
         .unwrap();
     drop(projected);
 
     let error = record.projection_metadata().await.unwrap_err();
-    assert!(error.to_string().contains("proj_questions"), "{error}");
+    assert!(error.to_string().contains("questions"), "{error}");
     let error = match ProjectedStore::open(record.clone()).await {
         Ok(_) => panic!("a missing core projection table was served"),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("proj_questions"), "{error}");
+    assert!(error.to_string().contains("questions"), "{error}");
     Arc::try_unwrap(record)
         .ok()
         .expect("the record is no longer shared")
@@ -2701,9 +2688,9 @@ async fn sqlite_dump(pool: &sqlx::SqlitePool) -> BTreeMap<String, Vec<String>> {
     for table in ProjectionTable::ALL
         .map(ProjectionTable::name)
         .into_iter()
-        .chain(["proj_messages_fts"])
+        .chain(["messages_fts"])
     {
-        let sql = if table == "proj_messages_fts" {
+        let sql = if table == "messages_fts" {
             format!("SELECT message_id, chat_id, text_folded FROM {table}")
         } else {
             format!("SELECT * FROM {table}")
@@ -3042,7 +3029,7 @@ async fn sqlite_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -3107,7 +3094,7 @@ async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
         .await
         .unwrap();
     assert_eq!(marker(&pool, "projection_seq").await, None);
-    let interrupted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_file_scopes")
+    let interrupted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_scopes")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -3131,14 +3118,13 @@ async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
             .unwrap()
             .contains_key(&file)
     );
-    let scoped: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?",
-    )
-    .bind(chat.to_string())
-    .bind(file.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let scoped: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM file_scopes WHERE chat_id = ? AND file_id = ?")
+            .bind(chat.to_string())
+            .bind(file.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(scoped, 1, "the retry did not converge");
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
@@ -3770,7 +3756,7 @@ async fn append_hot_hydration_edge_cases(projected: &ProjectedStore) -> (Id, Id,
 
     // 2. Finished Run with an answered VaultRequest (must stay resident in
     //    space_entities) and a second finished Run with an unresolved pending
-    //    Approval (stays resident via proj_approvals for late decision revival).
+    //    Approval (stays resident via approvals for late decision revival).
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -3976,7 +3962,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
             .await
             .unwrap()
             .is_some(),
-        "decided approval remains readable from SQL proj_approvals"
+        "decided approval remains readable from SQL approvals"
     );
     assert!(
         record
@@ -4423,12 +4409,12 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
     close_sqlite(record, projected).await;
 
     for (case, expected_reason) in [
-        ("proj_runs_ahead", "proj_runs"),
-        ("proj_runs_bad_steps", "proj_runs"),
-        ("proj_run_actions_ahead", "proj_run_actions"),
-        ("proj_run_actions_bad_arguments", "proj_run_actions"),
-        ("proj_runs_status_mismatch", "proj_runs"),
-        ("proj_runs_missing_active", "proj_runs"),
+        ("runs_ahead", "runs"),
+        ("runs_bad_steps", "runs"),
+        ("run_actions_ahead", "run_actions"),
+        ("run_actions_bad_arguments", "run_actions"),
+        ("runs_status_mismatch", "runs"),
+        ("runs_missing_active", "runs"),
     ] {
         // Insert a valid sentinel user row; only a full rebuild clears it.
         let sentinel = Id::new();
@@ -4442,43 +4428,43 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
         .unwrap();
 
         match case {
-            "proj_runs_ahead" => {
-                sqlx::query("UPDATE proj_runs SET seq = 99999 WHERE run_id = ?")
+            "runs_ahead" => {
+                sqlx::query("UPDATE runs SET seq = 99999 WHERE run_id = ?")
                     .bind(run.to_string())
                     .execute(&pool)
                     .await
                     .unwrap();
             }
-            "proj_runs_bad_steps" => {
-                sqlx::query("UPDATE proj_runs SET steps_json = '{bad' WHERE run_id = ?")
+            "runs_bad_steps" => {
+                sqlx::query("UPDATE runs SET steps_json = '{bad' WHERE run_id = ?")
                     .bind(run.to_string())
                     .execute(&pool)
                     .await
                     .unwrap();
             }
-            "proj_run_actions_ahead" => {
-                sqlx::query("UPDATE proj_run_actions SET seq = 99999 WHERE run_id = ?")
+            "run_actions_ahead" => {
+                sqlx::query("UPDATE run_actions SET seq = 99999 WHERE run_id = ?")
                     .bind(run.to_string())
                     .execute(&pool)
                     .await
                     .unwrap();
             }
-            "proj_run_actions_bad_arguments" => {
-                sqlx::query("UPDATE proj_run_actions SET arguments_json = '{bad' WHERE run_id = ?")
+            "run_actions_bad_arguments" => {
+                sqlx::query("UPDATE run_actions SET arguments_json = '{bad' WHERE run_id = ?")
                     .bind(run.to_string())
                     .execute(&pool)
                     .await
                     .unwrap();
             }
-            "proj_runs_status_mismatch" => {
-                sqlx::query("UPDATE proj_runs SET status = 'running' WHERE run_id = ?")
+            "runs_status_mismatch" => {
+                sqlx::query("UPDATE runs SET status = 'running' WHERE run_id = ?")
                     .bind(run.to_string())
                     .execute(&pool)
                     .await
                     .unwrap();
             }
-            "proj_runs_missing_active" => {
-                sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+            "runs_missing_active" => {
+                sqlx::query("DELETE FROM runs WHERE run_id = ?")
                     .bind(run.to_string())
                     .execute(&pool)
                     .await
@@ -4665,7 +4651,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     close_sqlite(record, projected).await;
 
     // 1. Cold reopen: terminal Run is evicted from Hot State, pending Approval
-    //    stays hydrated via proj_approvals.
+    //    stays hydrated via approvals.
     let record = Arc::new(Store::open(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
@@ -4683,7 +4669,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     );
 
     // 2. Late approval decision revives the terminal Run via RunRow::into_view
-    //    preload and rewrites proj_runs + active_run.
+    //    preload and rewrites runs + active_run.
     reopened
         .append(AppendRequest::new(
             Id::new(),
@@ -4707,7 +4693,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
         .unwrap();
     close_sqlite(record, reopened).await;
 
-    // 3. Second cold reopen must hydrate the revived active Run from proj_runs
+    // 3. Second cold reopen must hydrate the revived active Run from runs
     //    with `step.skipped`, `action.finished`, and `action.shell` intact and
     //    100% identical to full event replay.
     let record = Arc::new(Store::open(&home).await.unwrap());
@@ -5059,7 +5045,7 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
         .fetch_one(&pool)
         .await
         .unwrap();
-    let messages_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+    let messages_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -5106,7 +5092,7 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
         .fetch_one(&pool)
         .await
         .unwrap();
-    let messages_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+    let messages_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -5313,7 +5299,7 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         .page_by_id(page)
         .await
         .unwrap()
-        .expect("page must exist in proj_pages");
+        .expect("page must exist in pages");
     assert!(expected_base_state.can_read_page(
         &base_page.access,
         base_page.owner,
@@ -5347,7 +5333,7 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         .page_by_id(page)
         .await
         .unwrap()
-        .expect("PG rebuild must preserve proj_pages row");
+        .expect("PG rebuild must preserve pages row");
     {
         let shared = projected.shared_state();
         let rebuilt = shared.read().unwrap();
@@ -5362,7 +5348,7 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
                 rebuilt_page.chat,
                 owner
             ),
-            "PG rebuild must preserve page readability via SQL proj_pages + Hot memberships"
+            "PG rebuild must preserve page readability via SQL pages + Hot memberships"
         );
         neha_record::entities::verify_hot_state_parity(&rebuilt, &expected_base_state).unwrap();
     }
@@ -5418,7 +5404,7 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         .page_by_id(page)
         .await
         .unwrap()
-        .expect("PG CatchUp must preserve proj_pages row");
+        .expect("PG CatchUp must preserve pages row");
     {
         let caught_up = projected.shared_state().read().unwrap().clone();
         assert!(caught_up.users.contains_key(&extra));
@@ -5433,7 +5419,7 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
                 caught_up_page.chat,
                 owner
             ),
-            "PG CatchUp must preserve page readability via SQL proj_pages + Hot memberships"
+            "PG CatchUp must preserve page readability via SQL pages + Hot memberships"
         );
         let (replayed, replayed_seq) =
             crate::store::postgres::read_projection_with_cursor(&pool, space)

@@ -262,7 +262,7 @@ impl Fixture {
                 let mut connection = sqlx::SqliteConnection::connect_with(&options)
                     .await
                     .unwrap();
-                sqlx::query("UPDATE proj_runs SET usage_uncached_input = ? WHERE run_id = ?")
+                sqlx::query("UPDATE runs SET usage_uncached_input = ? WHERE run_id = ?")
                     .bind(uncached_input)
                     .bind(run.to_string())
                     .execute(&mut connection)
@@ -275,7 +275,7 @@ impl Fixture {
                     .await
                     .unwrap();
                 sqlx::query(
-                    "UPDATE proj_runs SET usage_uncached_input = $2 \
+                    "UPDATE runs SET usage_uncached_input = $2 \
                      WHERE space_id = $1 AND run_id = $3",
                 )
                 .bind(*space.as_uuid())
@@ -298,7 +298,7 @@ impl Fixture {
                 let mut connection = sqlx::SqliteConnection::connect_with(&options)
                     .await
                     .unwrap();
-                sqlx::query("UPDATE proj_runs SET started_at = NULL WHERE run_id = ?")
+                sqlx::query("UPDATE runs SET started_at = NULL WHERE run_id = ?")
                     .bind(run.to_string())
                     .execute(&mut connection)
                     .await
@@ -310,7 +310,7 @@ impl Fixture {
                     .await
                     .unwrap();
                 sqlx::query(
-                    "UPDATE proj_runs SET started_at = NULL WHERE space_id = $1 AND run_id = $2",
+                    "UPDATE runs SET started_at = NULL WHERE space_id = $1 AND run_id = $2",
                 )
                 .bind(*space.as_uuid())
                 .bind(run.to_string())
@@ -332,7 +332,7 @@ impl Fixture {
                     .await
                     .unwrap();
                 sqlx::query(
-                    "UPDATE proj_standing_firings \
+                    "UPDATE standing_firings \
                      SET run_status = 'failed', run_error = 'private run failure' \
                      WHERE work_id = ? AND scheduled_at = ?",
                 )
@@ -348,7 +348,7 @@ impl Fixture {
                     .await
                     .unwrap();
                 sqlx::query(
-                    "UPDATE proj_standing_firings \
+                    "UPDATE standing_firings \
                      SET run_status = 'failed', run_error = 'private run failure' \
                      WHERE space_id = $1 AND work_id = $2 AND scheduled_at = $3",
                 )
@@ -373,7 +373,7 @@ impl Fixture {
                     .await
                     .unwrap();
                 sqlx::query(
-                    "UPDATE proj_standing_firings SET outcome_json = '{not json' \
+                    "UPDATE standing_firings SET outcome_json = '{not json' \
                      WHERE work_id = ? AND scheduled_at = ?",
                 )
                 .bind(work.to_string())
@@ -388,7 +388,7 @@ impl Fixture {
                     .await
                     .unwrap();
                 sqlx::query(
-                    "UPDATE proj_standing_firings SET outcome_json = '{not json' \
+                    "UPDATE standing_firings SET outcome_json = '{not json' \
                      WHERE space_id = $1 AND work_id = $2 AND scheduled_at = $3",
                 )
                 .bind(*space.as_uuid())
@@ -477,7 +477,7 @@ impl Fixture {
                 }
                 let history = plan(
                     &mut connection,
-                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
                      WHERE acting_id = 'acting' AND subagent IS NULL \
                        AND status IN ('succeeded', 'failed', 'cancelled') \
                      ORDER BY COALESCE(started_seq, seq) DESC LIMIT 2",
@@ -485,43 +485,43 @@ impl Fixture {
                 .await;
                 let subagent = plan(
                     &mut connection,
-                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
                      WHERE subagent = 'subagent' AND chat_id = 'chat' AND bot_id = 'bot' \
                        AND acting_id = 'acting' ORDER BY seq DESC LIMIT 1",
                 )
                 .await;
                 let thread = plan(
                     &mut connection,
-                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
-                     INDEXED BY proj_runs_subagent_thread \
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+                     INDEXED BY runs_subagent_thread \
                      WHERE chat_id = 'chat' AND thread_id IS NULL AND bot_id = 'bot' \
                        AND acting_id = 'acting' AND subagent IS NOT NULL ORDER BY seq DESC",
                 )
                 .await;
                 let approvals_run = plan(
                     &mut connection,
-                    "EXPLAIN QUERY PLAN SELECT approval_id FROM proj_approvals \
+                    "EXPLAIN QUERY PLAN SELECT approval_id FROM approvals \
                      WHERE run_id = 'run'",
                 )
                 .await;
                 let chat_thread = plan(
                     &mut connection,
-                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
-                     INDEXED BY proj_runs_chat_thread_seq \
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+                     INDEXED BY runs_chat_thread_seq \
                      WHERE chat_id = 'chat' AND thread_id = 'thread' AND subagent IS NULL \
                      ORDER BY seq DESC LIMIT 1",
                 )
                 .await;
                 let subagent_parent = plan(
                     &mut connection,
-                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
                      WHERE subagent_parent = 'parent' AND subagent IS NOT NULL",
                 )
                 .await;
                 let file_sha256 = plan(
                     &mut connection,
-                    "EXPLAIN QUERY PLAN SELECT file_id FROM proj_files \
-                     INDEXED BY proj_files_sha256 \
+                    "EXPLAIN QUERY PLAN SELECT file_id FROM files \
+                     INDEXED BY files_sha256 \
                      WHERE sha256 = 'abc' AND chat_id = 'chat' AND name = 'a.txt' \
                        AND media_type = 'text/plain' ORDER BY seq ASC LIMIT 1",
                 )
@@ -573,7 +573,7 @@ impl Fixture {
                 let history = plan(
                     tx.conn_mut(),
                     *space,
-                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
                      WHERE space_id = $1 AND acting_id = $2 AND subagent IS NULL \
                        AND status IN ('succeeded', 'failed', 'cancelled') \
                      ORDER BY COALESCE(started_seq, seq) DESC LIMIT 2",
@@ -583,7 +583,7 @@ impl Fixture {
                 let subagent = plan(
                     tx.conn_mut(),
                     *space,
-                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
                      WHERE space_id = $1 AND subagent = $2 AND chat_id = $3 \
                        AND bot_id = $4 AND acting_id = $5 \
                      ORDER BY seq DESC LIMIT 1",
@@ -598,7 +598,7 @@ impl Fixture {
                 let thread = plan(
                     tx.conn_mut(),
                     *space,
-                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
                      WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
                        AND bot_id = $3 AND acting_id = $4 AND subagent IS NOT NULL",
                     vec!["chat".to_owned(), "bot".to_owned(), "acting".to_owned()],
@@ -607,7 +607,7 @@ impl Fixture {
                 let approvals_run = plan(
                     tx.conn_mut(),
                     *space,
-                    "EXPLAIN (FORMAT TEXT) SELECT approval_id FROM proj_approvals \
+                    "EXPLAIN (FORMAT TEXT) SELECT approval_id FROM approvals \
                      WHERE space_id = $1 AND run_id = $2",
                     vec!["run".to_owned()],
                 )
@@ -615,7 +615,7 @@ impl Fixture {
                 let chat_thread = plan(
                     tx.conn_mut(),
                     *space,
-                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
                      WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
                        AND subagent IS NULL ORDER BY seq DESC LIMIT 1",
                     vec!["chat".to_owned(), "thread".to_owned()],
@@ -624,21 +624,21 @@ impl Fixture {
                 drop(tx);
                 // Seed realistic Subagent parent and File sha256 cardinality in
                 // a rolled-back admin transaction and ANALYZE so PostgreSQL's
-                // real cost model chooses `proj_runs_subagent_parent` over
-                // `proj_runs_subagent_thread` and `proj_files_sha256` over
-                // `proj_files_chat_seq`.
+                // real cost model chooses `runs_subagent_parent` over
+                // `runs_subagent_thread` and `files_sha256` over
+                // `files_chat_seq`.
                 let admin = crate::postgres::test_admin_pool(url, schema).await.unwrap();
                 let mut atx = admin.begin().await.unwrap();
                 sqlx::query(
-                    "INSERT INTO proj_runs \
+                    "INSERT INTO runs \
                      (space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
                       message_id, origin, quiet, status, seq, usage_seq, cwd_writable, \
                       usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-                      usage_reasoning, steps_json, actions_json, plan_json, subagent, \
+                      usage_reasoning, steps_json, plan_json, subagent, \
                       subagent_parent) \
                      SELECT $1, 'synth-sub-' || i, 'chat-' || (i % 5), NULL, 'bot', 'acting', \
                             'cmd', 'msg', 'subagent', 0, 'succeeded', 100000 + i, 0, 0, \
-                            0, 0, 0, 0, 0, '[]', '[]', '[]', 'sub-' || i, 'parent-' || i \
+                            0, 0, 0, 0, 0, '[]', '[]', 'sub-' || i, 'parent-' || i \
                      FROM generate_series(1, 300) AS i",
                 )
                 .bind(*space.as_uuid())
@@ -646,7 +646,7 @@ impl Fixture {
                 .await
                 .unwrap();
                 sqlx::query(
-                    "INSERT INTO proj_files \
+                    "INSERT INTO files \
                      (space_id, file_id, chat_id, name, name_folded, media_type, sha256, \
                       size, author, at, seq) \
                      SELECT $1, 'synth-file-' || i, 'chat', 'a.txt', 'a.txt', 'text/plain', \
@@ -657,7 +657,7 @@ impl Fixture {
                 .execute(&mut *atx)
                 .await
                 .unwrap();
-                sqlx::query("ANALYZE proj_runs, proj_files")
+                sqlx::query("ANALYZE runs, files")
                     .execute(&mut *atx)
                     .await
                     .unwrap();
@@ -668,7 +668,7 @@ impl Fixture {
                 let subagent_parent = plan(
                     &mut atx,
                     *space,
-                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
                      WHERE space_id = $1 AND subagent_parent = $2 AND subagent IS NOT NULL",
                     vec!["parent-42".to_owned()],
                 )
@@ -676,7 +676,7 @@ impl Fixture {
                 let file_sha256 = plan(
                     &mut atx,
                     *space,
-                    "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_files \
+                    "EXPLAIN (FORMAT TEXT) SELECT file_id FROM files \
                      WHERE space_id = $1 AND sha256 = $2 AND chat_id = $3 \
                        AND name = $4 AND media_type = $5 ORDER BY seq ASC LIMIT 1",
                     vec![
@@ -765,7 +765,7 @@ impl Fixture {
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
                  VALUES ($1, $2, $3, $4, 'foreign', 'foreign', 0, 1, '[]', '[]', 0, 0)",
@@ -778,7 +778,7 @@ impl Fixture {
             .await
             .unwrap();
             sqlx::query(
-                "INSERT INTO proj_files \
+                "INSERT INTO files \
                  (space_id, file_id, chat_id, name, name_folded, media_type, sha256, size, \
                   author, at, seq) \
                  VALUES ($1, $2, $3, 'foreign', 'foreign', 'application/octet-stream', \
@@ -813,7 +813,7 @@ impl Fixture {
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_tasks \
+                "INSERT INTO tasks \
                  (space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
                   created, changed_seq, tags_json, needs_json) \
                  VALUES ($1, $2, $3, $4, $4, $5, 'ready', 0, 1, '[]', '[]')",
@@ -874,13 +874,13 @@ impl Fixture {
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_runs \
+                "INSERT INTO runs \
                  (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                   quiet, standing_manual, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                   usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, \
-                  actions_json, plan_json, delivered) \
+                  plan_json, delivered) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 0, 'succeeded', 1, 1, 0, \
-                         0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+                         0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(*foreign_space.as_uuid())
             .bind(foreign_run.to_string())
@@ -925,7 +925,7 @@ impl Fixture {
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_standing_firings \
+                "INSERT INTO standing_firings \
                  (space_id, work_id, scheduled_at, fired_at, seq, outcome_json) \
                  VALUES ($1, $2, 1, 0, 1, '{\"kind\":\"skipped\",\"reason\":\"paused\"}')",
             )
@@ -1024,7 +1024,7 @@ impl ProjectionFixture {
                     .await
                     .unwrap();
                 sqlx::query(
-                    "UPDATE proj_standing_firings SET seq = ? \
+                    "UPDATE standing_firings SET seq = ? \
                      WHERE work_id = ? AND scheduled_at = ?",
                 )
                 .bind(seq)
@@ -1040,7 +1040,7 @@ impl ProjectionFixture {
                     .await
                     .unwrap();
                 sqlx::query(
-                    "UPDATE proj_standing_firings SET seq = $2 \
+                    "UPDATE standing_firings SET seq = $2 \
                      WHERE space_id = $1 AND work_id = $3 AND scheduled_at = $4",
                 )
                 .bind(*space.as_uuid())
@@ -1065,7 +1065,7 @@ impl ProjectionFixture {
                     .await
                     .unwrap();
                 sqlx::query_as(
-                    "SELECT scheduled_at, seq FROM proj_standing_firings \
+                    "SELECT scheduled_at, seq FROM standing_firings \
                      WHERE work_id = ? ORDER BY scheduled_at",
                 )
                 .bind(work.to_string())
@@ -1079,7 +1079,7 @@ impl ProjectionFixture {
                     .await
                     .unwrap();
                 let rows = sqlx::query(
-                    "SELECT scheduled_at, seq FROM proj_standing_firings \
+                    "SELECT scheduled_at, seq FROM standing_firings \
                      WHERE space_id = $1 AND work_id = $2 ORDER BY scheduled_at",
                 )
                 .bind(*space.as_uuid())
@@ -3219,7 +3219,7 @@ async fn postgres_projection_search_trgm_contract() {
         let admin = crate::postgres::test_admin_pool(url, schema).await.unwrap();
         let mut tx = admin.begin().await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_messages \
+            "INSERT INTO messages \
              (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
               runs_json, mentions_json, all_bots, compacted) \
              SELECT $1, 'synth-msg-' || i, 'chat', '{\"user\":\"u\"}', \
@@ -3233,7 +3233,7 @@ async fn postgres_projection_search_trgm_contract() {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO proj_files \
+            "INSERT INTO files \
              (space_id, file_id, chat_id, name, name_folded, media_type, sha256, \
               size, author, at, seq) \
              SELECT $1, 'synth-file-' || i, 'chat', 'archive-' || i || '.txt', \
@@ -3246,7 +3246,7 @@ async fn postgres_projection_search_trgm_contract() {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO proj_file_scopes \
+            "INSERT INTO file_scopes \
              (space_id, chat_id, file_id, name, name_folded, media_type, sha256, \
               size, author, at, seq) \
              SELECT $1, 'chat', 'synth-scope-' || i, 'archive-' || i || '.txt', \
@@ -3261,9 +3261,9 @@ async fn postgres_projection_search_trgm_contract() {
         // Flush GIN fastupdate pending lists so PostgreSQL's real cost model
         // prices the GIN tree rather than a pending-list linear scan.
         for gin_index in [
-            "proj_messages_text_trgm",
-            "proj_files_name_trgm",
-            "proj_file_scopes_name_trgm",
+            "messages_text_trgm",
+            "files_name_trgm",
+            "file_scopes_name_trgm",
         ] {
             sqlx::query("SELECT gin_clean_pending_list($1::regclass)")
                 .bind(gin_index)
@@ -3271,7 +3271,7 @@ async fn postgres_projection_search_trgm_contract() {
                 .await
                 .unwrap();
         }
-        sqlx::query("ANALYZE proj_messages, proj_files, proj_file_scopes")
+        sqlx::query("ANALYZE messages, files, file_scopes")
             .execute(&mut *tx)
             .await
             .unwrap();
@@ -3281,18 +3281,18 @@ async fn postgres_projection_search_trgm_contract() {
             .unwrap();
         for (index, sql) in [
             (
-                "proj_messages_text_trgm",
-                "EXPLAIN (FORMAT TEXT) SELECT message_id FROM proj_messages \
+                "messages_text_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT message_id FROM messages \
                  WHERE space_id = $1 AND text_folded LIKE '%needle%' ESCAPE '\\'",
             ),
             (
-                "proj_files_name_trgm",
-                "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_files \
+                "files_name_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT file_id FROM files \
                  WHERE space_id = $1 AND name_folded LIKE '%report%' ESCAPE '\\'",
             ),
             (
-                "proj_file_scopes_name_trgm",
-                "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_file_scopes \
+                "file_scopes_name_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT file_id FROM file_scopes \
                  WHERE space_id = $1 AND name_folded LIKE '%report%' ESCAPE '\\'",
             ),
         ] {
@@ -3961,29 +3961,29 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
         subagent_parent_plan,
         file_sha256_plan,
     ) = fixture.run_query_plans().await;
-    assert!(history_plan.contains("proj_runs_history"), "{history_plan}");
+    assert!(history_plan.contains("runs_history"), "{history_plan}");
     assert!(
-        subagent_plan.contains("proj_runs_subagent_history"),
+        subagent_plan.contains("runs_subagent_history"),
         "{subagent_plan}"
     );
     assert!(
-        thread_plan.contains("proj_runs_subagent_thread"),
+        thread_plan.contains("runs_subagent_thread"),
         "{thread_plan}"
     );
     assert!(
-        approvals_run_plan.contains("proj_approvals_run"),
+        approvals_run_plan.contains("approvals_run"),
         "{approvals_run_plan}"
     );
     assert!(
-        chat_thread_plan.contains("proj_runs_chat_thread_seq"),
+        chat_thread_plan.contains("runs_chat_thread_seq"),
         "{chat_thread_plan}"
     );
     assert!(
-        subagent_parent_plan.contains("proj_runs_subagent_parent"),
+        subagent_parent_plan.contains("runs_subagent_parent"),
         "{subagent_parent_plan}"
     );
     assert!(
-        file_sha256_plan.contains("proj_files_sha256"),
+        file_sha256_plan.contains("files_sha256"),
         "{file_sha256_plan}"
     );
     let group_message = Id::new();

@@ -32,7 +32,7 @@ pub const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kin
 pub const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
 pub const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json";
-pub const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, tainted";
+pub const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, tainted";
 pub const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256, screenshot_generation";
 pub const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 pub const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
@@ -245,7 +245,6 @@ impl FromDbRow for RunRow {
             usage_output: row.get_i64("usage_output")?,
             usage_reasoning: row.get_i64("usage_reasoning")?,
             steps_json: row.get_str("steps_json")?,
-            actions_json: row.get_str("actions_json")?,
             plan_json: row.get_str("plan_json")?,
             waiting_json: row.get_opt_str("waiting_json")?,
             subagent: row.get_opt_str("subagent")?,

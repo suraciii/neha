@@ -109,7 +109,7 @@ async fn history_snapshot_is_consistent_across_every_projection_query() {
 
     // Missing optional rows keep the established empty fallback; the Run
     // itself is required so a deleted or wrong-Space Run fails closed.
-    sqlx::query("DELETE FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?")
+    sqlx::query("DELETE FROM file_scopes WHERE chat_id = ? AND file_id = ?")
         .bind(fixture.chat.to_string())
         .bind(fixture.file.to_string())
         .execute(&pool)
@@ -134,7 +134,7 @@ async fn history_snapshot_is_consistent_across_every_projection_query() {
         ),
         "after"
     );
-    sqlx::query("DELETE FROM proj_compactions WHERE chat_id = ?")
+    sqlx::query("DELETE FROM compactions WHERE chat_id = ?")
         .bind(fixture.chat.to_string())
         .execute(&pool)
         .await
@@ -149,7 +149,7 @@ async fn history_snapshot_is_consistent_across_every_projection_query() {
             .compactions
             .is_empty()
     );
-    sqlx::query("DELETE FROM proj_messages WHERE message_id = ?")
+    sqlx::query("DELETE FROM messages WHERE message_id = ?")
         .bind(fixture.update_message.to_string())
         .execute(&pool)
         .await
@@ -165,7 +165,7 @@ async fn history_snapshot_is_consistent_across_every_projection_query() {
             .len(),
         1
     );
-    sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+    sqlx::query("DELETE FROM runs WHERE run_id = ?")
         .bind(fixture.run.to_string())
         .execute(&pool)
         .await

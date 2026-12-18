@@ -149,7 +149,7 @@ async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
         .await
         .unwrap();
     let (rebuilt, _seq) = store.rebuild_projections().await.unwrap();
-    // `GroupDeleted` removes `state.groups[group]` while `proj_messages`
+    // `GroupDeleted` removes `state.groups[group]` while `messages`
     // and `state.runs[run]` remain: `HistoryScope::for_run` + `answer`
     // must still fail closed rather than falling into the 1:1 Chat branch.
     let scope = HistoryScope::for_run(&rebuilt, run).unwrap();

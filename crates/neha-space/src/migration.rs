@@ -34,9 +34,10 @@ use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
-    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES,
-    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
-    V51_TABLES, V52_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, PROJ_TABLES_RENAMED_SCHEMA_VERSION, RETIRED_V39_TABLES,
+    SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
+    V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
+    WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -73,13 +74,29 @@ const SPACE_SKIPPED_TABLES: [&str; 11] = [
     "space_entities",
 ];
 
+/// Maps a canonical schema 54 Space table name to the physical table name in a
+/// stopped SQLite source database (`proj_*` for schema 53, clean name for >= 54).
+fn source_table_name(clean_table: &'static str, schema_version: i64) -> &'static str {
+    if schema_version < PROJ_TABLES_RENAMED_SCHEMA_VERSION {
+        V54_TABLE_RENAMES
+            .iter()
+            .find(|(_, clean)| *clean == clean_table)
+            .map_or(clean_table, |(legacy, _)| *legacy)
+    } else {
+        clean_table
+    }
+}
+
 /// Tables every supported source Space carries, in copy and report order.
-fn required_source_tables() -> impl Iterator<Item = &'static str> {
-    SPACE_SOURCE_TABLES.into_iter().chain(V37_TABLES)
+fn required_source_tables(schema_version: i64) -> impl Iterator<Item = &'static str> {
+    SPACE_SOURCE_TABLES
+        .into_iter()
+        .chain(V37_TABLES)
+        .map(move |table| source_table_name(table, schema_version))
 }
 
 /// Tables from additive schema expansions; an older source may lack them.
-fn optional_source_tables() -> impl Iterator<Item = &'static str> {
+fn optional_source_tables(schema_version: i64) -> impl Iterator<Item = &'static str> {
     V38_TABLES
         .into_iter()
         .chain(V38_PROJECTION_TABLES)
@@ -90,6 +107,15 @@ fn optional_source_tables() -> impl Iterator<Item = &'static str> {
         .chain(V50_TABLES)
         .chain(V51_TABLES)
         .chain(V52_TABLES)
+        .map(move |table| source_table_name(table, schema_version))
+}
+
+fn source_fts_prefix(schema_version: i64) -> &'static str {
+    if schema_version < PROJ_TABLES_RENAMED_SCHEMA_VERSION {
+        "proj_messages_fts"
+    } else {
+        "messages_fts"
+    }
 }
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -261,7 +287,7 @@ impl SourceSpace {
         let schema_version =
             verify_source_version(&mut connection, SCHEMA_VERSION, "Space", true).await?;
         let tables = list_tables(&mut connection).await?;
-        for table in required_source_tables() {
+        for table in required_source_tables(schema_version) {
             require(tables.contains(table), || {
                 format!("Space database is missing table {table}")
             })?;
@@ -271,31 +297,23 @@ impl SourceSpace {
                 format!("Space database is missing table {table}")
             })?;
         }
-        // The File-scope projection is newer than the first schema 38 build.
+        // The File-scope table is newer than the first schema 38 build.
         // An older source may lack it, or may carry rows from a build the
         // target rebuilds anyway; either way the target rebuilds it from
         // events rather than trusting the copied shadow rows.
         let file_scopes_present = V38_PROJECTION_TABLES
             .iter()
-            .all(|table| tables.contains(*table));
+            .all(|table| tables.contains(source_table_name(table, schema_version)));
         let has_v50_tables = V50_TABLES.iter().all(|table| tables.contains(*table));
         let has_v51_tables = V51_TABLES.iter().all(|table| tables.contains(*table));
         let has_v52_tables = V52_TABLES.iter().all(|table| tables.contains(*table));
+        let fts_prefix = source_fts_prefix(schema_version);
         for table in &tables {
             require(
-                SPACE_SOURCE_TABLES.contains(&table.as_str())
+                required_source_tables(schema_version).any(|known| known == table.as_str())
+                    || optional_source_tables(schema_version).any(|known| known == table.as_str())
                     || SPACE_SKIPPED_TABLES.contains(&table.as_str())
-                    || V37_TABLES.contains(&table.as_str())
-                    || V38_TABLES.contains(&table.as_str())
-                    || V38_PROJECTION_TABLES.contains(&table.as_str())
-                    || V40_TABLES.contains(&table.as_str())
-                    || V42_TABLES.contains(&table.as_str())
-                    || V44_TABLES.contains(&table.as_str())
-                    || V45_TABLES.contains(&table.as_str())
-                    || V50_TABLES.contains(&table.as_str())
-                    || V51_TABLES.contains(&table.as_str())
-                    || V52_TABLES.contains(&table.as_str())
-                    || table.starts_with("proj_messages_fts")
+                    || table.starts_with(fts_prefix)
                     || table.starts_with("sqlite_"),
                 || {
                     format!(
@@ -306,7 +324,7 @@ impl SourceSpace {
         }
         let mut columns = BTreeMap::new();
         let mut counts = BTreeMap::new();
-        for table in required_source_tables() {
+        for table in required_source_tables(schema_version) {
             columns.insert(
                 table.to_owned(),
                 table_columns(&mut connection, table).await?,
@@ -319,7 +337,7 @@ impl SourceSpace {
         // Additive expansions may be absent from older sources. The target
         // treats the Hosted Compute ledger as synthetic and starts it empty
         // instead of refusing.
-        for table in optional_source_tables() {
+        for table in optional_source_tables(schema_version) {
             if tables.contains(table) {
                 columns.insert(
                     table.to_owned(),
@@ -392,16 +410,18 @@ impl SourceSpace {
         }
 
         let has_v49_projection_columns = columns
-            .get("proj_run_actions")
+            .get(source_table_name("run_actions", schema_version))
             .is_some_and(|cols| cols.contains("screenshot_generation"))
             && columns
-                .get("proj_messages")
+                .get(source_table_name("messages", schema_version))
                 .is_some_and(|cols| cols.contains("bot_id"));
-        let has_v52_question_columns = columns.get("proj_questions").is_some_and(|cols| {
-            cols.contains("call_index")
-                && cols.contains("answer_app_context_seq")
-                && cols.contains("answer_app_context_json")
-        });
+        let has_v52_question_columns = columns
+            .get(source_table_name("questions", schema_version))
+            .is_some_and(|cols| {
+                cols.contains("call_index")
+                    && cols.contains("answer_app_context_seq")
+                    && cols.contains("answer_app_context_json")
+            });
         if !has_v49_projection_columns
             || !has_v50_tables
             || !has_v51_tables
@@ -436,13 +456,16 @@ impl SourceSpace {
             && has_v52_tables
             && has_v52_question_columns
         {
-            let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
-                .await
-                .map_err(|error| {
-                    invalid(format!(
-                        "cannot read source projection trust metadata: {error}"
-                    ))
-                })?;
+            let metadata = sqlite::SqliteStore::read_projection_metadata_for_schema(
+                &mut connection,
+                schema_version,
+            )
+            .await
+            .map_err(|error| {
+                invalid(format!(
+                    "cannot read source projection trust metadata: {error}"
+                ))
+            })?;
             // Accepted schema 52 and 53 sources: rebuild when the source
             // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
             // older source predates any additive projection table/column. Fail
@@ -515,6 +538,7 @@ impl SourceSpace {
         build_space_plans(
             connection,
             &self.columns,
+            self.schema_version,
             self.can_copy_projections(target_minimum),
             self.can_copy_v38(),
             self.can_copy_v40(),
@@ -529,7 +553,7 @@ impl SourceSpace {
     pub fn render_source_only(&self, report: &mut String) {
         let space = self;
         writeln!(report, "Space {}:", space.id).ok();
-        for table in required_source_tables() {
+        for table in required_source_tables(space.schema_version) {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -537,7 +561,7 @@ impl SourceSpace {
             )
             .ok();
         }
-        for table in optional_source_tables() {
+        for table in optional_source_tables(space.schema_version) {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -719,7 +743,6 @@ struct TableVerification {
 async fn projection_oracle(
     source: &mut SqliteConnection,
     last: Seq,
-    omit_run_actions_json: bool,
 ) -> Result<SqliteConnection, MigrationError> {
     let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
     crate::schema::migrate(&mut oracle).await?;
@@ -739,16 +762,8 @@ async fn projection_oracle(
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let plan = CommitPlan::build_replay_with_options(
-            &state,
-            applied_seq,
-            events,
-            &wakeup,
-            Timestamp::now(),
-            None,
-            omit_run_actions_json,
-        )
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut transaction = oracle.begin().await?;
         let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
         crate::projection::writer::write_projections(&mut exec, plan.projection_mutations())
@@ -778,10 +793,10 @@ async fn projection_oracle(
     }
     crate::projection::writer::write_marker(&mut exec, last).await?;
     transaction.commit().await?;
-    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
         .fetch_one(&mut oracle)
         .await?;
-    let fts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages_fts")
+    let fts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages_fts")
         .fetch_one(&mut oracle)
         .await?;
     require(messages == fts, || {
@@ -1057,6 +1072,7 @@ fn hash_postgres_row(
 
 async fn sqlite_v37_checksum(
     connection: &mut SqliteConnection,
+    table_name: &str,
     plan: &TablePlan,
     batch_rows: usize,
 ) -> Result<String, MigrationError> {
@@ -1067,7 +1083,10 @@ async fn sqlite_v37_checksum(
         .map(|name| key_expression(plan, name, false))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut hasher = table_hasher(&plan.source, &plan.columns);
+    // Hash under the canonical target table name so a schema 53 source table
+    // (`proj_*`) produces the exact same SHA-256 digest as the schema 54
+    // PostgreSQL target table (and as a rebuilt schema 54 SQLite oracle).
+    let mut hasher = table_hasher(&plan.target, &plan.columns);
     let mut last_key = None;
     let mut rows_hashed = 0;
     loop {
@@ -1086,7 +1105,7 @@ async fn sqlite_v37_checksum(
             .map_err(|error| invalid(format!("cannot encode SQLite checksum limit: {error}")))?;
         let sql = format!(
             "SELECT {selected} FROM {}{predicate} ORDER BY {order} LIMIT ?",
-            quote_ident(&plan.source),
+            quote_ident(table_name),
             predicate = predicate.unwrap_or_default()
         );
         let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
@@ -1185,10 +1204,16 @@ async fn postgres_v37_checksum(
 /// present, migration copies them faithfully.
 const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 1] = [("commands", "created_at")];
 
+/// Retired columns present on an N-1 (schema 53) stopped SQLite source that
+/// were dropped in schema 54 and must be ignored when validating and copying
+/// into the canonical schema 54 PostgreSQL target.
+const RETIRED_SOURCE_COLUMNS: [(&str, &str); 1] = [("proj_runs", "actions_json")];
+
 #[allow(clippy::too_many_arguments)]
 async fn build_space_plans(
     connection: &mut PgConnection,
     source_columns: &BTreeMap<String, BTreeSet<String>>,
+    source_schema_version: i64,
     include_projections: bool,
     include_v38: bool,
     include_v40: bool,
@@ -1211,6 +1236,7 @@ async fn build_space_plans(
         .chain(V51_TABLES)
         .chain(V52_TABLES)
     {
+        let source_name = source_table_name(table, source_schema_version);
         let columns = target_columns(connection, table).await?;
         require(
             columns
@@ -1218,7 +1244,7 @@ async fn build_space_plans(
                 .is_some_and(|column| column.name == "space_id" && column.data_type == "uuid"),
             || format!("PostgreSQL table {table} does not start with space_id UUID"),
         )?;
-        let source_table_columns = source_columns.get(table);
+        let source_table_columns = source_columns.get(source_name);
         let columns: Vec<TargetColumn> = columns
             .into_iter()
             .filter(|column| {
@@ -1245,7 +1271,7 @@ async fn build_space_plans(
             )?;
         }
         plans.push(TablePlan {
-            source: table.to_owned(),
+            source: source_name.to_owned(),
             target: table.to_owned(),
             columns,
             space: true,
@@ -1312,7 +1338,10 @@ pub fn validate_source_plan(
     let source = if plan.space {
         source
             .iter()
-            .filter(|column| column.as_str() != "space_id")
+            .filter(|column| {
+                column.as_str() != "space_id"
+                    && !RETIRED_SOURCE_COLUMNS.contains(&(plan.source.as_str(), column.as_str()))
+            })
             .cloned()
             .collect::<BTreeSet<_>>()
     } else {
@@ -1423,9 +1452,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v50_schema_present(connection).await?
         || !postgres::v51_schema_present(connection).await?
         || !postgres::v52_schema_present(connection).await?
+        || !postgres::v54_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, or 52 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, or 54 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1531,6 +1561,7 @@ pub async fn target_spaces_have_data(
             .chain(V51_TABLES)
             .chain(V52_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
+            .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
         {
             if table_exists(connection, table).await? {
                 let count = count_target_space(connection, table, *space).await?;
@@ -1975,6 +2006,20 @@ async fn delete_space_rows(
             .await?;
         }
     }
+    // On an expanded pre-contract 53/53 target, reverse DELETE triggers on
+    // clean tables already mirror deletes into `proj_*`; also drain any stray
+    // legacy rows if a partial prior run left them behind.
+    for (legacy, _) in V54_TABLE_RENAMES {
+        if table_exists(target, legacy).await? {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {} WHERE space_id = $1::uuid",
+                quote_ident(legacy)
+            )))
+            .bind(*space.as_uuid())
+            .execute(&mut *target)
+            .await?;
+        }
+    }
     Ok(())
 }
 
@@ -2023,6 +2068,32 @@ async fn delete_space_rows_chunked(
                 if result.rows_affected() < u64::try_from(DELETE_BATCH_ROWS).unwrap_or(u64::MAX) {
                     break;
                 }
+            }
+        }
+    }
+    for (legacy, _) in V54_TABLE_RENAMES {
+        let mut check = runtime.acquire().await?;
+        let exists = table_exists(&mut check, legacy).await?;
+        drop(check);
+        if !exists {
+            continue;
+        }
+        let quoted = quote_ident(legacy);
+        let sql = format!(
+            "DELETE FROM {quoted} WHERE space_id = $1::uuid AND ctid IN \
+             (SELECT ctid FROM {quoted} WHERE space_id = $1::uuid LIMIT $2)"
+        );
+        loop {
+            let mut tx = runtime.begin().await?;
+            set_space_scope(&mut tx, space).await?;
+            let result = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(*space.as_uuid())
+                .bind(i64::from(DELETE_BATCH_ROWS))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            if result.rows_affected() < u64::try_from(DELETE_BATCH_ROWS).unwrap_or(u64::MAX) {
+                break;
             }
         }
     }
@@ -2101,14 +2172,7 @@ pub async fn migrate_space(
             .execute(&mut *transaction)
             .await?;
         if source.should_rebuild_projections(space_min_reader_version) {
-            let omit_run_actions_json =
-                space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
-            postgres_store::rebuild_projections_in_transaction(
-                &mut transaction,
-                source.id,
-                omit_run_actions_json,
-            )
-            .await?;
+            postgres_store::rebuild_projections_in_transaction(&mut transaction, source.id).await?;
         }
         let counts = verify_space_in_transaction(
             source,
@@ -2155,15 +2219,8 @@ pub async fn migrate_space(
                 tx.commit().await?;
             }
             if source.should_rebuild_projections(space_min_reader_version) {
-                let omit_run_actions_json =
-                    space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
                 let mut tx = runtime.begin().await?;
-                postgres_store::rebuild_projections_in_transaction(
-                    &mut tx,
-                    source.id,
-                    omit_run_actions_json,
-                )
-                .await?;
+                postgres_store::rebuild_projections_in_transaction(&mut tx, source.id).await?;
                 tx.commit().await?;
             }
             let mut verify_tx = runtime.begin().await?;
@@ -2280,7 +2337,6 @@ async fn verify_space_in_transaction(
         format!("Space {} projection differs after replay", source.id)
     })?;
     let rebuild_projections = source.should_rebuild_projections(target_minimum);
-    let omit_run_actions_json = target_minimum >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
     if rebuild_projections {
         let expected_marker = source.max_seq.as_i64().to_string();
         let marker: Option<String> = sqlx::query_scalar(
@@ -2347,14 +2403,7 @@ async fn verify_space_in_transaction(
     }
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
     let mut oracle = if rebuild_projections {
-        Some(
-            projection_oracle(
-                &mut source_connection,
-                source.max_seq,
-                omit_run_actions_json,
-            )
-            .await?,
-        )
+        Some(projection_oracle(&mut source_connection, source.max_seq).await?)
     } else {
         None
     };
@@ -2405,6 +2454,7 @@ async fn verify_space_in_transaction(
                 (
                     sqlite_v37_checksum(
                         oracle.as_mut().expect("rebuilt projection oracle"),
+                        &plan.target,
                         plan,
                         CHECKSUM_BATCH_ROWS,
                     )
@@ -2416,7 +2466,13 @@ async fn verify_space_in_transaction(
                 (empty.clone(), empty)
             } else {
                 (
-                    sqlite_v37_checksum(&mut source_connection, plan, CHECKSUM_BATCH_ROWS).await?,
+                    sqlite_v37_checksum(
+                        &mut source_connection,
+                        &plan.source,
+                        plan,
+                        CHECKSUM_BATCH_ROWS,
+                    )
+                    .await?,
                     postgres_v37_checksum(connection, plan, source.id, CHECKSUM_BATCH_ROWS).await?,
                 )
             };
@@ -3039,10 +3095,10 @@ mod tests {
             space: true,
             synthetic: false,
         };
-        let streamed = sqlite_v37_checksum(&mut connection, &plan, 2)
+        let streamed = sqlite_v37_checksum(&mut connection, &plan.source, &plan, 2)
             .await
             .unwrap();
-        let one_batch = sqlite_v37_checksum(&mut connection, &plan, 10_000)
+        let one_batch = sqlite_v37_checksum(&mut connection, &plan.source, &plan, 10_000)
             .await
             .unwrap();
         assert_eq!(streamed, one_batch);
@@ -3081,6 +3137,18 @@ mod tests {
                 .await
                 .unwrap();
         }
+        for (legacy, clean) in V54_TABLE_RENAMES {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {clean} RENAME TO {legacy}"
+            )))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        }
+        sqlx::query("DROP TABLE IF EXISTS messages_fts")
+            .execute(&mut conn)
+            .await
+            .unwrap();
         let prev_version = SCHEMA_VERSION - 1;
         for sql in [
             "DELETE FROM events WHERE seq <= 1".to_owned(),

@@ -72,7 +72,7 @@ pub async fn reset_projections(exec: &mut DbExec<'_>) -> Result<(), StoreError> 
     // transaction commits, no previous or partially rebuilt cache is trusted.
     invalidate_marker(exec).await?;
     if let Some(conn) = exec.sqlite_conn_mut() {
-        sqlx::query("DELETE FROM proj_messages_fts")
+        sqlx::query("DELETE FROM messages_fts")
             .execute(conn)
             .await?;
     }
@@ -159,7 +159,7 @@ pub async fn write_projections(
             } => {
                 let mut current_q = exec.sql();
                 current_q
-                    .push("SELECT thread_id FROM proj_runs WHERE ")
+                    .push("SELECT thread_id FROM runs WHERE ")
                     .where_space()
                     .push("run_id = ")
                     .bind(*run_id);
@@ -170,13 +170,13 @@ pub async fn write_projections(
                     None => {
                         let mut msg_q = exec.sql();
                         msg_q
-                            .push("SELECT thread_id FROM proj_messages WHERE ")
+                            .push("SELECT thread_id FROM messages WHERE ")
                             .where_space()
                             .push("message_id = ")
                             .bind(*message_id)
                             .push(" AND chat_id = ")
                             .bind(*chat_id)
-                            .push(" AND seq <= (SELECT seq FROM proj_runs WHERE ")
+                            .push(" AND seq <= (SELECT seq FROM runs WHERE ")
                             .where_space()
                             .push("run_id = ")
                             .bind(*run_id)
@@ -188,7 +188,7 @@ pub async fn write_projections(
                     if !had_current {
                         let mut update = exec.sql();
                         update
-                            .push("UPDATE proj_runs SET thread_id = ")
+                            .push("UPDATE runs SET thread_id = ")
                             .bind(thread.as_str())
                             .push(" WHERE ")
                             .where_space()
@@ -206,7 +206,7 @@ pub async fn write_projections(
             }
             ProjectionMutation::RunClearScreenshotGenerations { run_id } => {
                 let mut q = exec.sql();
-                q.push("UPDATE proj_run_actions SET screenshot_generation = NULL WHERE ")
+                q.push("UPDATE run_actions SET screenshot_generation = NULL WHERE ")
                     .where_space()
                     .push("run_id = ")
                     .bind(*run_id)
@@ -228,7 +228,7 @@ pub async fn write_projections(
         } = mutation
         {
             let mut q = exec.sql();
-            q.push("UPDATE proj_messages SET compacted = ")
+            q.push("UPDATE messages SET compacted = ")
                 .bind_flag(*compacted)
                 .push(", compacted_summary = ")
                 .bind(summary.as_deref())
@@ -344,7 +344,7 @@ async fn collect_run_scope_threads(
 ) -> Result<(), StoreError> {
     for chunk in run_scope_chunks(exec.dialect(), scope) {
         let mut q = exec.sql();
-        q.push("SELECT DISTINCT chat_id, thread_id FROM proj_runs WHERE ")
+        q.push("SELECT DISTINCT chat_id, thread_id FROM runs WHERE ")
             .where_space();
         push_run_scope_predicate(&mut q, &chunk);
         q.push(" AND thread_id IS NOT NULL AND subagent IS NULL");
@@ -367,8 +367,8 @@ async fn delete_one(
         ProjectionMutation::MessageScopeDelete { chat_id } => {
             if let Some(conn) = exec.sqlite_conn_mut() {
                 sqlx::query(
-                    "DELETE FROM proj_messages_fts WHERE rowid IN \
-                     (SELECT rowid FROM proj_messages WHERE chat_id = ?)",
+                    "DELETE FROM messages_fts WHERE rowid IN \
+                     (SELECT rowid FROM messages WHERE chat_id = ?)",
                 )
                 .bind(chat_id.to_string())
                 .execute(conn)
@@ -376,14 +376,14 @@ async fn delete_one(
             }
             let mut messages = exec.sql();
             messages
-                .push("DELETE FROM proj_messages WHERE ")
+                .push("DELETE FROM messages WHERE ")
                 .where_space()
                 .push("chat_id = ")
                 .bind(*chat_id);
             exec.execute(messages).await?;
             let mut activity = exec.sql();
             activity
-                .push("DELETE FROM proj_group_bot_activity WHERE ")
+                .push("DELETE FROM group_bot_activity WHERE ")
                 .where_space()
                 .push("group_id = ")
                 .bind(*chat_id);
@@ -391,7 +391,7 @@ async fn delete_one(
         }
         ProjectionMutation::GroupThreadsDelete { group_id } => {
             let mut q = exec.sql();
-            q.push("DELETE FROM proj_threads WHERE ")
+            q.push("DELETE FROM threads WHERE ")
                 .where_space()
                 .push("group_id = ")
                 .bind(*group_id);
@@ -399,7 +399,7 @@ async fn delete_one(
         }
         ProjectionMutation::ApprovalBotDelete { bot_id } => {
             let mut q = exec.sql();
-            q.push("DELETE FROM proj_approvals WHERE ")
+            q.push("DELETE FROM approvals WHERE ")
                 .where_space()
                 .push("bot_id = ")
                 .bind(*bot_id);
@@ -407,7 +407,7 @@ async fn delete_one(
         }
         ProjectionMutation::ApprovalScopeDelete { chat_id } => {
             let mut q = exec.sql();
-            q.push("DELETE FROM proj_approvals WHERE ")
+            q.push("DELETE FROM approvals WHERE ")
                 .where_space()
                 .push("chat_id = ")
                 .bind(*chat_id);
@@ -415,7 +415,7 @@ async fn delete_one(
         }
         ProjectionMutation::QuestionScopeDelete { chat_id } => {
             let mut q = exec.sql();
-            q.push("DELETE FROM proj_questions WHERE ")
+            q.push("DELETE FROM questions WHERE ")
                 .where_space()
                 .push("chat_id = ")
                 .bind(*chat_id);
@@ -423,7 +423,7 @@ async fn delete_one(
         }
         ProjectionMutation::CompactionBotDelete { bot_id } => {
             let mut q = exec.sql();
-            q.push("DELETE FROM proj_compactions WHERE ")
+            q.push("DELETE FROM compactions WHERE ")
                 .where_space()
                 .push("bot_id = ")
                 .bind(*bot_id);
@@ -431,7 +431,7 @@ async fn delete_one(
         }
         ProjectionMutation::CompactionScopeDelete { chat_id } => {
             let mut q = exec.sql();
-            q.push("DELETE FROM proj_compactions WHERE ")
+            q.push("DELETE FROM compactions WHERE ")
                 .where_space()
                 .push("chat_id = ")
                 .bind(*chat_id);
@@ -440,14 +440,14 @@ async fn delete_one(
         ProjectionMutation::PageDelete(page) => {
             let mut versions = exec.sql();
             versions
-                .push("DELETE FROM proj_page_versions WHERE ")
+                .push("DELETE FROM page_versions WHERE ")
                 .where_space()
                 .push("page_id = ")
                 .bind(*page);
             exec.execute(versions).await?;
             let mut pages = exec.sql();
             pages
-                .push("DELETE FROM proj_pages WHERE ")
+                .push("DELETE FROM pages WHERE ")
                 .where_space()
                 .push("page_id = ")
                 .bind(*page);
@@ -460,9 +460,9 @@ async fn delete_one(
             let keep: Vec<String> = keep_page_ids.iter().map(Id::to_string).collect();
             let mut versions = exec.sql();
             versions
-                .push("DELETE FROM proj_page_versions WHERE ")
+                .push("DELETE FROM page_versions WHERE ")
                 .where_space()
-                .push("page_id IN (SELECT page_id FROM proj_pages WHERE ")
+                .push("page_id IN (SELECT page_id FROM pages WHERE ")
                 .where_space()
                 .push("bot_id = ")
                 .bind(*bot_id)
@@ -478,7 +478,7 @@ async fn delete_one(
 
             let mut pages = exec.sql();
             pages
-                .push("DELETE FROM proj_pages WHERE ")
+                .push("DELETE FROM pages WHERE ")
                 .where_space()
                 .push("bot_id = ")
                 .bind(*bot_id)
@@ -490,7 +490,7 @@ async fn delete_one(
         }
         ProjectionMutation::TaskScopeDelete { group_id } => {
             let mut q = exec.sql();
-            q.push("DELETE FROM proj_tasks WHERE ")
+            q.push("DELETE FROM tasks WHERE ")
                 .where_space()
                 .push("group_id = ")
                 .bind(*group_id);
@@ -574,7 +574,7 @@ async fn delete_one(
         }
         ProjectionMutation::PageVersionsDelete(page) => {
             let mut q = exec.sql();
-            q.push("DELETE FROM proj_page_versions WHERE ")
+            q.push("DELETE FROM page_versions WHERE ")
                 .where_space()
                 .push("page_id = ")
                 .bind(*page);
@@ -588,7 +588,7 @@ async fn delete_one(
         } => {
             if *delete_all || final_action_ids.is_empty() {
                 let mut q = exec.sql();
-                q.push("DELETE FROM proj_run_actions WHERE ")
+                q.push("DELETE FROM run_actions WHERE ")
                     .where_space()
                     .push("run_id = ")
                     .bind(*run_id);
@@ -599,7 +599,7 @@ async fn delete_one(
                     .map(Id::to_string)
                     .collect::<Vec<_>>();
                 let mut q = exec.sql();
-                q.push("DELETE FROM proj_run_actions WHERE ")
+                q.push("DELETE FROM run_actions WHERE ")
                     .where_space()
                     .push("run_id = ")
                     .bind(*run_id)
@@ -611,7 +611,7 @@ async fn delete_one(
                 for chunk in batch_chunks(exec.dialect(), stale_action_ids) {
                     let ids = chunk.iter().map(Id::to_string).collect::<Vec<_>>();
                     let mut q = exec.sql();
-                    q.push("DELETE FROM proj_run_actions WHERE ")
+                    q.push("DELETE FROM run_actions WHERE ")
                         .where_space()
                         .push("run_id = ")
                         .bind(*run_id)
@@ -629,7 +629,7 @@ async fn delete_one(
         } => {
             let thread = if *refresh_status {
                 let mut q = exec.sql();
-                q.push("SELECT thread_id FROM proj_runs WHERE ")
+                q.push("SELECT thread_id FROM runs WHERE ")
                     .where_space()
                     .push("run_id = ")
                     .bind(*run_id);
@@ -640,7 +640,7 @@ async fn delete_one(
             for chunk in batch_chunks(exec.dialect(), actions) {
                 let ids = chunk.iter().map(Id::to_string).collect::<Vec<_>>();
                 let mut q = exec.sql();
-                q.push("DELETE FROM proj_run_actions WHERE ")
+                q.push("DELETE FROM run_actions WHERE ")
                     .where_space()
                     .push("action_id ")
                     .in_strings(&ids);
@@ -648,7 +648,7 @@ async fn delete_one(
             }
             let mut run_q = exec.sql();
             run_q
-                .push("DELETE FROM proj_runs WHERE ")
+                .push("DELETE FROM runs WHERE ")
                 .where_space()
                 .push("run_id = ")
                 .bind(*run_id);
@@ -661,16 +661,16 @@ async fn delete_one(
             for chunk in run_scope_chunks(exec.dialect(), scope) {
                 let mut actions = exec.sql();
                 actions
-                    .push("DELETE FROM proj_run_actions WHERE ")
+                    .push("DELETE FROM run_actions WHERE ")
                     .where_space()
-                    .push("run_id IN (SELECT run_id FROM proj_runs WHERE ")
+                    .push("run_id IN (SELECT run_id FROM runs WHERE ")
                     .where_space();
                 push_run_scope_predicate(&mut actions, &chunk);
                 actions.push(")");
                 exec.execute(actions).await?;
 
                 let mut runs = exec.sql();
-                runs.push("DELETE FROM proj_runs WHERE ").where_space();
+                runs.push("DELETE FROM runs WHERE ").where_space();
                 push_run_scope_predicate(&mut runs, &chunk);
                 exec.execute(runs).await?;
             }
@@ -766,18 +766,18 @@ async fn upsert_rows(
             }
             if table == ProjectionTable::StandingFirings && *column == "seq" {
                 // Status-only updates do not repeat StandingWorkFired.
-                q.push("seq = COALESCE(excluded.seq, proj_standing_firings.seq)");
+                q.push("seq = COALESCE(excluded.seq, standing_firings.seq)");
             } else if table == ProjectionTable::Actions && *column == "seq" {
                 // Preserve `ActionStarted.seq` on `ActionFinished` updates so
                 // `ORDER BY step, seq, action_id` matches action insertion order.
-                q.push("seq = proj_run_actions.seq");
+                q.push("seq = run_actions.seq");
             } else if table == ProjectionTable::Runs && *column == "thread_id" {
                 // An older snapshot has no captured Thread. Keep the row's
                 // existing Thread instead of clearing it to NULL.
                 q.push(
                     "thread_id = CASE WHEN excluded.thread_id IS NOT NULL THEN excluded.thread_id \
-                     WHEN excluded.seq > proj_runs.seq THEN NULL \
-                     ELSE proj_runs.thread_id END",
+                     WHEN excluded.seq > runs.seq THEN NULL \
+                     ELSE runs.thread_id END",
                 );
             } else {
                 q.push(column).push(" = excluded.").push(column);
@@ -789,13 +789,12 @@ async fn upsert_rows(
 }
 
 async fn delete_fts(conn: &mut SqliteConnection, message: &str) -> Result<(), StoreError> {
-    let rowid =
-        sqlx::query_scalar::<_, i64>("SELECT rowid FROM proj_messages WHERE message_id = ?")
-            .bind(message)
-            .fetch_optional(&mut *conn)
-            .await?;
+    let rowid = sqlx::query_scalar::<_, i64>("SELECT rowid FROM messages WHERE message_id = ?")
+        .bind(message)
+        .fetch_optional(&mut *conn)
+        .await?;
     if let Some(rowid) = rowid {
-        sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
+        sqlx::query("DELETE FROM messages_fts WHERE rowid = ?")
             .bind(rowid)
             .execute(&mut *conn)
             .await?;
@@ -816,7 +815,7 @@ async fn upsert_sqlite_message(
     };
     delete_fts(conn, message_id).await?;
     let mut sql = format!(
-        "INSERT INTO proj_messages ({}) VALUES (",
+        "INSERT INTO messages ({}) VALUES (",
         message.columns().join(", ")
     );
     for index in 0..message.columns().len() {
@@ -842,7 +841,7 @@ async fn upsert_sqlite_message(
     let inserted = statement.fetch_one(&mut *conn).await?;
     let rowid = inserted.get::<i64, _>("rowid");
     let mut fts = sqlx::query(
-        "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) VALUES (?, ?, ?, ?)",
+        "INSERT INTO messages_fts(rowid, message_id, chat_id, text_folded) VALUES (?, ?, ?, ?)",
     )
     .bind(rowid);
     fts = bind_sqlite_value(fts, &data.values[0]);
@@ -860,8 +859,8 @@ async fn refresh_thread_status(
     // SubagentDelivery has no subagent identity and stays visible.
     let mut select = exec.sql();
     select
-        .push("SELECT status FROM proj_runs")
-        .indexed_by("proj_runs_chat_thread_seq")
+        .push("SELECT status FROM runs")
+        .indexed_by("runs_chat_thread_seq")
         .push(" WHERE ")
         .where_space()
         .push("chat_id = ")
@@ -888,7 +887,7 @@ async fn refresh_thread_status(
     };
     let mut update = exec.sql();
     update
-        .push("UPDATE proj_threads SET last_run_status = ")
+        .push("UPDATE threads SET last_run_status = ")
         .bind(status)
         .push(" WHERE ")
         .where_space()

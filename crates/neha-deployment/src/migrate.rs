@@ -1542,6 +1542,43 @@ mod tests {
                 .join(neha_space::SPACE_DATABASE_FILE),
         )
         .await;
+        if version < neha_space::schema::PROJ_TABLES_RENAMED_SCHEMA_VERSION {
+            for (legacy, clean) in neha_space::schema::V54_TABLE_RENAMES {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+                )
+                .bind(clean)
+                .fetch_one(&mut source)
+                .await
+                .unwrap();
+                if exists {
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "ALTER TABLE {clean} RENAME TO {legacy}"
+                    )))
+                    .execute(&mut source)
+                    .await
+                    .unwrap();
+                }
+            }
+            sqlx::query("DROP TABLE IF EXISTS messages_fts")
+                .execute(&mut source)
+                .await
+                .unwrap();
+            let has_actions: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proj_runs') WHERE name = 'actions_json')",
+            )
+            .fetch_one(&mut source)
+            .await
+            .unwrap();
+            if !has_actions {
+                sqlx::query(
+                    "ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'",
+                )
+                .execute(&mut source)
+                .await
+                .unwrap();
+            }
+        }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {version}"
         )))
@@ -1929,15 +1966,15 @@ mod tests {
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
-                    sqlx::query("DROP INDEX IF EXISTS proj_standing_firings_admitted")
+                    sqlx::query("DROP INDEX IF EXISTS standing_firings_admitted")
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
-                    sqlx::query("ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation")
+                    sqlx::query("ALTER TABLE run_actions DROP COLUMN screenshot_generation")
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
-                    sqlx::query("ALTER TABLE proj_messages DROP COLUMN bot_id")
+                    sqlx::query("ALTER TABLE messages DROP COLUMN bot_id")
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
@@ -2762,6 +2799,37 @@ mod tests {
         .await
         .unwrap();
         let prev_version = SCHEMA_VERSION - 1;
+        for (legacy, clean) in neha_space::schema::V54_TABLE_RENAMES {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {clean} RENAME TO {legacy}"
+            )))
+            .execute(&mut source)
+            .await
+            .unwrap();
+        }
+        sqlx::query("DROP TABLE IF EXISTS messages_fts")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE VIRTUAL TABLE proj_messages_fts USING fts5(\
+                 message_id UNINDEXED, chat_id UNINDEXED, text_folded, \
+                 tokenize = 'trigram case_sensitive 1')",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+             SELECT rowid, message_id, chat_id, text_folded FROM proj_messages",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query("ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'")
+            .execute(&mut source)
+            .await
+            .unwrap();
         for statement in [
             "CREATE TABLE space_entities (kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq INTEGER NOT NULL, PRIMARY KEY(kind, entity_id))".to_owned(),
             "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) VALUES ('user', 'legacy-1', 1, '{}', 1)".to_owned(),
@@ -2779,7 +2847,7 @@ mod tests {
             "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')".to_owned(),
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
-            "DROP INDEX IF EXISTS proj_standing_firings_admitted".to_owned(),
+            "DROP INDEX IF EXISTS standing_firings_admitted".to_owned(),
             "ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation".to_owned(),
             "ALTER TABLE proj_messages DROP COLUMN bot_id".to_owned(),
         ] {
@@ -2866,17 +2934,21 @@ mod tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        let target_actions_jsons: Vec<String> =
-            sqlx::query_scalar("SELECT actions_json FROM proj_runs WHERE space_id = $1")
+        let target_run_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
                 .bind(*seed.space.as_uuid())
-                .fetch_all(&mut *tx)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let has_actions_json =
+            neha_space::postgres::schema::column_exists(&mut tx, "runs", "actions_json")
                 .await
                 .unwrap();
         tx.rollback().await.unwrap();
-        assert!(!target_actions_jsons.is_empty());
+        assert!(target_run_count > 0);
         assert!(
-            target_actions_jsons.iter().all(|json| json == "[]"),
-            "rebuilt target projections on 49/49 must omit proj_runs.actions_json: {target_actions_jsons:?}"
+            !has_actions_json,
+            "schema 54 PostgreSQL runs table must not carry retired actions_json"
         );
         assert!(
             migrated.contains("background_processes: 0 -> 0"),
@@ -3176,7 +3248,7 @@ mod tests {
         let last = append_rich_migration_corpus(&seed).await;
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
-        sqlx::query("DROP TABLE proj_file_scopes")
+        sqlx::query("DROP TABLE file_scopes")
             .execute(&mut source)
             .await
             .unwrap();
@@ -3191,17 +3263,17 @@ mod tests {
             .await
             .unwrap()
             .to_string();
-        assert!(migrated.contains("proj_file_scopes: 0 -> 1"), "{migrated}");
-        assert!(migrated.contains("proj_files: 0 -> 1"), "{migrated}");
+        assert!(migrated.contains("file_scopes: 0 -> 1"), "{migrated}");
+        assert!(migrated.contains("files: 0 -> 1"), "{migrated}");
 
         let scoped: (String, String) =
-            sqlx::query_as("SELECT chat_id, name FROM proj_file_scopes WHERE space_id = $1")
+            sqlx::query_as("SELECT chat_id, name FROM file_scopes WHERE space_id = $1")
                 .bind(*seed.space.as_uuid())
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
         assert_eq!(scoped.1, "Grüße.csv");
-        let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files WHERE space_id = $1")
+        let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
@@ -3241,7 +3313,7 @@ mod tests {
             .execute(&mut checkpoint)
             .await
             .unwrap();
-        sqlx::query("DROP TABLE proj_file_scopes")
+        sqlx::query("DROP TABLE file_scopes")
             .execute(&mut checkpoint)
             .await
             .unwrap();
@@ -3259,7 +3331,7 @@ mod tests {
             .await
             .unwrap()
             .to_string();
-        assert!(dry.contains("proj_file_scopes: 0 -> -"), "{dry}");
+        assert!(dry.contains("file_scopes: 0 -> -"), "{dry}");
         assert!(
             !dry.contains("no such table"),
             "dry run read a missing table: {dry}"
@@ -3269,10 +3341,10 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(migrated.contains("space_settings: 0 -> 1"), "{migrated}");
-        assert!(migrated.contains("proj_files: 0 -> 0"), "{migrated}");
-        assert!(migrated.contains("proj_file_scopes: 0 -> 0"), "{migrated}");
+        assert!(migrated.contains("files: 0 -> 0"), "{migrated}");
+        assert!(migrated.contains("file_scopes: 0 -> 0"), "{migrated}");
         let scoped: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM proj_file_scopes WHERE space_id = $1")
+            sqlx::query_scalar("SELECT COUNT(*) FROM file_scopes WHERE space_id = $1")
                 .bind(*space.as_uuid())
                 .fetch_one(&target.admin)
                 .await
@@ -4000,5 +4072,184 @@ mod tests {
             assert_eq!(copied, ((*state).to_owned(), last_awake_at));
         }
         target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn certified_v53_source_copies_directly_into_v54_and_resumes_on_expanded_53_target() {
+        use neha_space::schema::V54_TABLE_RENAMES;
+
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        append_rich_migration_corpus(&seed).await;
+
+        // Rewind the certified SQLite source cleanly to schema 53 (`proj_*` tables,
+        // `proj_runs.actions_json`, `proj_messages_fts`, `user_version = 53`) while
+        // keeping its trust markers certified so migration copies rows directly
+        // without rebuilding projections (exercising `plan.source -> plan.target`,
+        // `RETIRED_SOURCE_COLUMNS`, and SHA-256 checksum parity under `plan.target`).
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite_rw(&database).await;
+        for (legacy, clean) in V54_TABLE_RENAMES {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {clean} RENAME TO {legacy}"
+            )))
+            .execute(&mut source)
+            .await
+            .unwrap();
+        }
+        sqlx::query("DROP TABLE IF EXISTS messages_fts")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE VIRTUAL TABLE proj_messages_fts USING fts5(\
+                 message_id UNINDEXED, chat_id UNINDEXED, text_folded, \
+                 tokenize = 'trigram case_sensitive 1')",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+             SELECT rowid, message_id, chat_id, text_folded FROM proj_messages",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query("ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA user_version = 53")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '53' WHERE key = 'min_reader_version'")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        source.close().await.unwrap();
+
+        // 1. Direct copy into a contracted 54/54 PostgreSQL target.
+        let target = TestTarget::fresh(&url).await;
+        let migrated = run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(migrated.contains("messages: "), "{migrated}");
+        assert!(migrated.contains("runs: "), "{migrated}");
+        let msg_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert!(
+            msg_count > 0,
+            "v53 proj_messages must copy into v54 messages"
+        );
+        let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert!(run_count > 0, "v53 proj_runs must copy into v54 runs");
+        target.cleanup().await;
+
+        // 2. Direct copy + `--resume` onto an expanded 53/53 PostgreSQL target
+        //    (where both clean tables AND trigger-mirrored `proj_*` tables exist).
+        let expanded_target = TestTarget::initialized(&url).await;
+        let mut admin_conn = expanded_target.admin.acquire().await.unwrap();
+        for (legacy, clean) in V54_TABLE_RENAMES {
+            let indexes: Vec<String> = sqlx::query_scalar(
+                "SELECT c.relname::text \
+                 FROM pg_catalog.pg_index i \
+                 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+                 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND t.relname = $1 \
+                   AND NOT i.indisprimary",
+            )
+            .bind(clean)
+            .fetch_all(&mut *admin_conn)
+            .await
+            .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {clean} RENAME TO {legacy}"
+            )))
+            .execute(&mut *admin_conn)
+            .await
+            .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {legacy} RENAME CONSTRAINT {clean}_pkey TO {legacy}_pkey"
+            )))
+            .execute(&mut *admin_conn)
+            .await
+            .unwrap();
+            for idx in indexes {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ALTER INDEX {idx} RENAME TO proj_{idx}"
+                )))
+                .execute(&mut *admin_conn)
+                .await
+                .unwrap();
+            }
+        }
+        sqlx::query("ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'")
+            .execute(&mut *admin_conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 53, min_reader_version = 53")
+            .execute(&mut *admin_conn)
+            .await
+            .unwrap();
+        crate::postgres::migrate_schema::run_migrate_schema_on_connection(
+            &mut admin_conn,
+            crate::postgres::migrate_schema::SchemaMigration::Expand,
+        )
+        .await
+        .unwrap();
+        // Ensure `neha_runtime` keeps grants on the freshly created clean tables
+        // even when `NEHA_PG_RUNTIME_ROLE` is not set in the parent test process.
+        let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
+            .fetch_one(&mut *admin_conn)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"{current_schema}\" TO neha_runtime;\n\
+             REVOKE UPDATE, DELETE ON \"{current_schema}\".events FROM neha_runtime;\n"
+        )))
+        .execute(&mut *admin_conn)
+        .await
+        .unwrap();
+        drop(admin_conn);
+
+        run_migration(&seed.root, &expanded_target, false, false)
+            .await
+            .unwrap();
+        // Mirror triggers populated `proj_messages` and `proj_runs` automatically;
+        // `--resume` must succeed (not reject trigger-mirrored `proj_*` rows!).
+        let mirrored_proj_msgs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&expanded_target.admin)
+                .await
+                .unwrap();
+        assert_eq!(mirrored_proj_msgs, msg_count);
+        run_migration(&seed.root, &expanded_target, false, true)
+            .await
+            .unwrap();
+        let resumed_proj_msgs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&expanded_target.admin)
+                .await
+                .unwrap();
+        assert_eq!(resumed_proj_msgs, msg_count);
+        expanded_target.cleanup().await;
     }
 }

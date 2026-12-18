@@ -182,7 +182,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, false, None, true)
+        Self::build_inner(base, expected_seq, events, wakeup, now, false, None)
     }
 
     /// Validates a replay batch after unknown presentation records were
@@ -196,31 +196,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, None, true)
-    }
-
-    /// Validates a replay batch with explicit rolling-upgrade options
-    /// (used by `migrate-db` and rebuild/catch-up when targeting an expanded N-1 PG baseline).
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_replay_with_options(
-        base: &State,
-        expected_seq: Seq,
-        events: Vec<Event>,
-        wakeup: &WakeupState,
-        now: Timestamp,
-        preload: Option<PreloadBatch>,
-        omit_run_actions_json: bool,
-    ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            true,
-            preload,
-            omit_run_actions_json,
-        )
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, None)
     }
 
     /// Validates a replay batch over a cold-evicted Hot `State`, using one
@@ -234,7 +210,7 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload, true)
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload)
     }
 
     /// Validates a contiguous batch over a State that may not carry every
@@ -253,40 +229,7 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            false,
-            preload,
-            true,
-        )
-    }
-
-    /// Validates a contiguous batch with explicit rolling-upgrade options for
-    /// mixed-version PG rollouts.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_with_options(
-        base: &State,
-        expected_seq: Seq,
-        events: Vec<Event>,
-        wakeup: &WakeupState,
-        now: Timestamp,
-        preload: Option<PreloadBatch>,
-        omit_run_actions_json: bool,
-    ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            false,
-            preload,
-            omit_run_actions_json,
-        )
+        Self::build_inner(base, expected_seq, events, wakeup, now, false, preload)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -298,7 +241,6 @@ impl CommitPlan {
         now: Timestamp,
         replay: bool,
         preload: Option<PreloadBatch>,
-        omit_run_actions_json: bool,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
@@ -409,16 +351,11 @@ impl CommitPlan {
             state: base,
             preload: preloaded.as_ref(),
         };
-        let mut projection_mutations = ProjectionPlanner::mutations_with_options(
-            &projection_base,
-            &state_delta,
-            &events,
-            &run_scopes,
-            omit_run_actions_json,
-        )
-        .map_err(|error| CommitPlanError::Projection {
-            message: error.to_string(),
-        })?;
+        let mut projection_mutations =
+            ProjectionPlanner::mutations(&projection_base, &state_delta, &events, &run_scopes)
+                .map_err(|error| CommitPlanError::Projection {
+                    message: error.to_string(),
+                })?;
         if expected_seq == Seq::ZERO
             && !projection_mutations
                 .iter()

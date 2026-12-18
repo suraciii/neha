@@ -768,7 +768,7 @@ pub async fn claim_command(
 /// Always preserves:
 /// - In-flight `claim_command` rows (`result IS NULL AND last_seq = 0`).
 /// - Unsettled `running` / `queued` placeholders (`settled != true`).
-/// - Receipts referenced by an active (`queued`/`running`/`waiting`) `proj_runs` row.
+/// - Receipts referenced by an active (`queued`/`running`/`waiting`) `runs` row.
 /// - Legacy pre-v48 `created_at = 0` rows until their `last_seq <= floor_seq`.
 pub async fn prune_expired_commands_batch(
     exec: &mut DbExec<'_>,
@@ -801,7 +801,7 @@ pub async fn prune_expired_commands_batch(
                 ) ELSE false END \
               ) \
               AND NOT EXISTS ( \
-                SELECT 1 FROM proj_runs r \
+                SELECT 1 FROM runs r \
                 WHERE ",
         )
         .where_space_of("r")
@@ -836,7 +836,7 @@ pub async fn prune_expired_commands_batch(
                 ) ELSE 0 END \
               ) \
               AND NOT EXISTS ( \
-                SELECT 1 FROM proj_runs r \
+                SELECT 1 FROM runs r \
                 WHERE r.status IN ('queued', 'running', 'waiting') \
                   AND r.command_id = c.command_id \
               ) \

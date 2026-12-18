@@ -1215,12 +1215,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     /// every archive read and write below is a silent no-op, which is what
     /// keeps an expanded but not yet contracted schema safe for N-1 readers.
     fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
-    /// Reports whether this backend has contracted past schema 49 (`proj_run_actions`
-    /// authoritative + `proj_messages.bot_id` backfilled) and may stop dual-writing
-    /// `proj_runs.actions_json` and read `proj_messages.bot_id` directly.
-    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
     /// Installs the Workspace archive idle-days and always-on policy.
     ///
     /// The default policy disables archiving (`idle_days == 0`), so a backend
@@ -2496,9 +2490,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     }
     fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).workspace_archives_ready()
-    }
-    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        (**self).run_actions_sot_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         (**self).set_workspace_archive_policy(policy)

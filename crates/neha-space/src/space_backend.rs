@@ -303,7 +303,7 @@ impl SqliteSpaceBackend {
             return Ok(None);
         };
         let additive_projections_present: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proj_file_scopes')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_scopes')",
         )
         .fetch_one(&mut *connection)
         .await?;

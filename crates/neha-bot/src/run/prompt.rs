@@ -1312,7 +1312,7 @@ fn model_message_with_text(
 /// One Chat-history entry the prompt holds, with the record cursor a
 /// compaction boundary names.
 ///
-/// The prompt is built from `proj_messages`, whose row for one Message ID is
+/// The prompt is built from `messages`, whose row for one Message ID is
 /// its last write across the Space. A compaction summarizes a prefix of this
 /// list, so this captured cursor is the only correct `up_to_seq`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

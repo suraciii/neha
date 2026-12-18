@@ -965,7 +965,7 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Reads active (`queued`, `running`, `waiting`) Standing Work Runs via
-    /// `proj_runs_standing_active` and point-reads each candidate from Hot.
+    /// `runs_standing_active` and point-reads each candidate from Hot.
     async fn admitted_in_hour_excluding(
         &self,
         now: Timestamp,

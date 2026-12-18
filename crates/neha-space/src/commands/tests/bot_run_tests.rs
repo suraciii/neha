@@ -2268,7 +2268,7 @@ mod approval {
                         json!({}),
                     )
                     .await;
-                // Evict the terminal Run from Hot state so only `proj_runs` holds its durable flag.
+                // Evict the terminal Run from Hot state so only `runs` holds its durable flag.
                 space.state.write().unwrap().runs.remove(&run_id);
             }
         };
@@ -2286,7 +2286,7 @@ mod approval {
 
         // 1. Evicted CLEAN consumed delivery: sync Hot-only scan fails closed,
         // while async approval + bound SSH recheck resolve `tainted == Some(false)`
-        // from `proj_runs` and keep the lasting Allow rule active.
+        // from `runs` and keep the lasting Allow rule active.
         panel.space.state.write().unwrap().replies.insert(
             panel.run.id,
             vec![neha::record::RunReply {
@@ -3266,7 +3266,7 @@ mod taint {
         );
 
         // Even after tainted_parent finishes and is evicted from Hot state,
-        // cold replay through proj_runs still marks turn2 tainted.
+        // cold replay through runs still marks turn2 tainted.
         space
             .plane
             .store

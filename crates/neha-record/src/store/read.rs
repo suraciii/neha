@@ -18,7 +18,7 @@ use neha::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::entities::{ActionDto, StepDto};
+use crate::entities::StepDto;
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MemoryRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
     VaultRequestRow,
@@ -79,7 +79,7 @@ pub struct HistoryRequest {
 /// It answers whether any Bot wrote a Message in this Thread after `after` and
 /// at or before `upto`. The check reads the append-only cursor log, so a
 /// repeated Message ID still counts every time a Bot wrote it, even when a
-/// later human write is the row `proj_messages` keeps.
+/// later human write is the row `messages` keeps.
 #[derive(Clone, Debug)]
 pub struct BotReplyQuery {
     pub chat: Id,
@@ -188,7 +188,7 @@ pub struct HistorySnapshot {
     pub bot: Id,
     pub acting: Id,
     pub cutoff: Seq,
-    /// The snapshot's Messages come from `proj_messages` (which carries
+    /// The snapshot's Messages come from `messages` (which carries
     /// `bot_id` and thread metadata in one row per Message).
     pub messages: Vec<MessageView>,
     pub files: HashMap<HistoryKey, FileView>,
@@ -352,7 +352,7 @@ impl SteerMessages {
 /// The projected firing and/or quiet check for one Standing Work occurrence.
 #[derive(Clone, Debug, Default)]
 pub struct StandingOccurrence {
-    /// The recorded firing row from `proj_standing_firings`, if any.
+    /// The recorded firing row from `standing_firings`, if any.
     pub firing: Option<crate::state::StandingWorkFireView>,
     /// The earliest quiet check Run for `(work, scheduled_at)`, if any.
     pub check_run: Option<Id>,
@@ -549,7 +549,7 @@ impl StoreReader {
     }
 
     /// Reads terminal quiet check Runs whose `(work, scheduled_at)` has no
-    /// firing row in `proj_standing_firings`, in `seq ASC` order.
+    /// firing row in `standing_firings`, in `seq ASC` order.
     pub async fn standing_unfired_checks(&self) -> Result<Vec<Id>, StoreError> {
         self.backend
             .projection_read(ReadRequest::StandingUnfiredChecks)
@@ -581,7 +581,7 @@ impl StoreReader {
             .thread()
     }
 
-    /// Point-reads File views belonging to `chat` from `proj_file_scopes`.
+    /// Point-reads File views belonging to `chat` from `file_scopes`.
     pub async fn files_in_scope(
         &self,
         chat: Id,
@@ -609,7 +609,7 @@ impl StoreReader {
             .compaction()
     }
 
-    /// Reads all Questions in a Conversation from `proj_questions`, oldest first.
+    /// Reads all Questions in a Conversation from `questions`, oldest first.
     pub async fn questions_in(
         &self,
         chat: Id,
@@ -620,7 +620,7 @@ impl StoreReader {
             .questions()
     }
 
-    /// Reads one Question by identifier from `proj_questions`.
+    /// Reads one Question by identifier from `questions`.
     pub async fn question_by_id(
         &self,
         question: Id,
@@ -631,7 +631,7 @@ impl StoreReader {
             .question()
     }
 
-    /// Reads one Approval by identifier from `proj_approvals`.
+    /// Reads one Approval by identifier from `approvals`.
     pub async fn approval_by_id(
         &self,
         approval: Id,
@@ -1091,7 +1091,7 @@ pub fn truncate_preview_text(text: &str) -> String {
     text[..end].to_owned()
 }
 
-/// Paginated or single-Message query against `proj_messages`.
+/// Paginated or single-Message query against `messages`.
 #[derive(Clone, Debug)]
 pub struct MessagePageQuery {
     pub chat: Id,
@@ -1257,7 +1257,7 @@ pub struct DeliveryContextQuery {
 /// The Runs and cursors a finished Subagent's delivery decides with.
 ///
 /// The projection narrows the active main Runs in `(bot, chat, acting)` via
-/// `proj_runs_active_bot`; the caller point-reads each ID on Hot to check its
+/// `runs_active_bot`; the caller point-reads each ID on Hot to check its
 /// live status, origin, and anchor Message Thread. When requested, the cursor
 /// log bounds automatic wake-ups since the Thread's latest human cursor.
 #[derive(Clone, Debug, Default)]
@@ -1342,7 +1342,7 @@ pub struct ProjectionMetrics {
     pub queued: u64,
     pub running: u64,
     pub waiting: u64,
-    /// `proj_approvals.decided IS NULL`, matching Hot's count, which includes
+    /// `approvals.decided IS NULL`, matching Hot's count, which includes
     /// expired but still undecided approvals.
     pub approvals_pending: u64,
     pub recent_runs: Vec<ProjectionRecentRun>,
@@ -2700,10 +2700,7 @@ impl RunRow {
                 .into_iter()
                 .map(StepView::from)
                 .collect(),
-            actions: json::<Vec<ActionDto>>(&self.actions_json)?
-                .into_iter()
-                .map(ActionView::from)
-                .collect(),
+            actions: Vec::new(),
             plan: json(&self.plan_json)?,
             waiting: optional_json(self.waiting_json)?,
         })
