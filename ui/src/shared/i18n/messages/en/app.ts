@@ -879,10 +879,9 @@ const app = {
   "chat.subagent.stopFailed": "This Subagent could not be stopped.",
   "chat.subagent.stopping": "Stopping…",
   "chat.subagent.title": "Subagents",
-  "chat.suggestion.delegate": "Create a research assistant that cites its sources.",
-  "chat.suggestion.hello": "What can you help me with?",
-  "chat.suggestion.plan": "Help me break a task into steps.",
-  "chat.suggestion.work": "What do you need from me to get started?",
+  "chat.suggestion.capability": "Tell me what you can do best for me now.",
+  "chat.suggestion.focus": "Help me pick the one thing to finish today.",
+  "chat.suggestion.followUp": "Break this week into steps and follow up.",
   "chat.takeover.accepted":
     "You accepted; choose Take control to claim the screen, or Not now to withdraw and continue without you.",
   "chat.takeover.heading": "asks you to take over",

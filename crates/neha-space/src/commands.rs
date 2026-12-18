@@ -147,6 +147,7 @@ pub(crate) mod space_info;
 pub(crate) mod standing;
 pub(crate) mod standing_loop;
 pub(crate) mod subagents;
+pub(crate) mod suggestions;
 mod takeover;
 mod vault;
 use crate::commands::approvals::{
@@ -463,6 +464,12 @@ pub struct CommandContext<'a> {
     pub(crate) directory: &'a dyn crate::seam::SpaceDirectory,
     /// The immutable identifier of this Space.
     pub(crate) space_id: &'a str,
+    /// The command plane this context belongs to.
+    ///
+    /// A handler reaches a shared helper that owns assembled handles — the
+    /// lightweight read-only LLM assist and its suggestion cache — through
+    /// this one owner instead of copying those handles into every context.
+    pub(crate) plane: &'a CommandPlane,
     /// Deployment hosted Models and Space credit accounting, when this Space
     /// runs under a Control Plane that hosts Models.
     pub(crate) models: Option<&'a Arc<dyn crate::seam::DelegatedModels>>,
@@ -1175,6 +1182,9 @@ async fn execute_inner(
                 ))
                 .map_err(json_error)
             })
+        }
+        CommandCall::ChatSuggestions { bot, locale } => {
+            suggestions::chat_suggestions(context, account, bot, locale.as_deref()).await
         }
         CommandCall::ApprovalList { chat } => {
             let pending_approvals = context

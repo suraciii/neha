@@ -88,6 +88,8 @@ pub struct CommandPlane {
     pub(crate) secrets: Arc<Secrets>,
     /// The shared lightweight read-only LLM helper.
     pub(crate) assist: crate::assist_llm::Assist,
+    /// The command layer's in-memory cache of validated empty-Chat suggestions.
+    pub(crate) suggestions: crate::commands::suggestions::SuggestionCache,
     #[doc(hidden)]
     pub identity: Identity,
     pub(crate) links: Arc<ComputerLinks>,
@@ -292,6 +294,7 @@ impl CommandPlane {
             authority: self.authority.as_ref(),
             directory: self.directory.as_ref(),
             space_id: &self.space_id,
+            plane: self,
             models: self.models.as_ref(),
             quota_reservations: &self.quota_reservations,
         }
@@ -321,6 +324,19 @@ impl CommandPlane {
         prompt: crate::assist_llm::AssistPrompt,
     ) -> Option<String> {
         self.assist.complete(self, acting, prompt).await
+    }
+
+    /// Runs the shared lightweight assist helper without caching its raw reply.
+    ///
+    /// A caller that validates the reply itself uses this path so an invalid
+    /// or off-spec answer is retried on the next call instead of being served
+    /// from the assist cache; only the caller's own validated result is kept.
+    pub(crate) async fn assist_complete_uncached(
+        &self,
+        acting: Id,
+        prompt: crate::assist_llm::AssistPrompt,
+    ) -> Option<String> {
+        self.assist.complete_uncached(self, acting, prompt).await
     }
 
     /// Reads the Deployment's current plugin settings and OAuth clients.

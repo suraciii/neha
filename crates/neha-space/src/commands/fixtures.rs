@@ -53,6 +53,7 @@ impl TestSpace {
         Self::open_with(
             None,
             Arc::new(crate::server::test_support::TestSessionAuthority),
+            None,
         )
         .await
     }
@@ -60,12 +61,25 @@ impl TestSpace {
     pub(crate) async fn open_with_authority(
         authority: Arc<dyn crate::seam::SessionAuthority>,
     ) -> Self {
-        Self::open_with(None, authority).await
+        Self::open_with(None, authority, None).await
+    }
+
+    /// Opens a Space whose shared assist helper uses a custom timeout, so a
+    /// command test can prove its silent fallback without waiting four seconds.
+    #[cfg(test)]
+    pub(crate) async fn open_with_assist_timeout(timeout: std::time::Duration) -> Self {
+        Self::open_with(
+            None,
+            Arc::new(crate::server::test_support::TestSessionAuthority),
+            Some(timeout),
+        )
+        .await
     }
 
     async fn open_with(
         worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
         authority: Arc<dyn crate::seam::SessionAuthority>,
+        assist_timeout: Option<std::time::Duration>,
     ) -> Self {
         let hosted_workers = worker_runtime.is_some();
         let directory = tempfile::tempdir().unwrap();
@@ -127,7 +141,13 @@ impl TestSpace {
             local_plugins: Some(crate::local::local_plugin_root(&home)),
             blobs: Arc::new(blobs),
             secrets,
-            assist: crate::assist_llm::Assist::new(Arc::clone(&model)),
+            assist: match assist_timeout {
+                Some(timeout) => {
+                    crate::assist_llm::Assist::with_timeout(Arc::clone(&model), timeout)
+                }
+                None => crate::assist_llm::Assist::new(Arc::clone(&model)),
+            },
+            suggestions: crate::commands::suggestions::SuggestionCache::new(),
             identity,
             links: Arc::new(if hosted_workers {
                 ComputerLinks::with_hosted_workers()

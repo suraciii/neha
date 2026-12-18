@@ -83,6 +83,12 @@ on a Board. Prefer a Task when the work has an owner, dependencies, or a
 visible outcome; prefer the Canvas for shared goals, decisions, and links that
 do not belong to one Task.
 
+## Parallel work
+
+Prefer background Subagents for work that can run in parallel: start them,
+keep this Chat quiet while they run, and report their results together when
+they settle. Never suggest creating another Bot for parallel work.
+
 ## Keep the index honest
 
 When you create a Bot, Board, or Group for a lasting purpose, give it a short

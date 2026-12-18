@@ -61,6 +61,7 @@ import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
+import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS } from "./suggestions";
 import type { MessageTimelineController } from "./useMessageTimeline";
 
 type MessageTimelineProps = Pick<
@@ -127,6 +128,9 @@ type MessageTimelineProps = Pick<
   timeline: MessageTimelineController;
   thread?: string;
   modelReadiness?: BotModelReadiness;
+  // Whether the page has read the Space's Model list. Suggestions wait for
+  // it: the empty Chat must not spend a Model call before it knows one exists.
+  modelsLoaded?: boolean;
   justConnected?: boolean;
   privateOwnBot?: boolean;
   allowPersonalProviders?: boolean;
@@ -254,6 +258,76 @@ function actionCount(summary: RunSummary) {
 export default function MessageTimeline(props: MessageTimelineProps) {
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
   const unavailable = () => props.chat?.bot_usable === false;
+  // Three starting prompts open the empty Chat at once. The static copy
+  // renders immediately; a Model's three suggestions replace it in place
+  // when they arrive, unless the reader has already started drafting.
+  const [liveSuggestions, setLiveSuggestions] = createSignal<string[] | null>(null);
+  let draftTouched = false;
+  let suggestionsRequest = 0;
+  onCleanup(() => {
+    suggestionsRequest += 1;
+  });
+  createEffect(
+    () => props.draft !== "",
+    (hasDraft) => {
+      if (hasDraft) draftTouched = true;
+    },
+  );
+  createEffect(
+    () => {
+      const botId = props.bot?.id;
+      const conversation = props.conversationId;
+      const language = locale();
+      // Reading the hello revision makes the effect run once the connection
+      // greets; the capability answer then waits for a Space at protocol 40.
+      props.commands.connectionRevision?.();
+      const compatible = props.commands.supportsChatSuggestions?.() ?? true;
+      const modelReady = props.modelReadiness === undefined || props.modelReadiness === "ready";
+      const modelsLoaded = props.modelsLoaded ?? true;
+      const blocked =
+        props.group != null ||
+        unavailable() ||
+        !modelReady ||
+        !modelsLoaded ||
+        !compatible ||
+        untrack(() => !props.onSuggest);
+      const empty = props.conversationLoaded && untrack(() => props.messages.length === 0);
+      return { botId, conversation, language, blocked, empty };
+    },
+    ({ botId, conversation, language, blocked, empty }) => {
+      // Reading the draft untracked keeps typing from cancelling or restarting
+      // an in-flight request; the response itself decides whether to apply.
+      draftTouched = untrack(() => props.draft !== "");
+      const request = ++suggestionsRequest;
+      setLiveSuggestions(null);
+      // An empty Chat that already holds a draft, or a Model list that is not
+      // loaded yet, would spend a Model call nobody can see: skip it.
+      if (!botId || !conversation || blocked || !empty || untrack(() => props.draft !== "")) return;
+      const requested = language.startsWith("zh") ? "zh" : "en";
+      void props.commands
+        .command("chat_suggestions", { bot: botId, locale: requested })
+        .then((answer) => {
+          if (
+            request !== suggestionsRequest ||
+            draftTouched ||
+            props.draft !== "" ||
+            props.messages.length > 0
+          ) {
+            return;
+          }
+          const suggestions = liveSuggestionsFrom(answer);
+          if (suggestions !== null) setLiveSuggestions(suggestions);
+        })
+        .catch(() => {
+          // The command arrived with protocol 40, so an older Space refuses
+          // this client's hello before any request leaves; any other refusal
+          // or timeout keeps the static copy silently. The reader is never
+          // interrupted.
+        });
+    },
+  );
+  const staticSuggestions = () => STATIC_SUGGESTION_KEYS.map((key) => t(key));
+  const shownSuggestions = () => liveSuggestions() ?? staticSuggestions();
   const canControl = () =>
     computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
   // The Chat's Home Computer is this machine. The unpaired Local Space record
@@ -869,21 +943,20 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     props.draft === ""
                   }
                 >
-                  <div class="chat__suggestions">
-                    <For each={props.bot?.primary === true ? managerSuggestions : suggestions}>
-                      {(suggestion) => {
-                        const text = () => t(suggestion);
-                        return (
-                          <button
-                            class="chat__suggestion"
-                            type="button"
-                            onClick={() => props.onSuggest?.(text())}
-                          >
-                            {text()}
-                            <Icon name="arrow-up-right" size="sm" />
-                          </button>
-                        );
-                      }}
+                  <div
+                    class={`chat__suggestions${liveSuggestions() !== null ? " chat__suggestions--live" : ""}`}
+                  >
+                    <For each={shownSuggestions()}>
+                      {(text) => (
+                        <button
+                          class="chat__suggestion"
+                          type="button"
+                          onClick={() => props.onSuggest?.(text)}
+                        >
+                          {text}
+                          <Icon name="arrow-up-right" size="sm" />
+                        </button>
+                      )}
                     </For>
                   </div>
                 </Show>
@@ -1487,17 +1560,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     </>
   );
 }
-
-const suggestions = [
-  "chat.suggestion.hello",
-  "chat.suggestion.work",
-  "chat.suggestion.plan",
-] as const;
-const managerSuggestions = [
-  "chat.suggestion.hello",
-  "chat.suggestion.plan",
-  "chat.suggestion.delegate",
-] as const;
 
 // The boundary a Chat's compaction left. The mark starts closed and shows no
 // summary; choosing it opens the summary the Model reads in place of the

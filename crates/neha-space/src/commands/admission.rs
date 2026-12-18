@@ -212,6 +212,9 @@ command_specs! {
         CommandCall::RunTrace(_) => Spec::read(),
         CommandCall::RunItemDetail(_) => Spec::read(),
         CommandCall::AttentionList => Spec::read(),
+        // Reading suggestions for an empty Chat records no event; any Model
+        // call it makes goes through the existing metered assist path.
+        CommandCall::ChatSuggestions { .. } => Spec::read(),
         CommandCall::ApprovalList { .. } => Spec::read(),
         CommandCall::QuestionList { .. } => Spec::read(),
         CommandCall::RuleList { .. } => Spec::read(),
