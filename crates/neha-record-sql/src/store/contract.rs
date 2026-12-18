@@ -4604,8 +4604,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     let push = reader
         .push_notifications(PushNotificationRequest {
             runs: vec![parent_run],
-            messages: vec![],
-            bots: vec![],
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -5474,6 +5473,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
             approvals: vec![approval],
             tasks: vec![task],
             pages: vec![page],
+            vault_requests: Vec::new(),
         })
         .await
         .unwrap();
@@ -5559,7 +5559,8 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     assert_eq!(rebuilt_seq, last_seq);
     assert_eq!(rebuilt_two.users.len(), rebuilt_one.users.len());
     assert!(rebuilt_two.questions.contains_key(&question));
-    assert!(rebuilt_two.approvals.iter().any(|a| a.approval == approval));
+    assert!(rebuilt_two.approvals.is_empty());
+    assert!(reader.approval_by_id(approval).await.unwrap().is_some());
     assert_eq!(
         fixture
             .store

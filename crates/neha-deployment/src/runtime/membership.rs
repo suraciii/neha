@@ -239,6 +239,7 @@ impl Hosting {
         runtime
             .server
             .departure_impact(local.id)
+            .await
             .map_err(|_| HostingError::Unavailable("the Space is unavailable".to_owned()))
     }
 

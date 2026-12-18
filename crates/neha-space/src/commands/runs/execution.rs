@@ -23,7 +23,7 @@ use crate::commands::runs::{
     McpCredentialFuture, RunMcpCapabilities, RunRuntime, StdioSpecFuture, discover_tools,
     ssh_runtime,
 };
-use crate::commands::{selected_mcp_credential, stdio_spec};
+use crate::commands::{selected_mcp_credential, stdio_spec, store_error};
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
@@ -113,15 +113,18 @@ pub(crate) async fn finish_quiet_run(
         .standing_command
         .clone()
         .ok_or_else(|| ApiError::internal("the quiet check has no recorded command"))?;
-    let (approval, existing_action) = {
+    let approval = store
+        .reader()
+        .latest_approvals_for_runs(&[pending.run])
+        .await
+        .map_err(store_error)?
+        .remove(&pending.run);
+    let existing_action = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        (
-            state.latest_approval(pending.run).cloned(),
-            state
-                .runs
-                .get(&pending.run)
-                .and_then(|run| run.actions.first().cloned()),
-        )
+        state
+            .runs
+            .get(&pending.run)
+            .and_then(|run| run.actions.first().cloned())
     };
     if let Some(action) = existing_action {
         if !action.finished {
@@ -573,12 +576,22 @@ async fn finish_quiet_terminal(
         Some(taint.external),
         false,
     );
+    let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
+        &store.reader(),
+        state,
+        &[pending.run],
+    )
+    .await
+    .map_err(store_error)?
+    .remove(&pending.run);
     let mut drafts = Vec::new();
-    if let Some(expired) = state
-        .read()
-        .ok()
-        .and_then(|state| neha_bot::run::drafts::close_pending_approval_draft(&state, pending.run))
-    {
+    if let Some(expired) = state.read().ok().and_then(|state| {
+        neha_bot::run::drafts::close_pending_approval_draft_with(
+            &state,
+            pending.run,
+            pending_approval.as_ref(),
+        )
+    }) {
         drafts.push(expired);
     }
     drafts.push(draft);
@@ -620,12 +633,22 @@ async fn finish_quiet_cancelled(
         Some(taint.external),
         false,
     );
+    let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
+        &store.reader(),
+        state,
+        &[pending.run],
+    )
+    .await
+    .map_err(store_error)?
+    .remove(&pending.run);
     let mut drafts = Vec::new();
-    if let Some(expired) = state
-        .read()
-        .ok()
-        .and_then(|state| neha_bot::run::drafts::close_pending_approval_draft(&state, pending.run))
-    {
+    if let Some(expired) = state.read().ok().and_then(|state| {
+        neha_bot::run::drafts::close_pending_approval_draft_with(
+            &state,
+            pending.run,
+            pending_approval.as_ref(),
+        )
+    }) {
         drafts.push(expired);
     }
     drafts.push(draft);

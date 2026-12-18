@@ -44,6 +44,34 @@ pub fn forms_cycle(state: &State, task: Id, needs: &[Id]) -> bool {
     forms_cycle_access(state, task, needs)
 }
 
+/// Whether replacing one Task's needs would make a cycle within a SQL-fetched
+/// transitive dependency closure map.
+pub fn forms_cycle_in_map(
+    tasks: &std::collections::HashMap<Id, TaskView>,
+    task: Id,
+    needs: &[Id],
+) -> bool {
+    fn depends_on_map(
+        tasks: &std::collections::HashMap<Id, TaskView>,
+        from: Id,
+        target: Id,
+        seen: &mut std::collections::HashSet<Id>,
+    ) -> bool {
+        if !seen.insert(from) {
+            return false;
+        }
+        let Some(view) = tasks.get(&from) else {
+            return false;
+        };
+        view.needs
+            .iter()
+            .any(|need| *need == target || depends_on_map(tasks, *need, target, seen))
+    }
+    needs
+        .iter()
+        .any(|need| depends_on_map(tasks, *need, task, &mut std::collections::HashSet::new()))
+}
+
 fn forms_cycle_access<S: StateAccess>(state: &S, task: Id, needs: &[Id]) -> bool {
     needs
         .iter()

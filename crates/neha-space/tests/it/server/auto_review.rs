@@ -1951,10 +1951,11 @@ async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery 
     for _ in 0..500 {
         let waiting = running
             .test_fields()
-            .state
-            .read()
+            .store
+            .reader()
+            .approvals_for_run(delivery)
+            .await
             .unwrap()
-            .approvals
             .iter()
             .any(|approval| approval.run == delivery);
         if waiting {
@@ -1965,10 +1966,11 @@ async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery 
     assert!(
         running
             .test_fields()
-            .state
-            .read()
+            .store
+            .reader()
+            .approvals_for_run(delivery)
+            .await
             .unwrap()
-            .approvals
             .iter()
             .any(|approval| approval.run == delivery),
         "the delivery Run asks before its management write"

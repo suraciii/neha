@@ -389,7 +389,7 @@ where
             chosen.retain(|bot| *bot != data.bot);
         }
     }
-    state.retain_memories(|memory| memory.bot != data.bot);
+    state.retain_memories(|_, memory| memory.bot != data.bot);
     state.retain_rules(|rule| rule.bot != data.bot);
     state.retain_computer_grants(|(_, bot)| *bot != data.bot);
     state.retain_skills(|skill| skill.bot != Some(data.bot));

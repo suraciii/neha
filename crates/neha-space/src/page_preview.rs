@@ -314,14 +314,28 @@ pub(crate) async fn pending(
     State(server): State<std::sync::Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
 ) -> Result<Json<PendingPages>, ApiError> {
-    let pages = server.page_previews.pending_for(account.id);
+    let pending = server.page_previews.pending_for(account.id);
+    let ids: Vec<Id> = pending.iter().map(|page| page.page).collect();
+    let projected: std::collections::HashMap<Id, neha::surface::PageView> = server
+        .store
+        .reader()
+        .pages_by_ids(&ids, None)
+        .await
+        .map_err(|_| ApiError::internal("the Pages could not be read"))?
+        .into_iter()
+        .map(|page| (page.id, page))
+        .collect();
     let state = server
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    let pages = pages
+    let pages = pending
         .into_iter()
-        .filter(|page| state.page_readable(page.page, account.id))
+        .filter(|page| {
+            projected.get(&page.page).is_some_and(|view| {
+                state.can_read_page(&view.access, view.owner, view.chat, account.id)
+            })
+        })
         .collect();
     Ok(Json(PendingPages { pages }))
 }
@@ -352,7 +366,7 @@ pub(crate) async fn upload(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !state.page_readable(page, account.id) {
+        if !state.can_read_page(&current.access, current.owner, current.chat, account.id) {
             return Err(ApiError::not_found("no such Page"));
         }
     }

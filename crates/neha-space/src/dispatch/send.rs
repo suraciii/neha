@@ -1074,10 +1074,12 @@ async fn plan_send(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            neha_bot::expiry::due_request(
+            neha_bot::expiry::due_request_with(
                 &state,
                 &context.expiry,
                 crate::state::waits::ExpirableWait::Question(question.question),
+                None,
+                None,
             )
         };
         if let Some(due) = due {

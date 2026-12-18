@@ -18,7 +18,7 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 48 baseline, which already writes Host schema 16 (matching this build).
+// 49 baseline, which already writes Host schema 16 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 
 const CREATE_RETIRED_V39_SQL: &str = "\
@@ -101,8 +101,8 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space 48 / Host 16 baseline. A 48/48
-        // fixture is its fresh baseline; 47/47 with preserved v37..v48 objects
+        // The old binary is the pinned Space 49 / Host 16 baseline. A 49/49
+        // fixture is its fresh baseline; 48/48 with preserved v37..v49 objects
         // is the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
@@ -112,27 +112,24 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
-        // The Space N-1 (schema 48) baseline predates schema 49
-        // `proj_run_actions.screenshot_generation`, `proj_messages.bot_id`, and
-        // `proj_standing_firings_admitted`, and still carries retired
-        // `proj_runs_standing_seq`; only `--expand` adds the v49 objects while
-        // the old binary keeps serving, and only `--contract` drops
-        // `proj_runs_standing_seq`.
-        sqlx::query("DROP INDEX IF EXISTS proj_standing_firings_admitted")
-            .execute(&admin)
-            .await?;
-        sqlx::query("ALTER TABLE proj_run_actions DROP COLUMN IF EXISTS screenshot_generation")
-            .execute(&admin)
-            .await?;
-        sqlx::query("ALTER TABLE proj_messages DROP COLUMN IF EXISTS bot_id")
-            .execute(&admin)
-            .await?;
-        sqlx::query(
-            "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
-             ON proj_runs(space_id, standing_work_id, seq DESC)",
-        )
-        .execute(&admin)
-        .await?;
+        // The Space N-1 (schema 49) baseline predates schema 50 `memories`,
+        // `vault_requests`, and `vault_uses` tables plus the `proj_tasks`
+        // lookup indexes; only `--expand` adds those v50 objects while the
+        // old binary keeps serving.
+        for index in [
+            "proj_tasks_group_thread",
+            "proj_tasks_bound",
+            "proj_tasks_assignee",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))
+                .execute(&admin)
+                .await?;
+        }
+        for table in ["vault_uses", "vault_requests", "memories"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+                .execute(&admin)
+                .await?;
+        }
 
         Ok(Self {
             _root: root,
@@ -325,21 +322,26 @@ impl Rollout {
         Ok((space.0, space.1, host.0, host.1))
     }
 
-    async fn v49_objects_present(&self) -> Result<bool> {
+    async fn v50_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        let columns = neha_space::postgres::v49_schema_present(&mut conn).await?;
-        let index: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 \
+        let tables = neha_space::postgres::v50_schema_present(&mut conn).await?;
+        let indexes: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) \
              FROM pg_catalog.pg_index i \
              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = current_schema() \
-               AND c.relname = 'proj_standing_firings_admitted' \
-               AND i.indisvalid)",
+               AND c.relname = ANY($1) \
+               AND i.indisvalid",
         )
+        .bind([
+            "proj_tasks_group_thread",
+            "proj_tasks_bound",
+            "proj_tasks_assignee",
+        ])
         .fetch_one(&mut *conn)
         .await?;
-        Ok(columns && index)
+        Ok(tables && indexes == 3)
     }
 
     async fn cleanup(self) -> Result<()> {
@@ -366,8 +368,8 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        !rollout.v49_objects_present().await?,
-        "the N-1 fixture must predate schema 49 columns and proj_standing_firings_admitted"
+        !rollout.v50_objects_present().await?,
+        "the N-1 fixture must predate schema 50 tables and proj_tasks lookup indexes"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -401,16 +403,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         assert!(present, "expand must keep retired {table} until contract");
     }
     assert!(
-        rollout.v49_objects_present().await?,
-        "expand must add schema 49 columns and proj_standing_firings_admitted"
-    );
-    let retired_index_present: bool =
-        sqlx::query_scalar("SELECT to_regclass('proj_runs_standing_seq') IS NOT NULL")
-            .fetch_one(&rollout.admin)
-            .await?;
-    assert!(
-        retired_index_present,
-        "expand must keep retired proj_runs_standing_seq until contract"
+        rollout.v50_objects_present().await?,
+        "expand must add schema 50 tables and proj_tasks lookup indexes"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")

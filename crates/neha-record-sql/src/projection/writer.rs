@@ -475,6 +475,73 @@ async fn delete_one(
                 .bind(*page);
             exec.execute(pages).await?;
         }
+        ProjectionMutation::PageBotDelete {
+            bot_id,
+            keep_page_ids,
+        } => {
+            let keep: Vec<String> = keep_page_ids.iter().map(Id::to_string).collect();
+            let mut versions = exec.sql();
+            versions
+                .push("DELETE FROM proj_page_versions WHERE ")
+                .where_space()
+                .push("page_id IN (SELECT page_id FROM proj_pages WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(*bot_id)
+                .push(" AND read_only = 0");
+            if !keep.is_empty() {
+                versions
+                    .push(" AND NOT (page_id ")
+                    .in_strings(&keep)
+                    .push(")");
+            }
+            versions.push(")");
+            exec.execute(versions).await?;
+
+            let mut pages = exec.sql();
+            pages
+                .push("DELETE FROM proj_pages WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(*bot_id)
+                .push(" AND read_only = 0");
+            if !keep.is_empty() {
+                pages.push(" AND NOT (page_id ").in_strings(&keep).push(")");
+            }
+            exec.execute(pages).await?;
+        }
+        ProjectionMutation::TaskScopeDelete { group_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM proj_tasks WHERE ")
+                .where_space()
+                .push("group_id = ")
+                .bind(*group_id);
+            exec.execute(q).await?;
+        }
+        ProjectionMutation::MemoryBotDelete { bot_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM memories WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(*bot_id);
+            exec.execute(q).await?;
+        }
+        ProjectionMutation::VaultRequestBotDelete { bot_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM vault_requests WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(*bot_id);
+            exec.execute(q).await?;
+        }
+        ProjectionMutation::VaultRequestScopeDelete { chat_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM vault_requests WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(*chat_id);
+            exec.execute(q).await?;
+        }
         ProjectionMutation::PageVersionsDelete(page) => {
             let mut q = exec.sql();
             q.push("DELETE FROM proj_page_versions WHERE ")
@@ -654,33 +721,37 @@ async fn upsert_rows(
         }
         q.push(")");
     }
-    q.on_conflict(primary_key).push(" DO UPDATE SET ");
-    let mut first_update = true;
-    for column in columns {
-        if primary_key.contains(column) {
-            continue;
-        }
-        if !first_update {
-            q.push(", ");
-        }
-        first_update = false;
-        if table == ProjectionTable::StandingFirings && *column == "seq" {
-            // Status-only updates do not repeat StandingWorkFired.
-            q.push("seq = COALESCE(excluded.seq, proj_standing_firings.seq)");
-        } else if table == ProjectionTable::Actions && *column == "seq" {
-            // Preserve `ActionStarted.seq` on `ActionFinished` updates so
-            // `ORDER BY step, seq, action_id` matches action insertion order.
-            q.push("seq = proj_run_actions.seq");
-        } else if table == ProjectionTable::Runs && *column == "thread_id" {
-            // An older snapshot has no captured Thread. Keep the row's
-            // existing Thread instead of clearing it to NULL.
-            q.push(
-                "thread_id = CASE WHEN excluded.thread_id IS NOT NULL THEN excluded.thread_id \
-                 WHEN excluded.seq > proj_runs.seq THEN NULL \
-                 ELSE proj_runs.thread_id END",
-            );
-        } else {
-            q.push(column).push(" = excluded.").push(column);
+    let update_columns: Vec<&str> = columns
+        .iter()
+        .copied()
+        .filter(|column| !primary_key.contains(column))
+        .collect();
+    if update_columns.is_empty() {
+        q.on_conflict(primary_key).push(" DO NOTHING");
+    } else {
+        q.on_conflict(primary_key).push(" DO UPDATE SET ");
+        for (index, column) in update_columns.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            if table == ProjectionTable::StandingFirings && *column == "seq" {
+                // Status-only updates do not repeat StandingWorkFired.
+                q.push("seq = COALESCE(excluded.seq, proj_standing_firings.seq)");
+            } else if table == ProjectionTable::Actions && *column == "seq" {
+                // Preserve `ActionStarted.seq` on `ActionFinished` updates so
+                // `ORDER BY step, seq, action_id` matches action insertion order.
+                q.push("seq = proj_run_actions.seq");
+            } else if table == ProjectionTable::Runs && *column == "thread_id" {
+                // An older snapshot has no captured Thread. Keep the row's
+                // existing Thread instead of clearing it to NULL.
+                q.push(
+                    "thread_id = CASE WHEN excluded.thread_id IS NOT NULL THEN excluded.thread_id \
+                     WHEN excluded.seq > proj_runs.seq THEN NULL \
+                     ELSE proj_runs.thread_id END",
+                );
+            } else {
+                q.push(column).push(" = excluded.").push(column);
+            }
         }
     }
     exec.execute(q).await?;

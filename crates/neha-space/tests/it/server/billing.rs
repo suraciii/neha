@@ -894,11 +894,11 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
         loop {
             let failed = running
                 .test_fields()
-                .state
-                .read()
+                .store
+                .reader()
+                .task_by_id(task_id)
+                .await
                 .unwrap()
-                .tasks
-                .get(&task_id)
                 .is_some_and(|task| task.state == TaskState::Failed);
             if failed {
                 break;
@@ -1098,11 +1098,12 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
         loop {
             let approval = running
                 .test_fields()
-                .state
-                .read()
+                .store
+                .reader()
+                .approvals_for_run(check1)
+                .await
                 .unwrap()
-                .approvals
-                .iter()
+                .into_iter()
                 .find(|a| a.run == check1)
                 .map(|a| a.approval);
             if let Some(approval) = approval {

@@ -169,19 +169,15 @@ pub fn transfer_reads_outside(
 }
 
 /// Returns whether the source of one `transfer_file` action lies outside
-/// `target`, from the recorded card source or the `from_computer` name.
+/// `target`, from an already-resolved approval `transfer_from` (when one exists)
+/// or the `from_computer` argument.
 #[must_use]
-pub fn transfer_source_outside(
+pub fn transfer_source_outside_with_recorded(
     state: &crate::state::State,
-    action: Id,
+    recorded: Option<Option<Id>>,
     named: Option<&str>,
     target: Option<Id>,
 ) -> bool {
-    let recorded = state
-        .approvals
-        .iter()
-        .find(|approval| approval.action == action)
-        .map(|approval| approval.transfer_from);
     let Some(target) = target else {
         return true;
     };
@@ -214,6 +210,23 @@ pub fn transfer_source_outside(
         }
     };
     source != target
+}
+
+/// Returns whether the source of one `transfer_file` action lies outside
+/// `target`, from the recorded card source or the `from_computer` name.
+#[must_use]
+pub fn transfer_source_outside(
+    state: &crate::state::State,
+    action: Id,
+    named: Option<&str>,
+    target: Option<Id>,
+) -> bool {
+    let recorded = state
+        .approvals
+        .iter()
+        .find(|approval| approval.action == action)
+        .map(|approval| approval.transfer_from);
+    transfer_source_outside_with_recorded(state, recorded, named, target)
 }
 
 /// Encodes both taint levels into the one integer a projected Run row keeps.
@@ -284,6 +297,15 @@ struct SubagentTurns {
     hot: std::collections::HashMap<Id, Option<bool>>,
 }
 
+/// A `transfer_file` action whose recorded approval left Hot `State` and must
+/// be checked against `proj_approvals` for its recorded `transfer_from`.
+struct ColdTransferCheck {
+    run: Id,
+    action: Id,
+    home: Id,
+    fallback_outside: bool,
+}
+
 /// The evidence a Hot scan could not decide and the record must answer.
 struct ColdTaint {
     /// Consumed deliveries: a Run that is missing or is not `Some(false)`
@@ -291,6 +313,8 @@ struct ColdTaint {
     flags: Vec<Id>,
     /// Prior turns of one Subagent, enumerated from the record.
     turns: Option<SubagentTurns>,
+    /// `transfer_file` actions whose approval card left Hot state.
+    transfers: Vec<ColdTransferCheck>,
 }
 
 /// What a taint scan decided from Hot state alone.
@@ -508,7 +532,10 @@ fn parent_hot_axis(state: &crate::state::State, parent: Id, axis: Axis) -> (bool
     };
     match scan_hot_taint_inner(state, view, axis, false) {
         TaintScan::Known(tainted) => (tainted, Vec::new()),
-        TaintScan::Cold(cold) => (cold.turns.is_some(), cold.flags),
+        TaintScan::Cold(cold) => (
+            cold.turns.is_some() || !cold.transfers.is_empty(),
+            cold.flags,
+        ),
     }
 }
 
@@ -527,6 +554,7 @@ fn scan_hot_taint_inner(
     let mut cold = ColdTaint {
         flags: Vec::new(),
         turns: None,
+        transfers: Vec::new(),
     };
     // A Watcher trigger Run's own persisted command marks it: the fire derives
     // that command from the quiet check it ran. No other row and no prompt
@@ -584,14 +612,46 @@ fn scan_hot_taint_inner(
         .bots
         .get(&run.bot)
         .map(|bot| run.computer.unwrap_or(bot.computer));
-    if run.actions.iter().any(|action| {
-        action.finished
-            && (axis.action_taints(action, home)
-                || (action.status == neha::record::ActionStatus::Succeeded
-                    && reads_library_page(&action.tool, &action.arguments))
-                || (action.tool == "transfer_file" && transfer_reads_outside(state, action, home)))
-    }) {
-        tainted = true;
+    for action in run.actions.iter().filter(|action| action.finished) {
+        if axis.action_taints(action, home)
+            || (action.status == neha::record::ActionStatus::Succeeded
+                && reads_library_page(&action.tool, &action.arguments))
+        {
+            tainted = true;
+            continue;
+        }
+        if action.tool == "transfer_file" {
+            let named = action
+                .arguments
+                .get("from_computer")
+                .and_then(Value::as_str);
+            if let Some(approval) = state
+                .approvals
+                .iter()
+                .find(|approval| approval.action == action.id)
+            {
+                if transfer_source_outside_with_recorded(
+                    state,
+                    Some(approval.transfer_from),
+                    named,
+                    home,
+                ) {
+                    tainted = true;
+                }
+            } else {
+                let fallback_outside =
+                    transfer_source_outside_with_recorded(state, None, named, home);
+                match home {
+                    Some(home_id) => cold.transfers.push(ColdTransferCheck {
+                        run: run.id,
+                        action: action.id,
+                        home: home_id,
+                        fallback_outside,
+                    }),
+                    None => tainted = true,
+                }
+            }
+        }
     }
     for reply in state.run_replies(run.id) {
         // A detail read answers with the child's output or error. A plain list
@@ -644,7 +704,7 @@ fn scan_hot_taint_inner(
     if run.status.is_terminal() {
         return TaintScan::Known(true);
     }
-    if cold.flags.is_empty() && cold.turns.is_none() {
+    if cold.flags.is_empty() && cold.turns.is_none() && cold.transfers.is_empty() {
         TaintScan::Known(false)
     } else {
         TaintScan::Cold(cold)
@@ -773,6 +833,31 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis)
                 .or_else(|| axis.recorded_subagent(prior));
             if flag != Some(false) {
                 return true;
+            }
+        }
+    }
+    if !cold.transfers.is_empty() {
+        let mut by_run: std::collections::HashMap<Id, Vec<&ColdTransferCheck>> =
+            std::collections::HashMap::new();
+        for check in &cold.transfers {
+            by_run.entry(check.run).or_default().push(check);
+        }
+        for (run_id, checks) in by_run {
+            let Ok(approvals) = reader.approvals_for_run(run_id).await else {
+                return true;
+            };
+            for check in checks {
+                let outside = if let Some(approval) = approvals
+                    .iter()
+                    .find(|approval| approval.action == check.action)
+                {
+                    approval.transfer_from != Some(check.home)
+                } else {
+                    check.fallback_outside
+                };
+                if outside {
+                    return true;
+                }
             }
         }
     }

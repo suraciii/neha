@@ -3002,8 +3002,8 @@ async fn upgrades_a_version_forty_seven_database_with_commands_created_at() {
     assert_eq!(version, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        SCHEMA_VERSION,
-        "crossing the v47 boundary advances the reader gate"
+        47,
+        "a v47 database is now N-3: it upgrades, but keeps its older reader gate"
     );
     let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('commands')")
         .fetch_all(&mut connection)
@@ -3108,6 +3108,237 @@ async fn upgrades_a_version_forty_eight_database_to_schema_forty_nine() {
         retired_idx, 0,
         "retired proj_runs_standing_seq must be dropped"
     );
+
+    // Repeated migrate is idempotent.
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn upgrades_a_version_forty_nine_database_to_schema_fifty_and_backfills_v50_tables() {
+    use neha::id::Id;
+    use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use neha::vault::VaultKind;
+    use neha_record::entities::dto::{EntityPayload, MemoryDto, VaultRequestDto, VaultUseDto};
+
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // Roll back to a schema 49 shape: drop v50 tables and the 3 new proj_tasks
+    // indexes, then seed retired `memory`, `vault_request`, and `vault_use`
+    // rows in `space_entities`.
+    for index in [
+        "proj_tasks_group_thread",
+        "proj_tasks_bound",
+        "proj_tasks_assignee",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    for table in crate::schema::V50_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let memory_id = Id::new();
+    let request_id = Id::new();
+    let entry_id = Id::new();
+
+    let memory_view = neha_record::state::MemoryView {
+        memory: memory_id,
+        bot,
+        kind: MemoryKind::Note,
+        scope: MemoryScope::Owner,
+        scope_id: None,
+        author: bot,
+        author_bot: true,
+        acting: owner,
+        source: run,
+        source_kind: MemorySourceKind::Run,
+        text: "remembered in v49".to_owned(),
+        at: Timestamp::from_microseconds(1_000_000).unwrap(),
+        seq: Seq::from_i64(5).unwrap(),
+        superseded: false,
+        superseded_by: None,
+    };
+    let memory_json =
+        serde_json::to_string(&EntityPayload::Memory(MemoryDto::from(&memory_view))).unwrap();
+    let vault_request_view = neha_record::state::VaultRequestView {
+        request: request_id,
+        run,
+        chat,
+        bot,
+        acting: owner,
+        step: 1,
+        index: 0,
+        call: "call-1".to_owned(),
+        kind: VaultKind::Secret,
+        name: "api-key".to_owned(),
+        label: "API Key".to_owned(),
+        purpose: "Deploy".to_owned(),
+        replace: None,
+        template: None,
+        schema: None,
+        defaults: None,
+        ephemeral_only: false,
+        granted_entry: None,
+        granted_persistent: false,
+        saved: false,
+        declined: false,
+        expired: false,
+        answered: false,
+        expires_at: Some(Timestamp::from_microseconds(2_000_000).unwrap()),
+        seq: Seq::from_i64(6).unwrap(),
+    };
+    let vault_request_json = serde_json::to_string(&EntityPayload::VaultRequest(
+        VaultRequestDto::from(&vault_request_view),
+    ))
+    .unwrap();
+    let vault_use_json = serde_json::to_string(&EntityPayload::VaultUse(VaultUseDto {
+        entry: entry_id,
+        computer,
+    }))
+    .unwrap();
+
+    for (kind, entity_id, data_json, seq) in [
+        ("memory", memory_id.to_string(), memory_json, 5_i64),
+        (
+            "vault_request",
+            request_id.to_string(),
+            vault_request_json,
+            6_i64,
+        ),
+        (
+            "vault_use",
+            format!("{entry_id}:{computer}"),
+            vault_use_json,
+            7_i64,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES (?, ?, 1, ?, ?)",
+        )
+        .bind(kind)
+        .bind(entity_id)
+        .bind(data_json)
+        .bind(seq)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 49")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '49' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+
+    // Retired entity rows are migrated and cleaned out of `space_entities`.
+    let retired_left: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities WHERE kind IN ('memory', 'vault_request', 'vault_use')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(retired_left, 0);
+
+    let mem_text: String = sqlx::query_scalar("SELECT text FROM memories WHERE memory_id = ?")
+        .bind(memory_id.to_string())
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(mem_text, "remembered in v49");
+    let req_name: String =
+        sqlx::query_scalar("SELECT name FROM vault_requests WHERE request_id = ?")
+            .bind(request_id.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(req_name, "api-key");
+    let use_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM vault_uses WHERE entry_id = ? AND computer_id = ?",
+    )
+    .bind(entry_id.to_string())
+    .bind(computer.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(use_count, 1);
+
+    // Verify all 3 new `proj_tasks` indexes and v50 table indexes are used by
+    // SQLite's query planner.
+    for (label, query, expected_index) in [
+        (
+            "proj_tasks_group_thread",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_group_thread \
+             WHERE group_id = 'g' AND thread_id = 't'",
+            "proj_tasks_group_thread",
+        ),
+        (
+            "proj_tasks_bound",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_bound \
+             WHERE state IN ('claimed', 'blocked') AND claimed_by_id = 'b'",
+            "proj_tasks_bound",
+        ),
+        (
+            "proj_tasks_assignee",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_assignee \
+             WHERE assignee_id = 'b'",
+            "proj_tasks_assignee",
+        ),
+        (
+            "memories_bot_active_seq",
+            "EXPLAIN QUERY PLAN SELECT memory_id FROM memories INDEXED BY memories_bot_active_seq \
+             WHERE bot_id = 'b' AND superseded = 0 ORDER BY seq ASC",
+            "memories_bot_active_seq",
+        ),
+        (
+            "vault_requests_pending",
+            "EXPLAIN QUERY PLAN SELECT request_id FROM vault_requests INDEXED BY vault_requests_pending \
+             WHERE saved = 0 AND declined = 0 AND expired = 0 AND answered = 0 AND granted_entry_id IS NULL \
+             ORDER BY seq ASC",
+            "vault_requests_pending",
+        ),
+        (
+            "vault_uses_computer",
+            "EXPLAIN QUERY PLAN SELECT entry_id FROM vault_uses INDEXED BY vault_uses_computer \
+             WHERE computer_id = 'c'",
+            "vault_uses_computer",
+        ),
+    ] {
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+        let combined = rows
+            .into_iter()
+            .map(|(_, _, _, detail)| detail)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            combined.contains(expected_index),
+            "{label} plan must use {expected_index}: {combined}"
+        );
+    }
 
     // Repeated migrate is idempotent.
     migrate(&mut connection).await.unwrap();

@@ -12,8 +12,8 @@ use crate::store::VaultValueWrite;
 
 mod plan;
 pub use plan::{
-    ApprovalRoutingMeta, CommitPlan, CommitPlanError, CommitRoutingMeta, QuestionRoutingMeta,
-    RunRoutingMeta, VaultRequestRoutingMeta,
+    ApprovalRoutingMeta, CommitPlan, CommitPlanError, CommitRoutingMeta, PageRoutingMeta,
+    QuestionRoutingMeta, RunRoutingMeta, TaskRoutingMeta, VaultRequestRoutingMeta,
 };
 
 /// Returns the value rows one Run's end deletes: its one-off entries.

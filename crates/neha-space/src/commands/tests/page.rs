@@ -226,10 +226,13 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(listed.result["pages"][0]["title"], "Q3 report");
     assert_eq!(listed.result["files"][0]["name"], "q3.png");
 
-    // Departure preview and Page reads use the Hot ACL, not Hot Page bodies.
-    assert!(space.plane.state.read().unwrap().pages.is_empty());
-    let impact =
-        crate::space_backend::departure_impact_for_state(&space.plane.state.read().unwrap(), owner);
+    // Departure preview and Page reads use SQL proj_pages, not Hot Page bodies or ACLs.
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(state.pages.is_empty());
+        assert!(state.page_acls.is_empty());
+    }
+    let impact = space.plane.departure_impact(owner).await.unwrap();
     assert_eq!(impact.private_pages_deleted, 1);
     assert_eq!(impact.shared_pages_to_archive, 0);
     assert!(
@@ -243,7 +246,15 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
             .is_some()
     );
 
-    space.plane.state.write().unwrap().page_acls.remove(&page);
+    super::super::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        neha::surface::CommandCall::PageDelete { page },
+    )
+    .await
+    .unwrap();
     let error = match super::super::execute(
         &space.context(),
         &owner_account,
@@ -253,7 +264,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     )
     .await
     {
-        Ok(_) => panic!("a Page without a Hot ACL must not be revived from SQL"),
+        Ok(_) => panic!("a deleted Page must not be readable from SQL"),
         Err(error) => error,
     };
     assert_eq!(error.code(), neha::error::ErrorCode::NotFound);

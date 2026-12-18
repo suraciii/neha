@@ -381,16 +381,29 @@ async fn bot_write_scrubber(
     let mut builder = crate::vault::SecretSet::builder();
     builder.add_secret(raw_token);
 
+    let bot_computer = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.bots.get(&token.bot).map(|bot| bot.computer)
+    };
+    let delivered_ids: std::collections::HashSet<Id> = match bot_computer {
+        Some(computer) => server
+            .store
+            .reader()
+            .vault_uses_on_computer(computer)
+            .await
+            .map_err(|_| ApiError::internal("the Vault uses could not be read"))?
+            .into_iter()
+            .collect(),
+        None => std::collections::HashSet::new(),
+    };
     let vault_refs: Vec<VaultScrubRef> = {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let delivered_ids: std::collections::HashSet<Id> = state
-            .bots
-            .get(&token.bot)
-            .map(|bot| state.vault_uses_on(bot.computer).into_iter().collect())
-            .unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
         let mut refs = Vec::new();
         for entry in state.usable_vault_entries(token.acting, token.bot, Some(token.run)) {
@@ -720,39 +733,27 @@ async fn bot_library_items(
     server: &SpaceServer,
     token: &BotToken,
 ) -> Result<commands::responses::BoardLibraryResult, ApiError> {
-    let page_ids = {
-        let state = server
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .page_acls
-            .iter()
-            .filter_map(|(id, acl)| {
-                (acl.source_chat == token.chat && state.page_readable(*id, token.acting))
-                    .then_some(*id)
-            })
-            .collect::<Vec<_>>()
-    };
     let reader = server.store.reader();
-    let mut pages = reader
-        .pages_by_ids(&page_ids, Some(neha::surface::MAX_LIBRARY_ITEMS))
+    let raw_pages = reader
+        .pages_by_chat(token.chat, None)
         .await
-        .map_err(|_| ApiError::internal("the Page could not be read"))?
-        .into_iter()
-        .map(|page| crate::store::read::page_summary(page, token.acting))
-        .collect::<Vec<_>>();
+        .map_err(|_| ApiError::internal("the Page could not be read"))?;
     let files = reader
         .files_page(token.chat, None, neha::surface::MAX_LIBRARY_ITEMS)
         .await
         .map_err(|_| ApiError::internal("the Files could not be read"))?;
-    {
+    let pages = {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        pages.retain(|page| state.page_readable(page.id, token.acting));
-    }
+        raw_pages
+            .into_iter()
+            .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, token.acting))
+            .take(neha::surface::MAX_LIBRARY_ITEMS)
+            .map(|page| crate::store::read::page_summary(page, token.acting))
+            .collect::<Vec<_>>()
+    };
     Ok(commands::responses::BoardLibraryResult { pages, files })
 }
 
@@ -959,7 +960,7 @@ pub(super) async fn bot_task_get(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !state.tasks.contains_key(&task) || !state.reads_container(view.group, token.acting) {
+        if !state.reads_container(view.group, token.acting) {
             return Err(ApiError::not_found("no such Task"));
         }
     }
@@ -1162,15 +1163,6 @@ async fn bot_tasks(
         .await
         .map_err(|_| ApiError::internal("the Tasks could not be read"))?;
     tasks.retain(|task| task.group == container);
-    {
-        let state = server
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        // A projected Task without its Hot row cannot be shown, but it must
-        // not hide every other Task in the Container.
-        tasks.retain(|task| state.tasks.contains_key(&task.task));
-    }
     tasks.sort_by_key(|task| (task.created, task.task));
     let total = tasks.len() as u64;
     let selected = select_bot_tasks(tasks);
@@ -1277,13 +1269,9 @@ pub(super) async fn bot_page_download(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let in_scope = state
-            .page_acls
-            .get(&page.id)
-            .is_some_and(|acl| acl.source_chat == token.chat);
-        if !in_scope
+        if page.chat != token.chat
             || !bot_reads_conversation(&state, &token)
-            || !state.page_readable(page.id, token.acting)
+            || !state.can_read_page(&page.access, page.owner, page.chat, token.acting)
         {
             return Err(ApiError::not_found("no such Page"));
         }
@@ -1444,7 +1432,7 @@ pub(super) async fn page_content(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !state.page_readable(page.id, account.id) {
+        if !state.can_read_page(&page.access, page.owner, page.chat, account.id) {
             return Err(ApiError::not_found("no such Page"));
         }
         (page.sha256, page.media_type)

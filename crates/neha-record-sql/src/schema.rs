@@ -11,8 +11,9 @@ use neha::search::normalize_search_character;
 pub use neha::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
-    RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
-    build_schema_version, parse_schema_build_label, schema_build_label,
+    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION,
+    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error.
@@ -108,6 +109,9 @@ pub const V44_TABLES: [&str; 1] = ["background_processes"];
 /// it is not part of the Event Record. The table carries no ciphertext and no
 /// archive bytes; the object lives in the deployment's File store.
 pub const V45_TABLES: [&str; 1] = ["computer_workspace_archives"];
+
+/// The canonical entity/fact tables promoted out of `space_entities` in schema 50.
+pub const V50_TABLES: [&str; 3] = ["memories", "vault_requests", "vault_uses"];
 
 /// The projection tables added by the additive schema 38 expansion.
 ///
@@ -859,6 +863,62 @@ pub const V49_STANDING_FIRINGS_ADMITTED_INDEX: &str = "CREATE INDEX IF NOT EXIST
 /// so partial synthetic restore fixtures are handled safely.
 const VERSION_FORTY_NINE_STATEMENTS: [&str; 0] = [];
 
+/// Supports `(group_id, thread_id)` Task lookup without scanning Hot `State::tasks`.
+pub const V50_TASKS_GROUP_THREAD_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS proj_tasks_group_thread ON proj_tasks(group_id, thread_id)";
+
+/// Supports bound (`claimed` / `blocked`) Task lookup by claiming Bot and Board.
+pub const V50_TASKS_BOUND_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_bound \
+    ON proj_tasks(claimed_by_id, group_id) WHERE state IN ('claimed', 'blocked')";
+
+/// Supports assigned Task lookup by assignee Bot.
+pub const V50_TASKS_ASSIGNEE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_assignee \
+    ON proj_tasks(assignee_id) WHERE assignee_id IS NOT NULL";
+
+const V50_SQLITE_SCHEMA: [&str; 11] = [
+    "CREATE TABLE IF NOT EXISTS memories (\
+        memory_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, kind TEXT NOT NULL, \
+        scope TEXT NOT NULL, scope_id TEXT, author_id TEXT NOT NULL, \
+        author_bot INTEGER NOT NULL, acting_id TEXT NOT NULL, \
+        source_id TEXT NOT NULL, source_kind TEXT NOT NULL, text TEXT NOT NULL, \
+        at INTEGER NOT NULL, seq INTEGER NOT NULL, \
+        superseded INTEGER NOT NULL DEFAULT 0, superseded_by TEXT)",
+    "CREATE INDEX IF NOT EXISTS memories_bot_seq ON memories(bot_id, seq ASC)",
+    "CREATE INDEX IF NOT EXISTS memories_bot_active_seq \
+      ON memories(bot_id, seq ASC) WHERE superseded = 0",
+    "CREATE TABLE IF NOT EXISTS vault_requests (\
+        request_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, \
+        bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, step INTEGER NOT NULL, \
+        call_index INTEGER NOT NULL, call_id TEXT NOT NULL, kind TEXT NOT NULL, \
+        name TEXT NOT NULL, label TEXT NOT NULL, purpose TEXT NOT NULL, \
+        replace_id TEXT, template TEXT, schema_json TEXT, defaults_json TEXT, \
+        ephemeral_only INTEGER NOT NULL DEFAULT 0, granted_entry_id TEXT, \
+        granted_persistent INTEGER NOT NULL DEFAULT 0, \
+        saved INTEGER NOT NULL DEFAULT 0, declined INTEGER NOT NULL DEFAULT 0, \
+        expired INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0, \
+        expires_at INTEGER, seq INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_acting_chat_seq \
+      ON vault_requests(acting_id, chat_id, seq ASC)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_run_call \
+      ON vault_requests(run_id, step, call_id)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_bot ON vault_requests(bot_id)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_chat ON vault_requests(chat_id)",
+    "CREATE INDEX IF NOT EXISTS vault_requests_pending \
+      ON vault_requests(seq ASC) \
+      WHERE saved = 0 AND declined = 0 AND expired = 0 AND answered = 0 AND granted_entry_id IS NULL",
+    "CREATE TABLE IF NOT EXISTS vault_uses (\
+        entry_id TEXT NOT NULL, computer_id TEXT NOT NULL, \
+        PRIMARY KEY(entry_id, computer_id))",
+    "CREATE INDEX IF NOT EXISTS vault_uses_computer ON vault_uses(computer_id, entry_id)",
+];
+
+/// Version 50 creates `memories`, `vault_requests`, `vault_uses`, backfills
+/// them from `space_entities`, and installs the 3 new `proj_tasks` indexes.
+///
+/// Applied idempotently inside [`ensure_v50_schema`] from [`ensure_v37_columns`]
+/// so partial synthetic restore fixtures are handled safely.
+const VERSION_FIFTY_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -916,6 +976,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_SEVEN_STATEMENTS,
     &VERSION_FORTY_EIGHT_STATEMENTS,
     &VERSION_FORTY_NINE_STATEMENTS,
+    &VERSION_FIFTY_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1102,6 +1163,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v45_tables(connection).await?;
     ensure_v48_commands_column(connection).await?;
     ensure_v49_schema(connection).await?;
+    ensure_v50_schema(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1441,6 +1503,155 @@ async fn ensure_v49_schema(connection: &mut SqliteConnection) -> Result<(), Sche
             .await
             .map_err(crate::schema::schema_database)?;
     }
+    Ok(())
+}
+
+/// Creates the schema 50 canonical tables (`memories`, `vault_requests`,
+/// `vault_uses`), installs the 3 `proj_tasks` indexes, and idempotently
+/// migrates existing `'memory'`, `'vault_request'`, and `'vault_use'` rows out
+/// of `space_entities`.
+async fn ensure_v50_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_entities: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_entities > 0 {
+        for statement in V50_SQLITE_SCHEMA {
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+        backfill_sqlite_v50_tables(connection).await?;
+    }
+    let has_tasks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_tasks'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_tasks > 0 {
+        for index_sql in [
+            V50_TASKS_GROUP_THREAD_INDEX,
+            V50_TASKS_BOUND_INDEX,
+            V50_TASKS_ASSIGNEE_INDEX,
+        ] {
+            sqlx::query(index_sql)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+    }
+    Ok(())
+}
+
+/// Migrates existing `'memory'`, `'vault_request'`, and `'vault_use'` rows from
+/// `space_entities` into their canonical schema 50 tables, then deletes the
+/// retired entity rows.
+async fn backfill_sqlite_v50_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let legacy_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities \
+         WHERE kind IN ('memory', 'vault_request', 'vault_use')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if legacy_count == 0 {
+        return Ok(());
+    }
+    let mut cursor: Option<(String, String)> = None;
+    loop {
+        let rows: Vec<(String, String, String)> = match &cursor {
+            None => sqlx::query_as(
+                "SELECT kind, entity_id, data_json FROM space_entities \
+                     WHERE kind IN ('memory', 'vault_request', 'vault_use') \
+                     ORDER BY kind ASC, entity_id ASC LIMIT 500",
+            )
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?,
+            Some((last_kind, last_id)) => sqlx::query_as(
+                "SELECT kind, entity_id, data_json FROM space_entities \
+                     WHERE kind IN ('memory', 'vault_request', 'vault_use') \
+                       AND (kind > ? OR (kind = ? AND entity_id > ?)) \
+                     ORDER BY kind ASC, entity_id ASC LIMIT 500",
+            )
+            .bind(last_kind)
+            .bind(last_kind)
+            .bind(last_id)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?,
+        };
+        if rows.is_empty() {
+            break;
+        }
+        let mut mutations = Vec::with_capacity(rows.len());
+        let mut next_cursor = None;
+        for (kind, entity_id, data_json) in rows {
+            next_cursor = Some((kind.clone(), entity_id.clone()));
+            match kind.as_str() {
+                "memory" => {
+                    let dto: neha_record::entities::dto::MemoryDto =
+                        serde_json::from_str(&data_json).map_err(|error| {
+                            SchemaError::Database(format!(
+                                "invalid space_entities memory {entity_id}: {error}"
+                            ))
+                        })?;
+                    let view = neha_record::state::MemoryView::from(dto);
+                    let row = crate::projection::MemoryRow::from_view(&view)
+                        .map_err(|error| SchemaError::Database(error.to_string()))?;
+                    mutations.push(crate::projection::ProjectionMutation::MemoryUpsert(
+                        Box::new(row),
+                    ));
+                }
+                "vault_request" => {
+                    let dto: neha_record::entities::dto::VaultRequestDto =
+                        serde_json::from_str(&data_json).map_err(|error| {
+                            SchemaError::Database(format!(
+                                "invalid space_entities vault_request {entity_id}: {error}"
+                            ))
+                        })?;
+                    let view = neha_record::state::VaultRequestView::from(dto);
+                    let row = crate::projection::VaultRequestRow::from_view(&view)
+                        .map_err(|error| SchemaError::Database(error.to_string()))?;
+                    mutations.push(crate::projection::ProjectionMutation::VaultRequestUpsert(
+                        Box::new(row),
+                    ));
+                }
+                "vault_use" => {
+                    let dto: neha_record::entities::dto::VaultUseDto =
+                        serde_json::from_str(&data_json).map_err(|error| {
+                            SchemaError::Database(format!(
+                                "invalid space_entities vault_use {entity_id}: {error}"
+                            ))
+                        })?;
+                    mutations.push(crate::projection::ProjectionMutation::VaultUseUpsert(
+                        Box::new(crate::projection::VaultUseRow::from_pair(
+                            dto.entry,
+                            dto.computer,
+                        )),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if !mutations.is_empty() {
+            let mut exec = crate::db::DbExec::Sqlite(connection);
+            crate::projection::writer::write_projections(&mut exec, &mutations)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+        cursor = next_cursor;
+    }
+    sqlx::query(
+        "DELETE FROM space_entities WHERE kind IN ('memory', 'vault_request', 'vault_use')",
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 

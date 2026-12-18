@@ -255,6 +255,23 @@ impl Expiry {
             }
         }
     }
+
+    /// Like [`Self::expires_at`], using a SQL-fetched Thread Task instead of
+    /// scanning evicted `state.tasks`.
+    pub fn expires_at_with_task(
+        &self,
+        state: &State,
+        run: &RunView,
+        chain: Option<&neha_record::state::TaskChain>,
+        task_for_thread: Option<&neha_record::state::TaskView>,
+    ) -> Option<Timestamp> {
+        match WaitExpiryPolicy::for_run_with_task(state, run, task_for_thread, chain) {
+            WaitExpiryPolicy::NoExpiry => None,
+            policy @ WaitExpiryPolicy::Unattended => {
+                policy.deadline(self.clock.now(), self.unattended_expiry)
+            }
+        }
+    }
 }
 
 pub fn timestamp_after(at: Timestamp, duration: Duration) -> Timestamp {
@@ -285,6 +302,28 @@ pub fn due_request(state: &State, expiry: &Expiry, wait: ExpirableWait) -> Optio
     (at <= now).then_some(meta)
 }
 
+/// Like [`due_request`], using SQL-fetched Approval / Vault request rows
+/// instead of reading evicted `state.approvals` / `state.vault_requests`.
+pub fn due_request_with(
+    state: &State,
+    expiry: &Expiry,
+    wait: ExpirableWait,
+    approval: Option<&neha_record::state::ApprovalView>,
+    vault_request: Option<&neha_record::state::VaultRequestView>,
+) -> Option<DueRequest> {
+    let now = expiry.clock().now();
+    let (at, meta) = match wait {
+        ExpirableWait::Approval(_) => {
+            ExpirableWait::pending_deadline_for_approval(state, approval?)?
+        }
+        ExpirableWait::Credential(_) => {
+            ExpirableWait::pending_deadline_for_vault_request(state, vault_request?)?
+        }
+        ExpirableWait::Question(_) => wait.pending_deadline(state)?,
+    };
+    (at <= now).then_some(meta)
+}
+
 /// Builds the one event that closes a due request.
 pub fn expiry_draft(request: DueRequest) -> EventDraft {
     request.expiry_draft()
@@ -300,9 +339,33 @@ pub async fn expire_request(
     expiry: &Expiry,
     wait: ExpirableWait,
 ) -> Result<Option<neha::seq::Seq>, String> {
+    let reader = store.reader();
+    let (approval, vault_request) = match wait {
+        ExpirableWait::Approval(id) => (
+            reader
+                .approval_by_id(id)
+                .await
+                .map_err(|error| error.to_string())?,
+            None,
+        ),
+        ExpirableWait::Credential(id) => (
+            None,
+            reader
+                .vault_request(id)
+                .await
+                .map_err(|error| error.to_string())?,
+        ),
+        ExpirableWait::Question(_) => (None, None),
+    };
     let request = {
         let state = state.read().map_err(|_| "state lock".to_owned())?;
-        let Some(request) = due_request(&state, expiry, wait) else {
+        let Some(request) = due_request_with(
+            &state,
+            expiry,
+            wait,
+            approval.as_ref(),
+            vault_request.as_ref(),
+        ) else {
             return Ok(None);
         };
         request
@@ -347,8 +410,40 @@ pub fn schedule_request(state: &State, deadlines: &mut BTreeSet<Deadline>, wait:
     }
 }
 
+pub fn schedule_request_with(
+    state: &State,
+    deadlines: &mut BTreeSet<Deadline>,
+    wait: ExpirableWait,
+    approval: Option<&neha_record::state::ApprovalView>,
+    vault_request: Option<&neha_record::state::VaultRequestView>,
+) {
+    let at = match wait {
+        ExpirableWait::Approval(_) => approval
+            .and_then(|view| ExpirableWait::pending_deadline_for_approval(state, view))
+            .map(|(at, _)| at),
+        ExpirableWait::Credential(_) => vault_request
+            .and_then(|view| ExpirableWait::pending_deadline_for_vault_request(state, view))
+            .map(|(at, _)| at),
+        ExpirableWait::Question(_) => wait.lookup(state).and_then(|meta| meta.expires_at),
+    };
+    if let Some(at) = at {
+        deadlines.insert((at, wait));
+    }
+}
+
 pub fn initial_deadlines(state: &State) -> BTreeSet<Deadline> {
     pending_expiries(state)
+        .into_iter()
+        .map(|(at, request)| (at, request.wait))
+        .collect()
+}
+
+pub fn initial_deadlines_with(
+    state: &State,
+    approvals: &[neha_record::state::ApprovalView],
+    vault_requests: &[neha_record::state::VaultRequestView],
+) -> BTreeSet<Deadline> {
+    pending_expiries_with(state, approvals, vault_requests)
         .into_iter()
         .map(|(at, request)| (at, request.wait))
         .collect()
@@ -364,6 +459,35 @@ pub fn next_backoff(current: Duration) -> Duration {
 
 pub fn pending_expiries(state: &State) -> Vec<(Timestamp, DueRequest)> {
     ExpirableWait::all_pending(state)
+}
+
+/// Collects all pending expirable waits combining Hot Questions with
+/// SQL-fetched pending Approvals and Vault requests.
+pub fn pending_expiries_with(
+    state: &State,
+    approvals: &[neha_record::state::ApprovalView],
+    vault_requests: &[neha_record::state::VaultRequestView],
+) -> Vec<(Timestamp, DueRequest)> {
+    let mut pending = ExpirableWait::all_pending(state);
+    for approval in approvals {
+        if let Some(item) = ExpirableWait::pending_deadline_for_approval(state, approval)
+            && !pending
+                .iter()
+                .any(|(_, existing)| existing.wait == item.1.wait)
+        {
+            pending.push(item);
+        }
+    }
+    for request in vault_requests {
+        if let Some(item) = ExpirableWait::pending_deadline_for_vault_request(state, request)
+            && !pending
+                .iter()
+                .any(|(_, existing)| existing.wait == item.1.wait)
+        {
+            pending.push(item);
+        }
+    }
+    pending
 }
 
 #[cfg(test)]

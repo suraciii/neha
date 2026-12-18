@@ -122,7 +122,7 @@ async fn fixture() -> Fixture {
     let approval_group = Id::new();
     let approval_board = Id::new();
 
-    {
+    let seeded_approvals = {
         let mut state = space.plane.state.write().unwrap();
         state
             .users
@@ -199,10 +199,11 @@ async fn fixture() -> Fixture {
             .expect("a Board view"),
         );
 
+        let mut approvals = Vec::new();
         let mut add = |approval_id, chat_id, acting, computer, summary| {
             let run = Id::new();
             insert_run(&mut state, run, chat_id, bot, acting, approval_id);
-            state.approvals.push(approval(
+            approvals.push(approval(
                 approval_id,
                 run,
                 bot,
@@ -239,7 +240,36 @@ async fn fixture() -> Fixture {
         // The Local Computer is deleted while the cards wait: the historical
         // Computer is unknown, so only the Bot's owner may see its path.
         state.computers.remove(&local);
+        approvals
+    };
+    let url = format!("sqlite://{}", space.home.db_path().display());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    for view in &seeded_approvals {
+        sqlx::query(
+            "INSERT INTO proj_approvals (
+                approval_id, run_id, chat_id, bot_id, action_id, tool, summary,
+                reason, decided, expired, expires_at, seq, handoff, card_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, 0, ?)",
+        )
+        .bind(view.approval.to_string())
+        .bind(view.run.to_string())
+        .bind(view.chat.to_string())
+        .bind(view.bot.to_string())
+        .bind(view.action.to_string())
+        .bind(&view.tool)
+        .bind(&view.summary)
+        .bind("rule")
+        .bind(view.seq.as_i64())
+        .bind(serde_json::to_string(view).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
     }
+    pool.close().await;
 
     Fixture {
         space,

@@ -16,8 +16,7 @@ use crate::db::DbExec;
 use crate::entities::{EntityMaterializer, write_entities};
 use crate::projection::{
     HotProjectionRows, HydratedProjectionTrust, ProjectionMetadata, ProjectionTable,
-    StoredActiveRunChildrenRow, StoredApprovalRow, StoredEntityRow, StoredPageAclRow,
-    StoredTaskRow, writer,
+    StoredActiveRunChildrenRow, StoredEntityRow, StoredVaultRunGrantRow, writer,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::state::{State, WakeupState};
@@ -228,7 +227,9 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
     })
 }
 
-/// Loads all `space_entities` rows inside the caller's read snapshot.
+/// Loads all retained `space_entities` rows inside the caller's read snapshot,
+/// skipping retired large-collection kinds (`memory`, `vault_request`, `vault_use`)
+/// whose authority moved to dedicated relational tables in schema 50.
 pub async fn load_stored_entities(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<StoredEntityRow>, StoreError> {
@@ -236,10 +237,10 @@ pub async fn load_stored_entities(
     entity_q
         .push(
             "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-             FROM space_entities",
+             FROM space_entities WHERE ",
         )
-        .where_space_only()
-        .push(" ORDER BY kind, entity_id");
+        .where_space()
+        .push("kind NOT IN ('memory', 'vault_request', 'vault_use') ORDER BY kind, entity_id");
     let entity_rows = exec.fetch_all(entity_q).await?;
     entity_rows
         .into_iter()
@@ -256,98 +257,11 @@ pub async fn load_stored_entities(
         .map_err(StoreError::from)
 }
 
-/// Loads the four Hot projection collections (`proj_tasks`, `proj_pages`,
-/// retained `proj_approvals`, active `proj_runs`) inside the caller's read
-/// snapshot.
+/// Loads active-run children (`proj_runs`, `proj_run_actions`) and active
+/// non-persistent `vault_run_grants` inside the caller's read snapshot.
 pub async fn load_hot_projection_rows(
     exec: &mut DbExec<'_>,
 ) -> Result<HotProjectionRows, StoreError> {
-    let mut task_q = exec.sql();
-    task_q
-        .push(
-            "SELECT task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, \
-                    state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json \
-             FROM proj_tasks",
-        )
-        .where_space_only()
-        .push(" ORDER BY task_id");
-    let tasks = exec
-        .fetch_all(task_q)
-        .await?
-        .into_iter()
-        .map(|row| {
-            Ok(StoredTaskRow {
-                task_id: row.get_str("task_id")?,
-                group_id: row.get_str("group_id")?,
-                root_message_id: row.get_str("root_message_id")?,
-                thread_id: row.get_str("thread_id")?,
-                owner_id: row.get_str("owner_id")?,
-                assignee_id: row.get_opt_str("assignee_id")?,
-                state: row.get_str("state")?,
-                active_run_id: row.get_opt_str("active_run_id")?,
-                claimed_by_id: row.get_opt_str("claimed_by_id")?,
-                created: row.get_i64("created")?,
-                changed_seq: row.get_i64("changed_seq")?,
-                tags_json: row.get_str("tags_json")?,
-                needs_json: row.get_str("needs_json")?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
-    let mut page_q = exec.sql();
-    page_q
-        .push(
-            "SELECT page_id, owner_id, access, chat_id, bot_id, read_only, seq \
-             FROM proj_pages",
-        )
-        .where_space_only()
-        .push(" ORDER BY page_id");
-    let pages = exec
-        .fetch_all(page_q)
-        .await?
-        .into_iter()
-        .map(|row| {
-            Ok(StoredPageAclRow {
-                page_id: row.get_str("page_id")?,
-                owner_id: row.get_str("owner_id")?,
-                access: row.get_str("access")?,
-                chat_id: row.get_str("chat_id")?,
-                bot_id: row.get_str("bot_id")?,
-                read_only: row.get_int("read_only")?,
-                seq: row.get_i64("seq")?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
-    let mut approval_q = exec.sql();
-    approval_q
-        .push(
-            "SELECT approval_id, run_id, decided, expired, seq, card_json \
-             FROM proj_approvals WHERE ",
-        )
-        .where_space()
-        .push(
-            "((decided IS NULL AND expired = 0) \
-              OR run_id IN (SELECT run_id FROM proj_runs WHERE ",
-        )
-        .where_space()
-        .push("status IN ('queued', 'running', 'waiting'))) ORDER BY seq ASC, approval_id ASC");
-    let approvals = exec
-        .fetch_all(approval_q)
-        .await?
-        .into_iter()
-        .map(|row| {
-            Ok(StoredApprovalRow {
-                approval_id: row.get_str("approval_id")?,
-                run_id: row.get_str("run_id")?,
-                decided: row.get_opt_int("decided")?,
-                expired: row.get_int("expired")?,
-                seq: row.get_i64("seq")?,
-                card_json: row.get_str("card_json")?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()?;
-
     let mut active_run_q = exec.sql();
     active_run_q
         .push("SELECT run_id, status, seq, steps_json, actions_json FROM proj_runs WHERE ")
@@ -387,12 +301,35 @@ pub async fn load_hot_projection_rows(
         .map(<crate::projection::ActionRow as crate::store::read::FromDbRow>::from_db_row)
         .collect::<Result<Vec<_>, _>>()?;
 
+    let mut grants_q = exec.sql();
+    grants_q
+        .push("SELECT run_id, granted_entry_id FROM vault_requests WHERE ")
+        .where_space()
+        .push(
+            "granted_persistent = 0 AND granted_entry_id IS NOT NULL \
+             AND run_id IN (SELECT run_id FROM proj_runs WHERE ",
+        )
+        .where_space()
+        .push(
+            "status IN ('queued', 'running', 'waiting')) \
+             ORDER BY run_id ASC, granted_entry_id ASC",
+        );
+    let vault_run_grants = exec
+        .fetch_all(grants_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(StoredVaultRunGrantRow {
+                run_id: row.get_str("run_id")?,
+                entry_id: row.get_str("granted_entry_id")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
     Ok(HotProjectionRows {
-        tasks,
-        pages,
-        approvals,
         active_runs,
         active_run_actions,
+        vault_run_grants,
     })
 }
 
@@ -617,6 +554,7 @@ pub async fn finalize_rebuild_in_tx(
 pub async fn rebuild_projections_in_tx(
     exec: &mut DbExec<'_>,
     omit_run_actions_json: bool,
+    dual_write_large_collections: bool,
 ) -> Result<(State, Seq), StoreError> {
     let floor_seq = auxiliary::read_floor_seq(exec).await?;
     if floor_seq > Seq::ZERO {
@@ -654,6 +592,7 @@ pub async fn rebuild_projections_in_tx(
             Timestamp::now(),
             Some(preload),
             omit_run_actions_json,
+            dual_write_large_collections,
         )
         .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
         write_rebuild_batch(exec, &plan).await?;
@@ -668,5 +607,24 @@ pub async fn rebuild_projections_in_tx(
         )));
     }
     finalize_rebuild_in_tx(exec, &state, applied_seq, last).await?;
+    if dual_write_large_collections {
+        write_v50_tables_seq(exec, last).await?;
+    }
     Ok((state, last))
+}
+
+/// Stamps `meta('v50_tables_seq') = seq` inside the caller's write transaction
+/// during a PostgreSQL schema 49 -> 50 rolling upgrade so open-time failover
+/// reconciliation detects any writes made by an N-1 (schema 49) Pod.
+#[cfg(feature = "postgres")]
+pub async fn write_v50_tables_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("meta")
+        .col("key", "v50_tables_seq")
+        .col("value", seq.as_i64().to_string())
+        .finish()
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(q).await?;
+    Ok(())
 }

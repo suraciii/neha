@@ -19,34 +19,24 @@ pub(crate) async fn approval_decide(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let hot_view = {
+    let projected = context
+        .store
+        .reader()
+        .approval_by_id(approval)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such Approval"))?;
+    let view = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state.approval(approval).cloned()
-    };
-    let view = match hot_view {
-        Some(view) => view,
-        None => {
-            let projected = context
-                .store
-                .reader()
-                .approval_by_id(approval)
-                .await
-                .map_err(store_error)?
-                .ok_or_else(|| ApiError::not_found("no such Approval"))?;
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            if !state.bots.contains_key(&projected.bot)
-                || crate::state::StateAccess::container_kind(&*state, projected.chat).is_none()
-            {
-                return Err(ApiError::not_found("no such Approval"));
-            }
-            projected
+        if !state.bots.contains_key(&projected.bot)
+            || crate::state::StateAccess::container_kind(&*state, projected.chat).is_none()
+        {
+            return Err(ApiError::not_found("no such Approval"));
         }
+        projected
     };
     // A solo-owner Chat or Group/Board carries the same trust as a private
     // Chat, so its owner may answer with a lasting rule. A shared container
@@ -135,17 +125,31 @@ pub(crate) async fn approval_decide(
     // a resumed run.
     let _gate = context.runs.gate(view.bot).await;
     let _assignment = context.locks.computer_assignments().await;
+    let current_approval = context
+        .store
+        .reader()
+        .approval_by_id(approval)
+        .await
+        .map_err(store_error)?;
     let due = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        revalidate_under_locks(&state, &view, approval, account.id)?;
+        revalidate_under_locks(
+            &state,
+            &view,
+            current_approval.as_ref(),
+            approval,
+            account.id,
+        )?;
         refuse_stale_ssh_lasting(&state, &view, lasting)?;
-        neha_bot::expiry::due_request(
+        neha_bot::expiry::due_request_with(
             &state,
             &context.expiry,
             crate::state::waits::ExpirableWait::Approval(approval),
+            current_approval.as_ref(),
+            None,
         )
     };
     if let Some(due) = due {
@@ -505,6 +509,7 @@ fn check_answer_shape(
 fn revalidate_under_locks(
     state: &State,
     view: &ApprovalView,
+    current_approval: Option<&ApprovalView>,
     approval: Id,
     account: Id,
 ) -> Result<(), ApiError> {
@@ -520,10 +525,7 @@ fn revalidate_under_locks(
             "the run no longer waits for this approval",
         ));
     }
-    if state
-        .approval(approval)
-        .is_some_and(|view| view.decided.is_some() || view.expired)
-    {
+    if current_approval.is_none_or(|view| view.decided.is_some() || view.expired) {
         return Err(ApiError::invalid_argument(
             "the approval is already decided",
         ));

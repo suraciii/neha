@@ -2300,13 +2300,19 @@ impl RedactingRuntime<'_> {
     /// A card names the skill and the digest it was made for; a replacement
     /// under the same names carries another digest, so the answer can never
     /// run code the User did not see.
-    pub(crate) fn script_still_answers(
+    pub(crate) async fn script_still_answers(
         &self,
         action: Id,
         identity: &neha_loop::ScriptIdentity,
         call_skill: &str,
         call_script: &str,
     ) -> Result<(), String> {
+        let answered = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+            .map_err(|_| "the approval record could not be read".to_owned())?;
         let state = self
             .state
             .read()
@@ -2330,12 +2336,10 @@ impl RedactingRuntime<'_> {
                     .to_owned(),
             );
         }
-        let answered = state.approvals.iter().find(|approval| {
-            approval.run == self.run
-                && approval.action == action
-                && approval.tool == neha_loop::tools::RUN_SKILL_SCRIPT
-        });
-        if let Some(answered) = answered {
+        if let Some(answered) = answered
+            .as_ref()
+            .filter(|approval| approval.tool == neha_loop::tools::RUN_SKILL_SCRIPT)
+        {
             let covered = answered.skill == Some(identity.skill)
                 && answered.script.as_deref() == Some(identity.name.as_str())
                 && answered.script_sha256.as_deref() == Some(identity.sha256.as_str());
@@ -2903,16 +2907,20 @@ impl RedactingRuntime<'_> {
     /// A Computer action carries none to its runtime, so the newest unfinished
     /// action the Run recorded for this target answers instead: the loop
     /// records `ActionStarted` before it asks the runtime to run it.
-    fn approved_ssh_settings_changed(&self, target: Id, action: Option<Id>) -> Option<String> {
+    async fn approved_ssh_settings_changed(
+        &self,
+        target: Id,
+        action: Option<Id>,
+    ) -> Option<String> {
         // Fail closed: an unreadable state or a missing Run must stop the
         // action, never read as "the settings are unchanged".
-        let state = match self.state.read() {
-            Ok(state) => state,
-            Err(_) => return Some("the Space state is locked".to_owned()),
-        };
         let action = match action {
             Some(action) => action,
             None => {
+                let state = match self.state.read() {
+                    Ok(state) => state,
+                    Err(_) => return Some("the Space state is locked".to_owned()),
+                };
                 let run = match state.runs.get(&self.run) {
                     Some(run) => run,
                     None => return Some("the run is gone".to_owned()),
@@ -2923,11 +2931,22 @@ impl RedactingRuntime<'_> {
                 view.id
             }
         };
-        let recorded = state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == self.run && approval.action == action)
+        let approval = match self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+        {
+            Ok(approval) => approval,
+            Err(_) => return Some("the approval record could not be read".to_owned()),
+        };
+        let recorded = approval
+            .as_ref()
             .and_then(|approval| approval.ssh_settings.as_deref())?;
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
         let Some(computer) = state.computers.get(&target) else {
             return Some("that Computer does not exist".to_owned());
         };
@@ -2961,7 +2980,7 @@ impl RedactingRuntime<'_> {
         // Fail closed: an unreadable state or a missing Run must stop the
         // action, never read as "the decision still holds". Release the read
         // lock before querying cold taint evidence from the projection.
-        let call =
+        let (action_id, call) =
             {
                 let state = self
                     .state
@@ -2984,15 +3003,6 @@ impl RedactingRuntime<'_> {
                 }) else {
                     return Ok(());
                 };
-                // An answered card recorded the settings the User saw, and
-                // `approved_ssh_settings_changed` compares them with this runtime.
-                if state
-                    .approvals
-                    .iter()
-                    .any(|approval| approval.run == self.run && approval.action == action.id)
-                {
-                    return Ok(());
-                }
                 // The policy resolves the target from the call's `computer`. The
                 // recorded arguments may omit it (a Home action) or name it by a name
                 // an owner can move, so the rebuilt call names the action's own id.
@@ -3002,15 +3012,29 @@ impl RedactingRuntime<'_> {
                 {
                     object.insert("computer".to_owned(), json!(target.to_string()));
                 }
-                neha_loop::RecordedCall {
-                    call: String::new(),
-                    tool: action.tool.clone(),
-                    server: action.server,
-                    tool_name: None,
-                    arguments,
-                    refused: None,
-                }
+                (
+                    action.id,
+                    neha_loop::RecordedCall {
+                        call: String::new(),
+                        tool: action.tool.clone(),
+                        server: action.server,
+                        tool_name: None,
+                        arguments,
+                        refused: None,
+                    },
+                )
             };
+        // An answered card recorded the settings the User saw, and
+        // `approved_ssh_settings_changed` compares them with this runtime.
+        let answered = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action_id)
+            .await
+            .map_err(|_| "the approval record could not be read".to_owned())?;
+        if answered.is_some() {
+            return Ok(());
+        }
         let Some(log) = self.log.as_ref() else {
             return Err("the SSH Computer's settings could not be checked".to_owned());
         };
@@ -3155,7 +3179,7 @@ impl RedactingRuntime<'_> {
         // it was written. A granted runtime has by now been rebuilt from the
         // settings as they are, so the digest is the only thing left that can
         // tell the User approved a machine the action would no longer reach.
-        if let Some(reason) = self.approved_ssh_settings_changed(target, None) {
+        if let Some(reason) = self.approved_ssh_settings_changed(target, None).await {
             return neha_computer::ActionResult::failed(reason);
         }
         // A call the policy allowed without a card has no digest to compare:
@@ -3819,24 +3843,19 @@ impl RedactingRuntime<'_> {
     /// its `transfer_from_settings`. A copy no card recorded has neither: a
     /// lasting rule allowed it, and each Computer's own fence answers. A state
     /// this call cannot read is an error, never "the settings are unchanged".
-    fn sealed_transfer_settings(
+    async fn sealed_transfer_settings(
         &self,
         action: Id,
     ) -> Result<(Option<String>, Option<String>), String> {
-        let state = self
-            .state
-            .read()
-            .map_err(|_| "the Space state is locked".to_owned())?;
-        Ok(state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == self.run && approval.action == action)
-            .map_or((None, None), |approval| {
-                (
-                    approval.ssh_settings.clone(),
-                    approval.transfer_from_settings.clone(),
-                )
-            }))
+        let approval = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+            .map_err(|_| "the approval record could not be read".to_owned())?;
+        Ok(approval.map_or((None, None), |approval| {
+            (approval.ssh_settings, approval.transfer_from_settings)
+        }))
     }
 
     /// Serves one cross-Computer file copy.
@@ -3853,6 +3872,16 @@ impl RedactingRuntime<'_> {
         action: Id,
         call: &TransferFileCall,
     ) -> Result<neha_computer::ActionResult, LoopError> {
+        // The source is the Computer the card resolved. Only an action no
+        // approval recorded — one a lasting rule allowed — reads the name
+        // the call carries now.
+        let recorded = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+            .map_err(|_| LoopError::Record("the approval record could not be read".to_owned()))?
+            .and_then(|approval| approval.transfer_from);
         let (home, from, to, to_view) = {
             let state = self
                 .state
@@ -3872,14 +3901,6 @@ impl RedactingRuntime<'_> {
             // carried: a Computer renamed while the card waited cannot move
             // the copy to another host.
             let to = destination.unwrap_or(home);
-            // The source is the Computer the card resolved. Only an action no
-            // approval recorded — one a lasting rule allowed — reads the name
-            // the call carries now.
-            let recorded = state
-                .approvals
-                .iter()
-                .find(|approval| approval.run == self.run && approval.action == action)
-                .and_then(|approval| approval.transfer_from);
             let from = match recorded {
                 Some(from) => from,
                 None => neha_bot::computer_access::resolve_named_computer(
@@ -3972,7 +3993,7 @@ impl RedactingRuntime<'_> {
         // The card recorded the digest of each SSH end it approved. The bound
         // runtimes hold the settings the copy would use, so a mismatch means
         // the answer no longer names this machine and no byte is read.
-        let (sealed_target, sealed_source) = match self.sealed_transfer_settings(action) {
+        let (sealed_target, sealed_source) = match self.sealed_transfer_settings(action).await {
             Ok(sealed) => sealed,
             Err(reason) => return Ok(neha_computer::ActionResult::failed(reason)),
         };
@@ -4439,8 +4460,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(identity) => identity,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
-                    if let Err(error) =
-                        self.script_still_answers(action, &identity, &skill, &script)
+                    if let Err(error) = self
+                        .script_still_answers(action, &identity, &skill, &script)
+                        .await
                     {
                         return Ok(ActionResult::failed(error));
                     }
@@ -4490,7 +4512,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     // granted runtime has by now been rebuilt from the
                     // settings as they are, so the digest is the only thing
                     // left that can tell the answer still names this machine.
-                    if let Some(reason) = self.approved_ssh_settings_changed(target, Some(action)) {
+                    if let Some(reason) = self
+                        .approved_ssh_settings_changed(target, Some(action))
+                        .await
+                    {
                         return Ok(ActionResult::failed(reason));
                     }
                     // A script a rule allowed without a card is re-decided

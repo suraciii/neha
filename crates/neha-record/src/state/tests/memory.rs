@@ -200,7 +200,7 @@ fn a_memory_write_replaces_only_entries_the_acting_user_can_remove() {
     assert!(
         state
             .memories
-            .iter()
+            .values()
             .any(|entry| entry.memory == rule && entry.superseded),
         "the owner's write replaced the rule"
     );
@@ -490,7 +490,7 @@ fn a_bot_removes_its_notes_but_never_a_rule() {
             7,
         ))
         .unwrap();
-    assert!(state.memories.iter().all(|entry| entry.memory != note));
+    assert!(state.memories.values().all(|entry| entry.memory != note));
 }
 
 #[test]
@@ -738,7 +738,7 @@ fn deleting_a_group_hides_its_memory_and_keeps_its_removal_replayable() {
             8,
         ))
         .unwrap();
-    assert!(state.memories.iter().all(|entry| entry.memory != memory));
+    assert!(state.memories.values().all(|entry| entry.memory != memory));
 }
 
 #[test]
@@ -889,7 +889,7 @@ fn removing_a_user_hides_their_private_memory_and_keeps_group_memory() {
     assert!(
         state
             .memories
-            .iter()
+            .values()
             .any(|entry| entry.memory == group_note),
         "the Group keeps the note the Bot wrote for them"
     );

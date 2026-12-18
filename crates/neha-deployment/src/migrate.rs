@@ -1715,6 +1715,7 @@ mod tests {
             "missing-v46",
             "missing-v48",
             "missing-v49",
+            "missing-v50",
             "missing-v14",
             "missing-v15",
             "missing-v16",
@@ -1741,7 +1742,8 @@ mod tests {
                         .await
                         .unwrap();
                 }
-                "missing-v37" | "missing-v38" | "missing-v40" | "missing-v44" | "missing-v45" => {
+                "missing-v37" | "missing-v38" | "missing-v40" | "missing-v44" | "missing-v45"
+                | "missing-v50" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
                         .execute(&mut *transaction)
@@ -1753,6 +1755,7 @@ mod tests {
                         "missing-v40" => &V40_TABLES,
                         "missing-v44" => &V44_TABLES,
                         "missing-v45" => &V45_TABLES,
+                        "missing-v50" => &neha_space::schema::V50_TABLES,
                         _ => unreachable!(),
                     };
                     for table in tables {

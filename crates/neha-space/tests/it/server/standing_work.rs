@@ -518,27 +518,20 @@ async fn approve_check(fixture: &mut Fixture, work: Id) -> Id {
     fixture
         .wait_for("the check approval", || {
             let state = fixture.state();
-            state.approvals.iter().any(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+            state
+                .runs
+                .values()
+                .any(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
         })
         .await;
     let (run, approval) = {
         let state = fixture.state();
-        let approval = state
-            .approvals
-            .iter()
-            .find(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+        let run = state
+            .runs
+            .values()
+            .find(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
             .unwrap();
-        (approval.run, approval.approval)
+        (run.id, run.approval.unwrap())
     };
     decide_approval(&mut fixture.local.socket, approval, true, false).await;
     run
@@ -773,20 +766,15 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     fixture
         .wait_for("the check approval or action", || {
             let state = fixture.state();
-            state.approvals.iter().any(|approval| approval.run == check)
-                || state
-                    .runs
-                    .get(&check)
-                    .is_some_and(|run| !run.actions.is_empty())
+            state
+                .runs
+                .get(&check)
+                .is_some_and(|run| run.approval.is_some() || !run.actions.is_empty())
         })
         .await;
     let approval = {
         let state = fixture.state();
-        state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == check)
-            .map(|approval| approval.approval)
+        state.runs.get(&check).and_then(|run| run.approval)
     };
     if let Some(approval) = approval {
         decide_approval(&mut fixture.local.socket, approval, true, false).await;
@@ -1134,27 +1122,20 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
     fixture
         .wait_for("the quiet check approval", || {
             let state = fixture.state();
-            state.approvals.iter().any(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+            state
+                .runs
+                .values()
+                .any(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
         })
         .await;
     let (run, approval) = {
         let state = fixture.state();
-        let approval = state
-            .approvals
-            .iter()
-            .find(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+        let run = state
+            .runs
+            .values()
+            .find(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
             .unwrap();
-        (approval.run, approval.approval)
+        (run.id, run.approval.unwrap())
     };
     let cursor = fixture
         .running
@@ -1393,15 +1374,15 @@ async fn a_quiet_action_rechecks_the_deadline_after_approval() {
         loop {
             let found = {
                 let state = fixture.state();
-                state.approvals.iter().find_map(|approval| {
-                    if approval.decided.is_some() || approval.expired {
-                        return None;
+                state.runs.values().find_map(|run| {
+                    if run.quiet
+                        && run.standing_work == Some(work)
+                        && run.status == RunStatus::Waiting
+                    {
+                        run.approval.map(|approval| (run.id, approval))
+                    } else {
+                        None
                     }
-                    state
-                        .runs
-                        .get(&approval.run)
-                        .filter(|run| run.quiet && run.standing_work == Some(work))
-                        .map(|run| (run.id, approval.approval))
                 })
             };
             if let Some(found) = found {
@@ -1550,22 +1531,14 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
         .wait_for("the second approval or action", || {
             let state = fixture.state();
             state
-                .approvals
-                .iter()
-                .any(|approval| approval.run == second)
-                || state
-                    .runs
-                    .get(&second)
-                    .is_some_and(|run| !run.actions.is_empty())
+                .runs
+                .get(&second)
+                .is_some_and(|run| run.approval.is_some() || !run.actions.is_empty())
         })
         .await;
     let approval = {
         let state = fixture.state();
-        state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == second)
-            .map(|approval| approval.approval)
+        state.runs.get(&second).and_then(|run| run.approval)
     };
     if let Some(approval) = approval {
         decide_approval(&mut fixture.local.socket, approval, true, false).await;
@@ -1752,21 +1725,16 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .wait_for("the second approval or action", || {
             let state = fixture.state();
             state
-                .approvals
-                .iter()
-                .any(|approval| approval.run == second)
-                || state
-                    .runs
-                    .get(&second)
-                    .is_some_and(|run| !run.actions.is_empty())
+                .runs
+                .get(&second)
+                .is_some_and(|run| run.approval.is_some() || !run.actions.is_empty())
         })
         .await;
     let approval = fixture
         .state()
-        .approvals
-        .iter()
-        .find(|approval| approval.run == second)
-        .map(|approval| approval.approval);
+        .runs
+        .get(&second)
+        .and_then(|run| run.approval);
     if let Some(approval) = approval {
         decide_approval(&mut fixture.local.socket, approval, true, false).await;
     }
@@ -1990,27 +1958,21 @@ async fn a_quiet_check_resume_uses_the_command_recorded_at_dispatch() {
     fixture
         .wait_for("the check approval", || {
             let state = fixture.state();
-            state.approvals.iter().any(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+            state
+                .runs
+                .values()
+                .any(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
         })
         .await;
     let approval = {
         let state = fixture.state();
         state
-            .approvals
-            .iter()
-            .find(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+            .runs
+            .values()
+            .find(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
             .unwrap()
             .approval
+            .unwrap()
     };
     let mut manager = open_socket_with(
         &fixture.running,
@@ -2074,27 +2036,20 @@ async fn an_expired_quiet_check_approval_cancels_without_executing() {
     fixture
         .wait_for("the check approval", || {
             let state = fixture.state();
-            state.approvals.iter().any(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+            state
+                .runs
+                .values()
+                .any(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
         })
         .await;
     let run = {
         let state = fixture.state();
         state
-            .approvals
-            .iter()
-            .find(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
+            .runs
+            .values()
+            .find(|run| run.quiet && run.standing_work == Some(work) && run.approval.is_some())
             .unwrap()
-            .run
+            .id
     };
     fixture.clock.advance(Duration::from_secs(31 * 60));
     fixture
@@ -3193,15 +3148,11 @@ async fn allow_first_check(fixture: &mut Fixture, work: Id) -> Id {
     fixture
         .wait_for("the check approval or action", || {
             let state = fixture.state();
-            state.approvals.iter().any(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            }) || state
-                .runs
-                .values()
-                .any(|run| run.quiet && run.standing_work == Some(work) && !run.actions.is_empty())
+            state.runs.values().any(|run| {
+                run.quiet
+                    && run.standing_work == Some(work)
+                    && (run.approval.is_some() || !run.actions.is_empty())
+            })
         })
         .await;
     let (run, approval) = {
@@ -3211,12 +3162,7 @@ async fn allow_first_check(fixture: &mut Fixture, work: Id) -> Id {
             .values()
             .find(|run| run.quiet && run.standing_work == Some(work))
             .unwrap();
-        let approval = state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == run.id)
-            .map(|approval| approval.approval);
-        (run.id, approval)
+        (run.id, run.approval)
     };
     if let Some(approval) = approval {
         // An automation Run is unattended, so its cards never offer a lasting
@@ -3234,9 +3180,8 @@ async fn wait_management_card(
 ) -> neha_space::state::ApprovalView {
     let mut found = None;
     fixture
-        .wait_for("the management approval", || {
-            found = fixture
-                .state()
+        .wait_for_full("the management approval", |state| {
+            found = state
                 .approvals
                 .iter()
                 .find(|approval| {
@@ -3526,9 +3471,9 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
     // The changed-output Run's Automation write asks under Minimal prompts:
     // without the taint Minimal prompts would run it without a card.
     fixture
-        .wait_for("the tainted standing work card", || {
-            fixture.state().approvals.iter().any(|approval| {
-                fixture.state().runs.get(&approval.run).is_some_and(|run| {
+        .wait_for_full("the tainted standing work card", |state| {
+            state.approvals.iter().any(|approval| {
+                state.runs.get(&approval.run).is_some_and(|run| {
                     run.standing_work == Some(work)
                         && !run.quiet
                         && approval.reason == neha::record::ApprovalReason::Review
@@ -3538,18 +3483,12 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
         .await;
     let (run, approval) = {
         let state = fixture.state();
-        let approval = state
-            .approvals
-            .iter()
-            .find(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.standing_work == Some(work) && !run.quiet)
-            })
-            .cloned()
+        let run = state
+            .runs
+            .values()
+            .find(|run| run.standing_work == Some(work) && !run.quiet && run.approval.is_some())
             .unwrap();
-        (approval.run, approval.approval)
+        (run.id, run.approval.unwrap())
     };
     let spawned = {
         let live = fixture.state();

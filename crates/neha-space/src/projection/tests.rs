@@ -27,7 +27,7 @@ use crate::store::{AppendRequest, ProjectedStore, Store};
 
 use super::*;
 
-const PROJECTION_TABLES: [&str; 15] = [
+const PROJECTION_TABLES: [&str; 18] = [
     "proj_messages",
     "proj_threads",
     "proj_files",
@@ -43,6 +43,9 @@ const PROJECTION_TABLES: [&str; 15] = [
     "proj_tasks",
     "proj_standing_firings",
     "proj_group_bot_activity",
+    "memories",
+    "vault_requests",
+    "vault_uses",
 ];
 
 #[test]
@@ -4253,6 +4256,8 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
         ))
         .await
         .unwrap();
+    let warmup_entry = Id::new();
+    let warmup_request = Id::new();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -4272,6 +4277,77 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
                         "scheduled_at":Timestamp::from_microseconds(1_700_000_000_000_000).unwrap(),
                         "outcome":{"kind":"started","run":group.run},
                     }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::MemoryAdded,
+                    Author::Bot(group.bot),
+                    json!({
+                        "memory": Id::new(),
+                        "bot": group.bot,
+                        "kind": "note",
+                        "scope": "owner",
+                        "scope_id": null,
+                        "author": group.bot,
+                        "author_bot": true,
+                        "acting": group.owner,
+                        "source": group.run,
+                        "source_kind": "run",
+                        "text": "warmup memory",
+                        "replaces": [],
+                    }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(group.owner),
+                    json!({
+                        "entry": warmup_entry,
+                        "owner": group.owner,
+                        "kind": "secret",
+                        "name": "warmup-key",
+                        "label": "Warmup",
+                        "hint": "Warmup hint",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                    }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::VaultUsed,
+                    Author::Bot(group.bot),
+                    json!({
+                        "entry": warmup_entry,
+                        "bot": group.bot,
+                        "computer": group.computer,
+                    }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(group.bot),
+                    json!({
+                        "request": warmup_request,
+                        "run": group.run,
+                        "chat": group.group,
+                        "bot": group.bot,
+                        "acting": group.owner,
+                        "index": 0,
+                        "step": 1,
+                        "call": "warmup-vault",
+                        "kind": "secret",
+                        "name": "warmup-req",
+                        "label": "Warmup Request",
+                        "purpose": "test",
+                        "replace": null,
+                    }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::VaultDeclined,
+                    Author::User(group.owner),
+                    json!({"request": warmup_request, "run": group.run, "user": group.owner}),
                 )
                 .acting(group.owner),
             ],
@@ -4623,6 +4699,8 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
         ))
         .await
         .unwrap();
+    let warmup_entry = Id::new();
+    let warmup_request = Id::new();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -4642,6 +4720,77 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
                         "scheduled_at":Timestamp::from_microseconds(1_700_000_000_000_000).unwrap(),
                         "outcome":{"kind":"started","run":group.run},
                     }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::MemoryAdded,
+                    Author::Bot(group.bot),
+                    json!({
+                        "memory": Id::new(),
+                        "bot": group.bot,
+                        "kind": "note",
+                        "scope": "owner",
+                        "scope_id": null,
+                        "author": group.bot,
+                        "author_bot": true,
+                        "acting": group.owner,
+                        "source": group.run,
+                        "source_kind": "run",
+                        "text": "warmup memory",
+                        "replaces": [],
+                    }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(group.owner),
+                    json!({
+                        "entry": warmup_entry,
+                        "owner": group.owner,
+                        "kind": "secret",
+                        "name": "warmup-key",
+                        "label": "Warmup",
+                        "hint": "Warmup hint",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                    }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::VaultUsed,
+                    Author::Bot(group.bot),
+                    json!({
+                        "entry": warmup_entry,
+                        "bot": group.bot,
+                        "computer": group.computer,
+                    }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(group.bot),
+                    json!({
+                        "request": warmup_request,
+                        "run": group.run,
+                        "chat": group.group,
+                        "bot": group.bot,
+                        "acting": group.owner,
+                        "index": 0,
+                        "step": 1,
+                        "call": "warmup-vault",
+                        "kind": "secret",
+                        "name": "warmup-req",
+                        "label": "Warmup Request",
+                        "purpose": "test",
+                        "replace": null,
+                    }),
+                )
+                .acting(group.owner),
+                EventDraft::new(
+                    EventKind::VaultDeclined,
+                    Author::User(group.owner),
+                    json!({"request": warmup_request, "run": group.run, "user": group.owner}),
                 )
                 .acting(group.owner),
             ],

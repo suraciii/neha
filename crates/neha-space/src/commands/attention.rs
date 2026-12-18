@@ -23,16 +23,20 @@ use crate::commands::responses::{
 use crate::state::waits::{ActiveWait, WaitSlots};
 use crate::state::{ApprovalView, ContainerKind, State, StateAccess, VaultRequestView};
 
-/// Returns every request that waits for `account`, oldest first.
-///
-/// The sort is `(created_at, id)`: two requests created in the same millisecond
-/// keep one deterministic order, so two clients and the CLI read the same list.
+/// Returns every request that waits for `account`, oldest first, using
+/// SQL-loaded pending Approval and Vault request rows instead of Hot
+/// `State::approvals` / `State::vault_requests`.
 #[must_use]
-pub(crate) fn attention_list(state: &State, account: Id) -> AttentionListResult {
+pub(crate) fn attention_list_with(
+    state: &State,
+    account: Id,
+    pending_approvals: &[ApprovalView],
+    pending_requests: &[VaultRequestView],
+) -> AttentionListResult {
     let mut items = Vec::new();
-    approvals(state, account, &mut items);
+    approvals(state, account, pending_approvals, &mut items);
     questions(state, account, &mut items);
-    credentials(state, account, &mut items);
+    credentials(state, account, pending_requests, &mut items);
     takeovers(state, account, &mut items);
     items.sort_by(|left, right| {
         left.created_at
@@ -43,6 +47,21 @@ pub(crate) fn attention_list(state: &State, account: Id) -> AttentionListResult 
     AttentionListResult { items }
 }
 
+/// Returns every request that waits for `account`, oldest first.
+///
+/// The sort is `(created_at, id)`: two requests created in the same millisecond
+/// keep one deterministic order, so two clients and the CLI read the same list.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn attention_list(state: &State, account: Id) -> AttentionListResult {
+    let pending_requests: Vec<VaultRequestView> = state
+        .vault_requests_for(account)
+        .into_iter()
+        .cloned()
+        .collect();
+    attention_list_with(state, account, &state.approvals, &pending_requests)
+}
+
 /// Adds every answerable Approval in a Chat and in a readable Group.
 ///
 /// One pass over the record's approvals keeps the projection linear in their
@@ -50,8 +69,13 @@ pub(crate) fn attention_list(state: &State, account: Id) -> AttentionListResult 
 /// `approval_decide` and `approval_list` read, so a card the account may no
 /// longer answer (lost Bot access, a removed Group Bot, a lowered role) never
 /// enters the list.
-fn approvals(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
-    for view in &state.approvals {
+fn approvals(
+    state: &State,
+    account: Id,
+    pending_approvals: &[ApprovalView],
+    items: &mut Vec<AttentionItem>,
+) {
+    for view in pending_approvals {
         let Some(kind) = conversation_kind(state, view.chat) else {
             continue;
         };
@@ -118,11 +142,22 @@ fn questions(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
 /// `vault_requests_for` already limits the list to the acting User and a Run
 /// that still waits. No other Group member reads a credential request, so the
 /// rule stays exact even in a Group.
-fn credentials(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
-    for request in state.vault_requests_for(account) {
+fn credentials(
+    state: &State,
+    account: Id,
+    pending_requests: &[VaultRequestView],
+    items: &mut Vec<AttentionItem>,
+) {
+    for request in pending_requests {
+        if request.acting != account || !request.pending() {
+            continue;
+        }
         let Some(run) = state.runs.get(&request.run) else {
             continue;
         };
+        if run.status != RunStatus::Waiting {
+            continue;
+        }
         // The run's one active wait is the authoritative proof that the request
         // still waits; a request whose wait moved on cannot be answered.
         if run.active_wait() != Some(ActiveWait::VaultRequest(request.request)) {

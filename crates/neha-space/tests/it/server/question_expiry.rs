@@ -1814,8 +1814,18 @@ async fn an_expired_credential_saves_no_value_and_continues() {
         "expired"
     ));
     {
+        let stored = fixture
+            .running
+            .test_fields()
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .expect("VaultRequest stays in SQL");
+        assert!(stored.expired);
         let state = fixture.running.test_fields().state.read().unwrap();
-        assert!(state.vault_requests[&request].expired);
+        assert!(state.vault_requests.is_empty());
         assert!(state.vault.is_empty(), "expiry never saves a Vault value");
     }
     let events = fixture

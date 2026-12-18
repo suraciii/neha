@@ -70,8 +70,9 @@ pub fn queued_subagent(
 /// a persistent save that would cross the entry limit. The refusal text is the
 /// Model's own tool error.
 #[allow(clippy::too_many_arguments)]
-pub fn plan_credential_request(
+pub fn plan_credential_request_with_pending(
     state: &State,
+    pending_requests: &[neha_record::state::VaultRequestView],
     acting: Id,
     bot: Id,
     kind: VaultKind,
@@ -129,11 +130,15 @@ pub fn plan_credential_request(
             .check_partial_public(defaults)
             .map_err(|error| error.to_string())?;
     }
-    if state
-        .vault_requests_for(acting)
-        .iter()
-        .any(|request| request.name == name)
-    {
+    if pending_requests.iter().any(|request| {
+        request.acting == acting
+            && request.pending()
+            && request.name == name
+            && state
+                .runs
+                .get(&request.run)
+                .is_some_and(|run| run.status == neha::record::RunStatus::Waiting)
+    }) {
         return Err(format!(
             "a credential request for \"{name}\" is already pending"
         ));
@@ -158,6 +163,43 @@ pub fn plan_credential_request(
         )),
         None => Ok(None),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plan_credential_request(
+    state: &State,
+    acting: Id,
+    bot: Id,
+    kind: VaultKind,
+    name: &str,
+    label: &str,
+    purpose: &str,
+    replace: bool,
+    ephemeral_only: bool,
+    template: Option<VaultTemplate>,
+    schema: Option<&VaultSchema>,
+    defaults: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<Option<Id>, String> {
+    let pending: Vec<neha_record::state::VaultRequestView> = state
+        .vault_requests_for(acting)
+        .into_iter()
+        .cloned()
+        .collect();
+    plan_credential_request_with_pending(
+        state,
+        &pending,
+        acting,
+        bot,
+        kind,
+        name,
+        label,
+        purpose,
+        replace,
+        ephemeral_only,
+        template,
+        schema,
+        defaults,
+    )
 }
 
 /// A text a User reads on the approval card.

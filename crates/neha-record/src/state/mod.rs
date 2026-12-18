@@ -905,9 +905,9 @@ pub struct State {
     pub mcps: Vec<McpServerView>,
     /// The installed packages, in the order the record installed them.
     pub plugins: Vec<PluginView>,
-    /// The memory entries in the order the record added them; a removed entry
-    /// is gone and a replaced one keeps its record but no longer applies.
-    pub memories: Vec<MemoryView>,
+    /// The memory entries, by identifier; a removed entry is gone and a
+    /// replaced one keeps its record with `superseded = true`.
+    pub memories: HashMap<Id, MemoryView>,
     /// The Vault entries in the order the record saved them; a replaced or
     /// removed entry is gone.
     pub vault: Vec<VaultView>,
@@ -1096,7 +1096,9 @@ impl State {
             .map(|(id, usage)| (*id, usage.clone()))
             .collect();
         check_eq!("run_usage", self.run_usage, active_run_usage);
-        check_eq!("vault_uses", self.vault_uses, replayed.vault_uses);
+        if !self.vault_uses.is_empty() {
+            return Err("entities-hydrated Hot State must not retain vault_uses".to_owned());
+        }
         check_eq!(
             "vault_last_uses",
             self.vault_last_uses,
@@ -1289,6 +1291,12 @@ impl State {
         }
     }
 
+    /// Returns whether `account` may read a Page with the given ACL metadata.
+    #[must_use]
+    pub fn can_read_page(&self, access: &PageAccess, owner: Id, chat: Id, account: Id) -> bool {
+        self.page_audience_readable(access, owner, chat, account)
+    }
+
     fn page_audience_readable(
         &self,
         access: &PageAccess,
@@ -1341,6 +1349,17 @@ impl State {
         bot.owner == account && !bot.access.allows(bot.owner, acting)
     }
 
+    /// Whether one Run is the binding Run of `task`.
+    #[must_use]
+    pub fn run_is_board_claim_for_task(run: &RunView, task: Option<&TaskView>) -> bool {
+        task.is_some_and(|task| {
+            matches!(
+                task.state,
+                neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
+            ) && task.active_run == Some(run.id)
+        })
+    }
+
     /// Whether one Run is the binding Run of a claimed or blocked Task.
     ///
     /// Board stop authority covers the binding Run and a delivery Run only
@@ -1348,13 +1367,7 @@ impl State {
     /// Subagent the Task spawned, keeps its ordinary permissions.
     #[must_use]
     pub fn run_is_board_claim(&self, run: &RunView) -> bool {
-        self.task_for_thread(run.chat, self.run_thread(run))
-            .is_some_and(|task| {
-                matches!(
-                    task.state,
-                    neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
-                ) && task.active_run == Some(run.id)
-            })
+        Self::run_is_board_claim_for_task(run, self.task_for_thread(run.chat, self.run_thread(run)))
     }
 
     /// Returns the Subagents working in one Conversation.
@@ -1391,6 +1404,20 @@ impl State {
         self.run_thread_id(run).unwrap_or(run.message)
     }
 
+    /// Whether one main Run may read finished Subagent answers given its
+    /// SQL-resolved Thread Task, if any.
+    #[must_use]
+    pub fn may_consume_deliveries_for_task(&self, run: &RunView, task: Option<&TaskView>) -> bool {
+        if run.subagent.is_some() {
+            return false;
+        }
+        let Some(task) = task else {
+            return true;
+        };
+        let chain = self.task_chain(task);
+        may_consume_with_chain(run, task, &chain)
+    }
+
     /// Whether one main Run may read finished Subagent answers at all.
     ///
     /// A Chat or Group Thread lets any main Run of the scope read them. A
@@ -1401,14 +1428,18 @@ impl State {
     /// gone reads nothing; an ordinary Run works its own children.
     #[must_use]
     pub fn may_consume_deliveries(&self, run: &RunView) -> bool {
-        if run.subagent.is_some() {
-            return false;
-        }
-        let Some(task) = self.task_for_thread(run.chat, self.run_thread(run)) else {
-            return true;
-        };
-        let chain = self.task_chain(task);
-        may_consume_with_chain(run, task, &chain)
+        self.may_consume_deliveries_for_task(
+            run,
+            self.task_for_thread(run.chat, self.run_thread(run)),
+        )
+    }
+
+    /// Whether one main Run may spawn or continue a Subagent in its Thread
+    /// given its SQL-resolved Thread Task, if any.
+    #[must_use]
+    pub fn may_derive_subagent_for_task(&self, run: &RunView, task: Option<&TaskView>) -> bool {
+        let chain = task.map(|task| self.task_chain(task));
+        task_chain::may_derive(run, task, chain.as_ref())
     }
 
     /// Whether one main Run may spawn or continue a Subagent in its Thread.
@@ -1421,9 +1452,7 @@ impl State {
     /// Subagents, while the Runs of the ended claim no longer may.
     #[must_use]
     pub fn may_derive_subagent(&self, run: &RunView) -> bool {
-        let task = self.task_for_thread(run.chat, self.run_thread(run));
-        let chain = task.map(|task| self.task_chain(task));
-        task_chain::may_derive(run, task, chain.as_ref())
+        self.may_derive_subagent_for_task(run, self.task_for_thread(run.chat, self.run_thread(run)))
     }
 
     /// Returns the Task whose work log is one Thread of one Conversation.
@@ -1435,13 +1464,18 @@ impl State {
             .find(|task| task.group == chat && task.thread == thread)
     }
 
-    /// Evicts historical and terminal collections whose authority lives in the
-    /// SQL projection tables, keeping resident Hot State identical to an
-    /// entities-hydrated cold open.
+    /// Evicts historical and large SQL-authoritative collections, keeping
+    /// resident Hot State identical to a cold open.
     pub fn evict_cold_history(&mut self) {
         self.messages.clear();
         self.files.clear();
         self.pages.clear();
+        self.page_acls.clear();
+        self.tasks.clear();
+        self.approvals.clear();
+        self.memories.clear();
+        self.vault_requests.clear();
+        self.vault_uses.clear();
         self.group_threads.clear();
         self.compactions.clear();
         self.standing_firings.clear();
@@ -1451,10 +1485,6 @@ impl State {
             .retain(|run, _| active_runs.contains_key(run));
         self.run_activity
             .retain(|run, _| active_runs.contains_key(run));
-        self.approvals.retain(|approval| {
-            (approval.decided.is_none() && !approval.expired)
-                || active_runs.contains_key(&approval.run)
-        });
         self.questions
             .retain(|_, question| question.pending() || active_runs.contains_key(&question.run));
     }
@@ -1498,12 +1528,7 @@ impl State {
                         started_at: run.started_at,
                         can_stop: viewer.map(|account| {
                             self.may_stop_run(
-                                run.bot,
-                                run.chat,
-                                run.acting,
-                                run.origin,
-                                self.run_is_board_claim(run),
-                                account,
+                                run.bot, run.chat, run.acting, run.origin, false, account,
                             )
                         }),
                     },

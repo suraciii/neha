@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::record::{Author, EventKind, PageAccess, RunStatus};
+use neha::record::{Author, EventKind, PageAccess, RunStatus, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::tool::{
@@ -23,11 +23,15 @@ use crate::db::DbVal;
 use crate::db::{DbExec, Dialect, Sql, batch_chunks};
 use crate::entities::ApprovalCardDto;
 use crate::projection::{
-    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, RunScope, TaskRow, ThreadRow,
+    ActionRow, CompactionRow, FileRow, MemoryRow, MessageRow, PageRow, RunRow, RunScope, TaskRow,
+    ThreadRow, VaultRequestRow,
 };
+use neha_record::state::waits::ExpirableWait;
+use neha_record::state::wakeup::PendingWaitExpiry;
 use neha_record::state::{
     ApprovalView, BotUsage, CompactionView, FileView, HistoryCollection, LastMessagePreview,
-    MessageView, PageRecord, QuestionView, RunView, StandingWorkFireView, ThreadView,
+    MemoryView, MessageView, PageAcl, PageRecord, QuestionView, RunView, StandingWorkFireView,
+    TaskView, ThreadView, VaultRequestView,
 };
 
 use super::preload::{
@@ -39,14 +43,15 @@ use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery,
     CompletionTaskIds, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
     FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_COLUMNS, MessagePageRows, MessageSearch,
-    PAGE_COLUMNS, PAGE_VERSION_COLUMNS, PageLibraryRows, PageVersionReadRow, PendingDeliveryQuery,
-    ProjectionMetrics, ProjectionRecentRun, PushMessage, PushNotificationRequest,
-    PushNotifications, PushRun, QUESTION_COLUMNS, QuestionReadRow, QueuePlaceQuery, ReadRequest,
-    ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow,
-    RunSnapshot, RunSnapshotBatch, RunStatusCounts, StandingBaselineRequest, StandingHistoryRow,
-    StandingOccurrence, SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
-    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, WakeupHydration,
+    HistoryWindowRequest, LaneRunQuery, LaneRuns, MEMORY_COLUMNS, MESSAGE_COLUMNS, MessagePageRows,
+    MessageSearch, PAGE_COLUMNS, PAGE_VERSION_COLUMNS, PageLibraryRows, PageVersionReadRow,
+    PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun, PushMessage,
+    PushNotificationRequest, PushNotifications, PushRun, QUESTION_COLUMNS, QuestionReadRow,
+    QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow, RunListQuery,
+    RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunStatusCounts,
+    StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch,
+    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
+    ThreadActivity, ThreadActivityRequest, VAULT_REQUEST_COLUMNS, WakeupHydration,
     WakeupHydrationRequest, WakeupQuietRun, optional_id, ordered_events, push_bot_name_from_row,
     read_limit, run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids,
     sqlite_fts_query, total, truncate_preview_text,
@@ -56,7 +61,7 @@ use super::sql_error::SqlError;
 use super::sql_error::SqlError as StoreError;
 use super::{
     ApprovalRouting, EventPage, PageRouting, RawEvent, RawEventPage, Routing, RoutingIds,
-    RunRouting, TaskRouting, push_saturating_sum, read_saturating_sum,
+    RunRouting, TaskRouting, VaultRequestRouting, push_saturating_sum, read_saturating_sum,
 };
 
 /// The internal error of one preload read before it becomes a [`PreloadError`].
@@ -837,6 +842,478 @@ pub async fn read_projection_snapshot_with_options(
                 exec.fetch_i64(q).await?,
             )?))
         }
+        ReadRequest::TaskForThread { group, thread } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM proj_tasks")
+                .indexed_by("proj_tasks_group_thread")
+                .push(" WHERE ")
+                .where_space()
+                .push("group_id = ")
+                .bind(group)
+                .push(" AND thread_id = ")
+                .bind(thread)
+                .push(" LIMIT 1");
+            let view = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Task(Box::new(view)))
+        }
+        ReadRequest::TaskForActiveRun { run } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM proj_tasks")
+                .indexed_by("proj_tasks_active_run")
+                .push(" WHERE ")
+                .where_space()
+                .push("active_run_id = ")
+                .bind(run)
+                .push(" LIMIT 1");
+            let view = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Task(Box::new(view)))
+        }
+        ReadRequest::TasksByIds { ids } => {
+            let ids = sorted_unique_ids(ids);
+            let mut tasks = Vec::new();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let id_strs = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM proj_tasks WHERE ")
+                    .where_space()
+                    .push("task_id ")
+                    .in_strings(&id_strs)
+                    .push(" ORDER BY task_id ASC");
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::TasksForActiveRuns { runs } => {
+            let runs = sorted_unique_ids(runs);
+            let mut tasks = Vec::new();
+            for chunk in batch_chunks(exec.dialect(), &runs) {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM proj_tasks WHERE ")
+                    .where_space()
+                    .push("active_run_id ")
+                    .in_strings(&run_ids);
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::TasksForThreads { pairs } => {
+            let mut unique = pairs;
+            unique.sort_unstable();
+            unique.dedup();
+            let mut tasks = Vec::new();
+            for chunk in unique.chunks(PRELOAD_PAIR_CHUNK) {
+                let mut q = exec.sql();
+                q.non_persistent()
+                    .push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM proj_tasks WHERE ")
+                    .where_space()
+                    .push("(group_id, thread_id) IN (");
+                for (index, (group, thread)) in chunk.iter().enumerate() {
+                    if index > 0 {
+                        q.push(", ");
+                    }
+                    q.push("(").bind(*group).push(", ").bind(*thread).push(")");
+                }
+                q.push(")");
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::BoundTasks { group, claimed_by } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM proj_tasks");
+            if claimed_by.is_some() || group.is_none() {
+                q.indexed_by("proj_tasks_bound");
+            }
+            q.push(" WHERE ")
+                .where_space()
+                .push("state IN ('claimed', 'blocked')");
+            if let Some(group) = group {
+                q.push(" AND group_id = ").bind(group);
+            }
+            if let Some(claimed_by) = claimed_by {
+                q.push(" AND claimed_by_id = ").bind(claimed_by);
+            }
+            q.push(" ORDER BY task_id ASC");
+            let tasks = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::TasksByAssignee { bot } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM proj_tasks")
+                .indexed_by("proj_tasks_assignee")
+                .push(" WHERE ")
+                .where_space()
+                .push("assignee_id = ")
+                .bind(bot)
+                .push(" ORDER BY task_id ASC");
+            let tasks = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::TaskStateCounts { groups } => {
+            let groups = sorted_unique_ids(groups);
+            let mut counts: HashMap<Id, HashMap<TaskState, usize>> = HashMap::new();
+            for chunk in batch_chunks(exec.dialect(), &groups) {
+                let group_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT group_id, state, COUNT(*) AS count FROM proj_tasks WHERE ")
+                    .where_space()
+                    .push("group_id ")
+                    .in_strings(&group_ids)
+                    .push(" GROUP BY group_id, state");
+                for row in exec.fetch_all(q).await? {
+                    let group = required_id(row.get_str("group_id")?)?;
+                    let state: TaskState = scalar(row.get_str("state")?)?;
+                    let count = usize::try_from(row.get_i64("count")?)
+                        .map_err(|_| corrupt("projected Task count is negative"))?;
+                    counts.entry(group).or_default().insert(state, count);
+                }
+            }
+            Ok(ReadResponse::TaskStateCounts(counts))
+        }
+        ReadRequest::WaitingDependents {
+            group,
+            completed_task,
+        } => Ok(ReadResponse::Tasks(
+            read_waiting_dependents(exec, group, completed_task).await?,
+        )),
+        ReadRequest::PendingApprovals {
+            chat,
+            with_expiry_only,
+        } => {
+            let mut q = exec.sql();
+            q.push("SELECT card_json FROM proj_approvals")
+                .indexed_by("proj_approvals_pending")
+                .push(" WHERE ")
+                .where_space()
+                .push("decided IS NULL AND expired = 0");
+            if let Some(chat) = chat {
+                q.push(" AND chat_id = ").bind(chat);
+            }
+            if with_expiry_only {
+                q.push(" AND expires_at IS NOT NULL");
+            }
+            q.push(" ORDER BY seq ASC");
+            let approvals = exec
+                .fetch_all(q)
+                .await?
+                .into_iter()
+                .map(|row| decode_approval_card(&row.col_str(0)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Approvals(approvals))
+        }
+        ReadRequest::ApprovalsForRun { run } => {
+            let mut q = exec.sql();
+            q.push("SELECT card_json FROM proj_approvals")
+                .indexed_by("proj_approvals_run")
+                .push(" WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(run)
+                .push(" ORDER BY seq ASC");
+            let approvals = exec
+                .fetch_all(q)
+                .await?
+                .into_iter()
+                .map(|row| decode_approval_card(&row.col_str(0)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Approvals(approvals))
+        }
+        ReadRequest::ApprovalForAction { run, action } => {
+            let mut q = exec.sql();
+            q.push("SELECT card_json FROM proj_approvals")
+                .indexed_by("proj_approvals_run")
+                .push(" WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(run)
+                .push(" AND action_id = ")
+                .bind(action)
+                .push(" ORDER BY seq DESC LIMIT 1");
+            let approval = exec
+                .fetch_opt_str(q)
+                .await?
+                .map(|json| decode_approval_card(&json))
+                .transpose()?;
+            Ok(ReadResponse::Approval(Box::new(approval)))
+        }
+        ReadRequest::LatestApprovalsForRuns { runs } => {
+            let runs = sorted_unique_ids(runs);
+            let mut by_run = HashMap::new();
+            for chunk in batch_chunks(exec.dialect(), &runs) {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT run_id, card_json FROM proj_approvals WHERE ")
+                    .where_space()
+                    .push("run_id ")
+                    .in_strings(&run_ids)
+                    .push(" ORDER BY seq DESC");
+                for row in exec.fetch_all(q).await? {
+                    let run_id = required_id(row.col_str(0)?)?;
+                    if let std::collections::hash_map::Entry::Vacant(entry) = by_run.entry(run_id) {
+                        entry.insert(decode_approval_card(&row.col_str(1)?)?);
+                    }
+                }
+            }
+            Ok(ReadResponse::ApprovalsByRun(by_run))
+        }
+        ReadRequest::PagesByChat { chat, limit } => {
+            let sql_limit = read_limit(limit)?;
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM proj_pages")
+                .indexed_by("proj_pages_chat_updated")
+                .push(" WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat)
+                .push(" ORDER BY updated DESC, page_id DESC");
+            if let Some(sql_limit) = sql_limit {
+                q.push(" LIMIT ").bind(sql_limit);
+            }
+            let pages = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Pages(pages))
+        }
+        ReadRequest::PagesByOwner { owner } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM proj_pages")
+                .indexed_by("proj_pages_owner_updated")
+                .push(" WHERE ")
+                .where_space()
+                .push("owner_id = ")
+                .bind(owner)
+                .push(" ORDER BY updated DESC, page_id DESC");
+            let pages = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Pages(pages))
+        }
+        ReadRequest::PagesByBot { bot } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM proj_pages")
+                .indexed_by("proj_pages_bot_updated")
+                .push(" WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(bot)
+                .push(" ORDER BY updated DESC, page_id DESC");
+            let pages = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Pages(pages))
+        }
+        ReadRequest::BotMemories { bot, active_only } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MEMORY_COLUMNS)
+                .push(" FROM memories")
+                .indexed_by(if active_only {
+                    "memories_bot_active_seq"
+                } else {
+                    "memories_bot_seq"
+                })
+                .push(" WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(bot);
+            if active_only {
+                q.push(" AND superseded = 0");
+            }
+            q.push(" ORDER BY seq ASC");
+            let memories = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| MemoryRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Memories(memories))
+        }
+        ReadRequest::Memory { memory } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MEMORY_COLUMNS)
+                .push(" FROM memories WHERE ")
+                .where_space()
+                .push("memory_id = ")
+                .bind(memory)
+                .push(" LIMIT 1");
+            let view = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(|row| MemoryRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Memory(Box::new(view)))
+        }
+        ReadRequest::VaultRequest { request } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(VAULT_REQUEST_COLUMNS)
+                .push(" FROM vault_requests WHERE ")
+                .where_space()
+                .push("request_id = ")
+                .bind(request)
+                .push(" LIMIT 1");
+            let view = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(|row| VaultRequestRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::VaultRequest(Box::new(view)))
+        }
+        ReadRequest::VaultRequestsInChat { acting, chat } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(VAULT_REQUEST_COLUMNS)
+                .push(" FROM vault_requests")
+                .indexed_by("vault_requests_acting_chat_seq")
+                .push(" WHERE ")
+                .where_space()
+                .push("acting_id = ")
+                .bind(acting)
+                .push(" AND chat_id = ")
+                .bind(chat)
+                .push(" ORDER BY seq ASC");
+            let requests = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| VaultRequestRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::VaultRequests(requests))
+        }
+        ReadRequest::PendingVaultRequests {
+            acting,
+            chat,
+            with_expiry_only,
+        } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(VAULT_REQUEST_COLUMNS)
+                .push(" FROM vault_requests")
+                .indexed_by("vault_requests_pending")
+                .push(" WHERE ")
+                .where_space()
+                .push(
+                    "saved = 0 AND declined = 0 AND expired = 0 AND answered = 0 \
+                     AND granted_entry_id IS NULL",
+                );
+            if let Some(acting) = acting {
+                q.push(" AND acting_id = ").bind(acting);
+            }
+            if let Some(chat) = chat {
+                q.push(" AND chat_id = ").bind(chat);
+            }
+            if with_expiry_only {
+                q.push(" AND expires_at IS NOT NULL");
+            }
+            q.push(" ORDER BY seq ASC");
+            let requests = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| VaultRequestRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::VaultRequests(requests))
+        }
+        ReadRequest::VaultRequestsForRuns { runs } => {
+            let runs = sorted_unique_ids(runs);
+            let chunks: Vec<_> = batch_chunks(exec.dialect(), &runs).collect();
+            let single_chunk = chunks.len() <= 1;
+            let mut requests = Vec::new();
+            for chunk in chunks {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(VAULT_REQUEST_COLUMNS)
+                    .push(" FROM vault_requests WHERE ")
+                    .where_space()
+                    .push("run_id ")
+                    .in_strings(&run_ids)
+                    .push(" ORDER BY seq ASC");
+                for row in exec.fetch_all(q).await? {
+                    requests.push(VaultRequestRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            if !single_chunk {
+                requests.sort_by_key(|req| req.seq);
+            }
+            Ok(ReadResponse::VaultRequests(requests))
+        }
+        ReadRequest::VaultUsesOnComputer { computer } => {
+            let mut q = exec.sql();
+            q.push("SELECT entry_id FROM vault_uses")
+                .indexed_by("vault_uses_computer")
+                .push(" WHERE ")
+                .where_space()
+                .push("computer_id = ")
+                .bind(computer)
+                .push(" ORDER BY entry_id ASC");
+            let entries = exec
+                .fetch_all(q)
+                .await?
+                .into_iter()
+                .map(|row| required_id(row.col_str(0)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::VaultUses(entries))
+        }
         ReadRequest::RunStatusCounts => Ok(ReadResponse::RunStatusCounts(
             read_run_status_counts(exec).await?,
         )),
@@ -938,6 +1415,26 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
                     access,
                     chat: required_id(row.get_str("chat_id")?)?,
                     read_only,
+                },
+            );
+        }
+    }
+
+    for chunk in batch_chunks(exec.dialect(), &ids.vault_requests) {
+        let request_ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT request_id, chat_id, run_id, acting_id FROM vault_requests WHERE ")
+            .where_space()
+            .push("request_id ")
+            .in_strings(&request_ids);
+        for row in exec.fetch_all(q).await? {
+            let request = required_id(row.get_str("request_id")?)?;
+            routing.vault_requests.insert(
+                request,
+                VaultRequestRouting {
+                    chat: required_id(row.get_str("chat_id")?)?,
+                    run: required_id(row.get_str("run_id")?)?,
+                    acting: required_id(row.get_str("acting_id")?)?,
                 },
             );
         }
@@ -1192,9 +1689,57 @@ async fn read_preload_rows(
         }
     }
 
+    // Load requested Vault requests first so their Run IDs chase into
+    // `all_sql_runs` and `tasks_by_active_run` inside the same snapshot.
+    let mut vault_requests: HashMap<Id, VaultRequestView> = HashMap::new();
+    let mut all_sql_runs = request.sql_runs.clone();
+    let mut tasks_by_active_run = request.sql_tasks_by_active_run.clone();
+    tasks_by_active_run.extend(request.chase_run_task_unlocks.iter().copied());
+    let vault_req_list: Vec<Id> = request.sql_vault_requests.iter().copied().collect();
+    for chunk in vault_req_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(VAULT_REQUEST_COLUMNS)
+            .push(" FROM vault_requests WHERE ")
+            .where_space()
+            .push("request_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = VaultRequestRow::from_db_row(&row)?.into_view()?;
+            request.read_set.insert_vault_request(view.request);
+            request.read_set.insert_run(view.run);
+            all_sql_runs.insert(view.run);
+            tasks_by_active_run.insert(view.run);
+            vault_requests.insert(view.request, view);
+        }
+    }
+    for (run_id, step, call_id) in &request.sql_vault_requests_by_call {
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(VAULT_REQUEST_COLUMNS)
+            .push(" FROM vault_requests")
+            .indexed_by("vault_requests_run_call")
+            .push(" WHERE ")
+            .where_space()
+            .push("run_id = ")
+            .bind(*run_id)
+            .push(" AND step = ")
+            .bind(i64::from(*step))
+            .push(" AND call_id = ")
+            .bind(call_id.as_str());
+        for row in exec.fetch_all(q).await? {
+            let view = VaultRequestRow::from_db_row(&row)?.into_view()?;
+            request.read_set.insert_vault_request(view.request);
+            request.read_set.insert_run(view.run);
+            all_sql_runs.insert(view.run);
+            tasks_by_active_run.insert(view.run);
+            vault_requests.insert(view.request, view);
+        }
+    }
+
     // Load requested terminal Runs + their Actions, then chase anchor Messages /
     // Standing Work IDs / steer Messages in the same repeatable-read snapshot.
-    let mut all_sql_runs = request.sql_runs.clone();
     all_sql_runs.extend(request.chase_run_messages.iter().copied());
     all_sql_runs.extend(request.chase_run_standing.iter().copied());
     all_sql_runs.extend(request.chase_steer_messages.iter().map(|(run, _)| *run));
@@ -1377,6 +1922,216 @@ async fn read_preload_rows(
             }
         }
     }
+    let mut page_acls: HashMap<Id, PageAcl> = HashMap::new();
+    let owner_list: Vec<Id> = request.page_owner_scopes.iter().copied().collect();
+    for chunk in owner_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(PAGE_COLUMNS)
+            .push(" FROM proj_pages WHERE ")
+            .where_space()
+            .push("owner_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = PageRow::from_db_row(&row)?.into_view()?;
+            request.read_set.insert_page(view.id);
+            page_acls.insert(
+                view.id,
+                PageAcl {
+                    owner: view.owner,
+                    access: view.access.clone(),
+                    source_chat: view.chat,
+                    bot: view.bot,
+                    read_only: view.read_only,
+                },
+            );
+            pages.entry(view.id).or_insert(PageRecord {
+                view,
+                versions: HashMap::new(),
+            });
+        }
+    }
+
+    // Load requested Approvals.
+    let mut approvals: HashMap<Id, ApprovalView> = HashMap::new();
+    let approval_list: Vec<Id> = request.sql_approvals.iter().copied().collect();
+    for chunk in approval_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT card_json FROM proj_approvals WHERE ")
+            .where_space()
+            .push("approval_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = decode_approval_card(&row.col_str(0)?)?;
+            approvals.insert(view.approval, view);
+        }
+    }
+
+    // Load requested Memories.
+    let mut memories: HashMap<Id, MemoryView> = HashMap::new();
+    let memory_list: Vec<Id> = request.sql_memories.iter().copied().collect();
+    for chunk in memory_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(MEMORY_COLUMNS)
+            .push(" FROM memories WHERE ")
+            .where_space()
+            .push("memory_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = MemoryRow::from_db_row(&row)?.into_view()?;
+            memories.insert(view.memory, view);
+        }
+    }
+
+    // Load requested Tasks, active-run-bound Tasks, dependency closures, and
+    // 1-hop `Waiting` unlock dependents (+ their direct `needs`).
+    let mut tasks: BTreeMap<Id, TaskView> = BTreeMap::new();
+    let mut initial_task_ids: BTreeSet<Id> = request.sql_tasks.clone();
+    initial_task_ids.extend(request.chase_task_needs_direct.iter().copied());
+    initial_task_ids.extend(request.chase_task_needs_transitive.iter().copied());
+    initial_task_ids.extend(request.chase_task_unlocks.iter().copied());
+    let initial_task_list: Vec<Id> = initial_task_ids.into_iter().collect();
+    for chunk in initial_task_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(TASK_COLUMNS)
+            .push(" FROM proj_tasks WHERE ")
+            .where_space()
+            .push("task_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = TaskRow::from_db_row(&row)?.into_view()?;
+            tasks.insert(view.task, view);
+        }
+    }
+    let mut unlock_seeds: BTreeSet<Id> = request.chase_task_unlocks.clone();
+    let active_run_list: Vec<Id> = tasks_by_active_run.into_iter().collect();
+    for chunk in active_run_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(TASK_COLUMNS)
+            .push(" FROM proj_tasks WHERE ")
+            .where_space()
+            .push("active_run_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = TaskRow::from_db_row(&row)?.into_view()?;
+            if let Some(run_id) = view.active_run
+                && request.chase_run_task_unlocks.contains(&run_id)
+            {
+                unlock_seeds.insert(view.task);
+            }
+            tasks.insert(view.task, view);
+        }
+    }
+    let mut direct_needs: BTreeSet<Id> = BTreeSet::new();
+    for tid in &request.chase_task_needs_direct {
+        if let Some(task) = tasks.get(tid) {
+            for need in &task.needs {
+                if !tasks.contains_key(need) {
+                    direct_needs.insert(*need);
+                }
+            }
+        }
+    }
+    let direct_list: Vec<Id> = direct_needs.into_iter().collect();
+    for chunk in direct_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(TASK_COLUMNS)
+            .push(" FROM proj_tasks WHERE ")
+            .where_space()
+            .push("task_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = TaskRow::from_db_row(&row)?.into_view()?;
+            tasks.insert(view.task, view);
+        }
+    }
+    if !request.chase_task_needs_transitive.is_empty() {
+        let mut visited: HashSet<Id> = HashSet::new();
+        let mut frontier: Vec<Id> = request
+            .chase_task_needs_transitive
+            .iter()
+            .copied()
+            .collect();
+        while !frontier.is_empty() {
+            let mut next_ids: BTreeSet<Id> = BTreeSet::new();
+            for tid in frontier.drain(..) {
+                if !visited.insert(tid) {
+                    continue;
+                }
+                if let Some(task) = tasks.get(&tid) {
+                    for need in &task.needs {
+                        if !visited.contains(need) {
+                            next_ids.insert(*need);
+                        }
+                    }
+                }
+            }
+            let missing: Vec<Id> = next_ids
+                .iter()
+                .copied()
+                .filter(|id| !tasks.contains_key(id))
+                .collect();
+            for chunk in missing.chunks(PRELOAD_CHUNK) {
+                let ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM proj_tasks WHERE ")
+                    .where_space()
+                    .push("task_id ")
+                    .in_strings(&ids);
+                for row in exec.fetch_all(q).await? {
+                    let view = TaskRow::from_db_row(&row)?.into_view()?;
+                    tasks.insert(view.task, view);
+                }
+            }
+            frontier.extend(next_ids);
+        }
+    }
+    if !unlock_seeds.is_empty() {
+        let mut dep_needs: BTreeSet<Id> = BTreeSet::new();
+        for completed_task in unlock_seeds {
+            let Some(group) = tasks.get(&completed_task).map(|task| task.group) else {
+                continue;
+            };
+            for dep in read_waiting_dependents(exec, group, completed_task).await? {
+                for need in &dep.needs {
+                    if !tasks.contains_key(need) {
+                        dep_needs.insert(*need);
+                    }
+                }
+                tasks.insert(dep.task, dep);
+            }
+        }
+        let dep_need_list: Vec<Id> = dep_needs
+            .into_iter()
+            .filter(|id| !tasks.contains_key(id))
+            .collect();
+        for chunk in dep_need_list.chunks(PRELOAD_CHUNK) {
+            let ids = id_strings(chunk);
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM proj_tasks WHERE ")
+                .where_space()
+                .push("task_id ")
+                .in_strings(&ids);
+            for row in exec.fetch_all(q).await? {
+                let view = TaskRow::from_db_row(&row)?.into_view()?;
+                tasks.insert(view.task, view);
+            }
+        }
+    }
 
     // Load requested historical Questions.
     let mut questions: HashMap<Id, QuestionView> = HashMap::new();
@@ -1479,6 +2234,11 @@ async fn read_preload_rows(
     )
     .with_messages(messages_collection)
     .with_pages(pages)
+    .with_page_acls(page_acls)
+    .with_tasks(tasks)
+    .with_approvals(approvals)
+    .with_memories(memories)
+    .with_vault_requests(vault_requests)
     .with_runs(runs)
     .with_questions(questions)
     .with_standing_firings(standing_firings)
@@ -2348,6 +3108,48 @@ async fn read_push_notifications(
         }
     }
 
+    let task_ids = sorted_unique_ids(request.tasks);
+    for chunk in batch_chunks(exec.dialect(), &task_ids) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(TASK_COLUMNS)
+            .push(" FROM proj_tasks WHERE ")
+            .where_space()
+            .push("task_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let task = TaskRow::from_db_row(&row)?.into_view()?;
+            notifications.tasks.insert(task.task, task);
+        }
+    }
+
+    let mut task_threads = request.task_threads;
+    for run in notifications.runs.values() {
+        task_threads.push((run.chat, run.message));
+    }
+    task_threads.sort_unstable();
+    task_threads.dedup();
+    for chunk in task_threads.chunks(PRELOAD_PAIR_CHUNK) {
+        let mut q = exec.sql();
+        q.non_persistent()
+            .push("SELECT group_id, thread_id FROM proj_tasks WHERE ")
+            .where_space()
+            .push("(group_id, thread_id) IN (");
+        for (index, (group, thread)) in chunk.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            q.push("(").bind(*group).push(", ").bind(*thread).push(")");
+        }
+        q.push(")");
+        for row in exec.fetch_all(q).await? {
+            let group = required_id(row.col_str(0)?)?;
+            let thread = required_id(row.col_str(1)?)?;
+            notifications.task_threads.insert((group, thread));
+        }
+    }
+
     Ok(notifications)
 }
 
@@ -2487,9 +3289,11 @@ async fn read_metrics(exec: &mut DbExec<'_>) -> Result<ProjectionMetrics, StoreE
     let status = read_run_status_counts(exec).await?;
     let mut approvals_q = exec.sql();
     approvals_q
-        .push("SELECT COUNT(*) FROM proj_approvals WHERE ")
+        .push("SELECT COUNT(*) FROM proj_approvals")
+        .indexed_by("proj_approvals_pending")
+        .push(" WHERE ")
         .where_space()
-        .push("decided IS NULL");
+        .push("decided IS NULL AND expired = 0");
     let approvals_pending = u64::try_from(exec.fetch_i64(approvals_q).await?)
         .map_err(|_| corrupt("projected Approval count is negative"))?;
 
@@ -3066,6 +3870,66 @@ pub(crate) async fn read_wakeup_hydration(
         });
     }
 
+    let mut approval_exp_q = exec.sql();
+    approval_exp_q
+        .push(
+            "SELECT approval_id, run_id, bot_id, chat_id, expires_at \
+             FROM proj_approvals",
+        )
+        .indexed_by("proj_approvals_pending")
+        .push(" WHERE ")
+        .where_space()
+        .push("decided IS NULL AND expired = 0 AND expires_at IS NOT NULL");
+    for row in exec.fetch_all(approval_exp_q).await? {
+        let expires_at = Timestamp::from_microseconds(row.col_i64(4)?)
+            .ok_or_else(|| corrupt("Approval expires_at is out of range"))?;
+        hydration.pending_expiries.push(PendingWaitExpiry {
+            wait: ExpirableWait::Approval(required_id(row.col_str(0)?)?),
+            run: required_id(row.col_str(1)?)?,
+            bot: required_id(row.col_str(2)?)?,
+            chat: required_id(row.col_str(3)?)?,
+            expires_at,
+        });
+    }
+
+    let mut vault_exp_q = exec.sql();
+    vault_exp_q
+        .push(
+            "SELECT request_id, run_id, bot_id, chat_id, expires_at \
+             FROM vault_requests",
+        )
+        .indexed_by("vault_requests_pending")
+        .push(" WHERE ")
+        .where_space()
+        .push(
+            "saved = 0 AND declined = 0 AND expired = 0 AND answered = 0 \
+             AND granted_entry_id IS NULL AND expires_at IS NOT NULL",
+        );
+    for row in exec.fetch_all(vault_exp_q).await? {
+        let expires_at = Timestamp::from_microseconds(row.col_i64(4)?)
+            .ok_or_else(|| corrupt("Vault request expires_at is out of range"))?;
+        hydration.pending_expiries.push(PendingWaitExpiry {
+            wait: ExpirableWait::Credential(required_id(row.col_str(0)?)?),
+            run: required_id(row.col_str(1)?)?,
+            bot: required_id(row.col_str(2)?)?,
+            chat: required_id(row.col_str(3)?)?,
+            expires_at,
+        });
+    }
+
+    let mut denied_q = exec.sql();
+    denied_q
+        .push("SELECT r.run_id FROM proj_runs AS r JOIN proj_approvals AS a ON ")
+        .join_space("a", "r")
+        .push("a.approval_id = r.approval_id WHERE ")
+        .where_space_of("r")
+        .push("r.status = 'waiting' AND r.approval_id IS NOT NULL AND a.decided = 0");
+    for row in exec.fetch_all(denied_q).await? {
+        hydration
+            .denied_waiting_runs
+            .push(required_id(row.col_str(0)?)?);
+    }
+
     Ok(hydration)
 }
 
@@ -3184,6 +4048,42 @@ async fn read_question(
         .map_err(StoreError::from)
 }
 
+fn decode_approval_card(json: &str) -> Result<ApprovalView, StoreError> {
+    let dto: ApprovalCardDto = serde_json::from_str(json)
+        .map_err(|error| corrupt(format!("invalid approval card json: {error}")))?;
+    Ok(ApprovalView::from(dto))
+}
+
+async fn read_waiting_dependents(
+    exec: &mut DbExec<'_>,
+    group: Id,
+    completed_task: Id,
+) -> Result<Vec<TaskView>, StoreError> {
+    let need_source = match exec.dialect() {
+        Dialect::Sqlite => "json_each(d.needs_json) AS need",
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => "json_array_elements_text(d.needs_json::json) AS need(value)",
+    };
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(TASK_COLUMNS)
+        .push(" FROM proj_tasks AS d WHERE ")
+        .where_space_of("d")
+        .push("d.group_id = ")
+        .bind(group)
+        .push(" AND d.state = 'waiting' AND EXISTS (SELECT 1 FROM ")
+        .push(need_source)
+        .push(" WHERE need.value = ")
+        .bind(completed_task)
+        .push(") ORDER BY d.task_id ASC");
+    exec.fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| TaskRow::from_db_row(row)?.into_view())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)
+}
+
 async fn read_approval(
     exec: &mut DbExec<'_>,
     approval: Id,
@@ -3196,11 +4096,7 @@ async fn read_approval(
         .push(" LIMIT 1");
     exec.fetch_opt_str(q)
         .await?
-        .map(|json| {
-            let dto: ApprovalCardDto = serde_json::from_str(&json)
-                .map_err(|error| corrupt(format!("invalid approval card json: {error}")))?;
-            Ok(ApprovalView::from(dto))
-        })
+        .map(|json| decode_approval_card(&json))
         .transpose()
 }
 

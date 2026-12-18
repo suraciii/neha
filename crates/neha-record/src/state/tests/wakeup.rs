@@ -1835,15 +1835,12 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::StandingWorkRemoved
             | EventKind::StandingWorkFired
             | EventKind::RunQueued
+            | EventKind::RunWaiting
+            | EventKind::RunResumed
             | EventKind::RunFinished
             | EventKind::BotDeleted
-            | EventKind::UserRemoved => (true, true),
-            EventKind::StandingWorkFingerprint
-            | EventKind::StandingWorkAutoPaused
-            | EventKind::StandingWorkStopped
-            | EventKind::GroupDeleted
-            | EventKind::GroupMemberRemoved
-            | EventKind::GroupGrantRevoked
+            | EventKind::BoardDeleted
+            | EventKind::UserRemoved
             | EventKind::ApprovalRequested
             | EventKind::ApprovalDecided
             | EventKind::ApprovalExpired
@@ -1852,13 +1849,17 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::VaultRequestGranted
             | EventKind::VaultDeclined
             | EventKind::VaultAnswered
-            | EventKind::CredentialExpired
+            | EventKind::CredentialExpired => (true, true),
+            EventKind::StandingWorkFingerprint
+            | EventKind::StandingWorkAutoPaused
+            | EventKind::StandingWorkStopped
+            | EventKind::GroupDeleted
+            | EventKind::GroupMemberRemoved
+            | EventKind::GroupGrantRevoked
             | EventKind::QuestionRequested
             | EventKind::QuestionDecided
             | EventKind::QuestionExpired
-            | EventKind::RunStarted
-            | EventKind::RunWaiting
-            | EventKind::RunResumed => (true, false),
+            | EventKind::RunStarted => (true, false),
             EventKind::ChatCreated
             | EventKind::GroupCreated
             | EventKind::GroupGrantSet
@@ -1900,7 +1901,6 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::BoardGrantRevoked
             | EventKind::BoardArchived
             | EventKind::BoardCanvasSaved
-            | EventKind::BoardDeleted
             | EventKind::MessageAdded
             | EventKind::FileAdded
             | EventKind::FileDeleted
@@ -2024,9 +2024,8 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
         .unwrap();
     assert_eq!(wakeup, expected_before);
 
-    // An ApprovalRequested event affects the durable wakeup deadline without
-    // mutating WakeupState's occurrence cache: CommitPlan must still compute
-    // the earlier expiry directly from the post-event OverlayState.
+    // An ApprovalRequested event updates WakeupState's pending_expiries index
+    // and computes the earlier expiry in CommitPlan.
     let run = Id::new();
     start_run(&mut state, bot, owner, chat, run, 6);
     let earlier_expiry = Timestamp::from_microseconds(2_000_000).unwrap();
@@ -2053,7 +2052,7 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
     assert_eq!(plan.next_wakeup_at(), Some(earlier_expiry));
     plan.apply(Seq::from_i64(7).unwrap(), &mut state, &mut wakeup)
         .unwrap();
-    assert_eq!(wakeup, expected_before);
+    assert_ne!(wakeup, expected_before);
     assert_wakeup_matches(&state, &wakeup, Timestamp::UNIX_EPOCH);
 }
 

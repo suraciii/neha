@@ -11,7 +11,8 @@ use super::sql_error::SqlError as StoreError;
 use crate::db::DbRow;
 use crate::entities::{ENTITY_DTO_VERSION, EntityKindName};
 use crate::projection::{
-    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
+    ActionRow, CompactionRow, FileRow, MemoryRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
+    VaultRequestRow,
 };
 #[cfg(any(test, feature = "test-support"))]
 use neha::record::{Author, EventDraft, EventKind, StandingOutcome};
@@ -36,6 +37,8 @@ pub const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_
 pub const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 pub const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
 pub const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
+pub const MEMORY_COLUMNS: &str = "memory_id, bot_id, kind, scope, scope_id, author_id, author_bot, acting_id, source_id, source_kind, text, at, seq, superseded, superseded_by";
+pub const VAULT_REQUEST_COLUMNS: &str = "request_id, run_id, chat_id, bot_id, acting_id, step, call_index, call_id, kind, name, label, purpose, replace_id, template, schema_json, defaults_json, ephemeral_only, granted_entry_id, granted_persistent, saved, declined, expired, answered, expires_at, seq";
 
 impl FromDbRow for ActionImageRow {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
@@ -299,6 +302,60 @@ impl FromDbRow for PageRow {
             sha256: row.get_str("sha256")?,
             created: row.get_i64("created")?,
             updated: row.get_i64("updated")?,
+            seq: row.get_i64("seq")?,
+        })
+    }
+}
+
+impl FromDbRow for MemoryRow {
+    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            memory_id: row.get_str("memory_id")?,
+            bot_id: row.get_str("bot_id")?,
+            kind: row.get_str("kind")?,
+            scope: row.get_str("scope")?,
+            scope_id: row.get_opt_str("scope_id")?,
+            author_id: row.get_str("author_id")?,
+            author_bot: row.get_int("author_bot")?,
+            acting_id: row.get_str("acting_id")?,
+            source_id: row.get_str("source_id")?,
+            source_kind: row.get_str("source_kind")?,
+            text: row.get_str("text")?,
+            at: row.get_i64("at")?,
+            seq: row.get_i64("seq")?,
+            superseded: row.get_int("superseded")?,
+            superseded_by: row.get_opt_str("superseded_by")?,
+        })
+    }
+}
+
+impl FromDbRow for VaultRequestRow {
+    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            request_id: row.get_str("request_id")?,
+            run_id: row.get_str("run_id")?,
+            chat_id: row.get_str("chat_id")?,
+            bot_id: row.get_str("bot_id")?,
+            acting_id: row.get_str("acting_id")?,
+            step: row.get_int("step")?,
+            call_index: row.get_int("call_index")?,
+            call_id: row.get_str("call_id")?,
+            kind: row.get_str("kind")?,
+            name: row.get_str("name")?,
+            label: row.get_str("label")?,
+            purpose: row.get_str("purpose")?,
+            replace_id: row.get_opt_str("replace_id")?,
+            template: row.get_opt_str("template")?,
+            schema_json: row.get_opt_str("schema_json")?,
+            defaults_json: row.get_opt_str("defaults_json")?,
+            ephemeral_only: row.get_int("ephemeral_only")?,
+            granted_entry_id: row.get_opt_str("granted_entry_id")?,
+            granted_persistent: row.get_int("granted_persistent")?,
+            saved: row.get_int("saved")?,
+            declined: row.get_int("declined")?,
+            expired: row.get_int("expired")?,
+            answered: row.get_int("answered")?,
+            expires_at: row.get_opt_i64("expires_at")?,
             seq: row.get_i64("seq")?,
         })
     }

@@ -236,19 +236,22 @@ async fn replay_record(
 /// the queue finishes the work after the restart. The decision itself is the
 /// Board's one continuation rule.
 async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
+    let bound_tasks = store
+        .reader()
+        .bound_tasks(None, None)
+        .await
+        .map_err(ServerError::Store)?;
     let tasks = {
         let shared = store.shared_state();
         let state = shared.read().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
-        state
-            .tasks
-            .values()
+        bound_tasks
+            .into_iter()
             .filter(|task| {
                 crate::board::is_bound(task.state)
                     && crate::state::StateAccess::is_threaded_container(&*state, task.group)
             })
-            .cloned()
             .collect::<Vec<_>>()
     };
     if tasks.is_empty() {
@@ -298,10 +301,26 @@ async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
             .any(|step| matches!(step, crate::board::Step::Settle { .. }))
         {
             let shared = store.shared_state();
+            let ending_ids: Vec<Id> = {
+                let state = shared.read().map_err(|_| {
+                    ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+                })?;
+                snapshot.chain.ending_runs(&state)
+            };
+            let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+                &store.reader(),
+                &shared,
+                &ending_ids,
+            )
+            .await?;
             let state = shared.read().map_err(|_| {
                 ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
             })?;
-            drafts.extend(crate::board::cascade_drafts(&state, &snapshot.chain));
+            drafts.extend(crate::board::cascade_drafts(
+                &state,
+                &snapshot.chain,
+                &pending_approvals,
+            ));
         }
         store
             .append(AppendRequest::new(
@@ -1005,8 +1024,9 @@ impl SpaceServer {
         let state = store.shared_state();
         // Reseed pending FirstUseLocal claims on cold-wake startup so a second
         // lane cannot race a duplicate first-use card after passivation.
+        let pending_approvals = store.reader().pending_approvals(None, false).await?;
         if let Ok(snapshot) = state.read() {
-            runs.reseed_first_use(&snapshot);
+            runs.reseed_first_use_with(&snapshot, &pending_approvals);
         }
         // Hosted Compute is billed only for worker-backed Computers. A Local
         // deployment is always free and must ignore the hosted rate setting.
@@ -1235,9 +1255,9 @@ impl SpaceServer {
     pub(crate) fn passivation_due(&self, idle_window: Duration) -> bool {
         let now = self.expiry.clock().now();
         let busy_runs = self
-            .state
-            .read()
-            .is_ok_and(|state| crate::state::wakeup::has_passivation_blocking_runs(&state, now));
+            .store
+            .has_passivation_blocking_runs(now)
+            .unwrap_or(true);
         let busy = self.ws_clients.load(Ordering::SeqCst) > 0
             || busy_runs
             || self.workers_running.load(Ordering::SeqCst) > 0
@@ -2727,6 +2747,36 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
     // pump replays the completed steps and verifies or refuses an action that
     // started and never returned. A record that cannot be replayed fails the
     // run here, with its own message, instead of being dropped or rerun.
+    let candidate_ids: Vec<Id> = {
+        let state = state
+            .read()
+            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+        state
+            .runs
+            .values()
+            .filter(|run| {
+                run.status == crate::state::RunStatus::Running
+                    || crate::state::waits::startup_screen_resume(run).is_some()
+            })
+            .map(|run| run.id)
+            .collect()
+    };
+    let latest_approvals = store
+        .reader()
+        .latest_approvals_for_runs(&candidate_ids)
+        .await?;
+    let mut vault_requests_by_run: HashMap<Id, Vec<crate::state::VaultRequestView>> =
+        HashMap::new();
+    for request in store
+        .reader()
+        .vault_requests_for_runs(&candidate_ids)
+        .await?
+    {
+        vault_requests_by_run
+            .entry(request.run)
+            .or_default()
+            .push(request);
+    }
     let interrupted: Vec<crate::state::RunView> = {
         let state = state
             .read()
@@ -2734,7 +2784,17 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
         state
             .runs
             .values()
-            .filter(|run| crate::state::waits::needs_startup_recovery(&state, run))
+            .filter(|run| {
+                let vault_reqs = vault_requests_by_run
+                    .get(&run.id)
+                    .map_or(&[][..], Vec::as_slice);
+                crate::state::waits::needs_startup_recovery_with(
+                    &state,
+                    run,
+                    latest_approvals.get(&run.id),
+                    vault_reqs,
+                )
+            })
             .cloned()
             .collect()
     };
@@ -2742,15 +2802,24 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
         // A cascade from an earlier item may have ended this Run since the
         // snapshot above. Processing the stale copy again would write a second
         // end for a Run that is already gone.
+        let latest_approval = store
+            .reader()
+            .latest_approvals_for_runs(&[run.id])
+            .await?
+            .remove(&run.id);
+        let run_vault_reqs = store.reader().vault_requests_for_run(run.id).await?;
         {
             let state = state
                 .read()
                 .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
-            if state
-                .runs
-                .get(&run.id)
-                .is_none_or(|current| !crate::state::waits::needs_startup_recovery(&state, current))
-            {
+            if state.runs.get(&run.id).is_none_or(|current| {
+                !crate::state::waits::needs_startup_recovery_with(
+                    &state,
+                    current,
+                    latest_approval.as_ref(),
+                    &run_vault_reqs,
+                )
+            }) {
                 continue;
             }
         }
@@ -2851,12 +2920,18 @@ async fn fail_interrupted(
         .ok()
         .and_then(|state| neha_bot::run::auto_review::known_run_external_tainted(&state, run))
         .unwrap_or(true);
+    let pending_approval =
+        neha_bot::run::drafts::load_pending_approvals_for_runs(&store.reader(), state, &[run.id])
+            .await?
+            .remove(&run.id);
     let mut drafts = Vec::new();
-    if let Some(expired) = state
-        .read()
-        .ok()
-        .and_then(|state| neha_bot::run::drafts::close_pending_approval_draft(&state, run.id))
-    {
+    if let Some(expired) = state.read().ok().and_then(|state| {
+        neha_bot::run::drafts::close_pending_approval_draft_with(
+            &state,
+            run.id,
+            pending_approval.as_ref(),
+        )
+    }) {
         drafts.push(expired);
     }
     drafts.push(
@@ -3382,28 +3457,30 @@ mod space_options_tests {
         let record = Arc::new(Store::open(&home).await.unwrap());
         let store = ProjectedStore::open(record.clone()).await.unwrap();
         let task_id = Id::new();
-        {
-            let shared = store.shared_state();
-            let mut state = shared.write().unwrap();
-            state.tasks.insert(
-                task_id,
-                crate::state::TaskView {
-                    task: task_id,
-                    group: Id::new(),
-                    root_message: Id::new(),
-                    thread: Id::new(),
-                    owner: Id::new(),
-                    assignee: None,
-                    tags: Vec::new(),
-                    needs: Vec::new(),
-                    state: neha::record::TaskState::Claimed,
-                    active_run: Some(Id::new()),
-                    claimed_by: Some(Id::new()),
-                    created: neha::time::Timestamp::UNIX_EPOCH,
-                    changed_seq: neha::seq::Seq::ZERO,
-                },
-            );
-        }
+        let url = format!("sqlite://{}", home.db_path().display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_tasks (
+                task_id, group_id, root_message_id, thread_id, owner_id,
+                assignee_id, state, active_run_id, claimed_by_id,
+                tags_json, needs_json, created, changed_seq
+             ) VALUES (?, ?, ?, ?, ?, NULL, 'claimed', ?, ?, '[]', '[]', 0, 1)",
+        )
+        .bind(task_id.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
         settle_board_tasks(&store)
             .await
             .expect("orphan Task with missing container must be skipped cleanly");
@@ -3558,78 +3635,112 @@ mod workspace_archive_start_tests {
         let future =
             neha::time::Timestamp::from_microseconds(now.as_microseconds() + 60_000_000).unwrap();
 
-        let run_id = Id::new();
-        let approval_id = Id::new();
-        let run: crate::state::RunView = serde_json::from_value(serde_json::json!({
-            "id": run_id,
-            "chat": Id::new(),
-            "bot": Id::new(),
-            "acting": Id::new(),
-            "command": run_id,
-            "message": Id::new(),
-            "seq": "1",
-            "status": "waiting",
-            "reply": null,
-            "usage": null,
-            "error": null,
-            "approval": approval_id,
-            "vault_request": null,
-            "question": null,
-            "cwd": null,
-            "cwd_writable": false,
-            "once_grant": null,
-            "steps": [],
-            "actions": [],
-            "plan": [],
-            "subagent": null,
-        }))
-        .unwrap();
-        let approval = crate::state::ApprovalView {
-            approval: approval_id,
-            run: run_id,
-            chat: run.chat,
-            thread: None,
-            subagent_title: None,
-            bot: run.bot,
-            acting: run.acting,
-            computer: Id::new(),
-            transfer_from: None,
-            action: Id::new(),
-            step: 1,
-            index: 0,
-            call: "call-1".to_owned(),
-            tool: "run_shell".to_owned(),
-            arguments: serde_json::json!({}),
-            summary: "Wait for user".to_owned(),
-            reason: neha::record::ApprovalReason::Rule,
-            ambiguous: false,
-            rule: None,
-            lasting_scope: None,
-            lasting_scope_display: None,
-            server: None,
-            skill: None,
-            script: None,
-            script_sha256: None,
-            grant_folder: None,
-            read_grant_folder: None,
-            cwd: None,
-            path_style: None,
-            ssh_settings: None,
-            transfer_from_settings: None,
-            ssh_host_key_fingerprint: None,
-            cautions: Vec::new(),
-            decided: None,
-            expires_at: None,
-            review_reason: None,
-            expired: false,
-            handoff: false,
-            seq: neha::seq::Seq::ZERO,
-        };
-        {
-            let mut state = server.state.write().unwrap();
-            state.runs.insert(run_id, run);
-            state.approvals.push(approval);
-        }
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let msg = Id::new();
+        let attended_run = Id::new();
+        let attended_approval = Id::new();
+        server
+            .store
+            .append(neha_record::store::AppendRequest::new(
+                Id::new(),
+                "passivation:attended-wait".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        serde_json::json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        serde_json::json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        serde_json::json!({
+                            "chat": chat,
+                            "owner": owner,
+                            "bot": bot,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        serde_json::json!({
+                            "message": msg,
+                            "chat": chat,
+                            "text": "hello",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": attended_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": attended_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ApprovalRequested,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "approval": attended_approval,
+                            "run": attended_run,
+                            "bot": bot,
+                            "computer": computer,
+                            "chat": chat,
+                            "acting": owner,
+                            "action": Id::new(),
+                            "index": 0,
+                            "step": 1,
+                            "call": "call-1",
+                            "tool": "run_shell",
+                            "arguments": {},
+                            "summary": "Wait for user",
+                            "reason": "rule",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
 
         // Attended wait (no expires_at) allows passivation.
         assert!(
@@ -3641,7 +3752,64 @@ mod workspace_archive_start_tests {
         );
 
         // Future unattended wait (expires_at > now) still allows passivation.
-        server.state.write().unwrap().approvals[0].expires_at = Some(future);
+        let timed_run = Id::new();
+        let timed_approval = Id::new();
+        server
+            .store
+            .append(neha_record::store::AppendRequest::new(
+                Id::new(),
+                "passivation:timed-wait".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": timed_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": timed_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ApprovalRequested,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "approval": timed_approval,
+                            "run": timed_run,
+                            "bot": bot,
+                            "computer": computer,
+                            "chat": chat,
+                            "acting": owner,
+                            "action": Id::new(),
+                            "index": 0,
+                            "step": 1,
+                            "call": "call-2",
+                            "tool": "run_shell",
+                            "arguments": {},
+                            "summary": "Wait with deadline",
+                            "reason": "rule",
+                            "expires_at": future,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
         assert!(
             crate::server::test_support::passivation_due_for_test(
                 server,

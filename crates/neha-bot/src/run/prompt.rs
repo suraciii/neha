@@ -146,12 +146,14 @@ pub fn memory_prompt(
     memory_prompt_for(state, pending.bot.id, pending.chat.id(), pending.acting)
 }
 
-/// The memory sections that apply to one Bot, Chat, and acting User.
-pub fn memory_prompt_for(
+/// The memory sections that apply to one Bot, Chat, and acting User,
+/// computed from SQL-loaded active memory rows instead of Hot `State::memories`.
+pub fn memory_prompt_for_entries(
     state: neha_record::state::StateRef<'_>,
     bot: Id,
     chat: Id,
     acting: Id,
+    active_entries: &[neha_record::state::MemoryView],
 ) -> MemoryPrompt {
     let Ok(state) = state.read() else {
         return MemoryPrompt::default();
@@ -160,10 +162,14 @@ pub fn memory_prompt_for(
         return MemoryPrompt::default();
     };
     let group = neha_record::state::StateAccess::is_threaded_container(&*state, chat);
-    let mut entries: Vec<&neha_record::state::MemoryView> = state
-        .active_memories_of(bot.id)
-        .into_iter()
-        .filter(|entry| memory_applies(entry, acting, chat, bot.owner, group))
+    let mut entries: Vec<&neha_record::state::MemoryView> = active_entries
+        .iter()
+        .filter(|entry| {
+            entry.bot == bot.id
+                && !entry.superseded
+                && !state.memory_orphaned(entry)
+                && memory_applies(entry, acting, chat, bot.owner, group)
+        })
         .collect();
     if entries.is_empty() {
         return MemoryPrompt::default();
@@ -190,6 +196,22 @@ pub fn memory_prompt_for(
         rules: rules.iter().map(|entry| line(entry)).collect(),
         notes: notes.iter().map(|entry| line(entry)).collect(),
     }
+}
+
+/// The memory sections that apply to one Bot, Chat, and acting User.
+#[cfg(any(test, feature = "test-support"))]
+pub fn memory_prompt_for(
+    state: neha_record::state::StateRef<'_>,
+    bot: Id,
+    chat: Id,
+    acting: Id,
+) -> MemoryPrompt {
+    let entries: Vec<neha_record::state::MemoryView> = state
+        .read()
+        .ok()
+        .map(|state| state.active_memories_of(bot).into_iter().cloned().collect())
+        .unwrap_or_default();
+    memory_prompt_for_entries(state, bot, chat, acting, &entries)
 }
 
 /// The File and CLI skill the system prompt carries.
@@ -317,6 +339,10 @@ pub fn plan_prompt(state: neha_record::state::StateRef<'_>, run: Id) -> Option<S
 /// The deterministic evidence one completed prerequisite Thread recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrerequisiteEvidence {
+    /// The completed prerequisite Task's position in `task.needs` and ID,
+    /// populated by [`load_prerequisite_evidence`] so `needs_prompt` reads
+    /// SQL-resolved Task metadata instead of evicted Hot `State::tasks`.
+    pub task: Option<(usize, Id)>,
     /// Pages its Messages linked, in first-seen order.
     pub pages: Vec<(Id, String)>,
     /// Files its Messages carried, in first-seen order.
@@ -336,33 +362,45 @@ pub async fn load_prerequisite_evidence(
     state: neha_record::state::StateRef<'_>,
     run: Id,
 ) -> HashMap<Id, PrerequisiteEvidence> {
-    let (threads, acting) = state
+    let acting = state
         .read()
         .ok()
-        .and_then(|state| {
-            let task = state
-                .tasks
-                .values()
-                .find(|task| task.active_run == Some(run))?;
-            let threads = task
-                .needs
-                .iter()
-                .filter_map(|need| state.tasks.get(need))
-                .filter(|completed| completed.state == TaskState::Completed)
-                .map(|completed| (task.group, completed.thread))
-                .collect::<Vec<_>>();
-            Some((threads, state.runs.get(&run)?.acting))
-        })
-        .unwrap_or_default();
-    if threads.is_empty() {
-        return HashMap::new();
-    }
-    let Ok(live) = store.last_seq().await else {
+        .and_then(|state| state.runs.get(&run).map(|view| view.acting));
+    let Some(acting) = acting else {
         return HashMap::new();
     };
     let reader = store.reader();
+    let Ok(Some(task)) = reader.task_for_active_run(run).await else {
+        return HashMap::new();
+    };
+    if task.needs.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(needs_by_id) = reader.tasks_by_ids(&task.needs).await else {
+        return HashMap::new();
+    };
+    let threads: Vec<(usize, Id, Id, Id)> = task
+        .needs
+        .iter()
+        .enumerate()
+        .filter_map(|(order, need)| needs_by_id.get(need).map(|completed| (order, completed)))
+        .filter(|(_, completed)| completed.state == TaskState::Completed)
+        .map(|(order, completed)| (order, completed.task, task.group, completed.thread))
+        .collect();
+    if threads.is_empty() {
+        return HashMap::new();
+    }
+    let live = store.last_seq().await.ok();
     let mut evidence = HashMap::with_capacity(threads.len());
-    for (group, thread) in threads {
+    for (order, need_task, group, thread) in threads {
+        let mut entry = PrerequisiteEvidence {
+            task: Some((order, need_task)),
+            ..PrerequisiteEvidence::default()
+        };
+        let Some(live) = live else {
+            evidence.insert(thread, entry);
+            continue;
+        };
         let Ok(messages) = reader
             .read_conversation_window(HistoryWindowRequest {
                 chat: group,
@@ -375,9 +413,9 @@ pub async fn load_prerequisite_evidence(
             })
             .await
         else {
+            evidence.insert(thread, entry);
             continue;
         };
-        let mut entry = PrerequisiteEvidence::default();
         let file_ids = messages
             .iter()
             .filter_map(|message| message.file)
@@ -415,9 +453,9 @@ pub async fn load_prerequisite_evidence(
             let Ok(Some(view)) = reader.page_by_id(page).await else {
                 continue;
             };
-            let readable = state
-                .read()
-                .is_ok_and(|state| state.page_readable(page, acting));
+            let readable = state.read().is_ok_and(|state| {
+                state.can_read_page(&view.access, view.owner, view.chat, acting)
+            });
             if readable {
                 entry.pages.push((
                     page,
@@ -438,6 +476,30 @@ fn needs_prompt(
     run: Id,
     prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>,
 ) -> Option<String> {
+    let mut preloaded: Vec<(usize, Id, Id, &PrerequisiteEvidence)> = prerequisite_evidence
+        .iter()
+        .filter_map(|(thread, evidence)| {
+            evidence
+                .task
+                .map(|(order, task_id)| (order, task_id, *thread, evidence))
+        })
+        .collect();
+    if !preloaded.is_empty() {
+        preloaded.sort_by_key(|(order, _, _, _)| *order);
+        let mut section = String::from(
+            "Completed prerequisite tasks (each Thread holds the full conclusion; pull it with group_read or the Board Library):",
+        );
+        for (_, task_id, thread, evidence) in preloaded {
+            section.push_str(&format!("\n- Task {task_id} (thread {thread})"));
+            for (page, title) in &evidence.pages {
+                section.push_str(&format!("\n  page:{page} \"{title}\""));
+            }
+            for (file, name) in &evidence.files {
+                section.push_str(&format!("\n  file:{file} \"{name}\""));
+            }
+        }
+        return Some(section);
+    }
     let task = state
         .tasks
         .values()
@@ -870,6 +932,7 @@ pub fn prompt_for(
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn prompt_for_with_previews(
     state: neha_record::state::StateRef<'_>,
@@ -882,6 +945,40 @@ pub fn prompt_for_with_previews(
     mcp_catalog: &str,
     unavailable_mcps: &[UnavailableMcp],
     links: Option<&dyn BotLinksPort>,
+) -> String {
+    let memories: Vec<neha_record::state::MemoryView> = state
+        .read()
+        .ok()
+        .map(|state| state.active_memories_of(bot).into_iter().cloned().collect())
+        .unwrap_or_default();
+    prompt_for_with_previews_and_memories(
+        state,
+        bot_name,
+        bot,
+        chat,
+        run,
+        acting,
+        skills,
+        mcp_catalog,
+        unavailable_mcps,
+        links,
+        &memories,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prompt_for_with_previews_and_memories(
+    state: neha_record::state::StateRef<'_>,
+    bot_name: &str,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    acting: Id,
+    skills: &str,
+    mcp_catalog: &str,
+    unavailable_mcps: &[UnavailableMcp],
+    links: Option<&dyn BotLinksPort>,
+    active_memories: &[neha_record::state::MemoryView],
 ) -> String {
     let (kind, owner, instructions, subagent, ssh_home, local_computer) = state
         .read()
@@ -958,7 +1055,7 @@ pub fn prompt_for_with_previews(
             prompt.push_str(mcp_catalog);
         }
         prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
-        let memory = memory_prompt_for(state, bot, chat, acting);
+        let memory = memory_prompt_for_entries(state, bot, chat, acting, active_memories);
         if !memory.is_empty() {
             prompt.push_str("\n\n");
             prompt.push_str(&memory.text_for(false));
@@ -1026,7 +1123,7 @@ pub fn prompt_for_with_previews(
     // The entries change when the Bot remembers or forgets one, so they
     // follow every static instruction: a write leaves the prefix cache of
     // the skills and tool guidance intact.
-    let memory = memory_prompt_for(state, bot, chat, acting);
+    let memory = memory_prompt_for_entries(state, bot, chat, acting, active_memories);
     if !memory.is_empty() {
         prompt.push_str("\n\n");
         prompt.push_str(&memory.text());
@@ -3327,6 +3424,7 @@ mod tests {
         let evidence = HashMap::from([(
             root,
             PrerequisiteEvidence {
+                task: None,
                 pages: vec![(page, "Parser spec".to_owned())],
                 files: vec![(file, "parser.rs".to_owned())],
             },
