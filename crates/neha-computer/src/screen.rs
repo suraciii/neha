@@ -13,6 +13,7 @@
 // A Hosted desktop does not run on Windows: the Xvnc path there is compiled
 // only so the crate and its channel types stay cross-platform.
 #![cfg_attr(windows, allow(dead_code))]
+#![cfg_attr(not(target_os = "linux"), allow(unused_mut))]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1558,6 +1559,7 @@ impl StartGuard {
 }
 
 impl Drop for StartGuard {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         if !self.armed {
             return;
@@ -1608,6 +1610,7 @@ impl StopGuard {
 }
 
 impl Drop for StopGuard {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         if !self.armed {
             return;
@@ -2178,6 +2181,7 @@ async fn probe_socket(path: &Path) -> SocketProbe {
 
 /// Whether a process id names a live process this machine can see.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn process_is_alive(pid: i32) -> bool {
     if pid <= 0 {
         return false;
@@ -2224,6 +2228,7 @@ async fn claim_display(files: &DisplayFiles) -> bool {
 /// `try_wait` reaps the child itself, and its process group id stays valid
 /// while another member lives, so a crashed browser's renderers and helpers
 /// are still reached.
+#[allow(unsafe_code)]
 fn kill_group(pid: Option<u32>) {
     #[cfg(unix)]
     if let Some(pid) = pid {
@@ -2235,6 +2240,7 @@ fn kill_group(pid: Option<u32>) {
     let _ = pid;
 }
 
+#[allow(unsafe_code)]
 async fn end(mut children: Vec<Child>) {
     for child in &mut children {
         #[cfg(unix)]
@@ -2322,6 +2328,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use super::{DesktopSettings, Desktops, ScreenAddress, ScreenError, one_component};
+    #[cfg(unix)]
     use neha::record::ScreenGeometry;
 
     /// A block of display numbers the host is not using, reserved for one
@@ -3371,6 +3378,7 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    #[allow(unsafe_code)]
     async fn a_crashed_input_method_is_restarted_for_the_same_desktop() {
         if std::process::Command::new("ibus-daemon")
             .arg("--version")
@@ -3525,6 +3533,7 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    #[allow(unsafe_code)]
     async fn a_cancelled_repair_retries_the_input_method() {
         if std::process::Command::new("ibus-daemon")
             .arg("--version")
@@ -3613,6 +3622,7 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    #[allow(unsafe_code)]
     async fn a_stop_during_repair_replaces_the_desktop_instead_of_returning_it() {
         if std::process::Command::new("ibus-daemon")
             .arg("--version")
@@ -3699,6 +3709,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
     fn wait_until_exited(pid: u32) {
         // `WNOWAIT` reports the exit without reaping it, so the desktop's own
         // `try_wait` still sees the child and reaps it.
@@ -3715,12 +3726,14 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
+    #[allow(unsafe_code)]
     fn process_exists(pid: u32) -> bool {
         unsafe { libc::kill(pid as i32, 0) == 0 }
     }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    #[allow(unsafe_code)]
     async fn a_desktop_whose_browser_quit_starts_a_new_one_on_the_same_display() {
         let root = tempfile::tempdir().expect("a temporary root");
         let reserved = TestDisplays::new(2);

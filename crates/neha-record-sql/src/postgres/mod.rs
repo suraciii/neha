@@ -713,8 +713,12 @@ mod tests {
             .unwrap();
         assert_eq!(version, 34, "startup rebased an unsupported database");
         let cleanup_table: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-             WHERE table_schema = current_schema() AND table_name = 'space_worker_cleanups')",
+            "SELECT EXISTS(SELECT 1 \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname = 'space_worker_cleanups' \
+               AND c.relkind IN ('r', 'p'))",
         )
         .fetch_one(&pool)
         .await

@@ -420,14 +420,14 @@ struct Inner {
     sessions: HashMap<String, Session>,
     /// The screens a User holds, by Computer and Bot.
     controls: HashMap<(Id, Id), Control>,
-    /// One ordering guard per screen.
+    /// One ordering guard per active screen.
     ///
     /// Every control change and the Computer notice it sends happen under the
     /// pair's guard, so a claim, a release, the grace's end, a move's end, and
     /// a reconnect's restatement reach the Computer in the order the Space
-    /// applied them. A guard is never removed: a caller that read one cannot
-    /// race a newer guard for the same pair.
-    guards: HashMap<(Id, Option<Id>), Arc<AsyncMutex<()>>>,
+    /// applied them. Weak pointers keep concurrent callers on the same guard
+    /// while reclaiming entries for deleted Computers and Bots once idle.
+    guards: HashMap<(Id, Option<Id>), std::sync::Weak<AsyncMutex<()>>>,
 }
 
 /// The screens this Space relays, by session.

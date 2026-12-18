@@ -1431,6 +1431,10 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         month_key: String,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>>;
+    fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::MemberComputeTotals>, StoreError>>;
     fn run_costs(
         &self,
         runs: Vec<Id>,
@@ -2782,6 +2786,12 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         month_key: String,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
         (**self).all_members_month_space_spend(month_key)
+    }
+    fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::MemberComputeTotals>, StoreError>> {
+        (**self).compute_totals_by_member(since)
     }
     fn run_costs(
         &self,

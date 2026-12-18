@@ -5269,6 +5269,178 @@ async fn sqlite_resumable_rebuild_checkpoints_and_resumes_across_batches_with_co
     pool.close().await;
 }
 
+#[tokio::test]
+async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let scout = Id::new();
+    let messenger = Id::new();
+    let scout_chat = Id::new();
+    let chat = Id::new();
+    let mut drafts = vec![
+        joined(owner, "Owner"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/recovery-workspace",
+                "name": "Laptop",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": scout,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": scout_chat,
+                "workspace_dir": "Scout",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": messenger,
+                "owner": owner,
+                "name": "Messenger",
+                "computer": computer,
+                "chat": chat,
+                "workspace_dir": "Messenger",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": scout_chat, "owner": owner, "bot": scout}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": messenger}),
+        ),
+        EventDraft::new(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            json!({"bot": scout, "deleted_by": owner, "groups": []}),
+        ),
+    ];
+    // Exceed REBUILD_PAGE_SIZE (256) so the rebuild stops between batches.
+    for i in 0..270 {
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": Id::new(),
+                "chat": chat,
+                "text": format!("message-{i}"),
+            }),
+        ));
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:tombstone-rebuild".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let total_seq = projected.last_seq().await.unwrap();
+    assert!(
+        total_seq.as_i64() > 256,
+        "the corpus must span more than one rebuild batch"
+    );
+    let expected_state = projected.shared_state().read().unwrap().clone();
+    assert!(expected_state.used_bot_workspace_dirs.contains("scout"));
+    close_sqlite(record, projected).await;
+
+    let pool = sqlite_pool(&directory).await;
+    // Rebuild as a record written before the marker existed: the reconstruction
+    // has to recover the deleted Bot's tombstone from the events themselves.
+    for key in ["projection_seq", "used_bot_workspace_dirs"] {
+        sqlx::query("DELETE FROM meta WHERE key = ?")
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Abort on the 2nd batch's rebuild_cursor checkpoint (> 256) after batch 1
+    // commits both its projections and its tombstone marker.
+    sqlx::query(
+        "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta \
+         WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256 \
+         BEGIN SELECT RAISE(ABORT, 'injected second-batch failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    assert!(ProjectedStore::open(record.clone()).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("failed open released record")
+        .close()
+        .await
+        .unwrap();
+    assert_eq!(marker(&pool, "projection_seq").await, None);
+    assert_eq!(
+        marker(&pool, "rebuild_cursor").await.as_deref(),
+        Some("256")
+    );
+    let checkpoint = marker(&pool, "used_bot_workspace_dirs")
+        .await
+        .expect("the first batch writes the tombstone marker beside its cursor");
+    assert!(
+        checkpoint.contains("scout"),
+        "the checkpoint keeps the deleted Bot's folder: {checkpoint}"
+    );
+
+    // Drop the fault trigger; resuming from rebuild_cursor must keep the
+    // tombstone even though no Bot row for Scout exists in the projections.
+    sqlx::query("DROP TRIGGER abort_second_batch")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let resumed = projected.shared_state().read().unwrap().clone();
+    assert!(
+        resumed.used_bot_workspace_dirs.contains("scout"),
+        "the resumed rebuild keeps the deleted Bot's folder"
+    );
+    neha_record::entities::verify_hot_state_parity(&resumed, &expected_state).unwrap();
+    assert_eq!(
+        marker(&pool, "projection_seq").await.as_deref(),
+        Some(total_seq.as_i64().to_string().as_str())
+    );
+    assert_eq!(marker(&pool, "rebuild_cursor").await, None);
+    let final_marker = marker(&pool, "used_bot_workspace_dirs")
+        .await
+        .expect("the finalized marker");
+    assert!(
+        final_marker.contains("scout"),
+        "the finalized marker keeps the deleted Bot's folder: {final_marker}"
+    );
+    close_sqlite(record, projected).await;
+
+    // A cold reopen after the rebuild keeps the tombstone as well.
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = projected.shared_state().read().unwrap().clone();
+    assert!(reopened.used_bot_workspace_dirs.contains("scout"));
+    assert!(reopened.used_bot_workspace_dirs.contains("messenger"));
+    close_sqlite(record, projected).await;
+    pool.close().await;
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
@@ -6175,7 +6347,354 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let seqs: Vec<i64> = remaining.events.iter().map(|e| e.seq.as_i64()).collect();
     assert_eq!(seqs, vec![2, 3, 4]);
 
+    // Prove strict non-monotonicity: seq=1 is strictly newer than seq=3 (both
+    // >= cutoff) while seq=2 is old (< cutoff). The old `MIN(seq) WHERE at =
+    // min_recent_at` query picked seq=3 and wrongly pruned seq=1; floor_seq must
+    // stay 0 and preserve all 3 rows.
+    let older_fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - 2 * day_us).unwrap();
+    let dir_zero = tempdir().unwrap();
+    let home_zero = dir_zero.path().join("space.db");
+    let rec_zero = Arc::new(Store::open(&home_zero).await.unwrap());
+    let proj_zero = ProjectedStore::open(rec_zero.clone()).await.unwrap();
+    for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
+        proj_zero
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("non-mono-zero:{idx}"),
+                    vec![joined(Id::new(), &format!("Zero{idx}"))],
+                )
+                .with_at(ts),
+            )
+            .await
+            .unwrap();
+    }
+    let zero_report = proj_zero.prune_events(7, 1, now).await.unwrap();
+    assert_eq!(zero_report.floor_seq, Seq::ZERO);
+    assert_eq!(zero_report.deleted_events, 0);
+    assert_eq!(
+        rec_zero
+            .events_from(Seq::ZERO, 10)
+            .await
+            .unwrap()
+            .events
+            .len(),
+        3
+    );
+
+    // Prove multi-step convergence across > PRUNE_FLOOR_STEP (5,000) rows.
+    let dir_multi = tempdir().unwrap();
+    let home_multi = dir_multi.path().join("space.db");
+    let rec_multi = Arc::new(Store::open(&home_multi).await.unwrap());
+    let proj_multi = ProjectedStore::open(rec_multi.clone()).await.unwrap();
+    let seed_user = Id::new();
+    proj_multi
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "multi-step:seed".to_owned(),
+                vec![joined(seed_user, "Seed")],
+            )
+            .with_at(old_ts),
+        )
+        .await
+        .unwrap();
+    close_sqlite(rec_multi, proj_multi).await;
+    {
+        let pool_multi = sqlite_pool(&dir_multi).await;
+        let author_json = serde_json::to_string(&Author::User(seed_user)).unwrap();
+        sqlx::query(
+            "WITH RECURSIVE seqs(n) AS ( \
+               VALUES(2) UNION ALL SELECT n + 1 FROM seqs WHERE n < 5106 \
+             ) \
+             INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+             SELECT n, ?1, 'authority', 1, \
+                    CASE WHEN n <= 5101 THEN ?2 ELSE ?3 END, \
+                    ?4, NULL, NULL, ?5 \
+             FROM seqs",
+        )
+        .bind(EventKind::SpaceUpdated.as_str())
+        .bind(old_ts.as_microseconds())
+        .bind(fresh_ts.as_microseconds())
+        .bind(&author_json)
+        .bind(r#"{"welcome_bot":true}"#)
+        .execute(&pool_multi)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE meta SET value = '5106' WHERE key IN ('last_seq', 'projection_seq')")
+            .execute(&pool_multi)
+            .await
+            .unwrap();
+        pool_multi.close().await;
+    }
+    let rec_multi = Arc::new(Store::open(&home_multi).await.unwrap());
+    let proj_multi = ProjectedStore::open(rec_multi.clone()).await.unwrap();
+    let multi_report = proj_multi.prune_events(7, 2, now).await.unwrap();
+    assert_eq!(multi_report.floor_seq, Seq::from_i64(5101).unwrap());
+    assert_eq!(multi_report.deleted_events, 5101);
+    let tail = rec_multi
+        .events_from(Seq::from_i64(5101).unwrap(), 10)
+        .await
+        .unwrap();
+    let tail_seqs: Vec<i64> = tail.events.iter().map(|e| e.seq.as_i64()).collect();
+    assert_eq!(tail_seqs, vec![5102, 5103, 5104, 5105, 5106]);
+
+    close_sqlite(rec_multi, proj_multi).await;
+    close_sqlite(rec_zero, proj_zero).await;
     close_sqlite(record, projected).await;
+}
+
+fn orphan_quiet_standing_drafts(sched: Timestamp, quiet_count: usize) -> Vec<EventDraft> {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let work = Id::new();
+    let root_msg = Id::new();
+    let mut drafts = Vec::with_capacity(7 + quiet_count * 3);
+    drafts.extend([
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Owner", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot": bot, "owner": owner, "name": "Watcher", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": root_msg, "chat": chat, "text": "watch"}),
+        ),
+        EventDraft::new(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            json!({
+                "work": work,
+                "bot": bot,
+                "conversation": chat,
+                "creator": owner,
+                "name": "Watch",
+                "trigger": {"kind": "watch", "command": "echo ok", "every_seconds": 300},
+                "prompt": "Check",
+                "time_zone": "UTC",
+            }),
+        )
+        .acting(owner),
+    ]);
+    for idx in 0..quiet_count {
+        let run = Id::new();
+        let run_cmd = Id::new();
+        let at = Timestamp::from_microseconds(sched.as_microseconds() + (idx as i64) * 300_000_000)
+            .unwrap();
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": run_cmd,
+                    "message": root_msg,
+                    "origin": "standing_work",
+                    "standing_work": work,
+                    "quiet": true,
+                    "standing_command": "echo ok",
+                    "standing_interval": 300,
+                    "standing_generation": 0,
+                    "standing_scheduled_at": at,
+                    "standing_manual": false,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({"run": run, "chat": chat, "bot": bot, "command": run_cmd, "message": root_msg}),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run": run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+            )
+            .acting(owner),
+        );
+    }
+    drafts.push(
+        EventDraft::new(
+            EventKind::StandingWorkRemoved,
+            Author::Bot(bot),
+            json!({"work": work}),
+        )
+        .acting(owner),
+    );
+    drafts
+}
+
+#[tokio::test]
+async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_removal() {
+    let directory = tempdir().unwrap();
+    let home = directory.path().join("space.db");
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+
+    let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    // Seed 270 (> MAX_ORPHAN_QUIET_OCCURRENCES = 256) quiet runs before removing
+    // the Standing Work so reverting the P0 fix deterministically fails reopen.
+    projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "orphan-quiet:setup".to_owned(),
+                orphan_quiet_standing_drafts(sched, 270),
+            )
+            .with_at(sched),
+        )
+        .await
+        .unwrap();
+    close_sqlite(record, projected).await;
+
+    let reopened_record = Arc::new(Store::open(&home).await.unwrap());
+    let reopened = ProjectedStore::open(reopened_record.clone()).await.expect(
+        "cold reopen must succeed even when >256 quiet runs remain after StandingWorkRemoved",
+    );
+    assert!(
+        reopened
+            .shared_state()
+            .read()
+            .unwrap()
+            .standing_work
+            .is_empty()
+    );
+    assert_eq!(reopened.wakeup().orphan_quiet_count(), 0);
+    close_sqlite(reopened_record, reopened).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let now = Timestamp::now();
+    let day_us = 86_400_000_000_i64;
+    let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
+    let older_fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - 2 * day_us).unwrap();
+    let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
+
+    // 1. Strict non-monotonic timestamps: seq=1 newer fresh, seq=2 old, seq=3
+    //    older fresh (cutoff <= seq3 < seq1) -> floor_seq must stay 0.
+    let space_prune = Id::new();
+    let rec = Arc::new(
+        Store::open_postgres((*pool).clone(), space_prune)
+            .await
+            .unwrap(),
+    );
+    let proj = ProjectedStore::open(rec.clone()).await.unwrap();
+    for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
+        proj.append(
+            AppendRequest::new(
+                Id::new(),
+                format!("pg-non-mono:{idx}"),
+                vec![joined(Id::new(), &format!("PgMono{idx}"))],
+            )
+            .with_at(ts),
+        )
+        .await
+        .unwrap();
+    }
+    let report = proj.prune_events(7, 1, now).await.unwrap();
+    assert_eq!(report.floor_seq, Seq::ZERO);
+    assert_eq!(report.deleted_events, 0);
+    assert_eq!(
+        rec.events_from(Seq::ZERO, 10).await.unwrap().events.len(),
+        3
+    );
+    drop(proj);
+    Arc::try_unwrap(rec)
+        .ok()
+        .expect("record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+
+    // 2. 270 (> MAX_ORPHAN_QUIET_OCCURRENCES = 256) orphaned quiet runs after
+    //    StandingWorkRemoved survive cold reopen on PostgreSQL.
+    let space_quiet = Id::new();
+    let rec_q = Arc::new(
+        Store::open_postgres((*pool).clone(), space_quiet)
+            .await
+            .unwrap(),
+    );
+    let proj_q = ProjectedStore::open(rec_q.clone()).await.unwrap();
+    let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    proj_q
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "pg-orphan-quiet".to_owned(),
+                orphan_quiet_standing_drafts(sched, 270),
+            )
+            .with_at(sched),
+        )
+        .await
+        .unwrap();
+    drop(proj_q);
+    Arc::try_unwrap(rec_q)
+        .ok()
+        .expect("record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+
+    let reopened_rec = Arc::new(
+        Store::open_postgres((*pool).clone(), space_quiet)
+            .await
+            .unwrap(),
+    );
+    let reopened = ProjectedStore::open(reopened_rec.clone()).await.expect(
+        "PG cold reopen must succeed after >256 quiet runs remain for removed Standing Work",
+    );
+    assert!(
+        reopened
+            .shared_state()
+            .read()
+            .unwrap()
+            .standing_work
+            .is_empty()
+    );
+    assert_eq!(reopened.wakeup().orphan_quiet_count(), 0);
+    drop(reopened);
+    Arc::try_unwrap(reopened_rec)
+        .ok()
+        .expect("record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "postgres")]

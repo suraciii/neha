@@ -10,6 +10,7 @@ const { test } = require("node:test");
 
 const { CHANNELS } = require("../src/ipc-channels");
 const {
+  fitSafeFileName,
   isOpenableFileName,
   isPathInside,
   isSafeBotFolderName,
@@ -230,6 +231,17 @@ test("bot folder names, File names, ids, and executable extensions follow the sh
   assert.equal(safeFileName("..."), "file");
   assert.equal(safeFileName(".."), "file");
   assert.equal(safeFileName(null), "file");
+  // A cut can turn a longer stem into a Windows reserved name; the fitted
+  // result is escaped again and stays within the byte budget.
+  assert.equal(fitSafeFileName("CONx", 3), "_CO");
+  assert.ok(Buffer.byteLength(fitSafeFileName("CONx", 3), "utf8") <= 3);
+  assert.equal(fitSafeFileName("CONsole", 3), "_CO");
+  assert.equal(fitSafeFileName("CON", 4), "_CON");
+  assert.equal(fitSafeFileName("report.pdf", 120), "report.pdf");
+  assert.ok(Buffer.byteLength(fitSafeFileName("报".repeat(50), 7), "utf8") <= 7);
+  const longReserved = safeFileName(`CON.${"a".repeat(200)}`);
+  assert.ok(Buffer.byteLength(longReserved, "utf8") <= 120);
+  assert.ok(longReserved.startsWith("_CON."), longReserved);
   // A long name is cut by UTF-8 bytes without splitting a character, keeping
   // its extension.
   const longChinese = `${"报".repeat(50)}.pdf`;
@@ -656,7 +668,14 @@ test("opening a Space File uses only the active Space's own origin and session",
   }
   // Opening the same File again works; its earlier copy never blocks it.
   assert.deepEqual(plain(await open(eventOf(acme), FILE_ID, "Report.pdf")), { ok: true });
-  assert.equal(fs.readFileSync(main.openPaths.at(-1), "utf8"), "file bytes");
+  const reopenedPath = main.openPaths.at(-1);
+  assert.equal(fs.readFileSync(reopenedPath, "utf8"), "file bytes");
+  assert.notEqual(reopenedPath, localPath, "each open uses its own attempt directory");
+  assert.equal(
+    fs.existsSync(localPath),
+    true,
+    "an earlier opened copy is kept when the File is opened again",
+  );
 
   // The dropped name cannot climb out of the File's own temp folder.
   const traversal = await open(eventOf(acme), TRAVERSAL_FILE_ID, "../../evil.txt");
@@ -707,6 +726,11 @@ test("opening a Space File uses only the active Space's own origin and session",
   const tooLarge = await open(eventOf(acme), FILE_ID, "Report.pdf");
   assert.equal(tooLarge.ok, false);
   assert.equal(main.openPaths.length, openedBefore);
+  assert.equal(
+    fs.existsSync(localPath),
+    true,
+    "a failed attempt leaves earlier copies untouched",
+  );
 
   // A frame that navigated away, a background Space, a subframe, and pages
   // that are not Spaces never trigger a download.
@@ -751,6 +775,11 @@ test("a finished download is not opened after the page loses its Space", async (
   activate(main, ACME);
   const openedBefore = main.openPaths.length;
   const revealedBefore = main.revealed.length;
+  // An earlier open of the same File stays on disk while a new attempt fails.
+  const fileDir = path.join(openedRoot(main), FILE_ID);
+  const oldAttempt = path.join(fileDir, "old-attempt");
+  fs.mkdirSync(oldAttempt, { recursive: true });
+  fs.writeFileSync(path.join(oldAttempt, "Report.pdf"), "old copy");
 
   // The User switches Space while the download is in flight.
   const pending = open(eventOf(acme), FILE_ID, "Report.pdf");
@@ -763,10 +792,11 @@ test("a finished download is not opened after the page loses its Space", async (
   assert.equal(main.openPaths.length, openedBefore, "no file is opened after the Space switched");
   assert.equal(main.revealed.length, revealedBefore);
   assert.equal(
-    fs.existsSync(path.join(openedRoot(main), FILE_ID)),
-    false,
-    "the downloaded temporary directory is removed",
+    fs.readFileSync(path.join(oldAttempt, "Report.pdf"), "utf8"),
+    "old copy",
+    "an earlier copy of the File is untouched by the failed attempt",
   );
+  assert.deepEqual(fs.readdirSync(fileDir), ["old-attempt"], "only the failed attempt is removed");
 
   // The page navigating away during the download is refused the same way.
   activate(main, ACME);
@@ -790,7 +820,12 @@ test("a finished download is not opened after the page loses its Space", async (
   assert.equal(navigated.error, "This page cannot open files from this Space.");
   assert.equal(main.openPaths.length, openedBefore);
   assert.equal(main.revealed.length, revealedBefore);
-  assert.equal(fs.existsSync(path.join(openedRoot(main), OTHER_FILE_ID)), false);
+  const navigatedDir = path.join(openedRoot(main), OTHER_FILE_ID);
+  assert.deepEqual(
+    fs.existsSync(navigatedDir) ? fs.readdirSync(navigatedDir) : [],
+    [],
+    "the failed attempt leaves no directory behind",
+  );
 });
 
 test("only whitelisted document and media names are opened", async (t) => {

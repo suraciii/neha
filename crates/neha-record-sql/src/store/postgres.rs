@@ -628,10 +628,9 @@ impl PostgresStore {
                 deleted_events: 0,
             });
         }
-        let target_floor = {
-            let _write = self.write_lock.lock().await;
-            let (mut tx, _) = self.begin_fenced_write().await?;
-            let floor = auxiliary::advance_event_prune_floor(
+        let plan = {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let plan = auxiliary::plan_event_prune_floor(
                 &mut tx.exec(),
                 retention_days,
                 min_keep_events,
@@ -639,20 +638,48 @@ impl PostgresStore {
             )
             .await?;
             tx.commit().await?;
-            floor
+            plan
         };
-        if target_floor == Seq::ZERO {
-            return Ok(PruneEventsReport {
-                floor_seq: Seq::ZERO,
-                deleted_events: 0,
-            });
-        }
         let batch_limit =
             i32::try_from(RETENTION_DELETE_BATCH_SIZE).expect("retention batch fits in i32");
         let space_uuid = *self.space_id.as_uuid();
-        let target = target_floor.as_i64();
+        let mut floor_seq = plan.current_floor;
         let mut deleted_events = 0_u64;
-        loop {
+        while floor_seq < plan.target_floor {
+            let step_upper_i64 = plan.target_floor.as_i64().min(
+                floor_seq
+                    .as_i64()
+                    .saturating_add(auxiliary::PRUNE_FLOOR_STEP),
+            );
+            let step_upper = Seq::from_i64(step_upper_i64)
+                .ok_or_else(|| StoreError::Corrupt("computed floor_seq".to_owned()))?;
+            let (safe_floor, hit_barrier) = {
+                let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+                let res = auxiliary::scan_prune_floor_step(
+                    &mut tx.exec(),
+                    floor_seq,
+                    step_upper,
+                    plan.cutoff_at,
+                )
+                .await?;
+                tx.commit().await?;
+                res
+            };
+            if safe_floor <= floor_seq {
+                break;
+            }
+            let committed = {
+                let _write = self.write_lock.lock().await;
+                let (mut tx, _) = self.begin_fenced_write().await?;
+                let floor = auxiliary::commit_event_prune_floor(&mut tx.exec(), safe_floor).await?;
+                tx.commit().await?;
+                floor
+            };
+            if committed <= floor_seq {
+                break;
+            }
+            floor_seq = committed;
+            let target = floor_seq.as_i64();
             let deleted: i64 = {
                 let _write = self.write_lock.lock().await;
                 let (mut tx, _) = self.begin_fenced_write().await?;
@@ -667,13 +694,37 @@ impl PostgresStore {
             };
             deleted_events =
                 deleted_events.saturating_add(u64::try_from(deleted.max(0)).unwrap_or(0));
-            if deleted < RETENTION_DELETE_BATCH_SIZE {
+            if hit_barrier || committed < safe_floor {
                 break;
             }
             tokio::task::yield_now().await;
         }
+        if floor_seq > Seq::ZERO {
+            let target = floor_seq.as_i64();
+            loop {
+                let deleted: i64 = {
+                    let _write = self.write_lock.lock().await;
+                    let (mut tx, _) = self.begin_fenced_write().await?;
+                    let deleted: i64 =
+                        sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
+                            .bind(space_uuid)
+                            .bind(target)
+                            .bind(batch_limit)
+                            .fetch_one(tx.conn_mut())
+                            .await?;
+                    tx.commit().await?;
+                    deleted
+                };
+                deleted_events =
+                    deleted_events.saturating_add(u64::try_from(deleted.max(0)).unwrap_or(0));
+                if deleted < RETENTION_DELETE_BATCH_SIZE {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
         Ok(PruneEventsReport {
-            floor_seq: target_floor,
+            floor_seq,
             deleted_events,
         })
     }
@@ -1225,11 +1276,6 @@ impl PostgresStore {
             let (mut tx, _) = self.begin_fenced_write().await?;
             projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
             crate::projection::writer::write_marker(&mut tx.exec(), cursor).await?;
-            crate::projection::writer::write_used_bot_workspace_dirs(
-                &mut tx.exec(),
-                plan.used_bot_workspace_dirs(),
-            )
-            .await?;
             tx.commit().await.map_err(|error| {
                 SqlError::CommitUnknown(format!("PostgreSQL catch-up batch failed: {error}"))
             })?;
@@ -3368,6 +3414,23 @@ impl RecordBackend for PostgresStore {
                 let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
                 let totals =
                     billing::all_members_month_space_spend(&mut tx.exec(), &month_key).await?;
+                tx.commit().await?;
+                Ok(totals)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
+    fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, neha_record::billing::MemberComputeTotals>, StoreError>>
+    {
+        Box::pin(async move {
+            (async move {
+                let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+                let totals = billing::compute_totals_by_member(&mut tx.exec(), since).await?;
                 tx.commit().await?;
                 Ok(totals)
             })
@@ -8095,7 +8158,7 @@ mod runtime_read_tests {
         };
         // An isolated schema keeps the planner's index choice deterministic:
         // on the shared schema, rows from other tests and autovacuum stats
-        // make `proj_message_cursors_chat_seq` cheaper than the thread index.
+        // can skew planner index costs across `messages` indexes.
         let (pool, schema) = test_pool(&url).await.unwrap();
         let (space, other_space) = (Id::new(), Id::new());
         let (chat, bot, acting, thread, other_thread) =

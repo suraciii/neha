@@ -152,6 +152,24 @@ pub async fn migrate_schema(
     run_migrate_schema_on_connection(&mut connection, phase).await
 }
 
+/// Maximum attempts for TX 1 of `migrate-schema --expand` when PostgreSQL
+/// reports a retryable deadlock (`40P01`).
+const EXPAND_TX_DEADLOCK_MAX_ATTEMPTS: usize = 5;
+
+fn is_pg_deadlock(error: &PostgresError) -> bool {
+    match error {
+        PostgresError::Database(db_err) => {
+            db_err
+                .as_database_error()
+                .and_then(|db| db.code())
+                .as_deref()
+                == Some("40P01")
+        }
+        PostgresError::Schema(schema_err) => schema_err.is_deadlock(),
+        _ => false,
+    }
+}
+
 /// Runs one explicit expand-or-contract rollout on `connection` under the
 /// session-level advisory lock `734_220_002`, keeping transactional DDL inside
 /// one transaction and running `CREATE/DROP INDEX CONCURRENTLY` after commit.
@@ -181,15 +199,36 @@ pub(crate) async fn run_migrate_schema_on_connection(
         {
             backfill_message_bot_ids(connection).await?;
         }
-        let mut transaction = connection.begin().await?;
-        let report = match apply(&mut transaction, phase).await {
-            Ok(report) => report,
-            Err(err) => {
-                let _ = transaction.rollback().await;
-                return Err(err);
+        let report = {
+            let mut attempt = 0usize;
+            loop {
+                let mut transaction = connection.begin().await?;
+                let tx_outcome = match apply(&mut transaction, phase).await {
+                    Ok(report) => transaction
+                        .commit()
+                        .await
+                        .map(|()| report)
+                        .map_err(PostgresError::from),
+                    Err(err) => {
+                        let _ = transaction.rollback().await;
+                        Err(err)
+                    }
+                };
+                match tx_outcome {
+                    Ok(report) => break report,
+                    Err(err)
+                        if phase == SchemaMigration::Expand
+                            && is_pg_deadlock(&err)
+                            && attempt + 1 < EXPAND_TX_DEADLOCK_MAX_ATTEMPTS =>
+                    {
+                        attempt += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(10 * attempt as u64))
+                            .await;
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         };
-        transaction.commit().await?;
         match phase {
             SchemaMigration::Expand => {
                 backfill_v54_renamed_tables(connection).await?;
@@ -546,7 +585,9 @@ mod tests {
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
 
-    use super::{ContractState, SchemaMigration, apply, contract_state, read_version};
+    use super::{
+        ContractState, SchemaMigration, apply, contract_state, is_pg_deadlock, read_version,
+    };
     use crate::postgres::{
         initialize, test_admin_pool, test_database_url, test_pool, verify_schema_versions,
     };
@@ -785,6 +826,19 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn expand_deadlock_classifier_detects_schema_deadlocks() {
+        assert!(is_pg_deadlock(&PostgresError::Schema(
+            neha_space::schema::SchemaError::Deadlock("deadlock detected".to_owned()),
+        )));
+        assert!(!is_pg_deadlock(&PostgresError::Schema(
+            neha_space::schema::SchemaError::Database("syntax error".to_owned()),
+        )));
+        assert!(!is_pg_deadlock(&PostgresError::Config(
+            "missing config".to_owned(),
+        )));
     }
 
     #[tokio::test]

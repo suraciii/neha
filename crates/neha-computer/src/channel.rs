@@ -920,8 +920,8 @@ pub enum DeviceFrame {
         /// Space then reads only `supports_app_control`. A Local Computer
         /// reports `dsh-cua` for the verified DSH helper, `agent-desktop`
         /// for the legacy CLI fallback, and `none` when neither is usable.
-        #[serde(default)]
-        app_control_driver: AppControlDriver,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_control_driver: Option<AppControlDriver>,
         /// The Computer-local MCP servers this machine has configured, with
         /// only their names, state, and known tool count.
         ///
@@ -1455,6 +1455,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn dropped_control_text_zeroizes_its_plaintext() {
         let mut text = String::from("vault-secret-text");
         let pointer = text.as_ptr();
@@ -2439,7 +2440,7 @@ mod tests {
                     read_isolation: None,
                     origin: None,
                     connection: None,
-                    app_control_driver: AppControlDriver::None,
+                    app_control_driver: Some(AppControlDriver::None),
                     mcp_servers: vec![],
                     mcp_error: None,
                 },
@@ -2851,7 +2852,7 @@ mod tests {
             permissions: vec![],
             origin: None,
             connection: None,
-            app_control_driver: AppControlDriver::None,
+            app_control_driver: Some(AppControlDriver::None),
             mcp_servers: vec![],
             mcp_error: None,
         };
@@ -3265,7 +3266,7 @@ mod working_dir_fallback_tests {
             permissions: vec![],
             origin: None,
             connection: None,
-            app_control_driver: AppControlDriver::None,
+            app_control_driver: Some(AppControlDriver::None),
             mcp_servers: vec![McpServerInfo {
                 name: "chrome-devtools".to_owned(),
                 state: McpServerState::Idle,

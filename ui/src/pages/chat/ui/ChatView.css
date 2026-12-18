@@ -2134,12 +2134,6 @@
       grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
     }
 
-    /* The name itself sits on the screen's centre line, not the whole pill:
-       the avatar and chevron around it balance to the same optical centre. */
-    .chat__head--quiet .chat__identity {
-      transform: translateX(-3px);
-    }
-
     .chat__avatar .bav {
       --bav-size: 32px;
     }

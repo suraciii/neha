@@ -3147,6 +3147,27 @@ async fn compute_ledger_merges_monthly_and_unsynced_spend<F: ContractFixture>() 
         2
     );
 
+    // SQL aggregate `compute_totals_by_member` matches the in-memory reference exact totals.
+    let totals_all = fixture.store.compute_totals_by_member(None).await.unwrap();
+    assert_eq!(
+        totals_all,
+        neha_record::billing::compute_totals_by_member(&all)
+    );
+    let since_rows = fixture
+        .store
+        .compute_usage_records(Some(compute_space.created_at), None)
+        .await
+        .unwrap();
+    let totals_since = fixture
+        .store
+        .compute_totals_by_member(Some(compute_space.created_at))
+        .await
+        .unwrap();
+    assert_eq!(
+        totals_since,
+        neha_record::billing::compute_totals_by_member(&since_rows)
+    );
+
     // Model + Compute share the month and the Deployment reconciliation sum.
     assert_eq!(
         fixture
@@ -5802,6 +5823,33 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
         plugin_events.iter().map(|e| e.kind).collect::<Vec<_>>(),
         vec![EventKind::PluginInstalled, EventKind::PluginRemoved]
     );
+    let plugin_events_limited = reader
+        .plugin_events(
+            &[EventKind::PluginInstalled, EventKind::PluginRemoved],
+            Seq::ZERO,
+            Some(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        plugin_events_limited
+            .iter()
+            .map(|e| e.kind)
+            .collect::<Vec<_>>(),
+        vec![EventKind::PluginInstalled],
+        "limited plugin_events must return earliest events in ascending seq order"
+    );
+    assert!(
+        reader
+            .plugin_events(
+                &[EventKind::PluginInstalled, EventKind::PluginRemoved],
+                Seq::ZERO,
+                Some(0),
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     assert!(
         reader
@@ -5843,7 +5891,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
 
     let wakeup = reader
         .wakeup_hydration(WakeupHydrationRequest {
-            work_ids: vec![work],
+            works: vec![(work, Some(sched_1))],
         })
         .await
         .unwrap();
@@ -5854,6 +5902,33 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
             .iter()
             .any(|row| row.run == quiet_run && row.work == work && row.scheduled_at == sched_1)
     );
+    // An anchor strictly after `sched_1` excludes historical firings & quiet runs.
+    let later_anchor = Timestamp::from_microseconds(sched_1.as_microseconds() + 1).unwrap();
+    let skipped = reader
+        .wakeup_hydration(WakeupHydrationRequest {
+            works: vec![(work, Some(later_anchor))],
+        })
+        .await
+        .unwrap();
+    assert!(skipped.standing_firings.is_empty());
+    assert!(skipped.quiet_runs.is_empty());
+    // A paused recurring work (`None` anchor) keeps its standing_firings while
+    // skipping quiet_runs.
+    let paused = reader
+        .wakeup_hydration(WakeupHydrationRequest {
+            works: vec![(work, None)],
+        })
+        .await
+        .unwrap();
+    assert_eq!(paused.standing_firings.get(&work), Some(&vec![sched_1]));
+    assert!(paused.quiet_runs.is_empty());
+    // Empty work list (e.g., after StandingWorkRemoved) returns zero quiet runs.
+    let removed = reader
+        .wakeup_hydration(WakeupHydrationRequest { works: vec![] })
+        .await
+        .unwrap();
+    assert!(removed.standing_firings.is_empty());
+    assert!(removed.quiet_runs.is_empty());
 
     let scoped_files = reader.files_in_scope(group, vec![file_id]).await.unwrap();
     assert_eq!(scoped_files[&file_id].name, "spec.txt");

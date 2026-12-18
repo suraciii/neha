@@ -350,6 +350,21 @@ fn named_computers_owned(state: &State, acting: Id, call: &SpaceManagementCall) 
     })
 }
 
+/// Returns whether any Computer this Bot may act on already runs it without
+/// asking.
+///
+/// Its Home Computer and every Computer granted to it count. A grant for a
+/// Computer whose Local policy is Allow, or whose Ask-first policy already
+/// allowed this Bot (or all its owner's Bots), is the same execution boundary
+/// a separate instruction write must preview.
+fn bot_computers_execute_without_asking(state: &State, acting: Id, bot: &BotView) -> bool {
+    std::iter::once(bot.computer)
+        .chain(state.granted_computers(bot.id))
+        .any(|computer| {
+            binding_target_executes_without_asking(state, acting, computer, Some(bot.id))
+        })
+}
+
 /// Returns whether this call sets the initial instructions of a Bot this Run
 /// created empty and has not yet had its instructions written or cleared.
 ///
@@ -358,7 +373,8 @@ fn named_computers_owned(state: &State, acting: Id, call: &SpaceManagementCall) 
 /// had them set or cleared by an earlier successful call in this Run. A clear
 /// that the User approved does not re-open the initial-setting shortcut:
 /// clearing instructions is never an initial setting, and a later set is a
-/// rewrite of an existing Bot.
+/// rewrite of an existing Bot. The Bot must also not already run without
+/// asking on its Home Computer or on any Computer granted to it.
 #[must_use]
 pub fn new_bot_initial_instructions(
     state: &State,
@@ -376,8 +392,7 @@ pub fn new_bot_initial_instructions(
         && created_bot_without_instructions_in_run(run, arguments.bot)
         && !instruction_written_in_run(run, arguments.bot)
         && state.owned_bot(arguments.bot, acting).is_some_and(|bot| {
-            bot.instructions.is_none()
-                && !target_computer_executes_without_asking(state, acting, bot.computer)
+            bot.instructions.is_none() && !bot_computers_execute_without_asking(state, acting, bot)
         })
 }
 
@@ -656,6 +671,74 @@ pub fn management_review_stale(
         ),
         ManagementGate::Ask(card) if card.reviewable
     )
+}
+
+/// The fresh card values a stale Auto review falls back to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ManagementReviewFallback {
+    /// The summary recomputed from the latest State.
+    pub summary: String,
+    /// The fresh Ask rule that forces the card, when one does.
+    pub rule: Option<Id>,
+    /// The fresh lasting scope the card may offer, when any.
+    pub lasting_scope: Option<ApprovalScope>,
+}
+
+/// Returns refreshed card facts when an Auto allowance went stale.
+///
+/// The review runs without the State lock, so a State change while it is in
+/// flight can alter the summary, the matching Ask rule, or the scope the card
+/// may offer. Recompute all three from the latest State before falling back to
+/// the human card instead of reusing the pre-review text. A fresh gate that
+/// would run without a card keeps the fallback card one-shot: no Ask rule and
+/// no lasting answer are carried over from the stale plan.
+#[allow(clippy::too_many_arguments)]
+pub fn management_review_fallback(
+    state: &State,
+    acting: Id,
+    run: &RunView,
+    bot: &BotView,
+    call: &LoopCall,
+    management: &SpaceManagementCall,
+    created_bots: &HashSet<Id>,
+    tainted: bool,
+    cwd: Option<&str>,
+    approval_mode: ApprovalMode,
+    ssh_create: Option<&crate::run::ssh_plan::SshCreatePlan>,
+) -> Option<ManagementReviewFallback> {
+    if !management_review_stale(
+        state,
+        acting,
+        run,
+        bot,
+        call,
+        management,
+        created_bots,
+        tainted,
+        cwd,
+        approval_mode,
+    ) {
+        return None;
+    }
+    let (rule, lasting_scope) = match management_gate(
+        state,
+        acting,
+        run,
+        bot,
+        call,
+        management,
+        created_bots,
+        tainted,
+        cwd,
+    ) {
+        ManagementGate::Ask(card) => (card.rule, card.lasting_scope),
+        ManagementGate::Allow => (None, None),
+    };
+    Some(ManagementReviewFallback {
+        summary: space_management_summary(state, acting, management, ssh_create),
+        rule,
+        lasting_scope,
+    })
 }
 
 /// Returns the Bots one Run created through its successful `space_create_bot`

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use zeroize::Zeroize;
 
 use crate::channel::{ControlEvent, PlatformPermission};

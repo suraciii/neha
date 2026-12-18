@@ -28,6 +28,9 @@ pub fn media_type_for(name: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
     }
 }
@@ -52,6 +55,21 @@ mod tests {
         assert_eq!(media_type_for("REPORT.CSV"), "text/plain");
         assert_eq!(media_type_for("data.json"), "application/json");
         assert_eq!(media_type_for("scan.PNG"), "image/png");
+        assert_eq!(
+            media_type_for("report.docx"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+        assert_eq!(
+            media_type_for("BUDGET.XLSX"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(
+            media_type_for("slides.Pptx"),
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        );
+        assert_eq!(media_type_for("macro.docm"), "application/octet-stream");
+        assert_eq!(media_type_for("macro.xlsm"), "application/octet-stream");
+        assert_eq!(media_type_for("macro.pptm"), "application/octet-stream");
         assert_eq!(media_type_for("archive"), "application/octet-stream");
         assert_eq!(media_type_for("no.extension."), "application/octet-stream");
     }

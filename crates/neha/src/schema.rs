@@ -172,6 +172,9 @@ pub enum SchemaError {
     /// The database backend failed.
     #[error("database error: {0}")]
     Database(String),
+    /// A PostgreSQL deadlock (`40P01`) interrupted a schema operation.
+    #[error("database deadlock: {0}")]
+    Deadlock(String),
     /// The database is newer than this build.
     #[error("schema version {found} is newer than {supported}")]
     TooNew {
@@ -191,4 +194,12 @@ pub enum SchemaError {
     /// The stored minimum reader version is not an integer.
     #[error("min_reader_version is not an integer")]
     InvalidMinReaderVersion,
+}
+
+impl SchemaError {
+    /// Returns whether this error represents a retryable PostgreSQL deadlock (`40P01`).
+    #[must_use]
+    pub fn is_deadlock(&self) -> bool {
+        matches!(self, Self::Deadlock(_))
+    }
 }

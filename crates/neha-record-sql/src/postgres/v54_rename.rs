@@ -20,12 +20,14 @@
 //! 3. **Autocommit** (`ensure_concurrent_space_indexes`): builds all 53 clean
 //!    table indexes (`CONCURRENTLY`, recovering any `indisvalid = false` leftovers).
 //! 4. **TX 2** ([`finalize_v54_expand_mirror`]): drops the 14 delete-log triggers
-//!    on `proj_*` FIRST (matching live N-1 `proj_* -> clean` lock order and
-//!    quiescing writes), drains any final `_neha_v54_delete_log` rows, drops
-//!    `_neha_v54_delete_log` plus the delete-log functions, attaches all 14
-//!    reverse triggers (`clean -> proj_*`, supplying `'[]'` for
-//!    `proj_runs.actions_json`), and revokes `EXECUTE` on all v54 trigger
-//!    functions from `PUBLIC` and the runtime role (wrapped in `40P01` retry).
+//!    on `proj_*` FIRST (`DROP TRIGGER` takes `ACCESS EXCLUSIVE` on `proj_*`,
+//!    matching live N-1 `proj_* -> clean` lock order and quiescing writes),
+//!    drains any final `_neha_v54_delete_log` rows, drops `_neha_v54_delete_log`
+//!    plus the delete-log functions, attaches all 14 reverse triggers
+//!    (`CREATE TRIGGER` / `ENABLE TRIGGER` takes `SHARE ROW EXCLUSIVE` on clean
+//!    tables, supplying `'[]'` for `proj_runs.actions_json`), and revokes
+//!    `EXECUTE` on all v54 trigger functions from `PUBLIC` and the runtime role
+//!    (wrapped in `40P01` retry).
 //!
 //! During `--contract` (once `old_active_nodes == 0` and all clean indexes are
 //! valid): drop reverse triggers on clean tables FIRST
@@ -716,13 +718,14 @@ async fn revoke_v54_internal_privileges_raw(
     quoted_schema: &str,
     runtime_role: Option<&str>,
 ) -> Result<(), sqlx::Error> {
+    let quoted_role = runtime_role.map(quote_pg_identifier);
     let mut script = String::new();
     if raw_table_exists_raw(connection, V54_DELETE_LOG_TABLE).await? {
         script.push_str(&format!(
             "REVOKE ALL ON TABLE {quoted_schema}.{V54_DELETE_LOG_TABLE} FROM PUBLIC;\n\
              REVOKE ALL ON SEQUENCE {quoted_schema}.{V54_DELETE_LOG_SEQ} FROM PUBLIC;\n"
         ));
-        if let Some(role) = runtime_role {
+        if let Some(role) = &quoted_role {
             script.push_str(&format!(
                 "REVOKE ALL ON TABLE {quoted_schema}.{V54_DELETE_LOG_TABLE} FROM {role};\n\
                  REVOKE ALL ON SEQUENCE {quoted_schema}.{V54_DELETE_LOG_SEQ} FROM {role};\n"
@@ -744,7 +747,7 @@ async fn revoke_v54_internal_privileges_raw(
         script.push_str(&format!(
             "REVOKE ALL ON FUNCTION {quoted_schema}.{quoted_fn}() FROM PUBLIC;\n"
         ));
-        if let Some(role) = runtime_role {
+        if let Some(role) = &quoted_role {
             script.push_str(&format!(
                 "REVOKE ALL ON FUNCTION {quoted_schema}.{quoted_fn}() FROM {role};\n"
             ));
@@ -758,9 +761,26 @@ async fn revoke_v54_internal_privileges_raw(
     Ok(())
 }
 
+async fn effective_runtime_role_for_revoke(
+    connection: &mut PgConnection,
+) -> Result<Option<String>, SchemaError> {
+    if let Some(role) = configured_runtime_role()? {
+        return Ok(Some(role));
+    }
+    let default_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'neha_runtime')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(default_exists.then(|| "neha_runtime".to_owned()))
+}
+
 /// Revokes all privileges on the owner-only `_neha_v54_delete_log` table, its
 /// sequence, and every existing schema 54 `SECURITY DEFINER` trigger function
-/// (`neha_v54_fn_*()`) from `PUBLIC` and any configured runtime role.
+/// (`neha_v54_fn_*()`) from `PUBLIC` and any configured runtime role (falling
+/// back to the default `neha_runtime` role if it exists when
+/// `NEHA_PG_RUNTIME_ROLE` is unset).
 ///
 /// PostgreSQL fires triggers during DML without checking `EXECUTE` on the
 /// trigger function for the DML caller; revoking `EXECUTE` prevents the
@@ -771,7 +791,7 @@ pub(super) async fn revoke_v54_internal_privileges(
 ) -> Result<(), SchemaError> {
     let schema = current_schema_name(connection).await?;
     let quoted_schema = quote_pg_identifier(&schema);
-    let runtime_role = configured_runtime_role()?;
+    let runtime_role = effective_runtime_role_for_revoke(connection).await?;
     revoke_v54_internal_privileges_raw(connection, &quoted_schema, runtime_role.as_deref())
         .await
         .map_err(crate::schema::schema_database)
@@ -883,14 +903,45 @@ pub(super) async fn install_v54_expand_forward_bridge_in_tx(
 }
 
 /// Enumerates every distinct `space_id` present in `{quoted_schema}.{legacy}`
-/// using a loose index scan over the leading `space_id` PK column inside a
-/// short rolled-back owner transaction so `NOSUPERUSER NOBYPASSRLS` owners work
-/// under `FORCE ROW LEVEL SECURITY` without persisting any policy.
+/// using a loose index scan over the leading `space_id` PK column.
+///
+/// When `current_user` is a superuser or has `BYPASSRLS`, runs directly with no
+/// DDL lock; for `NOSUPERUSER NOBYPASSRLS` owners under `FORCE ROW LEVEL
+/// SECURITY`, installs a temporary owner-only `SELECT` policy inside a short
+/// rolled-back transaction so the policy never persists.
 async fn list_table_spaces(
     connection: &mut PgConnection,
     quoted_schema: &str,
     legacy_table: &str,
 ) -> Result<Vec<Uuid>, SchemaError> {
+    let query = format!(
+        "WITH RECURSIVE spaces AS ( \
+           (SELECT space_id FROM {quoted_schema}.{legacy_table} ORDER BY space_id ASC LIMIT 1) \
+           UNION ALL \
+           SELECT ( \
+             SELECT t.space_id FROM {quoted_schema}.{legacy_table} t \
+             WHERE t.space_id > spaces.space_id \
+             ORDER BY t.space_id ASC \
+             LIMIT 1 \
+           ) \
+           FROM spaces \
+           WHERE spaces.space_id IS NOT NULL \
+         ) \
+         SELECT space_id FROM spaces WHERE space_id IS NOT NULL"
+    );
+    let bypasses_rls: bool = sqlx::query_scalar(
+        "SELECT COALESCE(bool_or(rolsuper OR rolbypassrls), false) \
+         FROM pg_catalog.pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if bypasses_rls {
+        return sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database);
+    }
     let mut tx = connection
         .begin()
         .await
@@ -907,24 +958,10 @@ async fn list_table_spaces(
     .execute(&mut *tx)
     .await
     .map_err(crate::schema::schema_database)?;
-    let rows: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "WITH RECURSIVE spaces AS ( \
-           (SELECT space_id FROM {quoted_schema}.{legacy_table} ORDER BY space_id ASC LIMIT 1) \
-           UNION ALL \
-           SELECT ( \
-             SELECT t.space_id FROM {quoted_schema}.{legacy_table} t \
-             WHERE t.space_id > spaces.space_id \
-             ORDER BY t.space_id ASC \
-             LIMIT 1 \
-           ) \
-           FROM spaces \
-           WHERE spaces.space_id IS NOT NULL \
-         ) \
-         SELECT space_id FROM spaces WHERE space_id IS NOT NULL"
-    )))
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(crate::schema::schema_database)?;
+    let rows: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(crate::schema::schema_database)?;
     tx.rollback()
         .await
         .map_err(crate::schema::schema_database)?;
@@ -1451,11 +1488,13 @@ pub async fn backfill_v54_renamed_tables(
 }
 
 /// Phase 4 (TX 2): drops temporary delete-log triggers on `proj_*` FIRST
-/// (matching live N-1 `proj_* -> clean` lock order and quiescing writes),
-/// drains any remaining `_neha_v54_delete_log` rows with `AND NOT EXISTS`,
-/// drops `_neha_v54_delete_log` plus its trigger functions, attaches all
-/// reverse mirror triggers (`clean -> proj_*`), and revokes `EXECUTE` on all
-/// v54 trigger functions from `PUBLIC` and the runtime role.
+/// (`DROP TRIGGER` takes `ACCESS EXCLUSIVE` on `proj_*`, matching live N-1
+/// `proj_* -> clean` lock order and quiescing writes), drains any remaining
+/// `_neha_v54_delete_log` rows with `AND NOT EXISTS`, drops
+/// `_neha_v54_delete_log` plus its trigger functions, attaches all reverse
+/// mirror triggers (`CREATE TRIGGER` / `ENABLE TRIGGER` takes
+/// `SHARE ROW EXCLUSIVE` on clean tables), and revokes `EXECUTE` on all v54
+/// trigger functions from `PUBLIC` and the runtime role.
 ///
 /// Must run on an autocommit connection AFTER Phase 2 backfill and Phase 3
 /// concurrent index build under `CONCURRENT_INDEX_SESSION_LOCK_KEY`.
@@ -1472,7 +1511,7 @@ pub async fn finalize_v54_expand_mirror(connection: &mut PgConnection) -> Result
     }
     let schema = current_schema_name(connection).await?;
     let quoted_schema = quote_pg_identifier(&schema);
-    let runtime_role = configured_runtime_role()?;
+    let runtime_role = effective_runtime_role_for_revoke(connection).await?;
 
     let mut attempt = 0usize;
     loop {
@@ -1484,9 +1523,10 @@ pub async fn finalize_v54_expand_mirror(connection: &mut PgConnection) -> Result
             let triggers = existing_v54_triggers_raw(&mut tx).await?;
             let delete_log_exists = raw_table_exists_raw(&mut tx, V54_DELETE_LOG_TABLE).await?;
 
-            // 1. Lock legacy `proj_*` tables FIRST (matching live N-1 `proj_* -> clean`
-            //    lock order) by dropping their temporary delete-log triggers, quiescing
-            //    concurrent writes before draining `_neha_v54_delete_log`.
+            // 1. Lock legacy `proj_*` tables FIRST (`DROP TRIGGER` acquires
+            //    `ACCESS EXCLUSIVE` on `proj_*`, matching live N-1 `proj_* -> clean`
+            //    lock order and quiescing concurrent writes before draining
+            //    `_neha_v54_delete_log`).
             let mut drop_delete_log_triggers_sql = String::new();
             for spec in V54_TABLES {
                 if !existing_legacy.iter().any(|name| name == spec.legacy) {
@@ -1536,7 +1576,9 @@ pub async fn finalize_v54_expand_mirror(connection: &mut PgConnection) -> Result
                 .await?;
 
             // 4. Create reverse mirror functions and attach (or re-enable) reverse
-            //    triggers on clean tables AFTER `proj_*` locks are already held.
+            //    triggers on clean tables (`CREATE TRIGGER` / `ENABLE TRIGGER`
+            //    acquires `SHARE ROW EXCLUSIVE` on clean tables) AFTER `proj_*`
+            //    `ACCESS EXCLUSIVE` locks are already held.
             let mut attach_sql = String::with_capacity(32 * 1024);
             for spec in V54_TABLES {
                 if !existing_legacy.iter().any(|name| name == spec.legacy) {

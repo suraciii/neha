@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { create } from "fontkit";
 import { describe, expect, it } from "vitest";
-
+import { standingRelative } from "@/pages/chat/model/standing";
 import { catalogs } from "@/shared/i18n";
-import { dayLabel } from "@/shared/lib/format";
+import { dateTimeLabel, dayLabel } from "@/shared/lib/format";
 
 describe("bundled font formats", () => {
   it("stores every bundled .woff2 font with a real WOFF2 header", () => {
@@ -23,8 +23,26 @@ describe("bundled CJK font", () => {
     const dateSamples = [
       new Date(),
       ...Array.from({ length: 7 }, (_, index) => new Date(2026, 10, 22 + index, 12)),
+      new Date("2026-12-18T23:17:00.000Z"),
+      new Date("2025-01-02T03:04:00.000Z"),
     ];
-    const generated = dateSamples.map((date) => dayLabel(date.toISOString(), "zh-CN"));
+    const now = Date.parse("2026-12-18T12:00:00.000Z");
+    const generated = [
+      ...dateSamples.map((date) => dayLabel(date.toISOString(), "zh-CN")),
+      ...dateSamples.map((date) => dateTimeLabel(date.toISOString(), "zh-CN", "Asia/Shanghai")),
+      ...[-30_000, -300_000, -7_200_000, -86_400_000, 172_800_000].map((offset) =>
+        standingRelative(new Date(now + offset).toISOString(), now, "zh-CN"),
+      ),
+      new Intl.DateTimeFormat("zh-CN", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "Asia/Shanghai",
+        hour12: false,
+      }).format(new Date(now)),
+    ];
     const characters = new Set(
       [...Object.values(catalogs["zh-CN"]), ...generated]
         .join("")

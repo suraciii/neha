@@ -180,6 +180,7 @@ pub(crate) async fn resume_run(
         let mut offered = offered_tools(
             state,
             local_plugins,
+            store,
             blobs,
             plane.config.policy.security.clone(),
             &plane.oauth,
@@ -193,6 +194,7 @@ pub(crate) async fn resume_run(
             Some(run.chat),
             Some(run.id),
             Some(links),
+            super::execution::existing_run_token(plane, run.id).as_deref(),
         )
         .await;
         super::execution::offer_subagent_tools(&mut offered, run.subagent);
@@ -272,6 +274,7 @@ pub(crate) async fn resume_run(
     let mut recovered_offered = offered_tools(
         state,
         local_plugins,
+        store,
         blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
@@ -285,6 +288,7 @@ pub(crate) async fn resume_run(
         Some(run.chat),
         Some(run.id),
         Some(links),
+        super::execution::existing_run_token(plane, run.id).as_deref(),
     )
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent);

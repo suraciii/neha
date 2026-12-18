@@ -747,6 +747,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
 
 struct ProcessHandle(usize);
 
+#[allow(unsafe_code)]
 impl ProcessHandle {
     fn open(pid: u32) -> Self {
         // SAFETY: `OpenProcess` only queries the child process; a non-null
@@ -793,6 +794,7 @@ impl ProcessHandle {
     }
 }
 
+#[allow(unsafe_code)]
 impl Drop for ProcessHandle {
     fn drop(&mut self) {
         // SAFETY: this value owns the handle and does not use it afterwards.

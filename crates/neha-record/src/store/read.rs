@@ -329,23 +329,26 @@ impl HistorySnapshot {
 /// alongside an entities-hydrated Hot [`crate::state::State`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WakeupHydrationRequest {
-    /// Active non-done Standing Work IDs whose firing history may affect
-    /// `WakeupState`.
-    pub work_ids: Vec<Id>,
+    /// Active non-done Standing Work IDs paired with their `effective_next_due`
+    /// anchor (`None` for paused recurring works whose firing history must stay
+    /// unbounded so resume preserves future occurrences).
+    pub works: Vec<(Id, Option<Timestamp>)>,
 }
 
 impl WakeupHydrationRequest {
     /// Computes the exact bounded projection reads needed to hydrate
     /// `WakeupState` from a Hot-only `State`.
     pub fn from_hot_state(state: &crate::state::State) -> Self {
-        let work_ids = state
+        let mut works: Vec<(Id, Option<Timestamp>)> = state
             .standing_work
             .iter()
-            .filter_map(|(id, work)| (!work.done).then_some(*id))
+            .filter_map(|(id, work)| {
+                (!work.done).then_some((*id, crate::state::wakeup::effective_next_due(work)))
+            })
             .collect();
-        Self {
-            work_ids: sorted_unique_ids(work_ids),
-        }
+        works.sort_by_key(|(id, _)| *id);
+        works.dedup_by_key(|(id, _)| *id);
+        Self { works }
     }
 }
 

@@ -113,7 +113,7 @@ const CONTAINER_TOOL_BIN_DIR: &str = "/workspace/.local/bin";
 /// credential. `npm_config_store_dir` and `pnpm_config_store_dir` name pnpm's
 /// cache under the two environment conventions the image records.
 #[cfg(not(windows))]
-const CONTAINER_SHELL_ENV: [&str; 16] = [
+const CONTAINER_SHELL_ENV: [&str; 18] = [
     "LC_ALL",
     "UV_CACHE_DIR",
     "UV_TOOL_DIR",
@@ -130,6 +130,8 @@ const CONTAINER_SHELL_ENV: [&str; 16] = [
     "https_proxy",
     "NO_PROXY",
     "no_proxy",
+    "MPLBACKEND",
+    "MPLCONFIGDIR",
 ];
 /// The locale a Worker's shell gets when the image sets none.
 #[cfg(not(windows))]
@@ -580,6 +582,7 @@ impl LocalRuntime {
     /// A Hosted shell mounts the sealed descriptor read-only inside its
     /// sandbox and runs that path; a managed or Local shell starts natively
     /// from the run's directory.
+    #[allow(unsafe_code)]
     fn shell_command_with(
         &self,
         command: &str,
@@ -724,6 +727,7 @@ impl LocalRuntime {
     /// arrives only when neither the request nor (for a native Local shell)
     /// the host environment provides a non-empty `TERM`.
     #[cfg(unix)]
+    #[allow(unsafe_code)]
     fn configure_terminal_session(
         &self,
         process: &mut Command,
@@ -1115,6 +1119,7 @@ impl LocalRuntime {
                     "cannot start a shell: Windows did not return a process id",
                 );
             };
+            #[allow(unsafe_code)]
             let assigned = child.raw_handle().is_some_and(|handle| {
                 // SAFETY: `raw_handle` is the live child process handle and the
                 // child has not been reaped.
@@ -1243,6 +1248,7 @@ impl LocalRuntime {
         };
         #[cfg(windows)]
         {
+            #[allow(unsafe_code)]
             let assigned = child.raw_handle().is_some_and(|handle| {
                 // SAFETY: `raw_handle` is the live child process handle and the
                 // child has not been reaped.
@@ -1920,6 +1926,7 @@ fn mount_script(_arguments: &mut Vec<OsString>, _script: Option<&SealedScript>) 
 /// inherits the descriptor; a separate descriptor number is closed so only the
 /// one copy remains.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn install_script_fd(script_fd: libc::c_int) -> std::io::Result<()> {
     // SAFETY: `script_fd` is an open descriptor of the parent process, inherited
     // by the child running this hook; the calls only change the child's own
@@ -1960,6 +1967,7 @@ fn mark_inherited_fds_close_on_exec() -> std::io::Result<()> {
 /// kernel that lacks `close_range`: a failure must refuse the spawn rather
 /// than fall back to an incomplete scan.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn close_range_cloexec(syscall_number: libc::c_long) -> std::io::Result<()> {
     // SAFETY: the raw system call only changes this child's descriptor flags
     // and allocates nothing; the parent's flags are untouched.
@@ -2018,6 +2026,7 @@ fn mount_secret_files(arguments: &mut Vec<OsString>, fds: &[libc::c_int]) {
 /// `--ro-bind-data` descriptor while it sets the sandbox up; even a bubblewrap
 /// that leaked one would leak an anonymous sealed file, never a directory.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn install_secret_fds(fds: &[libc::c_int]) -> std::io::Result<()> {
     for fd in fds {
         // SAFETY: every descriptor is inherited from the parent; the call only
@@ -2053,6 +2062,7 @@ const SCRIPT_PROBE_BYTES: &[u8] = b"neha-script-probe";
 /// verified bytes, so the action fails with this message instead of falling
 /// back to a file a Workspace writer could change.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn probe_script_binding(bwrap: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt as _;
 
@@ -2147,6 +2157,7 @@ trap 'exit 143' TERM
 /// and only Linux has the tracking that a timeout or a closed channel uses; on
 /// another Unix the command keeps the plain process-group rule.
 #[cfg(not(windows))]
+#[allow(unsafe_code)]
 fn native_shell_command(command: &str, base: &Path) -> Command {
     let mut process = Command::new("sh");
     #[cfg(target_os = "linux")]
@@ -2235,6 +2246,7 @@ fn unique_script_name(name: &str) -> String {
 /// explicitly; `MFD_ALLOW_SEALING` lets the caller seal the contents against
 /// later writes. Nothing on disk ever names the bytes.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn private_memfd(name: &std::ffi::CStr, bytes: &[u8], mode: u32) -> Result<std::fs::File, String> {
     use std::io::Write as _;
     use std::os::fd::FromRawFd as _;
@@ -2268,6 +2280,7 @@ fn private_memfd(name: &std::ffi::CStr, bytes: &[u8], mode: u32) -> Result<std::
 /// A descriptor that did survive into a sandbox would read the same bytes and
 /// could not change them, and it names no directory.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn sealed_secret(bytes: &[u8]) -> Result<std::fs::File, String> {
     // The child moves the script to `SCRIPT_FD` before it hands the secrets
     // over, so a secret that already held that number would be overwritten.
@@ -2295,6 +2308,7 @@ fn sealed_secret(bytes: &[u8]) -> Result<std::fs::File, String> {
 /// them would be replaced by the script. The copy starts above `SCRIPT_FD`, so
 /// it never lands on a one-digit number.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn off_reserved_fds(
     file: std::fs::File,
     reserved: &[libc::c_int],
@@ -3224,6 +3238,7 @@ mod secret_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[allow(unsafe_code)]
     fn a_sandboxed_secret_is_an_anonymous_sealed_file() {
         use std::io::{Read as _, Write as _};
         use std::os::fd::AsRawFd as _;
@@ -3396,6 +3411,7 @@ mod secret_tests {
     /// Spawns one shell whose parent plants inheritable sentinels on a
     /// one-digit and a two-digit descriptor, then runs `mark` in the child.
     #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
     fn spawn_with_inherited_sentinels(mark: fn() -> std::io::Result<()>) -> std::process::Output {
         use std::os::fd::AsRawFd as _;
         use std::os::unix::process::CommandExt as _;
@@ -3469,6 +3485,7 @@ mod secret_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[allow(unsafe_code)]
     fn a_failed_descriptor_mark_refuses_the_spawn() {
         use std::os::unix::process::CommandExt as _;
 
@@ -3521,6 +3538,7 @@ printf 'AUDIT-DONE\n'
     /// happen to use. The finding is that a spawn must close it at exec, not
     /// which number it chose.
     #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
     fn plant_inherited_sentinel(descriptor: libc::c_int) -> libc::c_int {
         use std::os::fd::AsRawFd as _;
 
@@ -3547,6 +3565,7 @@ printf 'AUDIT-DONE\n'
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[allow(unsafe_code)]
     fn an_inherited_daemon_descriptor_never_reaches_a_sandboxed_command_child() {
         if std::env::var_os(INHERITED_SENTINEL_MARKER).is_none() {
             eprintln!("skipping the inherited-descriptor child; its parent starts it");
@@ -4292,7 +4311,7 @@ mod container_shell_tests {
 
     /// Every variable the Worker image sets for its tools
     /// (`deploy/space.Dockerfile`).
-    const INHERITED: [(&str, &str); 11] = [
+    const INHERITED: [(&str, &str); 13] = [
         ("LANG", "en_US.UTF-8"),
         ("LC_ALL", "de_DE.UTF-8"),
         ("UV_CACHE_DIR", "/workspace/.cache/uv"),
@@ -4304,6 +4323,8 @@ mod container_shell_tests {
         ("PNPM_HOME", "/workspace/.local"),
         ("npm_config_store_dir", "/workspace/.cache/pnpm"),
         ("pnpm_config_store_dir", "/workspace/.cache/pnpm"),
+        ("MPLBACKEND", "Agg"),
+        ("MPLCONFIGDIR", "/tmp/matplotlib"),
     ];
     /// The standard proxy variables the Supervisor injects when
     /// `NEHA_WORKER_EGRESS_PROXY` configures a Worker egress proxy.

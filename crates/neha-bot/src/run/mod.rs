@@ -64,6 +64,10 @@ pub use journal::memory_pause;
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::mid_run_cut;
 pub use journal::{
+    COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET, PendingComputerMcp,
+    computer_mcp_exposed_tools,
+};
+pub use journal::{
     CallIndex, Compactor, InstructionState, McpCatalog, PromptParts, ReasoningRedactor, RunLog,
     RunRecorder, TrustedMcp, exceeded_budget,
 };

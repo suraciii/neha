@@ -11,10 +11,36 @@
 //! reconnects before the old connection noticed, the new link replaces it and
 //! the old one fails its own requests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// How long automatic discovery skips a Computer MCP server after a failure.
+///
+/// A broken local server must not cost ordinary chat a cold start every Run;
+/// an explicit `load_tools` request still tries immediately.
+pub const MCP_DISCOVERY_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// Returns at most `max_bytes` of `text`, ending on a character boundary.
+pub(crate) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The longest Computer MCP configuration error a greeting may report.
+pub(crate) const MAX_MCP_ERROR_BYTES: usize = 1024;
+
+/// Bounds one Computer MCP configuration error to a safe UTF-8 byte length.
+pub(crate) fn bounded_mcp_error(error: Option<String>) -> Option<String> {
+    error.map(|error| truncate_utf8_bytes(&error, MAX_MCP_ERROR_BYTES).to_owned())
+}
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -358,6 +384,14 @@ pub struct ComputerLink {
     /// Why the Computer's local `mcp.json` was refused, when the greeting
     /// reported the configuration unusable.
     mcp_error: Mutex<Option<String>>,
+    /// Tools last listed for each configured Computer MCP server. A cached
+    /// list serves discovery without starting a cold server; an explicit
+    /// on-demand load still asks the Computer when no list is cached.
+    mcp_tools: Mutex<HashMap<String, Vec<McpToolInfo>>>,
+    /// When automatic discovery last failed for one server.
+    mcp_failed_at: Mutex<HashMap<String, std::time::Instant>>,
+    /// Servers whose background warm-up is already running.
+    mcp_warming: Mutex<HashSet<String>>,
 }
 
 /// The screen capabilities this machine declared in its current greeting.
@@ -371,6 +405,9 @@ pub struct ScreenDeclaration {
     pub local_control: bool,
     /// Explicit opt-in to the Local app command family.
     pub apps: bool,
+    /// Whether the machine actually has an application-control driver
+    /// (`dsh-cua` or `agent-desktop`), from the greeting's driver.
+    pub has_app_driver: bool,
     /// Whether the daemon accepts a text input event.
     pub supports_text_input: bool,
     /// Whether the daemon accepts the horizontal axis of a wheel event.
@@ -466,11 +503,31 @@ impl ComputerLink {
             writer_abort: Mutex::new(None),
             mcp_servers: Mutex::new(Vec::new()),
             mcp_error: Mutex::new(None),
+            mcp_tools: Mutex::new(HashMap::new()),
+            mcp_failed_at: Mutex::new(HashMap::new()),
+            mcp_warming: Mutex::new(HashSet::new()),
         }
     }
 
     /// Records the Computer-local MCP servers one greeting reported.
     pub fn set_mcp_servers(&self, servers: Vec<McpServerInfo>) {
+        // A new greeting may follow a reconnect or an `mcp.json` change: keep
+        // only cached lists the greeting still reports as running with the
+        // same tool count, and let fixed configurations retry at once.
+        self.mcp_tools
+            .lock()
+            .expect("computer mcp tools lock")
+            .retain(|name, tools| {
+                servers.iter().any(|entry| {
+                    &entry.name == name
+                        && entry.state == McpServerState::Running
+                        && entry.tool_count == Some(u32::try_from(tools.len()).unwrap_or(u32::MAX))
+                })
+            });
+        self.mcp_failed_at
+            .lock()
+            .expect("computer mcp failure lock")
+            .clear();
         *self.mcp_servers.lock().expect("computer mcp lock") = servers;
     }
 
@@ -503,6 +560,16 @@ impl ComputerLink {
 
     /// Records why the Computer's `mcp.json` was refused, when it was.
     pub fn set_mcp_error(&self, error: Option<String>) {
+        if error.is_some() {
+            self.mcp_tools
+                .lock()
+                .expect("computer mcp tools lock")
+                .clear();
+            self.mcp_failed_at
+                .lock()
+                .expect("computer mcp failure lock")
+                .clear();
+        }
         *self.mcp_error.lock().expect("computer mcp error lock") = error;
     }
 
@@ -513,6 +580,63 @@ impl ComputerLink {
             .lock()
             .expect("computer mcp error lock")
             .clone()
+    }
+
+    /// Returns the tools last listed for one configured server.
+    #[must_use]
+    pub fn mcp_cached_tools(&self, server: &str) -> Option<Vec<McpToolInfo>> {
+        self.mcp_tools
+            .lock()
+            .expect("computer mcp tools lock")
+            .get(server)
+            .cloned()
+    }
+
+    /// Returns whether automatic discovery should skip one server after a
+    /// recent failure.
+    #[must_use]
+    pub fn mcp_discovery_in_cooldown(&self, server: &str) -> bool {
+        self.mcp_failed_at
+            .lock()
+            .expect("computer mcp failure lock")
+            .get(server)
+            .is_some_and(|at| at.elapsed() < MCP_DISCOVERY_FAILURE_COOLDOWN)
+    }
+
+    /// Records one successful tool-list answer for a server.
+    pub fn mcp_note_tools(&self, server: &str, tools: &[McpToolInfo]) {
+        self.mcp_tools
+            .lock()
+            .expect("computer mcp tools lock")
+            .insert(server.to_owned(), tools.to_vec());
+        self.mcp_failed_at
+            .lock()
+            .expect("computer mcp failure lock")
+            .remove(server);
+    }
+
+    /// Records one failed automatic discovery for a server.
+    pub fn mcp_note_discovery_failure(&self, server: &str) {
+        self.mcp_failed_at
+            .lock()
+            .expect("computer mcp failure lock")
+            .insert(server.to_owned(), std::time::Instant::now());
+    }
+
+    /// Claims the background warm-up for one server, when none runs already.
+    pub fn begin_mcp_warm(&self, server: &str) -> bool {
+        self.mcp_warming
+            .lock()
+            .expect("computer mcp warming lock")
+            .insert(server.to_owned())
+    }
+
+    /// Releases the background warm-up claim for one server.
+    pub fn end_mcp_warm(&self, server: &str) {
+        self.mcp_warming
+            .lock()
+            .expect("computer mcp warming lock")
+            .remove(server);
     }
 
     /// Lists one configured Computer-local MCP server's tools.
@@ -574,6 +698,17 @@ impl ComputerLink {
     /// known, so the Settings readout follows that answer rather than showing
     /// the greeting's idle placeholder forever.
     fn note_mcp_tools(&self, server: &str, answer: &Answer) {
+        match answer {
+            Answer::McpTools { tools, error: None } => self.mcp_note_tools(server, tools),
+            Answer::McpTools { error: Some(_), .. } | Answer::Failed { .. } | Answer::Gone(_) => {
+                self.mcp_tools
+                    .lock()
+                    .expect("computer mcp tools lock")
+                    .remove(server);
+                self.mcp_note_discovery_failure(server);
+            }
+            _ => {}
+        }
         let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
         let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) else {
             return;
@@ -693,13 +828,14 @@ impl ComputerLink {
             matches!(permission.kind.as_str(), "accessibility" | "atspi")
                 && permission.state == "granted"
         });
-        let changed = screen.permissions != permissions || (accessibility_granted && !screen.apps);
+        let opens_apps = screen.has_app_driver && accessibility_granted && !screen.apps;
+        let changed = screen.permissions != permissions || opens_apps;
         if !changed {
             return false;
         }
         let macos = screen.requires_macos_permissions();
         screen.permissions = permissions;
-        if accessibility_granted {
+        if screen.has_app_driver && accessibility_granted {
             screen.apps = true;
         }
         let macos = macos || screen.requires_macos_permissions();
@@ -1704,6 +1840,62 @@ impl ComputerLinks {
         self.link(computer).and_then(|link| link.mcp_error())
     }
 
+    /// Returns the tools last listed for one Computer MCP server.
+    #[must_use]
+    pub fn mcp_cached_tools(&self, computer: Id, server: &str) -> Option<Vec<McpToolInfo>> {
+        self.link(computer)
+            .and_then(|link| link.mcp_cached_tools(server))
+    }
+
+    /// Returns whether automatic discovery skips one server after a failure.
+    #[must_use]
+    pub fn mcp_discovery_in_cooldown(&self, computer: Id, server: &str) -> bool {
+        self.link(computer)
+            .is_some_and(|link| link.mcp_discovery_in_cooldown(server))
+    }
+
+    /// Records one successful tool-list answer for a server.
+    pub fn mcp_note_tools(&self, computer: Id, server: &str, tools: &[McpToolInfo]) {
+        if let Some(link) = self.link(computer) {
+            link.mcp_note_tools(server, tools);
+        }
+    }
+
+    /// Records one failed automatic discovery for a server.
+    pub fn mcp_note_discovery_failure(&self, computer: Id, server: &str) {
+        if let Some(link) = self.link(computer) {
+            link.mcp_note_discovery_failure(server);
+        }
+    }
+
+    /// Starts one background cold start for a server that missed automatic
+    /// discovery's short budget.
+    ///
+    /// The task owns its own request and caches the tools through the link
+    /// when they arrive, so a later Run's discovery is instantaneous without
+    /// any Run waiting for it.
+    pub fn mcp_warm_list(&self, computer: Id, server: &str) {
+        let Some(link) = self.link(computer) else {
+            return;
+        };
+        if !link.begin_mcp_warm(server) {
+            return;
+        }
+        let id = self.next_id();
+        let server = server.to_owned();
+        tokio::spawn(async move {
+            let outcome = tokio::time::timeout(
+                neha::computer::COMPUTER_MCP_STARTUP_BUDGET,
+                link.mcp_list(id, &server),
+            )
+            .await;
+            if outcome.is_err() {
+                link.mcp_note_discovery_failure(&server);
+            }
+            link.end_mcp_warm(&server);
+        });
+    }
+
     /// Only the isolated Hosted desktop offers screen actions and remote control.
     #[must_use]
     pub fn offers_screen(&self, computer: Id, kind: &str) -> bool {
@@ -2057,8 +2249,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
-        AccessCapabilities, Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE,
-        RequestAttempt, ScreenDeclaration, answer, workspace_path_style,
+        AccessCapabilities, Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, MAX_MCP_ERROR_BYTES,
+        OFFLINE, RequestAttempt, ScreenDeclaration, answer, bounded_mcp_error,
+        workspace_path_style,
     };
 
     fn connected() -> (
@@ -2835,6 +3028,7 @@ mod tests {
             None,
             ScreenDeclaration {
                 apps: false,
+                has_app_driver: true,
                 permissions: vec![PlatformPermission {
                     kind: "accessibility".to_owned(),
                     state: "denied".to_owned(),
@@ -2861,6 +3055,41 @@ mod tests {
     }
 
     #[test]
+    fn a_granted_accessibility_permission_does_not_open_app_control_without_a_driver() {
+        use neha_computer::channel::PlatformPermission;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let link = links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                apps: false,
+                has_app_driver: false,
+                permissions: vec![PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "denied".to_owned(),
+                }],
+                ..ScreenDeclaration::default()
+            },
+            24,
+            None,
+        );
+        assert!(link.update_permissions(vec![PlatformPermission {
+            kind: "accessibility".to_owned(),
+            state: "granted".to_owned(),
+        }]));
+        assert!(
+            !links.app_control(computer, "local"),
+            "a machine with neither dsh-cua nor agent-desktop keeps app control off"
+        );
+    }
+
+    #[test]
     fn a_greeting_mcp_error_is_recorded_and_cleared_by_the_next_greeting() {
         let (links, computer, link, _outgoing) = connected();
         assert_eq!(links.mcp_error(computer), None);
@@ -2871,5 +3100,15 @@ mod tests {
         );
         link.set_mcp_error(None);
         assert_eq!(links.mcp_error(computer), None);
+    }
+
+    #[test]
+    fn a_greeting_mcp_error_is_bounded_to_one_kib_of_utf8() {
+        let long = "é".repeat(700);
+        let bounded = bounded_mcp_error(Some(long.clone())).expect("the error is kept");
+        assert!(bounded.len() <= MAX_MCP_ERROR_BYTES);
+        assert!(bounded.len() >= MAX_MCP_ERROR_BYTES - 1);
+        assert!(long.starts_with(&bounded));
+        assert_eq!(bounded_mcp_error(None), None);
     }
 }

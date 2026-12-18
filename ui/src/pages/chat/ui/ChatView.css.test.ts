@@ -71,6 +71,20 @@ describe("ChatView stylesheet", () => {
     expect(input.get("box-shadow")).toBe("none");
   });
 
+  it("centres the narrow quiet identity through the grid without a sideways shift", () => {
+    // The phone quiet header centres the identity pill with equal flexible
+    // side columns. A translateX offset on the pill would move the Bot's name
+    // off the screen's centre line (smoke-browser checks the name's centre
+    // within 1px of the viewport centre).
+    const shifted = rulesWhere(
+      (rule) =>
+        rule.selectors.some((selector) =>
+          selector.includes(".chat__head--quiet .chat__identity"),
+        ) && declarationsOf(rule).has("transform"),
+    );
+    expect(shifted, "the quiet identity is centred by its grid, not a transform").toEqual([]);
+  });
+
   it("lifts the narrow identity pill with the shared elevation and a forced-colors edge", () => {
     const identity = declarationsOf(
       ruleFor(

@@ -781,6 +781,7 @@ impl ControlState {
     /// What that session still holds down is owed a release then; a stale
     /// release from a session a newer one replaced changes nothing and owes
     /// nothing. Another session's held input is never touched.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set(
         &mut self,
         session: &str,

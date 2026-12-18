@@ -172,6 +172,7 @@ struct AddressPolicy {
     allow_benchmark: bool,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for AddressPolicy {
     fn default() -> Self {
         Self {

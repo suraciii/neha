@@ -60,9 +60,10 @@ const SPACE_SOURCE_TABLES: [&str; 13] = [
 ];
 
 const SPACE_TARGET_ONLY_TABLES: [&str; 2] = ["space_cursors", "space_next_wakeups"];
-const SPACE_SKIPPED_TABLES: [&str; 11] = [
+const SPACE_SKIPPED_TABLES: [&str; 12] = [
     "space_snapshots",
     "space_leases",
+    "space_worker_cleanups",
     RETIRED_V39_TABLES[0],
     RETIRED_V39_TABLES[1],
     RETIRED_V39_TABLES[2],
@@ -224,9 +225,10 @@ pub struct SourceSpace {
     id: Id,
     schema_version: i64,
     max_seq: Seq,
+    floor_seq: Seq,
     counts: BTreeMap<String, i64>,
     columns: BTreeMap<String, BTreeSet<String>>,
-    state: State,
+    state: Option<State>,
     rebuild_projections: bool,
 }
 
@@ -234,6 +236,27 @@ impl SourceSpace {
     /// Returns the persistent Space identifier.
     pub fn id(&self) -> Id {
         self.id
+    }
+
+    fn summary_counts(&self) -> (usize, usize, usize) {
+        if let Some(state) = &self.state {
+            (state.users.len(), state.bots.len(), state.messages.len())
+        } else {
+            let table_count = |clean: &'static str| {
+                usize::try_from(
+                    self.counts
+                        .get(source_table_name(clean, self.schema_version))
+                        .copied()
+                        .unwrap_or(0),
+                )
+                .unwrap_or(0)
+            };
+            (
+                table_count("space_users"),
+                table_count("bots"),
+                table_count("messages"),
+            )
+        }
     }
 
     fn should_rebuild_projections(&self, target_minimum: i64) -> bool {
@@ -392,21 +415,48 @@ impl SourceSpace {
         let maximum: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM events")
             .fetch_one(&mut connection)
             .await?;
-        let max_seq = Seq::from_i64(maximum)
+        let max_events_seq = Seq::from_i64(maximum)
             .ok_or_else(|| invalid("Space events has a negative sequence"))?;
-        let last_seq: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
-            .fetch_one(&mut connection)
-            .await
-            .map_err(|_| invalid("Space meta has no last_seq"))?;
-        let last_seq = last_seq
+        let last_seq_raw: String =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+                .fetch_one(&mut connection)
+                .await
+                .map_err(|_| invalid("Space meta has no last_seq"))?;
+        let last_seq = last_seq_raw
             .parse::<i64>()
-            .map_err(|_| invalid("Space meta has an invalid last_seq"))?;
-        require(last_seq == max_seq.as_i64(), || {
+            .ok()
+            .and_then(Seq::from_i64)
+            .ok_or_else(|| invalid("Space meta has an invalid last_seq"))?;
+        let floor_seq_raw: Option<String> =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'floor_seq'")
+                .fetch_optional(&mut connection)
+                .await?;
+        let floor_seq = match floor_seq_raw {
+            None => Seq::ZERO,
+            Some(raw) => raw
+                .parse::<i64>()
+                .ok()
+                .and_then(Seq::from_i64)
+                .ok_or_else(|| invalid("Space meta has an invalid floor_seq"))?,
+        };
+        require(floor_seq <= last_seq, || {
             format!(
-                "Space meta.last_seq {last_seq} does not match max(seq) {}",
-                max_seq.as_i64()
+                "Space meta.floor_seq {} exceeds meta.last_seq {}",
+                floor_seq.as_i64(),
+                last_seq.as_i64()
             )
         })?;
+        let fully_pruned = max_events_seq == Seq::ZERO
+            && floor_seq == last_seq
+            && counts.get("events").copied().unwrap_or(0) == 0;
+        require(last_seq == max_events_seq || fully_pruned, || {
+            format!(
+                "Space meta.last_seq {} does not match max(seq) {}",
+                last_seq.as_i64(),
+                max_events_seq.as_i64()
+            )
+        })?;
+        let max_seq = last_seq;
         let stored_master_scope: Option<String> =
             sqlx::query_scalar("SELECT space_id FROM space_master_keys")
                 .fetch_optional(&mut connection)
@@ -430,34 +480,19 @@ impl SourceSpace {
                     && cols.contains("answer_app_context_seq")
                     && cols.contains("answer_app_context_json")
             });
-        if !has_v49_projection_columns
+        if (!has_v49_projection_columns
             || !has_v50_tables
             || !has_v51_tables
             || !has_v52_tables
-            || !has_v52_question_columns
+            || !has_v52_question_columns)
+            && floor_seq > Seq::ZERO
         {
-            let floor_seq: i64 = sqlx::query_scalar(
-                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'floor_seq'",
-            )
-            .fetch_optional(&mut connection)
-            .await?
-            .unwrap_or(0);
-            if floor_seq > 0 {
-                return Err(invalid(format!(
-                    "source has pruned events (floor_seq = {floor_seq}) and lacks schema 49/50/51/52 projection tables; open with this build first"
-                )));
-            }
+            return Err(invalid(format!(
+                "source has pruned events (floor_seq = {}) and lacks schema 49/50/51/52 projection tables; open with this build first",
+                floor_seq.as_i64()
+            )));
         }
 
-        let mut state = State::default();
-        let replayed = replay_sqlite(&mut connection, &mut state).await?;
-        require(replayed == max_seq, || {
-            format!(
-                "source replay reached {} but max(seq) is {}",
-                replayed.as_i64(),
-                max_seq.as_i64()
-            )
-        })?;
         let trust_requires_rebuild = if has_v49_projection_columns
             && has_v50_tables
             && has_v51_tables
@@ -474,7 +509,7 @@ impl SourceSpace {
                     "cannot read source projection trust metadata: {error}"
                 ))
             })?;
-            // Accepted schema 52 and 53 sources: rebuild when the source
+            // Accepted schema 54 and 55 sources: rebuild when the source
             // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
             // older source predates any additive projection table/column. Fail
             // closed on `Corrupt` (including a pruned source whose markers
@@ -499,11 +534,32 @@ impl SourceSpace {
             || !has_v51_tables
             || !has_v52_tables
             || !has_v52_question_columns;
+        let state = if rebuild_projections {
+            if floor_seq > Seq::ZERO {
+                return Err(invalid(format!(
+                    "source has pruned events (floor_seq = {}) and requires projection rebuild; open with this build first",
+                    floor_seq.as_i64()
+                )));
+            }
+            let mut state = State::default();
+            let replayed = replay_sqlite(&mut connection, &mut state).await?;
+            require(replayed == max_seq, || {
+                format!(
+                    "source replay reached {} but max(seq) is {}",
+                    replayed.as_i64(),
+                    max_seq.as_i64()
+                )
+            })?;
+            Some(state)
+        } else {
+            None
+        };
         Ok(Self {
             root: root.to_path_buf(),
             id,
             schema_version,
             max_seq,
+            floor_seq,
             counts,
             columns,
             state,
@@ -581,12 +637,10 @@ impl SourceSpace {
         writeln!(report, "  space_cursors: 1 -> -").ok();
         writeln!(report, "  space_next_wakeups: derived -> -").ok();
         writeln!(report, "  max(seq): {} -> -", space.max_seq.as_i64()).ok();
+        let (users, bots, messages) = space.summary_counts();
         writeln!(
             report,
-            "  source projection: valid (users={}, bots={}, messages={})",
-            space.state.users.len(),
-            space.state.bots.len(),
-            space.state.messages.len()
+            "  source projection: valid (users={users}, bots={bots}, messages={messages})",
         )
         .ok();
         for table in SPACE_SKIPPED_TABLES {
@@ -819,6 +873,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         return projection.primary_key();
     }
     match table {
+        "events" => &["seq"],
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],
         "usage_records" => &["id"],
@@ -2022,6 +2077,12 @@ async fn delete_space_rows(
             .await?;
         }
     }
+    if table_exists(target, "space_worker_cleanups").await? {
+        sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1::uuid")
+            .bind(*space.as_uuid())
+            .execute(&mut *target)
+            .await?;
+    }
     // On an expanded pre-contract 53/53 target, reverse DELETE triggers on
     // clean tables already mirror deletes into `proj_*`; also drain any stray
     // legacy rows if a partial prior run left them behind.
@@ -2087,6 +2148,20 @@ async fn delete_space_rows_chunked(
             }
         }
     }
+    {
+        let mut check = runtime.acquire().await?;
+        let exists = table_exists(&mut check, "space_worker_cleanups").await?;
+        drop(check);
+        if exists {
+            let mut tx = runtime.begin().await?;
+            set_space_scope(&mut tx, space).await?;
+            sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1::uuid")
+                .bind(*space.as_uuid())
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
+    }
     for (legacy, _) in V54_TABLE_RENAMES {
         let mut check = runtime.acquire().await?;
         let exists = table_exists(&mut check, legacy).await?;
@@ -2138,6 +2213,14 @@ pub async fn migrate_space(
     let archive_policy = options.archive_policy;
     verify_archive_target_gate(archive_policy, space_min_reader_version)?;
     verify_archive_source_target_gate(source, space_min_reader_version, archive_policy).await?;
+    if source.should_rebuild_projections(space_min_reader_version) && source.floor_seq > Seq::ZERO {
+        return Err(invalid(format!(
+            "Space {} has pruned events (floor_seq = {}) and cannot rebuild projections from seq0 on a target below schema {}",
+            source.id,
+            source.floor_seq.as_i64(),
+            CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
+        )));
+    }
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
@@ -2332,28 +2415,62 @@ async fn verify_space_in_transaction(
             .bind(*source.id.as_uuid())
             .fetch_one(&mut *connection)
             .await?;
-    require(maximum == source.max_seq.as_i64(), || {
+    let expected_events_max = if source.counts.get("events").copied().unwrap_or(0) == 0 {
+        0
+    } else {
+        source.max_seq.as_i64()
+    };
+    require(maximum == expected_events_max, || {
         format!(
-            "Space {} max(seq) differs: source {}, target {maximum}",
+            "Space {} max(seq) differs: source {expected_events_max}, target {maximum}",
             source.id,
-            source.max_seq.as_i64()
         )
     })?;
-    let mut state = State::default();
-    let replayed = replay_postgres(connection, source.id, &mut state).await?;
-    require(replayed == source.max_seq, || {
-        format!(
-            "Space {} target replay reached {}, expected {}",
-            source.id,
-            replayed.as_i64(),
-            source.max_seq.as_i64()
-        )
-    })?;
-    require(state == source.state, || {
-        format!("Space {} projection differs after replay", source.id)
-    })?;
+    let pg_now_micros: i64 =
+        sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+            .fetch_one(&mut *connection)
+            .await?;
+    let pg_now = Timestamp::from_microseconds(pg_now_micros)
+        .ok_or_else(|| invalid("PostgreSQL now() is outside the Timestamp range"))?;
     let rebuild_projections = source.should_rebuild_projections(target_minimum);
-    if rebuild_projections {
+    let base_wakeup = if rebuild_projections {
+        if source.floor_seq > Seq::ZERO {
+            return Err(invalid(format!(
+                "Space {} has pruned events (floor_seq = {}) and cannot rebuild projections from seq0",
+                source.id,
+                source.floor_seq.as_i64()
+            )));
+        }
+        let mut state = State::default();
+        let replayed = replay_postgres(connection, source.id, &mut state).await?;
+        require(replayed == source.max_seq, || {
+            format!(
+                "Space {} target replay reached {}, expected {}",
+                source.id,
+                replayed.as_i64(),
+                source.max_seq.as_i64()
+            )
+        })?;
+        let expected_state = match &source.state {
+            Some(state) => std::borrow::Cow::Borrowed(state),
+            None => {
+                let mut source_conn =
+                    open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
+                let mut replayed_source = State::default();
+                let source_seq = replay_sqlite(&mut source_conn, &mut replayed_source).await?;
+                require(source_seq == source.max_seq, || {
+                    format!(
+                        "source replay reached {} but max(seq) is {}",
+                        source_seq.as_i64(),
+                        source.max_seq.as_i64()
+                    )
+                })?;
+                std::borrow::Cow::Owned(replayed_source)
+            }
+        };
+        require(state == *expected_state, || {
+            format!("Space {} projection differs after replay", source.id)
+        })?;
         let expected_marker = source.max_seq.as_i64().to_string();
         let marker: Option<String> = sqlx::query_scalar(
             "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
@@ -2374,14 +2491,28 @@ async fn verify_space_in_transaction(
             manifest.as_deref() == Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
             || "the rebuilt target has no supported hot-state manifest".to_owned(),
         )?;
-    }
-    let pg_now_micros: i64 =
-        sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
-            .fetch_one(&mut *connection)
-            .await?;
-    let pg_now = Timestamp::from_microseconds(pg_now_micros)
-        .ok_or_else(|| invalid("PostgreSQL now() is outside the Timestamp range"))?;
-    let base_wakeup = crate::state::schedule::next_wakeup_at_including_overdue(&state, pg_now);
+        crate::state::schedule::next_wakeup_at_including_overdue(&state, pg_now)
+    } else if source.max_seq == Seq::ZERO {
+        None
+    } else {
+        let mut exec = crate::db::DbExec::Postgres {
+            conn: connection,
+            space_id: Some(*source.id.as_uuid()),
+        };
+        let (hot, wakeup) = neha_record_sql::store::projection_metadata::hydrate_resume_state(
+            &mut exec,
+            source.max_seq,
+        )
+        .await?
+        .ok_or_else(|| {
+            invalid(format!(
+                "Space {} target canonical Hot tables failed hydration at seq {}",
+                source.id,
+                source.max_seq.as_i64()
+            ))
+        })?;
+        wakeup.next_wakeup_at_including_overdue(&hot, pg_now)
+    };
     let next_wakeup = if write_wakeup {
         // The offline migration is one of the authoritative wakeup writers: a
         // migrated Space whose Hosted Computers carry archive rows must keep
@@ -2457,7 +2588,8 @@ async fn verify_space_in_transaction(
                 source.id, plan.target
             )
         })?;
-        let (source_checksum, target_checksum) = if is_rebuilt_projection
+        let (source_checksum, target_checksum) = if plan.target == "events"
+            || is_rebuilt_projection
             || V38_TABLES.contains(&plan.target.as_str())
             || V40_TABLES.contains(&plan.target.as_str())
             || V42_TABLES.contains(&plan.target.as_str())
@@ -2546,12 +2678,10 @@ fn render_space(
         source.max_seq.as_i64()
     )
     .ok();
+    let (users, bots, messages) = source.summary_counts();
     writeln!(
         report,
-        "  projection: match (users={}, bots={}, messages={})",
-        source.state.users.len(),
-        source.state.bots.len(),
-        source.state.messages.len()
+        "  projection: match (users={users}, bots={bots}, messages={messages})",
     )
     .ok();
     writeln!(report, "  master key: {key_description}").ok();
@@ -2936,9 +3066,10 @@ mod tests {
             id: Id::new(),
             schema_version: WORKSPACE_ARCHIVES_SCHEMA_VERSION,
             max_seq: Seq::ZERO,
+            floor_seq: Seq::ZERO,
             counts: BTreeMap::new(),
             columns,
-            state: State::default(),
+            state: Some(State::default()),
             rebuild_projections: false,
         }
     }

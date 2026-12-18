@@ -791,6 +791,27 @@ fn local_computer_prompt(
     Some(text)
 }
 
+/// The two-sentence guide to the fixed toolchain a Worker-shaped Hosted
+/// Computer image provides.
+///
+/// It states only facts the Worker image owns (`deploy/space.Dockerfile`): the
+/// read-only root filesystem, preinstalled office libraries and converters,
+/// and where visual previews must land so `read_file` can open them. It never
+/// mentions live availability or the owner's directories, and stays out of
+/// every other Computer kind.
+fn hosted_computer_prompt(
+    computer: &ComputerView,
+    links: Option<&dyn BotLinksPort>,
+) -> Option<String> {
+    if computer.kind != "hosted" || !links.is_some_and(|links| links.hosted_workers()) {
+        return None;
+    }
+    Some(
+        "\n\nHosted Worker: read-only root,no sudo/apt;python3(docx/pptx/openpyxl/pypdf/reportlab/matplotlib,Noto Sans CJK SC),uv,node/pnpm,pandoc,pdftotext/pdftoppm. soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf;rm -rf /tmp/lo-$$;pdftoppm -png -r 150 ./_preview/ read_file;rm -rf ./_preview/;send File/Page."
+            .to_owned(),
+    )
+}
+
 /// Whether the Run works on a Computer more than one Bot uses: a Shared Hosted
 /// Computer, or a Local Computer that is more than one Bot's Home or Grant.
 ///
@@ -883,13 +904,13 @@ pub fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
             "unreachable" => "the server did not answer; ask the User to check it in Plugins",
             "failed" => "the server could not be used; ask the User to check it in Plugins",
             "computer_unreachable" => {
-                "the Computer's local MCP server did not answer; ask its owner to check mcp.json on that Computer"
+                "the Computer's local MCP server did not answer; call load_tools with its `computer:<server>` name to try starting it, and ask its owner to check mcp.json on that Computer"
             }
             "computer_timeout" => {
-                "the Computer's local MCP server did not list its tools in time; ask its owner to check mcp.json on that Computer"
+                "the Computer's local MCP server did not list its tools in time; it keeps starting in the background — call load_tools with its `computer:<server>` name when you need it, and ask its owner to check mcp.json on that Computer"
             }
             "computer_failed" => {
-                "the Computer's local MCP server failed; ask its owner to check mcp.json on that Computer"
+                "the Computer's local MCP server failed; call load_tools with its `computer:<server>` name to try starting it, and ask its owner to check mcp.json on that Computer"
             }
             _ => "this deployment refuses it; tell the User what the deployment refuses",
         };
@@ -1000,7 +1021,7 @@ pub fn prompt_for_with_previews_and_memories(
     links: Option<&dyn BotLinksPort>,
     active_memories: &[neha_record::state::MemoryView],
 ) -> String {
-    let (kind, owner, instructions, subagent, ssh_home, local_computer) = state
+    let (kind, owner, instructions, subagent, ssh_home, local_computer, hosted_computer) = state
         .read()
         .map(|state| {
             let run_view = state.runs.get(&run);
@@ -1021,9 +1042,18 @@ pub fn prompt_for_with_previews_and_memories(
                     .filter(|computer| computer.kind == "ssh")
                     .and_then(|computer| computer.ssh.clone()),
                 local_computer_prompt(&state, run, bot, links),
+                run_view
+                    .and_then(|run_view| {
+                        state
+                            .bots
+                            .get(&bot)
+                            .map(|bot| crate::computer_access::home_computer(run_view, bot))
+                    })
+                    .and_then(|home| state.computers.get(&home))
+                    .and_then(|computer| hosted_computer_prompt(computer, links)),
             )
         })
-        .unwrap_or((None, None, None, None, None, None));
+        .unwrap_or((None, None, None, None, None, None, None));
     // Boards use Thread tools without being described as Groups to the Model.
     let (group, container) = match kind {
         Some(neha_record::state::ContainerKind::Chat) => (false, "Chat"),
@@ -1059,6 +1089,9 @@ pub fn prompt_for_with_previews_and_memories(
         }
         if let Some(local) = &local_computer {
             prompt.push_str(local);
+        }
+        if let Some(hosted) = &hosted_computer {
+            prompt.push_str(hosted);
         }
         match &ssh_home {
             Some(config) => {
@@ -1110,6 +1143,9 @@ pub fn prompt_for_with_previews_and_memories(
     }
     if let Some(local) = &local_computer {
         prompt.push_str(local);
+    }
+    if let Some(hosted) = &hosted_computer {
+        prompt.push_str(hosted);
     }
     if let Some(config) = &ssh_home {
         // An SSH host holds no Neha CLI, so the File and Page guidance cannot
@@ -4000,6 +4036,152 @@ mod tests {
         assert!(text.contains("C:\\Users\\Ada\\Neha\\"), "{text}");
     }
 
+    fn worker_links(hosted_workers: bool) -> DeclaredPathLinks {
+        DeclaredPathLinks {
+            styles: HashMap::new(),
+            versions: HashMap::new(),
+            reported: HashMap::new(),
+            pinned: HashMap::new(),
+            hosted_workers,
+        }
+    }
+
+    #[test]
+    fn hosted_computer_prompt_applies_only_to_a_worker_hosted_computer() {
+        let hosted = fixture(false, false);
+        let computer = &hosted.state.computers[&hosted.computer];
+        let text = super::hosted_computer_prompt(computer, Some(&worker_links(true)))
+            .expect("a Worker-shaped Hosted Computer reads the toolchain guide");
+        assert!(
+            text.len() <= 360,
+            "the guide stays within 360 bytes: {}",
+            text.len()
+        );
+        assert_eq!(
+            text.split(". ").count(),
+            2,
+            "the guide is two sentences: {text}"
+        );
+        for fact in [
+            "Hosted Worker",
+            "read-only root",
+            "no sudo/apt",
+            "python3",
+            "docx/pptx/openpyxl/pypdf/reportlab/matplotlib",
+            "Noto Sans CJK SC",
+            "uv",
+            "node/pnpm",
+            "pandoc",
+            "pdftotext/pdftoppm",
+            "soffice --headless --norestore --nofirststartwizard -env:UserInstallation=file:///tmp/lo-$$ --convert-to pdf",
+            "rm -rf /tmp/lo-$$",
+            "pdftoppm -png -r 150",
+            "./_preview/",
+            "read_file",
+            "rm -rf ./_preview/",
+            "send File/Page",
+        ] {
+            assert!(text.contains(fact), "the guide states {fact:?}: {text}");
+        }
+        assert!(
+            !text.contains("run natively"),
+            "the guide names a Worker: {text}"
+        );
+        assert!(super::hosted_computer_prompt(computer, Some(&worker_links(false))).is_none());
+        assert!(super::hosted_computer_prompt(computer, None).is_none());
+
+        let mut local = fixture(false, false);
+        local.state.computers.get_mut(&local.computer).unwrap().kind = "local".to_owned();
+        assert!(
+            super::hosted_computer_prompt(
+                &local.state.computers[&local.computer],
+                Some(&worker_links(true))
+            )
+            .is_none()
+        );
+        let mut ssh = fixture(false, false);
+        ssh.state.computers.get_mut(&ssh.computer).unwrap().kind = "ssh".to_owned();
+        assert!(
+            super::hosted_computer_prompt(
+                &ssh.state.computers[&ssh.computer],
+                Some(&worker_links(true))
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_hosted_worker_prompt_rides_main_and_subagent_prompts_before_the_token_rule() {
+        let mut fixture = fixture(false, false);
+        let links = worker_links(true);
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let prompt = prompt_for_with_previews(
+            &state,
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            "",
+            "MCP tools (on-demand): call `load_tools` first.",
+            &[],
+            Some(&links),
+        );
+        let guide = prompt
+            .find("Hosted Worker:")
+            .expect("the Worker toolchain guide enters the main prompt");
+        assert!(
+            guide < prompt.find(TOKEN_SECRET_PROMPT).unwrap(),
+            "the guide stays before the final token rule: {prompt}"
+        );
+        assert!(
+            prompt.find(TOKEN_SECRET_PROMPT).unwrap()
+                < prompt.find("MCP tools (on-demand)").unwrap(),
+            "the catalog still follows the static instructions: {prompt}"
+        );
+        assert_eq!(
+            prompt.matches("Hosted Worker:").count(),
+            1,
+            "the guide enters once: {prompt}"
+        );
+        let ordinary = prompt_for_with_previews(
+            &state,
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            "",
+            "",
+            &[],
+            Some(&worker_links(false)),
+        );
+        assert!(!ordinary.contains("Hosted Worker:"), "{ordinary}");
+
+        {
+            let run = fixture.state.runs.get_mut(&fixture.run).unwrap();
+            run.subagent = Some(Id::new());
+            run.origin = neha::record::RunOrigin::Subagent;
+        }
+        let subagent_state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let subagent = prompt_for_with_previews(
+            &subagent_state,
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            "",
+            "",
+            &[],
+            Some(&links),
+        );
+        assert!(
+            subagent.find("Hosted Worker:").unwrap() < subagent.find(TOKEN_SECRET_PROMPT).unwrap(),
+            "a Subagent on a Worker also reads the guide before the token rule: {subagent}"
+        );
+    }
+
     #[test]
     fn a_local_computer_on_an_old_daemon_names_its_id_folder_and_no_shared_directory() {
         let mut local = fixture(false, true);
@@ -4024,6 +4206,7 @@ mod tests {
                     .unwrap_or_default(),
                 reported: HashMap::new(),
                 pinned: HashMap::new(),
+                hosted_workers: false,
             };
             prompt_for_with_previews(
                 &state,
@@ -4082,6 +4265,7 @@ mod tests {
                 )]),
                 reported,
                 pinned,
+                hosted_workers: false,
             };
             prompt_for_with_previews(
                 &state,
@@ -4153,6 +4337,7 @@ mod tests {
                 )]),
                 reported: HashMap::new(),
                 pinned: HashMap::new(),
+                hosted_workers: false,
             };
             prompt_for_with_previews(
                 &state,
@@ -4821,6 +5006,7 @@ mod tests {
         versions: HashMap<Id, u32>,
         reported: HashMap<Id, String>,
         pinned: HashMap<(Id, Id), String>,
+        hosted_workers: bool,
     }
 
     impl BotLinksPort for DeclaredPathLinks {
@@ -4840,7 +5026,7 @@ mod tests {
             self.reported.get(&computer).cloned()
         }
         fn hosted_workers(&self) -> bool {
-            false
+            self.hosted_workers
         }
         fn channel_version(&self, computer: Id) -> Option<u32> {
             self.versions.get(&computer).copied()
@@ -4901,6 +5087,7 @@ mod tests {
             versions: HashMap::new(),
             reported: HashMap::new(),
             pinned: HashMap::new(),
+            hosted_workers: false,
         };
 
         let (tools, _skills) = run_tools_and_skills(
@@ -5015,6 +5202,7 @@ mod tests {
             versions: HashMap::new(),
             reported: HashMap::new(),
             pinned: HashMap::new(),
+            hosted_workers: false,
         };
 
         let (tools, _skills) = run_tools_and_skills(
@@ -5076,6 +5264,7 @@ mod tests {
             versions: HashMap::new(),
             reported: HashMap::new(),
             pinned: HashMap::new(),
+            hosted_workers: false,
         };
         let (tools, _skills) = run_tools_and_skills(
             &state,

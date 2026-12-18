@@ -629,10 +629,14 @@ async fn a_timed_out_command_gets_term_then_kill() {
         .find(|(name, _)| name.contains("KILL"))
         .map(|(_, at)| *at)
         .expect("the timeout sent KILL");
+    // Server-side receipt timestamps can observe slightly less than the client's
+    // full grace wait when TCP/scheduler jitter delays TERM more than KILL.
+    let min_gap = crate::exec::INTERRUPT_GRACE.saturating_sub(Duration::from_millis(50));
     assert!(
-        kill.duration_since(term) >= crate::exec::INTERRUPT_GRACE,
-        "KILL came before the interrupt grace ({:?}): {:?}",
+        kill > term && kill.duration_since(term) >= min_gap,
+        "KILL came before the interrupt grace ({:?}, min {:?}): {:?}",
         crate::exec::INTERRUPT_GRACE,
+        min_gap,
         kill.duration_since(term)
     );
 }
@@ -698,7 +702,16 @@ async fn a_cancelled_command_still_gets_term_then_kill() {
         .find(|(name, _)| name.contains("KILL"))
         .map(|(_, at)| *at)
         .expect("a cancelled command sends KILL");
-    assert!(kill.duration_since(term) >= crate::exec::INTERRUPT_GRACE);
+    // Server-side receipt timestamps can observe slightly less than the client's
+    // full grace wait when TCP/scheduler jitter delays TERM more than KILL.
+    let min_gap = crate::exec::INTERRUPT_GRACE.saturating_sub(Duration::from_millis(50));
+    assert!(
+        kill > term && kill.duration_since(term) >= min_gap,
+        "KILL came before the interrupt grace ({:?}, min {:?}): {:?}",
+        crate::exec::INTERRUPT_GRACE,
+        min_gap,
+        kill.duration_since(term)
+    );
 }
 
 #[tokio::test]

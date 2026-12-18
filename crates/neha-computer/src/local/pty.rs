@@ -16,6 +16,10 @@
 //! Linux and macOS both provide the POSIX pseudo-terminal calls. Nothing here
 //! is a public API: one managed session is the only caller.
 
+// FFI: POSIX pseudo-terminal setup (`posix_openpt`, `grantpt`, `unlockpt`,
+// `ioctl`, `setsid`, `dup2`, `fcntl`) requires `libc` syscalls.
+#![allow(unsafe_code)]
+
 use std::ffi::CStr;
 #[cfg(target_os = "macos")]
 use std::ffi::OsStr;

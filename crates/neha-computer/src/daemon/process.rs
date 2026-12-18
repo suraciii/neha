@@ -631,6 +631,7 @@ mod answer_pause {
     static PAUSE: OnceLock<Mutex<Option<Pause>>> = OnceLock::new();
 
     /// Arms one answer id and returns the reached and release signals.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn arm(id: u64) -> (Arc<Notify>, Arc<Notify>) {
         let reached = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());

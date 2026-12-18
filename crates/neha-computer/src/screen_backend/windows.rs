@@ -1,4 +1,8 @@
 //! Primary display capture and viewer input in the active interactive session.
+
+// FFI: Win32 GDI, DPI awareness, Desktop, and input APIs.
+#![allow(unsafe_code)]
+
 use scopeguard::guard;
 use std::{
     io,

@@ -160,6 +160,7 @@ impl DshCua {
 
     /// Queues a handshaken connection for tests instead of launching a helper.
     #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) async fn inject_test_connection(&self, connection: SharedConnection<HelperStream>) {
         self.test_connections.lock().await.push(connection);
     }

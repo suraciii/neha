@@ -106,7 +106,8 @@ function isSafeBotFolderName(name) {
  * A leading dot is kept, so an extension-only name like `.exe` still ends in
  * its extension. An empty result or `.`/`..` falls back to `file`, a Windows
  * reserved device name gets a leading `_`, and a long name is cut to 120
- * UTF-8 bytes while keeping its extension. The result is always one segment.
+ * UTF-8 bytes while keeping its extension. The cut result is checked for a
+ * Windows reserved device name again. The result is always one segment.
  */
 function safeFileName(value) {
   const raw = typeof value === "string" ? value : "";
@@ -117,8 +118,32 @@ function safeFileName(value) {
     .trim()
     .replace(/[. ]+$/, "");
   if (name === "" || name === "." || name === "..") return "file";
-  if (WINDOWS_RESERVED_NAMES.has(reservedDeviceStem(name))) name = `_${name}`;
-  return truncateFileName(name, MAX_FILE_NAME_BYTES);
+  name = escapeReservedFileName(name, MAX_FILE_NAME_BYTES);
+  return fitSafeFileName(name, MAX_FILE_NAME_BYTES);
+}
+
+/**
+ * Escapes a Windows reserved device name with a leading `_`.
+ *
+ * If the escaped name is over `maxBytes`, it is cut again from the end; the
+ * leading `_` keeps its stem from being a device name after the cut.
+ */
+function escapeReservedFileName(name, maxBytes = MAX_FILE_NAME_BYTES) {
+  if (!WINDOWS_RESERVED_NAMES.has(reservedDeviceStem(name))) return name;
+  const escaped = `_${name}`;
+  return Buffer.byteLength(escaped, "utf8") <= maxBytes
+    ? escaped
+    : truncateFileName(escaped, maxBytes);
+}
+
+/**
+ * Fits a file name to `maxBytes` and re-checks the Windows device-name rule.
+ *
+ * A cut can turn a longer stem into a reserved device name, so the escaped
+ * result is verified again after truncation.
+ */
+function fitSafeFileName(name, maxBytes = MAX_FILE_NAME_BYTES) {
+  return escapeReservedFileName(truncateFileName(name, maxBytes), maxBytes);
 }
 
 /**
@@ -1176,39 +1201,38 @@ function registerIpc() {
         ctx.log("a Space File could not be downloaded:", error?.message || String(error));
         return { ok: false, error: "That file could not be downloaded." };
       }
-      let fileDirectory;
       let localPath;
+      let attemptDirectory;
       try {
         const root = openedFilesRoot();
         ensurePrivateDirectory(root);
-        fileDirectory = path.join(root, fileId);
-        // A previous copy may be held open by another app on Windows. Remove
-        // it best-effort; the unique attempt directory below means a held copy
-        // never blocks this open with EPERM.
-        try { fs.rmSync(fileDirectory, { recursive: true, force: true }); } catch {}
+        const fileDirectory = path.join(root, fileId);
         ensurePrivateDirectory(fileDirectory);
-        const attempt = path.join(fileDirectory, randomBytes(8).toString("hex"));
-        ensurePrivateDirectory(attempt);
-        localPath = path.join(attempt, safeName);
-        const temporary = path.join(attempt, `.neha-${randomBytes(8).toString("hex")}.tmp`);
+        // Each open gets its own attempt directory. Earlier copies may still
+        // be open in another app (Windows refuses to replace them) and stay
+        // untouched; only this attempt is removed on failure.
+        attemptDirectory = path.join(fileDirectory, randomBytes(8).toString("hex"));
+        ensurePrivateDirectory(attemptDirectory);
+        localPath = path.join(attemptDirectory, safeName);
+        const temporary = path.join(attemptDirectory, `.neha-${randomBytes(8).toString("hex")}.tmp`);
         await writeDownload(downloaded.response, temporary, downloaded.signal);
         // The download can take a while: the page may have switched Space or
         // navigated, and its frame may be gone. Re-check before the file
-        // becomes visible; a refusal removes only this attempt's temp file.
+        // becomes visible; a refusal removes only this attempt's directory.
         if (ctx.keyOf(event.sender) !== key || !mayUseSpaceFilesNow(event, key)) {
-          try { fs.rmSync(fileDirectory, { recursive: true, force: true }); } catch {}
+          try { fs.rmSync(attemptDirectory, { recursive: true, force: true }); } catch {}
           return { ok: false, error: "This page cannot open files from this Space." };
         }
         fs.renameSync(temporary, localPath);
       } catch (error) {
-        try { if (fileDirectory) fs.rmSync(fileDirectory, { recursive: true, force: true }); } catch {}
+        try { if (attemptDirectory) fs.rmSync(attemptDirectory, { recursive: true, force: true }); } catch {}
         ctx.log("a Space File could not be saved for opening:", error?.message || String(error));
         return { ok: false, error: "That file could not be opened." };
       }
       // Re-check before opening or revealing: the page can lose its Space
       // while the download is written.
       if (ctx.keyOf(event.sender) !== key || !mayUseSpaceFilesNow(event, key)) {
-        try { fs.rmSync(fileDirectory, { recursive: true, force: true }); } catch {}
+        try { fs.rmSync(attemptDirectory, { recursive: true, force: true }); } catch {}
         return { ok: false, error: "This page cannot open files from this Space." };
       }
       if (!openable) {
@@ -1357,6 +1381,8 @@ function registerIpc() {
 
 module.exports = createIpc;
 Object.assign(module.exports, {
+  escapeReservedFileName,
+  fitSafeFileName,
   isSafeBotFolderName,
   safeFileName,
   isValidFileId,

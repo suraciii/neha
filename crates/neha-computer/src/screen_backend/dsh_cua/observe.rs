@@ -2117,10 +2117,12 @@ fn valid_runtime_id(id: &str) -> bool {
 /// the row's `- ` prefix. Only that leading identity is qualified; a bracketed
 /// number inside a title, value, or property must stay literal text.
 fn qualify_bracket_refs(line: &str, observation: &str) -> Option<String> {
-    const EVENTS: [&str; 7] = [
+    const EVENTS: [&str; 9] = [
         "PropertyChanged",
         "ChildAdded",
         "ChildRemoved",
+        "ChildrenBulkAdded",
+        "ChildrenBulkRemoved",
         "ChildrenReordered",
         "ChildrenInvalidated",
         "TextChanged",
@@ -3033,6 +3035,13 @@ mod helper_tests {
         assert_eq!(
             qualify_tree(values, "obs-1"),
             "PropertyChanged @obs-1:e42/-7/9 Edit = \"[42/-7/8]\"\n- @obs-1:e42/-7/9 Button \"Open [456]\"\nChildAdded Button \"[42/-7/9]\""
+        );
+        // The two bulk-children UIA notifications DSH emits keep the same
+        // leading identity qualification as the other event prefixes.
+        let bulk = "ChildrenBulkAdded [42/-7/9] Pane\nChildrenBulkRemoved [42/-7/8] Button";
+        assert_eq!(
+            qualify_tree(bulk, "obs-2"),
+            "ChildrenBulkAdded @obs-2:e42/-7/9 Pane\nChildrenBulkRemoved @obs-2:e42/-7/8 Button"
         );
         // A malformed or oversized id stays untouched and is refused later.
         assert_eq!(

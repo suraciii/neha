@@ -87,6 +87,20 @@ function read(id = "b1", note = 0, models: Model[] = [model]): BotPageRead {
   };
 }
 
+function ruleOf(id: string, botId = "b1"): Rule {
+  return {
+    rule: id,
+    bot: botId,
+    user: "u1",
+    effect: "allow",
+    tool: "shell",
+    command_prefix: "cargo",
+    path_prefix: null,
+    screen: false,
+    seq: "1",
+  };
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -192,6 +206,61 @@ describe("Bot page reads and writes", () => {
     await firstRefresh;
 
     expect(state.memories.used.note).toBe(2);
+  });
+
+  it("keeps a newer rule read when an earlier page snapshot lands after it", async () => {
+    const slowPage = deferred<BotPageRead>();
+    const newerRules = deferred<Rule[]>();
+    const commands = {
+      read: vi.fn().mockResolvedValueOnce(read("b1")).mockReturnValueOnce(slowPage.promise),
+      readRules: vi.fn(() => newerRules.promise),
+    };
+    const { page, state } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const reloading = page.reloadPageBot("b1");
+    const refreshing = page.refreshRules();
+    const fresh = ruleOf("r2");
+    newerRules.resolve([fresh]);
+    await refreshing;
+    expect(state.rules).toEqual([fresh]);
+
+    const stale = read("b1", 0, []);
+    stale.page.pageBot.name = "Late name";
+    stale.page.rules = [ruleOf("r1")];
+    slowPage.resolve(stale);
+    await reloading;
+
+    // The snapshot still adopts its page fields, but the newer rule read owns
+    // the list.
+    expect(state.pageBot?.name).toBe("Late name");
+    expect(state.rules).toEqual([fresh]);
+  });
+
+  it("keeps a newer page snapshot's rules when an earlier rule read lands after it", async () => {
+    const earlierRules = deferred<Rule[]>();
+    const fresh = ruleOf("r2");
+    const next = read("b1", 0, []);
+    next.page.pageBot.name = "Fresh name";
+    next.page.rules = [fresh];
+    const commands = {
+      read: vi.fn().mockResolvedValueOnce(read("b1")).mockResolvedValueOnce(next),
+      readRules: vi.fn(() => earlierRules.promise),
+    };
+    const { page, state } = harness(commands);
+    await page.selectPageBot(bot);
+
+    // The rule read started first; the full-page read started later, so the
+    // newer request owns the rules even though the earlier answer lands last.
+    const refreshing = page.refreshRules();
+    await page.reloadPageBot("b1");
+    expect(state.rules).toEqual([fresh]);
+
+    earlierRules.resolve([ruleOf("r1")]);
+    await refreshing;
+
+    expect(state.pageBot?.name).toBe("Fresh name");
+    expect(state.rules).toEqual([fresh]);
   });
 
   it("reports an acknowledged write whose post-write read belongs to an older opening", async () => {
@@ -529,6 +598,70 @@ describe("Bot page reads and writes", () => {
     await early;
 
     expect(state.rules).toEqual([latest]);
+  });
+
+  it("reads another Bot's rules while an earlier Bot's removal batch is still running", async () => {
+    const removal = deferred<unknown>();
+    const b2Rule = ruleOf("r2", "b2");
+    const b1Rule = ruleOf("r1", "b1");
+    const commands = {
+      read: vi.fn(async (id: string) => read(id)),
+      write: vi.fn((name: unknown) =>
+        name === "rule_remove" ? removal.promise : Promise.resolve({}),
+      ),
+      readRules: vi.fn(async (id: string) => (id === "b2" ? [b2Rule] : [b1Rule])),
+    };
+    const { page, state, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const removing = page.removeRules(["r1"]);
+    // The batch's own event read is suppressed and shows nothing half-removed.
+    await page.refreshRules();
+    expect(commands.readRules).not.toHaveBeenCalled();
+
+    await page.selectPageBot({ ...bot, id: "b2" });
+    await page.refreshRules();
+    expect(commands.readRules).toHaveBeenCalledTimes(1);
+    expect(commands.readRules).toHaveBeenCalledWith("b2");
+    expect(state.rules).toEqual([b2Rule]);
+
+    removal.resolve({});
+    await expect(removing).resolves.toBe(false);
+
+    expect(state.pageBot?.id).toBe("b2");
+    expect(state.rules).toEqual([b2Rule]);
+    expect(settings.managing).toBe(false);
+  });
+
+  it("keeps suppressing one Bot's rule events until its last removal batch ends", async () => {
+    const firstRemoval = deferred<unknown>();
+    const secondRemoval = deferred<unknown>();
+    const commands = {
+      write: vi
+        .fn()
+        .mockReturnValueOnce(firstRemoval.promise)
+        .mockReturnValueOnce(secondRemoval.promise),
+      readRules: vi.fn(async () => []),
+    };
+    const { page } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const first = page.removeRules(["r1"]);
+    const second = page.removeRules(["r2"]);
+    firstRemoval.resolve({});
+    await expect(first).resolves.toBe(true);
+    expect(commands.readRules).toHaveBeenCalledTimes(1);
+
+    // The second batch still holds the suppression.
+    await page.refreshRules();
+    expect(commands.readRules).toHaveBeenCalledTimes(1);
+
+    secondRemoval.resolve({});
+    await expect(second).resolves.toBe(true);
+    expect(commands.readRules).toHaveBeenCalledTimes(2);
+
+    await page.refreshRules();
+    expect(commands.readRules).toHaveBeenCalledTimes(3);
   });
 
   it("drops the post-write rules read when a rule event's read lands first", async () => {

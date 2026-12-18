@@ -384,6 +384,15 @@ impl Store {
             .await
     }
 
+    /// Aggregates Hosted Compute cost, seconds, and distinct sessions per
+    /// Member directly in SQL.
+    pub async fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> Result<HashMap<Id, neha_record::billing::MemberComputeTotals>, StoreError> {
+        self.backend.compute_totals_by_member(since).await
+    }
+
     /// Sums recorded ledger cost and scope for each requested Run id.
     pub async fn run_costs(&self, runs: &[Id]) -> Result<HashMap<Id, RunCostTotals>, StoreError> {
         if runs.is_empty() {
@@ -1164,6 +1173,13 @@ impl RecordBackend for Store {
         month_key: String,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
         self.backend.all_members_month_space_spend(month_key)
+    }
+    fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, neha_record::billing::MemberComputeTotals>, StoreError>>
+    {
+        self.backend.compute_totals_by_member(since)
     }
     fn run_costs(
         &self,

@@ -306,4 +306,53 @@ test("pairing again keeps the Workspace already saved in computer.json", async (
     args[args.indexOf("--workspace") + 1],
     path.join(main.home, "workspaces", "local"),
   );
+  assert.equal(
+    fs.existsSync(savedWorkspace),
+    false,
+    "the shell leaves Workspace creation to the CLI's validation",
+  );
+});
+
+test("runPairing does not create a missing or blocked Workspace before the CLI", async (t) => {
+  const { main, calls, children } = loadWithDaemon(t);
+  vm.runInContext(
+    `localOrigin = ${JSON.stringify(LOCAL_ORIGIN)}; model.local = { localComputer: true };`,
+    main.context,
+  );
+  main.context.__signal = new AbortController().signal;
+
+  // ENOENT: the external drive is gone; pairing must not create its parent.
+  const missing = path.join(main.home, "missing-drive", "Neha");
+  savePairing(main, LOCAL_KEY, missing);
+  const first = vm.runInContext(
+    `runPairing(computerController("local"), ${JSON.stringify(LOCAL_ORIGIN)}, "/tmp/ticket.json", __signal)`,
+    main.context,
+  );
+  await flush();
+  children[0].emit("exit", 0, null);
+  assert.equal(await first, true, "normal pairing still succeeds");
+  const firstArgs = cliArgs(calls[0]);
+  assert.deepEqual(firstArgs.slice(0, 2), ["computer", "pair"]);
+  assert.equal(firstArgs[firstArgs.indexOf("--workspace") + 1], missing);
+  assert.equal(
+    fs.existsSync(path.join(main.home, "missing-drive")),
+    false,
+    "a missing drive is not created before the CLI validates it",
+  );
+
+  // EACCES-like: a file where the drive root should be would make mkdir fail;
+  // the pairing command must still run and report the problem itself.
+  const blocked = path.join(main.home, "not-a-drive");
+  fs.writeFileSync(blocked, "a file");
+  const blockedWorkspace = path.join(blocked, "Neha");
+  savePairing(main, LOCAL_KEY, blockedWorkspace);
+  const second = vm.runInContext(
+    `runPairing(computerController("local"), ${JSON.stringify(LOCAL_ORIGIN)}, "/tmp/ticket.json", __signal)`,
+    main.context,
+  );
+  await flush();
+  children[1].emit("exit", 0, null);
+  assert.equal(await second, true);
+  assert.equal(fs.readFileSync(blocked, "utf8"), "a file");
+  assert.equal(fs.existsSync(blockedWorkspace), false);
 });

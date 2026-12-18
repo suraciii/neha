@@ -5,6 +5,7 @@
 //! column and in every key. Application queries add explicit predicates, and
 //! forced row-level security makes a missing or wrong scope fail closed.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use sqlx::postgres::PgPool;
@@ -203,6 +204,8 @@ pub const MIGRATE_READER_TABLES: [&str; 4] = [
     "space_next_wakeups",
 ];
 
+const CREATE_CURRENT_SPACE_ID_FUNCTION_SQL: &str = "CREATE OR REPLACE FUNCTION neha_current_space_id() RETURNS UUID LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('neha.space_id', true), '')::UUID $$";
+
 const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS neha_schema (version BIGINT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS meta (space_id UUID NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(space_id, key))",
@@ -227,7 +230,7 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, compute_pool TEXT NOT NULL DEFAULT 'default')",
     "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
-    "CREATE OR REPLACE FUNCTION neha_current_space_id() RETURNS UUID LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('neha.space_id', true), '')::UUID $$",
+    CREATE_CURRENT_SPACE_ID_FUNCTION_SQL,
 ];
 
 /// PK-only DDL for the 13 schema 37 canonical business tables (using schema 54
@@ -1062,23 +1065,6 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
              WITH CHECK (space_id = neha_current_space_id())"
         ));
     }
-    sql
-});
-
-static SPACE_SECURITY_SQL: LazyLock<String> = LazyLock::new(|| {
-    let mut sql = String::with_capacity(16 * 1024);
-    for table in SPACE_TABLES {
-        sql.push_str(&format!(
-            "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;\n\
-             ALTER TABLE {table} FORCE ROW LEVEL SECURITY;\n\
-             DROP POLICY IF EXISTS neha_space_isolation ON {table};\n\
-             CREATE POLICY neha_space_isolation ON {table} \
-             USING (space_id = neha_current_space_id()) \
-             WITH CHECK (space_id = neha_current_space_id());\n\
-             DROP TRIGGER IF EXISTS neha_assign_space_id ON {table};\n"
-        ));
-    }
-    sql.push_str("DROP FUNCTION IF EXISTS neha_assign_space_id();\n");
     sql
 });
 
@@ -2314,9 +2300,22 @@ pub async fn backfill_message_bot_ids(connection: &mut PgConnection) -> Result<u
     }
     // `space_cursors` carries `FORCE ROW LEVEL SECURITY`, so a non-superuser
     // owner (`NOSUPERUSER NOBYPASSRLS`) cannot enumerate Spaces without an
-    // owner-only read policy. Install it inside a short rolled-back
-    // transaction so the policy never commits or persists even on crash.
-    let spaces: Vec<uuid::Uuid> = {
+    // owner-only read policy. Skip `CREATE POLICY` (and its `ACCESS EXCLUSIVE`
+    // table lock) when `current_user` already bypasses RLS; otherwise install
+    // the policy inside a short rolled-back transaction so it never commits.
+    let bypasses_rls: bool = sqlx::query_scalar(
+        "SELECT COALESCE(bool_or(rolsuper OR rolbypassrls), false) \
+         FROM pg_catalog.pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let spaces: Vec<uuid::Uuid> = if bypasses_rls {
+        sqlx::query_scalar("SELECT space_id FROM space_cursors ORDER BY space_id ASC")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?
+    } else {
         let mut tx = connection
             .begin()
             .await
@@ -2671,7 +2670,8 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
         .await
         .map_err(crate::schema::schema_database)?;
     let schema = quote_pg_identifier(&schema);
-    let mut script = format!("GRANT USAGE ON SCHEMA {schema} TO {MIGRATE_READER_ROLE};\n");
+    let migrate_role = quote_pg_identifier(MIGRATE_READER_ROLE);
+    let mut script = format!("GRANT USAGE ON SCHEMA {schema} TO {migrate_role};\n");
     let has_legacy_snapshots = table_exists(connection, "space_snapshots").await?;
     for table in MIGRATE_READER_TABLES
         .into_iter()
@@ -2679,13 +2679,13 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
     {
         let policy = format!("{table}_migrate_read");
         script.push_str(&format!(
-            "GRANT SELECT ON {schema}.{table} TO {MIGRATE_READER_ROLE};\n\
+            "GRANT SELECT ON {schema}.{table} TO {migrate_role};\n\
              DO $neha$ BEGIN \
                IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p \
                  JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  WHERE n.nspname = current_schema() AND c.relname = '{table}' AND p.polname = '{policy}') THEN \
-                 CREATE POLICY {policy} ON {table} FOR SELECT TO {MIGRATE_READER_ROLE} USING (true); \
+                 CREATE POLICY {policy} ON {table} FOR SELECT TO {migrate_role} USING (true); \
                END IF; \
              END $neha$;\n"
         ));
@@ -2717,6 +2717,42 @@ pub fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
     Ok(Some(role))
 }
 
+/// Keeps `neha_schema` (and `host_schema`, when present) read-only for the
+/// runtime role and `PUBLIC`, so only the schema owner can mutate version or
+/// rollout-gate metadata.
+async fn revoke_schema_version_table_mutation(
+    connection: &mut PgConnection,
+    current_schema: &str,
+    role: Option<&str>,
+) -> Result<(), SchemaError> {
+    let mut tables = vec!["neha_schema"];
+    if table_exists(connection, "host_schema").await? {
+        tables.push("host_schema");
+    }
+    let quoted_role = role.map(quote_pg_identifier);
+    let mut script = String::new();
+    for table in tables {
+        match &quoted_role {
+            Some(quoted_role) => {
+                script.push_str(&format!(
+                    "REVOKE ALL ON TABLE {current_schema}.{table} FROM PUBLIC, {quoted_role};\n\
+                     GRANT SELECT ON TABLE {current_schema}.{table} TO {quoted_role};\n"
+                ));
+            }
+            None => {
+                script.push_str(&format!(
+                    "REVOKE ALL ON TABLE {current_schema}.{table} FROM PUBLIC;\n"
+                ));
+            }
+        }
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(script))
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
 pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
     grant_gateway_role(connection).await?;
     let Some(role) = configured_runtime_role()? else {
@@ -2727,18 +2763,20 @@ pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), Sch
         .await
         .map_err(crate::schema::schema_database)?;
     let current_schema = quote_pg_identifier(&current_schema);
+    let quoted_role = quote_pg_identifier(&role);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT USAGE ON SCHEMA {current_schema} TO {role};\n\
-         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {current_schema} TO {role};\n\
-         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {current_schema} TO {role};\n\
-         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events_batch(UUID, INT) TO {role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_prune_space_events(UUID, BIGINT, INT) TO {role};\n"
+        "GRANT USAGE ON SCHEMA {current_schema} TO {quoted_role};\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {current_schema} TO {quoted_role};\n\
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {current_schema} TO {quoted_role};\n\
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events_batch(UUID, INT) TO {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_prune_space_events(UUID, BIGINT, INT) TO {quoted_role};\n"
     )))
     .execute(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
+    revoke_schema_version_table_mutation(connection, &current_schema, Some(&role)).await?;
     super::v54_rename::revoke_v54_internal_privileges(connection).await?;
     Ok(())
 }
@@ -2818,9 +2856,10 @@ pub async fn finalize_event_delete_guard(
                 .into(),
         ).to_string()));
     }
-    if let Some(role) = role {
-        revoke_runtime_event_mutation(connection, &current_schema, &role).await?;
+    if let Some(role) = &role {
+        revoke_runtime_event_mutation(connection, &current_schema, role).await?;
     }
+    revoke_schema_version_table_mutation(connection, &current_schema, role.as_deref()).await?;
     mark_event_guard_finalized(connection).await?;
     Ok(())
 }
@@ -2856,11 +2895,12 @@ async fn revoke_runtime_event_mutation(
     current_schema: &str,
     role: &str,
 ) -> Result<(), SchemaError> {
+    let quoted_role = quote_pg_identifier(role);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "REVOKE UPDATE, DELETE ON {current_schema}.events FROM {role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events_batch(UUID, INT) TO {role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_prune_space_events(UUID, BIGINT, INT) TO {role};\n"
+        "REVOKE UPDATE, DELETE ON {current_schema}.events FROM {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events_batch(UUID, INT) TO {quoted_role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_prune_space_events(UUID, BIGINT, INT) TO {quoted_role};\n"
     )))
     .execute(&mut *connection)
     .await
@@ -3052,11 +3092,12 @@ async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaE
         .await
         .map_err(crate::schema::schema_database)?;
     let current_schema = quote_pg_identifier(&current_schema);
+    let quoted_role = quote_pg_identifier(&role);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT USAGE ON SCHEMA {current_schema} TO {role};\n\
-         GRANT SELECT ON cluster_nodes, space_leases TO {role};\n\
+        "GRANT USAGE ON SCHEMA {current_schema} TO {quoted_role};\n\
+         GRANT SELECT ON cluster_nodes, space_leases TO {quoted_role};\n\
          DROP POLICY IF EXISTS neha_gateway_routing ON space_leases;\n\
-         CREATE POLICY neha_gateway_routing ON space_leases FOR SELECT TO {role} USING (true);\n"
+         CREATE POLICY neha_gateway_routing ON space_leases FOR SELECT TO {quoted_role} USING (true);\n"
     )))
     .execute(&mut *connection)
     .await
@@ -3064,8 +3105,20 @@ async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaE
     Ok(())
 }
 
+const RESERVED_PG_PSEUDO_ROLES: [&str; 6] = [
+    "public",
+    "none",
+    "current_user",
+    "session_user",
+    "current_role",
+    "user",
+];
+
 fn valid_role(role: &str) -> bool {
     !role.is_empty()
+        && !RESERVED_PG_PSEUDO_ROLES
+            .iter()
+            .any(|reserved| role.eq_ignore_ascii_case(reserved))
         && role.bytes().enumerate().all(|(index, byte)| {
             if index == 0 {
                 byte.is_ascii_alphabetic() || byte == b'_'
@@ -3736,35 +3789,191 @@ pub async fn check_version(
     Ok(())
 }
 
-pub async fn enable_space_security(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let existing_retired = existing_tables(connection, &RETIRED_SPACE_TABLES).await?;
-    if !existing_retired.is_empty() {
-        // Drop any legacy assignment triggers on retired Space tables BEFORE
-        // `SPACE_SECURITY_SQL` drops `neha_assign_space_id()`, and keep forced
-        // RLS on pre-contract v37/v38 databases until `--contract` drops them.
-        let mut retired_sql = String::new();
-        for table in RETIRED_SPACE_TABLES {
-            if existing_retired.iter().any(|name| name == table) {
-                retired_sql.push_str(&format!(
-                    "ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;\n\
-                     ALTER TABLE {table} FORCE ROW LEVEL SECURITY;\n\
-                     DROP POLICY IF EXISTS neha_space_isolation ON {table};\n\
-                     CREATE POLICY neha_space_isolation ON {table} \
-                     USING (space_id = neha_current_space_id()) \
-                     WITH CHECK (space_id = neha_current_space_id());\n\
-                     DROP TRIGGER IF EXISTS neha_assign_space_id ON {table};\n"
-                ));
+fn strip_enclosing_parens(mut expr: &str) -> &str {
+    loop {
+        expr = expr.trim();
+        let Some(inner) = expr
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+        else {
+            return expr;
+        };
+        let mut depth = 0usize;
+        let mut balanced_outer = true;
+        for ch in inner.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    if depth == 0 {
+                        balanced_outer = false;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
             }
         }
-        sqlx::raw_sql(sqlx::AssertSqlSafe(retired_sql))
+        if balanced_outer && depth == 0 {
+            expr = inner;
+        } else {
+            return expr;
+        }
+    }
+}
+
+fn matches_space_isolation_expr(expr: &str, schema: &str) -> bool {
+    let expr = strip_enclosing_parens(expr);
+    let Some((lhs, rhs)) = expr.split_once('=') else {
+        return false;
+    };
+    let lhs = strip_enclosing_parens(lhs);
+    let rhs = strip_enclosing_parens(rhs);
+    if lhs != "space_id" {
+        return false;
+    }
+    rhs == "neha_current_space_id()"
+        || rhs == format!("{schema}.neha_current_space_id()")
+        || rhs == format!("{}.neha_current_space_id()", quote_pg_identifier(schema))
+}
+
+pub async fn enable_space_security(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    sqlx::query(CREATE_CURRENT_SPACE_ID_FUNCTION_SQL)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    let schema = current_schema_name(connection).await?;
+    let quoted_schema = quote_pg_identifier(&schema);
+    let existing_retired = existing_tables(connection, &RETIRED_SPACE_TABLES).await?;
+
+    // Process canonical `SPACE_TABLES` FIRST and existing `RETIRED_SPACE_TABLES`
+    // SECOND so lock acquisition follows canonical table order, skipping tables
+    // that already have forced RLS and the exact `neha_space_isolation` policy.
+    let mut target_tables: Vec<&str> =
+        Vec::with_capacity(SPACE_TABLES.len() + existing_retired.len());
+    target_tables.extend_from_slice(SPACE_TABLES);
+    for table in RETIRED_SPACE_TABLES {
+        if existing_retired.iter().any(|name| name == table) {
+            target_tables.push(table);
+        }
+    }
+
+    let rls_rows: Vec<(String, bool, bool)> = sqlx::query_as(
+        "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p')",
+    )
+    .bind(target_tables.as_slice())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let rls_state: HashMap<String, (bool, bool)> = rls_rows
+        .into_iter()
+        .map(|(name, enabled, forced)| (name, (enabled, forced)))
+        .collect();
+
+    let policy_rows: Vec<(String, String, bool, bool, String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, \
+                p.polcmd::text, \
+                p.polpermissive, \
+                (p.polroles = ARRAY[0::oid]), \
+                COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ''), \
+                COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') \
+         FROM pg_catalog.pg_policy p \
+         JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p') \
+           AND p.polname = 'neha_space_isolation'",
+    )
+    .bind(target_tables.as_slice())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let policy_matches: HashSet<String> = policy_rows
+        .into_iter()
+        .filter(
+            |(_, polcmd, permissive, is_public, polqual, polwithcheck)| {
+                polcmd == "*"
+                    && *permissive
+                    && *is_public
+                    && matches_space_isolation_expr(polqual, &schema)
+                    && matches_space_isolation_expr(polwithcheck, &schema)
+            },
+        )
+        .map(|(name, ..)| name)
+        .collect();
+
+    let assign_triggers: HashSet<String> = sqlx::query_scalar(
+        "SELECT c.relname::text \
+         FROM pg_catalog.pg_trigger t \
+         JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p') \
+           AND NOT t.tgisinternal \
+           AND t.tgname = 'neha_assign_space_id'",
+    )
+    .bind(target_tables.as_slice())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?
+    .into_iter()
+    .collect();
+
+    let mut script = String::new();
+    for table in &target_tables {
+        let (enabled, forced) = rls_state.get(*table).copied().unwrap_or((false, false));
+        if !enabled {
+            script.push_str(&format!(
+                "ALTER TABLE {quoted_schema}.{table} ENABLE ROW LEVEL SECURITY;\n"
+            ));
+        }
+        if !forced {
+            script.push_str(&format!(
+                "ALTER TABLE {quoted_schema}.{table} FORCE ROW LEVEL SECURITY;\n"
+            ));
+        }
+        if !policy_matches.contains(*table) {
+            script.push_str(&format!(
+                "DROP POLICY IF EXISTS neha_space_isolation ON {quoted_schema}.{table};\n\
+                 CREATE POLICY neha_space_isolation ON {quoted_schema}.{table} \
+                 USING (space_id = neha_current_space_id()) \
+                 WITH CHECK (space_id = neha_current_space_id());\n"
+            ));
+        }
+        if assign_triggers.contains(*table) {
+            script.push_str(&format!(
+                "DROP TRIGGER IF EXISTS neha_assign_space_id ON {quoted_schema}.{table};\n"
+            ));
+        }
+    }
+
+    // Drop the retired assignment function ONLY AFTER triggers have been dropped
+    // from both `SPACE_TABLES` and existing `RETIRED_SPACE_TABLES`.
+    let assign_fn_exists: bool = sqlx::query_scalar(
+        "SELECT pg_catalog.to_regprocedure( \
+             pg_catalog.quote_ident(current_schema()) || '.neha_assign_space_id()') IS NOT NULL",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if assign_fn_exists {
+        script.push_str(&format!(
+            "DROP FUNCTION IF EXISTS {quoted_schema}.neha_assign_space_id();\n"
+        ));
+    }
+
+    if !script.is_empty() {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(script))
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
     }
-    sqlx::raw_sql(sqlx::AssertSqlSafe(SPACE_SECURITY_SQL.as_str()))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -5967,5 +6176,199 @@ mod tests {
                 spec.name
             );
         }
+    }
+
+    #[test]
+    fn valid_role_rejects_postgres_pseudo_roles_case_insensitively() {
+        for allowed in [
+            "neha_runtime",
+            "neha_gateway",
+            "_custom_role_1",
+            "public_app",
+        ] {
+            assert!(super::valid_role(allowed), "{allowed} should be accepted");
+        }
+        for rejected in [
+            "",
+            "1bad",
+            "bad-role",
+            "bad;drop",
+            "public",
+            "PUBLIC",
+            "Public",
+            "none",
+            "NONE",
+            "None",
+            "current_user",
+            "CURRENT_USER",
+            "Current_User",
+            "session_user",
+            "SESSION_USER",
+            "current_role",
+            "CURRENT_ROLE",
+            "user",
+            "USER",
+            "User",
+        ] {
+            assert!(!super::valid_role(rejected), "{rejected} must be rejected");
+        }
+    }
+
+    #[test]
+    fn space_isolation_expression_matcher_checks_exact_predicate() {
+        assert!(super::matches_space_isolation_expr(
+            "(space_id = neha_current_space_id())",
+            "public",
+        ));
+        assert!(super::matches_space_isolation_expr(
+            "((space_id = neha_current_space_id()))",
+            "neha_s1",
+        ));
+        assert!(super::matches_space_isolation_expr(
+            "(space_id = neha_s1.neha_current_space_id())",
+            "neha_s1",
+        ));
+        assert!(super::matches_space_isolation_expr(
+            "(space_id = \"my schema\".neha_current_space_id())",
+            "my schema",
+        ));
+        for drifted in [
+            "",
+            "true",
+            "(space_id = other_schema.neha_current_space_id())",
+            "(space_id = neha_current_space_id()) OR true",
+            "(space_id = neha_current_space_id() AND true)",
+        ] {
+            assert!(
+                !super::matches_space_isolation_expr(drifted, "public"),
+                "drifted predicate {drifted:?} must not match"
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_baseline_space_tables_match_rls_catalog_exactly() {
+        use std::collections::BTreeSet;
+
+        let statements: Vec<&str> = super::FRESH_BASELINE_SQL
+            .split(";\n")
+            .map(str::trim)
+            .filter(|statement| !statement.is_empty())
+            .collect();
+        let mut baseline_tables: BTreeSet<String> =
+            postgres_tables(&statements).into_keys().collect();
+        assert!(
+            baseline_tables.remove("neha_schema"),
+            "FRESH_BASELINE_SQL must define neha_schema"
+        );
+        assert!(
+            baseline_tables.remove("cluster_nodes"),
+            "FRESH_BASELINE_SQL must define cluster_nodes"
+        );
+        let expected: BTreeSet<String> = SPACE_TABLES.iter().map(|t| (*t).to_owned()).collect();
+        assert_eq!(
+            baseline_tables, expected,
+            "FRESH_BASELINE_SQL tables minus {{neha_schema, cluster_nodes}} must equal SPACE_TABLES"
+        );
+    }
+
+    #[tokio::test]
+    async fn postgres_catalog_rls_and_schema_version_read_only_for_runtime_role() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_CATALOG_RLS_RUNTIME_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "postgres_catalog_rls_and_schema_version_read_only_for_runtime_role",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "catalog RLS/runtime child failed:\n{stdout}\n{stderr}"
+            );
+            return;
+        }
+
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+
+        // Re-apply production runtime grants so the test helper's broad
+        // `GRANT ... ON ALL TABLES` does not mask production `neha_schema`
+        // read-only tightening.
+        {
+            let mut admin_conn = admin.acquire().await.unwrap();
+            super::grant_runtime_role(&mut admin_conn).await.unwrap();
+            super::finalize_event_delete_guard(&mut admin_conn, true)
+                .await
+                .unwrap();
+        }
+
+        let rows: Vec<(String, bool, bool, i64)> = sqlx::query_as(
+            "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity, \
+                    (SELECT COUNT(*) FROM pg_catalog.pg_policy p \
+                     WHERE p.polrelid = c.oid \
+                       AND p.polname = 'neha_space_isolation') \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
+             WHERE n.nspname = current_schema() \
+               AND c.relkind IN ('r', 'p') \
+               AND a.attname = 'space_id' \
+               AND a.attnum > 0 \
+               AND NOT a.attisdropped \
+             ORDER BY c.relname",
+        )
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows.len(),
+            SPACE_TABLES.len(),
+            "every catalog table carrying space_id must belong to SPACE_TABLES"
+        );
+        for (table, enabled, forced, policy_count) in rows {
+            assert!(
+                enabled && forced,
+                "table {table} must enable and force row-level security"
+            );
+            assert_eq!(
+                policy_count, 1,
+                "table {table} must carry exactly one neha_space_isolation policy"
+            );
+        }
+
+        let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&*runtime)
+            .await
+            .unwrap();
+        assert_eq!(version, crate::schema::SCHEMA_VERSION);
+
+        let err = sqlx::query("UPDATE neha_schema SET min_reader_version = 99")
+            .execute(&*runtime)
+            .await
+            .expect_err("neha_runtime must not be able to UPDATE neha_schema");
+        assert_eq!(
+            err.as_database_error().and_then(|db| db.code()).as_deref(),
+            Some("42501"),
+            "expected SQLSTATE 42501 (insufficient_privilege), got: {err}"
+        );
+
+        runtime.close().await;
+        admin.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 }

@@ -352,6 +352,18 @@ describe("ApprovalsSection approval model", () => {
     expect(view.queryByText("No usable review model")).toBeNull();
   });
 
+  it("leaves a Member's model row without value content", () => {
+    const view = renderSection({
+      account: member,
+      approvalMode: "auto",
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
+    });
+    // The page sheet hides the empty value cell and keeps the note on the
+    // whole row; any text or element inside would open the picker's column.
+    const value = view.container.querySelector(".approvals-model .detail-row__value");
+    expect(value?.matches(":empty")).toBe(true);
+  });
+
   it("says when the effective review model cannot be called", () => {
     const view = renderSection({
       account: owner,

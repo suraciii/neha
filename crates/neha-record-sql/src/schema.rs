@@ -18,9 +18,26 @@ pub use neha::schema::{
     build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
-/// Maps a SQL backend failure into the pure schema error.
-pub(crate) fn schema_database<E: std::fmt::Display>(error: E) -> SchemaError {
-    SchemaError::Database(error.to_string())
+/// Maps a SQL backend failure into the pure schema error, preserving
+/// PostgreSQL deadlock (`40P01`) classification for retryable callers.
+pub fn schema_database(error: sqlx::Error) -> SchemaError {
+    if error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .as_deref()
+        == Some("40P01")
+    {
+        SchemaError::Deadlock(error.to_string())
+    } else {
+        SchemaError::Database(error.to_string())
+    }
+}
+
+pub(crate) fn schema_sql_error(error: crate::store::sql_error::SqlError) -> SchemaError {
+    match error {
+        crate::store::sql_error::SqlError::Database(db) => schema_database(db),
+        other => SchemaError::Database(other.to_string()),
+    }
 }
 
 /// The dead Space-local identity tables retired by schema 39.
@@ -2224,7 +2241,7 @@ async fn backfill_sqlite_v50_tables(connection: &mut SqliteConnection) -> Result
             let mut exec = crate::db::DbExec::Sqlite(connection);
             crate::projection::writer::write_projections(&mut exec, &mutations)
                 .await
-                .map_err(crate::schema::schema_database)?;
+                .map_err(crate::schema::schema_sql_error)?;
         }
         cursor = next_cursor;
     }
@@ -2432,7 +2449,7 @@ async fn backfill_sqlite_v51_tables(connection: &mut SqliteConnection) -> Result
             let mut exec = crate::db::DbExec::Sqlite(connection);
             crate::projection::writer::write_projections(&mut exec, &mutations)
                 .await
-                .map_err(crate::schema::schema_database)?;
+                .map_err(crate::schema::schema_sql_error)?;
         }
         cursor = next_cursor;
     }
@@ -2959,7 +2976,7 @@ async fn backfill_sqlite_v52_tables(connection: &mut SqliteConnection) -> Result
         let mut exec = crate::db::DbExec::Sqlite(connection);
         crate::projection::writer::write_projections(&mut exec, &mutations)
             .await
-            .map_err(crate::schema::schema_database)?;
+            .map_err(crate::schema::schema_sql_error)?;
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM space_entities WHERE kind IN {V52_RETIRED_KINDS_SQL}"
