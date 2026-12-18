@@ -10,10 +10,10 @@ use neha::search::normalize_search_character;
 
 pub use neha::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
-    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
-    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION,
-    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, CORE_ENTITIES_SOT_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
+    RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error.
@@ -113,14 +113,26 @@ pub const V45_TABLES: [&str; 1] = ["computer_workspace_archives"];
 /// The canonical entity/fact tables promoted out of `space_entities` in schema 50.
 pub const V50_TABLES: [&str; 3] = ["memories", "vault_requests", "vault_uses"];
 
-/// The projection tables added by the additive schema 38 expansion.
+/// The canonical core runtime entity tables promoted out of `space_entities` in schema 51.
+pub const V51_TABLES: [&str; 9] = [
+    "bots",
+    "computers",
+    "computer_grants",
+    "chats",
+    "groups",
+    "group_members",
+    "boards",
+    "board_grants",
+    "standing_works",
+];
+
+/// The projection table added by the additive schema 38 expansion.
 ///
 /// `proj_file_scopes` keys a File by `(chat_id, file_id)`, so a preload can
 /// restore the exact FileView one Conversation holds. The legacy `proj_files`
 /// keeps its single row per File ID for the download path.
-/// `proj_message_cursors` keeps one row per recorded Message cursor, so a
-/// repeated `MessageAdded` for one ID at a later cursor stays addressable.
-pub const V38_PROJECTION_TABLES: [&str; 2] = ["proj_file_scopes", "proj_message_cursors"];
+/// The former `proj_message_cursors` table was retired in schema 51 (Phase B).
+pub const V38_PROJECTION_TABLES: [&str; 1] = ["proj_file_scopes"];
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -512,26 +524,6 @@ const VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS: [&str; 2] = [
     "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(file_id)",
 ];
 
-/// The append-only Message cursor schema 38 adds for history readers.
-///
-/// A row is keyed by `(chat_id, message_id, seq)`, so one Message ID written
-/// again at a later cursor keeps both rows. `bot_id` is set only when a Bot
-/// wrote the Message; the handoff budget filters human Messages through it.
-const VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS: [&str; 3] = [
-    "CREATE TABLE IF NOT EXISTS proj_message_cursors (\
-         chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, \
-         at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, \
-         reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, \
-         file_id TEXT, card_json TEXT, \
-         PRIMARY KEY (chat_id, message_id, seq))",
-    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_seq \
-      ON proj_message_cursors(chat_id, seq)",
-    // The handoff budget reads one Thread's Messages; a Chat with many Threads
-    // must not widen that scan.
-    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_thread_seq \
-      ON proj_message_cursors(chat_id, thread_id, seq)",
-];
-
 /// Additive schema 38 billing ledger and Space Member monthly quota tables.
 const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 9] = [
     "CREATE TABLE IF NOT EXISTS usage_records (\
@@ -560,8 +552,7 @@ const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 9] = [
 ];
 
 /// Version 38 stores reasoning text, Run Model metadata, the `proj_file_scopes`
-/// and `proj_message_cursors` projections, immutable usage billing records, and
-/// Space Member monthly quotas.
+/// projection, immutable usage billing records, and Space Member monthly quotas.
 ///
 /// All tables keep SQLite's standard rowid for offline logical migration.
 /// Auxiliary and billing tables survive projection rebuilds and are not removed
@@ -576,9 +567,6 @@ pub const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
          PRIMARY KEY (run))",
     VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[0],
     VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[1],
-    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[0],
-    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[1],
-    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[0],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[1],
     VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[2],
@@ -919,6 +907,87 @@ const V50_SQLITE_SCHEMA: [&str; 11] = [
 /// so partial synthetic restore fixtures are handled safely.
 const VERSION_FIFTY_STATEMENTS: [&str; 0] = [];
 
+const V51_SQLITE_SCHEMA: [&str; 24] = [
+    "CREATE TABLE IF NOT EXISTS bots (\
+        bot_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, access_json TEXT NOT NULL, \
+        manage_bots INTEGER NOT NULL, name TEXT NOT NULL, description TEXT, \
+        instructions TEXT, workspace_dir TEXT, computer_id TEXT NOT NULL, \
+        chat_id TEXT NOT NULL, created INTEGER NOT NULL, full_access INTEGER NOT NULL, \
+        grants_json TEXT NOT NULL, read_grants_json TEXT NOT NULL, \
+        computer_access_json TEXT NOT NULL, thinking TEXT, model_id TEXT, \
+        model_name TEXT, skills_json TEXT NOT NULL, mcps_json TEXT NOT NULL, \
+        picture_json TEXT, response_mode TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS bots_owner ON bots(owner_id)",
+    "CREATE INDEX IF NOT EXISTS bots_computer ON bots(computer_id)",
+    "CREATE TABLE IF NOT EXISTS computers (\
+        computer_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, \
+        workspace TEXT, name TEXT NOT NULL, sharing TEXT NOT NULL, \
+        is_space INTEGER NOT NULL, ssh_json TEXT, execution_policy TEXT, \
+        screen_geometry TEXT)",
+    "CREATE INDEX IF NOT EXISTS computers_owner ON computers(owner_id)",
+    "CREATE TABLE IF NOT EXISTS computer_grants (\
+        computer_id TEXT NOT NULL, bot_id TEXT NOT NULL, \
+        PRIMARY KEY(computer_id, bot_id))",
+    "CREATE INDEX IF NOT EXISTS computer_grants_bot ON computer_grants(bot_id, computer_id)",
+    "CREATE TABLE IF NOT EXISTS chats (\
+        chat_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, bot_id TEXT NOT NULL, \
+        status TEXT NOT NULL, active_run_id TEXT, plan_json TEXT, \
+        waiting_json TEXT, failed INTEGER NOT NULL DEFAULT 0)",
+    "CREATE INDEX IF NOT EXISTS chats_owner_bot ON chats(owner_id, bot_id)",
+    "CREATE INDEX IF NOT EXISTS chats_bot ON chats(bot_id)",
+    "CREATE TABLE IF NOT EXISTS groups (\
+        group_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, \
+        description TEXT, created INTEGER NOT NULL, everyone_role TEXT, \
+        status TEXT NOT NULL, active_runs_json TEXT NOT NULL, \
+        deleted_bots_json TEXT NOT NULL, board_id TEXT, canvas_json TEXT, \
+        failed INTEGER NOT NULL DEFAULT 0)",
+    "CREATE INDEX IF NOT EXISTS groups_owner ON groups(owner_id)",
+    "CREATE TABLE IF NOT EXISTS group_members (\
+        group_id TEXT NOT NULL, member_kind TEXT NOT NULL, member_id TEXT NOT NULL, \
+        role TEXT NOT NULL, added_by TEXT, subscription TEXT, \
+        ordinal INTEGER NOT NULL, PRIMARY KEY(group_id, member_kind, member_id))",
+    "CREATE INDEX IF NOT EXISTS group_members_group_ordinal \
+      ON group_members(group_id, ordinal ASC)",
+    "CREATE INDEX IF NOT EXISTS group_members_member \
+      ON group_members(member_kind, member_id, group_id)",
+    "CREATE TABLE IF NOT EXISTS boards (\
+        board_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, \
+        description TEXT, claimants_json TEXT NOT NULL, tags_json TEXT NOT NULL, \
+        created INTEGER NOT NULL, standalone INTEGER NOT NULL, \
+        everyone_role TEXT, archived INTEGER NOT NULL, canvas_json TEXT, \
+        deleted_bots_json TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0)",
+    "CREATE INDEX IF NOT EXISTS boards_owner ON boards(owner_id)",
+    "CREATE TABLE IF NOT EXISTS board_grants (\
+        board_id TEXT NOT NULL, principal_kind TEXT NOT NULL, principal_id TEXT NOT NULL, \
+        role TEXT NOT NULL, added_by TEXT, subscription TEXT, \
+        ordinal INTEGER NOT NULL, PRIMARY KEY(board_id, principal_kind, principal_id))",
+    "CREATE INDEX IF NOT EXISTS board_grants_board_ordinal \
+      ON board_grants(board_id, ordinal ASC)",
+    "CREATE INDEX IF NOT EXISTS board_grants_principal \
+      ON board_grants(principal_kind, principal_id, board_id)",
+    "CREATE TABLE IF NOT EXISTS standing_works (\
+        work_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, conversation_id TEXT NOT NULL, \
+        creator_id TEXT NOT NULL, name TEXT NOT NULL, trigger_json TEXT NOT NULL, \
+        prompt TEXT NOT NULL, prompt_author_id TEXT, time_zone TEXT NOT NULL, \
+        paused INTEGER NOT NULL, done INTEGER NOT NULL, next_due INTEGER, \
+        failures INTEGER NOT NULL, seq INTEGER NOT NULL, \
+        trigger_generation INTEGER NOT NULL, last_failed_run_id TEXT, \
+        fingerprint TEXT)",
+    "CREATE INDEX IF NOT EXISTS standing_works_bot ON standing_works(bot_id)",
+    "CREATE INDEX IF NOT EXISTS standing_works_conversation ON standing_works(conversation_id)",
+    "CREATE INDEX IF NOT EXISTS standing_works_next_due \
+      ON standing_works(next_due ASC) WHERE paused = 0 AND done = 0 AND next_due IS NOT NULL",
+];
+
+/// Version 51 creates the 9 Batch 1 core runtime entity tables (`bots`,
+/// `computers`, `computer_grants`, `chats`, `groups`, `group_members`,
+/// `boards`, `board_grants`, `standing_works`), backfills them from
+/// `space_entities`, and drops the retired `proj_message_cursors` table.
+///
+/// Applied idempotently inside [`ensure_v51_schema`] from [`ensure_v37_columns`]
+/// so partial synthetic restore fixtures are handled safely.
+const VERSION_FIFTY_ONE_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -977,6 +1046,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_EIGHT_STATEMENTS,
     &VERSION_FORTY_NINE_STATEMENTS,
     &VERSION_FIFTY_STATEMENTS,
+    &VERSION_FIFTY_ONE_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1146,7 +1216,6 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v37_search_index(connection).await?;
     ensure_v37_search_normalization(connection).await?;
     ensure_v38_file_scopes(connection).await?;
-    ensure_v38_message_cursors(connection).await?;
     ensure_v38_task_index(connection).await?;
     ensure_v38_standing_history_column(connection).await?;
     ensure_message_automation_column(connection).await?;
@@ -1164,6 +1233,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v48_commands_column(connection).await?;
     ensure_v49_schema(connection).await?;
     ensure_v50_schema(connection).await?;
+    ensure_v51_schema(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1655,6 +1725,207 @@ async fn backfill_sqlite_v50_tables(connection: &mut SqliteConnection) -> Result
     Ok(())
 }
 
+/// Decodes one retired Batch 1 `space_entities` row into canonical schema 51
+/// projection mutations. Shared by SQLite upgrade backfill and PostgreSQL
+/// `--expand` backfill / failover reconciliation so one authoritative mapping
+/// governs both dialects.
+pub(crate) fn push_v51_backfill_mutations(
+    kind: &str,
+    entity_id: &str,
+    data_json: &str,
+    mutations: &mut Vec<crate::projection::ProjectionMutation>,
+) -> Result<(), SchemaError> {
+    use crate::projection::{
+        BoardGrantRow, BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, GroupMemberRow,
+        GroupRow, ProjectionMutation, StandingWorkRow,
+    };
+    use neha_record::entities::dto::{
+        BoardDto, BotDto, ChatDto, ComputerDto, ComputerGrantDto, GroupDto, StandingWorkDto,
+    };
+    use neha_record::state::{BoardView, BotView, ChatView, GroupView, StandingWorkView};
+
+    match kind {
+        "bot" => {
+            let dto: BotDto = serde_json::from_str(data_json).map_err(|error| {
+                SchemaError::Database(format!("invalid space_entities bot {entity_id}: {error}"))
+            })?;
+            let view = BotView::from(dto);
+            let row = BotRow::from_view(&view)
+                .map_err(|error| SchemaError::Database(error.to_string()))?;
+            mutations.push(ProjectionMutation::BotUpsert(Box::new(row)));
+        }
+        "computer" => {
+            let dto: ComputerDto = serde_json::from_str(data_json).map_err(|error| {
+                SchemaError::Database(format!(
+                    "invalid space_entities computer {entity_id}: {error}"
+                ))
+            })?;
+            let row = ComputerRow::from_dto(&dto)
+                .map_err(|error| SchemaError::Database(error.to_string()))?;
+            mutations.push(ProjectionMutation::ComputerUpsert(Box::new(row)));
+        }
+        "computer_grant" => {
+            let dto: ComputerGrantDto = serde_json::from_str(data_json).map_err(|error| {
+                SchemaError::Database(format!(
+                    "invalid space_entities computer_grant {entity_id}: {error}"
+                ))
+            })?;
+            mutations.push(ProjectionMutation::ComputerGrantUpsert(Box::new(
+                ComputerGrantRow::from_pair(dto.computer, dto.bot),
+            )));
+        }
+        "chat" => {
+            let dto: ChatDto = serde_json::from_str(data_json).map_err(|error| {
+                SchemaError::Database(format!("invalid space_entities chat {entity_id}: {error}"))
+            })?;
+            let failed = dto.failed;
+            let view = ChatView::from(dto);
+            let row = ChatRow::from_view(&view, failed)
+                .map_err(|error| SchemaError::Database(error.to_string()))?;
+            mutations.push(ProjectionMutation::ChatUpsert(Box::new(row)));
+        }
+        "group" => {
+            let dto: GroupDto = serde_json::from_str(data_json).map_err(|error| {
+                SchemaError::Database(format!("invalid space_entities group {entity_id}: {error}"))
+            })?;
+            let failed = dto.failed;
+            let view = GroupView::from(dto);
+            let group_id = view.id;
+            let row = GroupRow::from_view(&view, failed)
+                .map_err(|error| SchemaError::Database(error.to_string()))?;
+            mutations.push(ProjectionMutation::GroupUpsert(Box::new(row)));
+            mutations.push(ProjectionMutation::GroupMembersDelete { group_id });
+            for (ordinal, member) in view.members.iter().enumerate() {
+                let member_row = GroupMemberRow::from_view(group_id, member, ordinal)
+                    .map_err(|error| SchemaError::Database(error.to_string()))?;
+                mutations.push(ProjectionMutation::GroupMemberUpsert(Box::new(member_row)));
+            }
+        }
+        "board" => {
+            let dto: BoardDto = serde_json::from_str(data_json).map_err(|error| {
+                SchemaError::Database(format!("invalid space_entities board {entity_id}: {error}"))
+            })?;
+            let failed = dto.failed;
+            let view = BoardView::from(dto);
+            let board_id = view.board;
+            let row = BoardRow::from_view(&view, failed)
+                .map_err(|error| SchemaError::Database(error.to_string()))?;
+            mutations.push(ProjectionMutation::BoardUpsert(Box::new(row)));
+            mutations.push(ProjectionMutation::BoardGrantsDelete { board_id });
+            for (ordinal, grant) in view.members.iter().enumerate() {
+                let grant_row = BoardGrantRow::from_view(board_id, grant, ordinal)
+                    .map_err(|error| SchemaError::Database(error.to_string()))?;
+                mutations.push(ProjectionMutation::BoardGrantUpsert(Box::new(grant_row)));
+            }
+        }
+        "standing_work" => {
+            let dto: StandingWorkDto = serde_json::from_str(data_json).map_err(|error| {
+                SchemaError::Database(format!(
+                    "invalid space_entities standing_work {entity_id}: {error}"
+                ))
+            })?;
+            let view = StandingWorkView::from(dto);
+            let row = StandingWorkRow::from_view(&view)
+                .map_err(|error| SchemaError::Database(error.to_string()))?;
+            mutations.push(ProjectionMutation::StandingWorkUpsert(Box::new(row)));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Creates the schema 51 canonical core runtime entity tables (`bots`,
+/// `computers`, `computer_grants`, `chats`, `groups`, `group_members`,
+/// `boards`, `board_grants`, `standing_works`), idempotently migrates their
+/// rows out of `space_entities`, and drops the retired `proj_message_cursors`
+/// table.
+async fn ensure_v51_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_entities: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_entities > 0 {
+        for statement in V51_SQLITE_SCHEMA {
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+        backfill_sqlite_v51_tables(connection).await?;
+    }
+    sqlx::query("DROP TABLE IF EXISTS proj_message_cursors")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Migrates existing Batch 1 core runtime entity rows from `space_entities`
+/// into their canonical schema 51 tables, then deletes the retired entity rows.
+async fn backfill_sqlite_v51_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let legacy_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities \
+         WHERE kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if legacy_count == 0 {
+        return Ok(());
+    }
+    let mut cursor: Option<(String, String)> = None;
+    loop {
+        let rows: Vec<(String, String, String)> = match &cursor {
+            None => sqlx::query_as(
+                "SELECT kind, entity_id, data_json FROM space_entities \
+                     WHERE kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work') \
+                     ORDER BY kind ASC, entity_id ASC LIMIT 500",
+            )
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?,
+            Some((last_kind, last_id)) => sqlx::query_as(
+                "SELECT kind, entity_id, data_json FROM space_entities \
+                     WHERE kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work') \
+                       AND (kind > ? OR (kind = ? AND entity_id > ?)) \
+                     ORDER BY kind ASC, entity_id ASC LIMIT 500",
+            )
+            .bind(last_kind)
+            .bind(last_kind)
+            .bind(last_id)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?,
+        };
+        if rows.is_empty() {
+            break;
+        }
+        let mut mutations = Vec::with_capacity(rows.len());
+        let mut next_cursor = None;
+        for (kind, entity_id, data_json) in rows {
+            next_cursor = Some((kind.clone(), entity_id.clone()));
+            push_v51_backfill_mutations(&kind, &entity_id, &data_json, &mut mutations)?;
+        }
+        if !mutations.is_empty() {
+            let mut exec = crate::db::DbExec::Sqlite(connection);
+            crate::projection::writer::write_projections(&mut exec, &mutations)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+        cursor = next_cursor;
+    }
+    sqlx::query(
+        "DELETE FROM space_entities \
+         WHERE kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
 /// Builds the repair that drops a marker promising a schema 38 additive table.
 ///
 /// A manifest from `first` through the current one promised the table, so its
@@ -1711,50 +1982,6 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     .execute(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    Ok(())
-}
-
-/// Creates the schema 38 Message-cursor projection on an already expanded
-/// database.
-///
-/// The table arrived after the first schema 38 build, so a database created
-/// before it keeps a projection marker that cannot certify the cursor rows.
-/// Creating the table drops a marker that already signed the new manifest, so
-/// the next open replays from seq0 instead of trusting an incomplete
-/// projection. A version 3 marker is left alone: it belongs to a still-running
-/// older writer, which must keep appending until the new build takes the Space
-/// over and rebuilds it.
-async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
-    let present: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'table' AND name = 'proj_message_cursors'",
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    if present == 0 {
-        for statement in VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS {
-            sqlx::query(sqlx::AssertSqlSafe(statement))
-                .execute(&mut *connection)
-                .await
-                .map_err(crate::schema::schema_database)?;
-        }
-        sqlx::query(sqlx::AssertSqlSafe(delete_promised_projection_marker_sql(
-            4,
-        )))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    } else {
-        // An expanded database from the first schema 38 build has the table
-        // without the Thread index; add it idempotently.
-        sqlx::query(sqlx::AssertSqlSafe(
-            VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
-        ))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    }
     Ok(())
 }
 

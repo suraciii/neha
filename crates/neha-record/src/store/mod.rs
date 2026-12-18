@@ -1227,6 +1227,12 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
+    /// Reports whether this backend has contracted past schema 51 (Batch 1 core
+    /// runtime entities canonical tables authoritative) and may stop
+    /// dual-writing those seven kinds into `space_entities`.
+    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Installs the Workspace archive idle-days and always-on policy.
     ///
     /// The default policy disables archiving (`idle_days == 0`), so a backend
@@ -2508,6 +2514,9 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     }
     fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).large_collections_sot_ready()
+    }
+    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        (**self).core_entities_sot_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         (**self).set_workspace_archive_policy(policy)

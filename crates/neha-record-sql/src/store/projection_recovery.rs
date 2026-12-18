@@ -925,13 +925,15 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
     record.rebuild_projections().await.unwrap();
     assert_eq!(saved, sqlite_dump(&pool).await);
     let metadata = record.projection_metadata().await.unwrap();
-    let rows = metadata.entities.as_ref().unwrap();
-    let entity = |kind: &str| {
-        rows.iter()
-            .find(|row| row.kind == kind && row.entity_id == board.to_string())
-            .unwrap()
-    };
-    assert!(entity("board").data_json.contains(content));
+    let board_row = metadata
+        .hot_projections
+        .as_ref()
+        .unwrap()
+        .boards
+        .iter()
+        .find(|row| row.board_id == board.to_string())
+        .unwrap();
+    assert!(board_row.canvas_json.as_deref().unwrap().contains(content));
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     {
         let shared = projected.shared_state();
@@ -2143,12 +2145,12 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
 
     // Without the additive projection the runtime admission refuses and names
     // the owner-side expansion, exactly as a Pod without the owner URL sees it.
-    sqlx::query("DROP TABLE proj_message_cursors")
+    sqlx::query("DROP TABLE proj_file_scopes")
         .execute(&admin)
         .await
         .unwrap();
     let error = match Store::open_postgres((*pool).clone(), space).await {
-        Ok(_) => panic!("startup accepted a schema without the cursor table"),
+        Ok(_) => panic!("startup accepted a schema without proj_file_scopes"),
         Err(error) => error,
     };
     assert!(
@@ -2469,7 +2471,7 @@ async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
+async fn postgres_manifest_three_takeover_rebuilds_projections_each_time() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
@@ -2518,7 +2520,7 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
     projected
         .append(AppendRequest::new(
             Id::new(),
-            "recovery:pg-cursor-takeover".to_owned(),
+            "recovery:pg-manifest-takeover".to_owned(),
             drafts,
         ))
         .await
@@ -2528,7 +2530,7 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
             .await
             .unwrap();
         sqlx::query_as(
-            "SELECT message_id, text, seq FROM proj_message_cursors \
+            "SELECT message_id, text, seq FROM proj_messages \
              WHERE space_id = $1 ORDER BY seq",
         )
         .bind(*space.as_uuid())
@@ -2545,9 +2547,9 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
         .await
         .unwrap();
 
-    // A rollback to the previous writer leaves its manifest 3 marker and a
-    // rebuilt cursor table it never wrote. The next open must replay from seq0,
-    // restore the concrete rows and sign manifest 4 again.
+    // A rollback to the previous writer leaves its manifest 3 marker and
+    // drifted projection rows. The next open must replay from seq0, restore
+    // the concrete rows, and sign manifest 4 again.
     let rollback = |pool: &sqlx::PgPool, second_seq: i64| {
         let pool = pool.clone();
         async move {
@@ -2562,23 +2564,23 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
             .execute(tx.conn_mut())
             .await
             .unwrap();
-            sqlx::query("UPDATE proj_message_cursors SET text = 'corrupt' WHERE space_id = $1")
+            sqlx::query("UPDATE proj_messages SET text = 'corrupt' WHERE space_id = $1")
                 .bind(*space.as_uuid())
                 .execute(tx.conn_mut())
                 .await
                 .unwrap();
-            sqlx::query("DELETE FROM proj_message_cursors WHERE space_id = $1 AND seq = $2")
+            sqlx::query("DELETE FROM proj_messages WHERE space_id = $1 AND seq = $2")
                 .bind(*space.as_uuid())
                 .bind(second_seq)
                 .execute(tx.conn_mut())
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_message_cursors \
-                 (space_id, chat_id, message_id, seq, at, thread_id, bot_id, author, \
-                  reply_to_id, handoff_json, text, file_id, card_json) \
-                 VALUES ($1, 'stale-chat', 'stale-message', 1, 1, NULL, NULL, '{}', \
-                         NULL, NULL, 'stale', NULL, NULL)",
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted) \
+                 VALUES ($1, 'stale-message', 'stale-chat', '{}', 'stale', 'stale', 1, 1, \
+                         '[]', '[]', 0, 0)",
             )
             .bind(*space.as_uuid())
             .execute(tx.conn_mut())
@@ -2609,7 +2611,7 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
                     neha_record::projection::HOT_STATE_MANIFEST_VERSION
                 );
                 let rebuilt: Vec<(String, String, i64)> = sqlx::query_as(
-                    "SELECT message_id, text, seq FROM proj_message_cursors \
+                    "SELECT message_id, text, seq FROM proj_messages \
                      WHERE space_id = $1 ORDER BY seq",
                 )
                 .bind(*space.as_uuid())
@@ -2618,7 +2620,7 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
                 .unwrap();
                 assert_eq!(
                     rebuilt, expected,
-                    "the replay restores the concrete cursors"
+                    "the replay restores the concrete messages"
                 );
             }
             drop(projected);
@@ -2639,7 +2641,7 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM proj_message_cursors WHERE space_id = $1")
+        sqlx::query("DELETE FROM proj_messages WHERE space_id = $1")
             .bind(*space.as_uuid())
             .execute(tx.conn_mut())
             .await

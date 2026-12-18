@@ -593,9 +593,15 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
             ))
             .await
             .unwrap();
-    for kind in ["bot", "chat", "skill"] {
-        assert_eq!(count(&pool, kind).await, 1, "{kind} setup row is absent");
-    }
+    let table_count = |pool: sqlx::SqlitePool, table: &'static str| async move {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(table_count(pool.clone(), "bots").await, 1);
+    assert_eq!(table_count(pool.clone(), "chats").await, 1);
+    assert_eq!(count(&pool, "skill").await, 1);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -608,10 +614,10 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
         ))
         .await
         .unwrap();
-    for kind in ["bot", "chat", "skill"] {
-        assert_eq!(count(&pool, kind).await, 0, "{kind} survived BotDeleted");
-    }
-    assert_eq!(count(&pool, "computer").await, 1);
+    assert_eq!(table_count(pool.clone(), "bots").await, 0);
+    assert_eq!(table_count(pool.clone(), "chats").await, 0);
+    assert_eq!(count(&pool, "skill").await, 0);
+    assert_eq!(table_count(pool.clone(), "computers").await, 1);
 
     let member = Id::new();
     let member_computer = Id::new();
@@ -641,7 +647,7 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
             .await
             .unwrap();
     assert_eq!(count(&pool, "user").await, 2);
-    assert_eq!(count(&pool, "computer").await, 2);
+    assert_eq!(table_count(pool.clone(), "computers").await, 2);
     assert_eq!(count(&pool, "notification_mute").await, 1);
     assert_eq!(count(&pool, "in_flight_mode").await, 1);
     projected
@@ -684,7 +690,8 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
             ))
             .await
             .unwrap();
-    assert_eq!(count(&pool, "group").await, 1);
+    assert_eq!(table_count(pool.clone(), "groups").await, 1);
+    assert_eq!(table_count(pool.clone(), "group_members").await, 1);
     assert_eq!(count(&pool, "task").await, 0);
     let proj_tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_tasks")
         .fetch_one(&pool)
@@ -704,10 +711,11 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
         .await
         .unwrap();
     assert_eq!(count(&pool, "user").await, 1);
-    assert_eq!(count(&pool, "computer").await, 1);
+    assert_eq!(table_count(pool.clone(), "computers").await, 1);
     assert_eq!(count(&pool, "notification_mute").await, 0);
     assert_eq!(count(&pool, "in_flight_mode").await, 0);
-    assert_eq!(count(&pool, "group").await, 0);
+    assert_eq!(table_count(pool.clone(), "groups").await, 0);
+    assert_eq!(table_count(pool.clone(), "group_members").await, 0);
     assert_eq!(count(&pool, "task").await, 0);
     let proj_tasks_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_tasks")
         .fetch_one(&pool)

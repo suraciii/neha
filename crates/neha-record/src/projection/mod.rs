@@ -81,7 +81,6 @@ pub enum ProjectionTable {
     Messages,
     Files,
     FileScopes,
-    MessageCursors,
     Pages,
     PageVersions,
     Runs,
@@ -96,14 +95,22 @@ pub enum ProjectionTable {
     Memories,
     VaultRequests,
     VaultUses,
+    Bots,
+    Computers,
+    ComputerGrants,
+    Chats,
+    Groups,
+    GroupMembers,
+    Boards,
+    BoardGrants,
+    StandingWorks,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 26] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
-        Self::MessageCursors,
         Self::Pages,
         Self::PageVersions,
         Self::Runs,
@@ -118,6 +125,15 @@ impl ProjectionTable {
         Self::Memories,
         Self::VaultRequests,
         Self::VaultUses,
+        Self::Bots,
+        Self::Computers,
+        Self::ComputerGrants,
+        Self::Chats,
+        Self::Groups,
+        Self::GroupMembers,
+        Self::Boards,
+        Self::BoardGrants,
+        Self::StandingWorks,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -126,7 +142,6 @@ impl ProjectionTable {
             Self::Threads => "proj_threads",
             Self::Files => "proj_files",
             Self::FileScopes => "proj_file_scopes",
-            Self::MessageCursors => "proj_message_cursors",
             Self::Runs => "proj_runs",
             Self::Actions => "proj_run_actions",
             Self::Approvals => "proj_approvals",
@@ -140,6 +155,15 @@ impl ProjectionTable {
             Self::Memories => "memories",
             Self::VaultRequests => "vault_requests",
             Self::VaultUses => "vault_uses",
+            Self::Bots => "bots",
+            Self::Computers => "computers",
+            Self::ComputerGrants => "computer_grants",
+            Self::Chats => "chats",
+            Self::Groups => "groups",
+            Self::GroupMembers => "group_members",
+            Self::Boards => "boards",
+            Self::BoardGrants => "board_grants",
+            Self::StandingWorks => "standing_works",
         }
     }
 
@@ -149,17 +173,19 @@ impl ProjectionTable {
     }
 
     pub const fn child_first(self) -> bool {
-        matches!(self, Self::Actions | Self::PageVersions)
+        matches!(
+            self,
+            Self::Actions | Self::PageVersions | Self::GroupMembers | Self::BoardGrants
+        )
     }
 
     /// Whether a projection read may tolerate this table's absence.
     ///
-    /// The File-scope and Message-cursor tables arrived in later additive
-    /// schema 38 expansions, so a legacy database can miss them and rebuild
-    /// them. Every core projection table is part of the baseline and a missing
-    /// one is corruption, not a fresh Space.
+    /// The File-scope table arrived in an additive schema 38 expansion, so a
+    /// legacy database can miss it and rebuild it. Every core projection table
+    /// is part of the baseline and a missing one is corruption, not a fresh Space.
     pub const fn is_optional(self) -> bool {
-        matches!(self, Self::FileScopes | Self::MessageCursors)
+        matches!(self, Self::FileScopes)
     }
 
     /// Returns the first core projection table `known` does not contain.
@@ -177,7 +203,6 @@ impl ProjectionTable {
             Self::Threads => &["thread_id"],
             Self::Files => &["file_id"],
             Self::FileScopes => &["chat_id", "file_id"],
-            Self::MessageCursors => &["chat_id", "message_id", "seq"],
             Self::Runs => &["run_id"],
             Self::Actions => &["action_id"],
             Self::Approvals => &["approval_id"],
@@ -191,6 +216,15 @@ impl ProjectionTable {
             Self::Memories => &["memory_id"],
             Self::VaultRequests => &["request_id"],
             Self::VaultUses => &["entry_id", "computer_id"],
+            Self::Bots => &["bot_id"],
+            Self::Computers => &["computer_id"],
+            Self::ComputerGrants => &["computer_id", "bot_id"],
+            Self::Chats => &["chat_id"],
+            Self::Groups => &["group_id"],
+            Self::GroupMembers => &["group_id", "member_kind", "member_id"],
+            Self::Boards => &["board_id"],
+            Self::BoardGrants => &["board_id", "principal_kind", "principal_id"],
+            Self::StandingWorks => &["work_id"],
         }
     }
 
@@ -202,7 +236,6 @@ impl ProjectionTable {
                 "created" | "created_seq" | "reply_count" | "last_activity" | "last_activity_seq"
             ),
             Self::Files | Self::FileScopes => matches!(column, "size" | "at" | "seq"),
-            Self::MessageCursors => matches!(column, "at" | "seq"),
             Self::Runs => matches!(
                 column,
                 "standing_scheduled_at"
@@ -262,7 +295,17 @@ impl ProjectionTable {
                     | "expires_at"
                     | "seq"
             ),
-            Self::VaultUses => false,
+            Self::VaultUses | Self::ComputerGrants => false,
+            Self::Bots => matches!(column, "manage_bots" | "created" | "full_access"),
+            Self::Computers => matches!(column, "is_space"),
+            Self::Chats => matches!(column, "failed"),
+            Self::Groups => matches!(column, "created" | "failed"),
+            Self::GroupMembers | Self::BoardGrants => matches!(column, "ordinal"),
+            Self::Boards => matches!(column, "created" | "standalone" | "archived" | "failed"),
+            Self::StandingWorks => matches!(
+                column,
+                "paused" | "done" | "next_due" | "failures" | "seq" | "trigger_generation"
+            ),
         }
     }
 }
@@ -604,48 +647,6 @@ projection_row!(
         acting_id,
         at,
         seq
-    ]
-);
-
-/// One `MessageAdded` at the cursor it was recorded at.
-///
-/// This is an append-only log, not a row per Message ID: a repeated
-/// `MessageAdded` for one ID at a later cursor is a second row, so a compaction
-/// boundary and a Thread's handoff budget keep addressing the Message they
-/// name. Writing the same `(chat, message, seq)` again is idempotent.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct MessageCursorRow {
-    pub chat_id: String,
-    pub message_id: String,
-    pub seq: i64,
-    pub at: i64,
-    pub thread_id: Option<String>,
-    /// The author when it is a Bot; `None` for a human Message.
-    pub bot_id: Option<String>,
-    pub author: String,
-    pub reply_to_id: Option<String>,
-    pub handoff_json: Option<String>,
-    pub text: String,
-    pub file_id: Option<String>,
-    pub card_json: Option<String>,
-}
-projection_row!(
-    MessageCursorRow,
-    MessageCursors,
-    MessageCursorUpsert,
-    [
-        chat_id,
-        message_id,
-        seq,
-        at,
-        thread_id,
-        bot_id,
-        author,
-        reply_to_id,
-        handoff_json,
-        text,
-        file_id,
-        card_json
     ]
 );
 
@@ -1233,19 +1234,528 @@ impl VaultUseRow {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BotRow {
+    pub bot_id: String,
+    pub owner_id: String,
+    pub access_json: String,
+    pub manage_bots: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub instructions: Option<String>,
+    pub workspace_dir: Option<String>,
+    pub computer_id: String,
+    pub chat_id: String,
+    pub created: i64,
+    pub full_access: i64,
+    pub grants_json: String,
+    pub read_grants_json: String,
+    pub computer_access_json: String,
+    pub thinking: Option<String>,
+    pub model_id: Option<String>,
+    pub model_name: Option<String>,
+    pub skills_json: String,
+    pub mcps_json: String,
+    pub picture_json: Option<String>,
+    pub response_mode: String,
+}
+projection_row!(
+    BotRow,
+    Bots,
+    BotUpsert,
+    [
+        bot_id,
+        owner_id,
+        access_json,
+        manage_bots,
+        name,
+        description,
+        instructions,
+        workspace_dir,
+        computer_id,
+        chat_id,
+        created,
+        full_access,
+        grants_json,
+        read_grants_json,
+        computer_access_json,
+        thinking,
+        model_id,
+        model_name,
+        skills_json,
+        mcps_json,
+        picture_json,
+        response_mode
+    ]
+);
+
+impl BotRow {
+    pub fn from_view(view: &crate::state::BotView) -> Result<Self, ProjectionMaterializeError> {
+        let sorted_computer_access: BTreeMap<&Id, &crate::state::ComputerAccess> =
+            view.computer_access.iter().collect();
+        Ok(Self {
+            bot_id: view.id.to_string(),
+            owner_id: view.owner.to_string(),
+            access_json: encode_json(&view.access)?,
+            manage_bots: i64::from(view.manage_bots),
+            name: view.name.clone(),
+            description: view.description.clone(),
+            instructions: view.instructions.clone(),
+            workspace_dir: view.workspace_dir.clone(),
+            computer_id: view.computer.to_string(),
+            chat_id: view.chat.to_string(),
+            created: view.created.as_microseconds(),
+            full_access: i64::from(view.full_access),
+            grants_json: encode_json(&view.grants)?,
+            read_grants_json: encode_json(&view.read_grants)?,
+            computer_access_json: encode_json(&sorted_computer_access)?,
+            thinking: view.thinking.as_ref().map(scalar_str).transpose()?,
+            model_id: view.model.map(|id| id.to_string()),
+            model_name: view.model_name.clone(),
+            skills_json: encode_json(&view.skills)?,
+            mcps_json: encode_json(&view.mcps)?,
+            picture_json: view.picture.as_ref().map(encode_json).transpose()?,
+            response_mode: scalar_str(&view.response_mode)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ComputerRow {
+    pub computer_id: String,
+    pub owner_id: String,
+    pub kind: String,
+    pub workspace: Option<String>,
+    pub name: String,
+    pub sharing: String,
+    pub is_space: i64,
+    pub ssh_json: Option<String>,
+    pub execution_policy: Option<String>,
+    pub screen_geometry: Option<String>,
+}
+projection_row!(
+    ComputerRow,
+    Computers,
+    ComputerUpsert,
+    [
+        computer_id,
+        owner_id,
+        kind,
+        workspace,
+        name,
+        sharing,
+        is_space,
+        ssh_json,
+        execution_policy,
+        screen_geometry
+    ]
+);
+
+impl ComputerRow {
+    pub fn from_view(
+        view: &crate::state::ComputerView,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        let workspace =
+            matches!(view.kind.as_str(), "local" | "ssh").then(|| view.workspace.clone());
+        Ok(Self {
+            computer_id: view.id.to_string(),
+            owner_id: view.owner.to_string(),
+            kind: view.kind.clone(),
+            workspace,
+            name: view.name.clone(),
+            sharing: scalar_str(&view.sharing)?,
+            is_space: i64::from(view.space),
+            ssh_json: view.ssh.as_ref().map(encode_json).transpose()?,
+            execution_policy: view.execution_policy.as_ref().map(scalar_str).transpose()?,
+            screen_geometry: view.screen_geometry.as_ref().map(scalar_str).transpose()?,
+        })
+    }
+
+    pub fn from_dto(
+        dto: &crate::entities::dto::ComputerDto,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        let workspace = matches!(dto.kind.as_str(), "local" | "ssh")
+            .then(|| dto.workspace.clone().unwrap_or_default());
+        Ok(Self {
+            computer_id: dto.id.to_string(),
+            owner_id: dto.owner.to_string(),
+            kind: dto.kind.clone(),
+            workspace,
+            name: dto.name.clone(),
+            sharing: scalar_str(&dto.sharing)?,
+            is_space: i64::from(dto.space),
+            ssh_json: dto.ssh.as_ref().map(encode_json).transpose()?,
+            execution_policy: dto.execution_policy.as_ref().map(scalar_str).transpose()?,
+            screen_geometry: dto.screen_geometry.as_ref().map(scalar_str).transpose()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ComputerGrantRow {
+    pub computer_id: String,
+    pub bot_id: String,
+}
+projection_row!(
+    ComputerGrantRow,
+    ComputerGrants,
+    ComputerGrantUpsert,
+    [computer_id, bot_id]
+);
+
+impl ComputerGrantRow {
+    pub fn from_pair(computer: Id, bot: Id) -> Self {
+        Self {
+            computer_id: computer.to_string(),
+            bot_id: bot.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ChatRow {
+    pub chat_id: String,
+    pub owner_id: String,
+    pub bot_id: String,
+    pub status: String,
+    pub active_run_id: Option<String>,
+    pub plan_json: Option<String>,
+    pub waiting_json: Option<String>,
+    pub failed: i64,
+}
+projection_row!(
+    ChatRow,
+    Chats,
+    ChatUpsert,
+    [
+        chat_id,
+        owner_id,
+        bot_id,
+        status,
+        active_run_id,
+        plan_json,
+        waiting_json,
+        failed
+    ]
+);
+
+impl ChatRow {
+    pub fn from_view(
+        view: &crate::state::ChatView,
+        failed: bool,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            chat_id: view.id.to_string(),
+            owner_id: view.owner.to_string(),
+            bot_id: view.bot.to_string(),
+            status: scalar_str(&view.status)?,
+            active_run_id: view.active_run.map(|id| id.to_string()),
+            plan_json: view.plan.as_ref().map(encode_json).transpose()?,
+            waiting_json: view.waiting.as_ref().map(encode_json).transpose()?,
+            failed: i64::from(failed),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GroupRow {
+    pub group_id: String,
+    pub owner_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub created: i64,
+    pub everyone_role: Option<String>,
+    pub status: String,
+    pub active_runs_json: String,
+    pub deleted_bots_json: String,
+    pub board_id: Option<String>,
+    pub canvas_json: Option<String>,
+    pub failed: i64,
+}
+projection_row!(
+    GroupRow,
+    Groups,
+    GroupUpsert,
+    [
+        group_id,
+        owner_id,
+        name,
+        description,
+        created,
+        everyone_role,
+        status,
+        active_runs_json,
+        deleted_bots_json,
+        board_id,
+        canvas_json,
+        failed
+    ]
+);
+
+impl GroupRow {
+    pub fn from_view(
+        view: &crate::state::GroupView,
+        failed: bool,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            group_id: view.id.to_string(),
+            owner_id: view.owner.to_string(),
+            name: view.name.clone(),
+            description: view.description.clone(),
+            created: view.created.as_microseconds(),
+            everyone_role: view.everyone.as_ref().map(scalar_str).transpose()?,
+            status: scalar_str(&view.status)?,
+            active_runs_json: encode_json(&view.active_runs)?,
+            deleted_bots_json: encode_json(&view.deleted_bots)?,
+            board_id: view.board_id.map(|id| id.to_string()),
+            canvas_json: view.canvas.as_ref().map(encode_json).transpose()?,
+            failed: i64::from(failed),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GroupMemberRow {
+    pub group_id: String,
+    pub member_kind: String,
+    pub member_id: String,
+    pub role: String,
+    pub added_by: Option<String>,
+    pub subscription: Option<String>,
+    pub ordinal: i64,
+}
+projection_row!(
+    GroupMemberRow,
+    GroupMembers,
+    GroupMemberUpsert,
+    [
+        group_id,
+        member_kind,
+        member_id,
+        role,
+        added_by,
+        subscription,
+        ordinal
+    ]
+);
+
+impl GroupMemberRow {
+    pub fn from_view(
+        group_id: Id,
+        member: &crate::state::GroupMemberView,
+        ordinal: usize,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        let ordinal = i64::try_from(ordinal).map_err(|_| ProjectionMaterializeError::Integer {
+            value: ordinal as u64,
+        })?;
+        let (member_kind, member_id) = match member.member {
+            neha::record::GroupMemberRef::User { id } => ("user".to_owned(), id.to_string()),
+            neha::record::GroupMemberRef::Bot { id } => ("bot".to_owned(), id.to_string()),
+        };
+        Ok(Self {
+            group_id: group_id.to_string(),
+            member_kind,
+            member_id,
+            role: scalar_str(&member.role)?,
+            added_by: member.added_by.map(|id| id.to_string()),
+            subscription: member.subscription.as_ref().map(scalar_str).transpose()?,
+            ordinal,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BoardRow {
+    pub board_id: String,
+    pub owner_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub claimants_json: String,
+    pub tags_json: String,
+    pub created: i64,
+    pub standalone: i64,
+    pub everyone_role: Option<String>,
+    pub archived: i64,
+    pub canvas_json: Option<String>,
+    pub deleted_bots_json: String,
+    pub failed: i64,
+}
+projection_row!(
+    BoardRow,
+    Boards,
+    BoardUpsert,
+    [
+        board_id,
+        owner_id,
+        name,
+        description,
+        claimants_json,
+        tags_json,
+        created,
+        standalone,
+        everyone_role,
+        archived,
+        canvas_json,
+        deleted_bots_json,
+        failed
+    ]
+);
+
+impl BoardRow {
+    pub fn from_view(
+        view: &crate::state::BoardView,
+        failed: bool,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            board_id: view.board.to_string(),
+            owner_id: view.owner.to_string(),
+            name: view.name.clone(),
+            description: view.description.clone(),
+            claimants_json: encode_json(&view.claimants)?,
+            tags_json: encode_json(&view.tags)?,
+            created: view.created.as_microseconds(),
+            standalone: i64::from(view.standalone),
+            everyone_role: view.everyone.as_ref().map(scalar_str).transpose()?,
+            archived: i64::from(view.archived),
+            canvas_json: view.canvas.as_ref().map(encode_json).transpose()?,
+            deleted_bots_json: encode_json(&view.deleted_bots)?,
+            failed: i64::from(view.standalone && failed),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BoardGrantRow {
+    pub board_id: String,
+    pub principal_kind: String,
+    pub principal_id: String,
+    pub role: String,
+    pub added_by: Option<String>,
+    pub subscription: Option<String>,
+    pub ordinal: i64,
+}
+projection_row!(
+    BoardGrantRow,
+    BoardGrants,
+    BoardGrantUpsert,
+    [
+        board_id,
+        principal_kind,
+        principal_id,
+        role,
+        added_by,
+        subscription,
+        ordinal
+    ]
+);
+
+impl BoardGrantRow {
+    pub fn from_view(
+        board_id: Id,
+        grant: &crate::state::GroupMemberView,
+        ordinal: usize,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        let ordinal = i64::try_from(ordinal).map_err(|_| ProjectionMaterializeError::Integer {
+            value: ordinal as u64,
+        })?;
+        let (principal_kind, principal_id) = match grant.member {
+            neha::record::GroupMemberRef::User { id } => ("user".to_owned(), id.to_string()),
+            neha::record::GroupMemberRef::Bot { id } => ("bot".to_owned(), id.to_string()),
+        };
+        Ok(Self {
+            board_id: board_id.to_string(),
+            principal_kind,
+            principal_id,
+            role: scalar_str(&grant.role)?,
+            added_by: grant.added_by.map(|id| id.to_string()),
+            subscription: grant.subscription.as_ref().map(scalar_str).transpose()?,
+            ordinal,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StandingWorkRow {
+    pub work_id: String,
+    pub bot_id: String,
+    pub conversation_id: String,
+    pub creator_id: String,
+    pub name: String,
+    pub trigger_json: String,
+    pub prompt: String,
+    pub prompt_author_id: Option<String>,
+    pub time_zone: String,
+    pub paused: i64,
+    pub done: i64,
+    pub next_due: Option<i64>,
+    pub failures: i64,
+    pub seq: i64,
+    pub trigger_generation: i64,
+    pub last_failed_run_id: Option<String>,
+    pub fingerprint: Option<String>,
+}
+projection_row!(
+    StandingWorkRow,
+    StandingWorks,
+    StandingWorkUpsert,
+    [
+        work_id,
+        bot_id,
+        conversation_id,
+        creator_id,
+        name,
+        trigger_json,
+        prompt,
+        prompt_author_id,
+        time_zone,
+        paused,
+        done,
+        next_due,
+        failures,
+        seq,
+        trigger_generation,
+        last_failed_run_id,
+        fingerprint
+    ]
+);
+
+impl StandingWorkRow {
+    pub fn from_view(
+        view: &crate::state::StandingWorkView,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        let trigger_generation = i64::try_from(view.trigger_generation).map_err(|_| {
+            ProjectionMaterializeError::Integer {
+                value: view.trigger_generation,
+            }
+        })?;
+        Ok(Self {
+            work_id: view.work.to_string(),
+            bot_id: view.bot.to_string(),
+            conversation_id: view.conversation.to_string(),
+            creator_id: view.creator.to_string(),
+            name: view.name.clone(),
+            trigger_json: encode_json(&view.trigger)?,
+            prompt: view.prompt.clone(),
+            prompt_author_id: view.prompt_author.map(|id| id.to_string()),
+            time_zone: view.time_zone.clone(),
+            paused: i64::from(view.paused),
+            done: i64::from(view.done),
+            next_due: view.next_due.map(|ts| ts.as_microseconds()),
+            failures: i64::from(view.failures),
+            seq: view.seq.as_i64(),
+            trigger_generation,
+            last_failed_run_id: view.last_failed_run.map(|id| id.to_string()),
+            fingerprint: view.fingerprint.clone(),
+        })
+    }
+}
+
 /// One coalesced backend-neutral projection change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProjectionMutation {
     MessageUpsert(Box<MessageRow>),
     MessageDelete(Id),
-    /// Appends one cursor row, or rewrites the row at the same cursor.
-    MessageCursorUpsert(Box<MessageCursorRow>),
-    /// Removes the cursor row of one Message at one cursor.
-    MessageCursorDelete {
-        message_id: Id,
-        seq: Seq,
-    },
-    /// Removes every cursor and message row of a Conversation a cascade removed.
+    /// Removes every message row of a Conversation a cascade removed.
     MessageScopeDelete {
         chat_id: Id,
     },
@@ -1374,6 +1884,35 @@ pub enum ProjectionMutation {
         chat_id: Id,
     },
     VaultUseUpsert(Box<VaultUseRow>),
+    BotUpsert(Box<BotRow>),
+    BotDelete(Id),
+    ComputerUpsert(Box<ComputerRow>),
+    ComputerDelete(Id),
+    ComputerGrantUpsert(Box<ComputerGrantRow>),
+    ComputerGrantDelete {
+        computer_id: Id,
+        bot_id: Id,
+    },
+    ChatUpsert(Box<ChatRow>),
+    ChatDelete(Id),
+    GroupUpsert(Box<GroupRow>),
+    GroupDelete(Id),
+    GroupMemberUpsert(Box<GroupMemberRow>),
+    /// Deletes every `group_members` row for `group_id` before replacing or
+    /// removing the parent Group.
+    GroupMembersDelete {
+        group_id: Id,
+    },
+    BoardUpsert(Box<BoardRow>),
+    BoardDelete(Id),
+    BoardGrantUpsert(Box<BoardGrantRow>),
+    /// Deletes every `board_grants` row for `board_id` before replacing or
+    /// removing the parent Board.
+    BoardGrantsDelete {
+        board_id: Id,
+    },
+    StandingWorkUpsert(Box<StandingWorkRow>),
+    StandingWorkDelete(Id),
 }
 
 impl ProjectionMutation {
@@ -1381,7 +1920,6 @@ impl ProjectionMutation {
         matches!(
             self,
             Self::MessageDelete(_)
-                | Self::MessageCursorDelete { .. }
                 | Self::MessageScopeDelete { .. }
                 | Self::GroupThreadsDelete { .. }
                 | Self::ApprovalBotDelete { .. }
@@ -1408,6 +1946,15 @@ impl ProjectionMutation {
                 | Self::VaultRequestDelete(_)
                 | Self::VaultRequestBotDelete { .. }
                 | Self::VaultRequestScopeDelete { .. }
+                | Self::BotDelete(_)
+                | Self::ComputerDelete(_)
+                | Self::ComputerGrantDelete { .. }
+                | Self::ChatDelete(_)
+                | Self::GroupDelete(_)
+                | Self::GroupMembersDelete { .. }
+                | Self::BoardDelete(_)
+                | Self::BoardGrantsDelete { .. }
+                | Self::StandingWorkDelete(_)
         )
     }
 
@@ -1415,16 +1962,8 @@ impl ProjectionMutation {
         match self {
             Self::MessageUpsert(row) => row.key(),
             Self::MessageDelete(id) => ProjectionRowKey::text(ProjectionTable::Messages, *id),
-            Self::MessageCursorUpsert(row) => row.key(),
-            Self::MessageCursorDelete { message_id, seq } => ProjectionRowKey {
-                table: ProjectionTable::MessageCursors,
-                parts: vec![ProjectionKey::Reconcile(format!(
-                    "message:{message_id}:{}",
-                    seq.as_i64()
-                ))],
-            },
             Self::MessageScopeDelete { chat_id } => ProjectionRowKey {
-                table: ProjectionTable::MessageCursors,
+                table: ProjectionTable::Messages,
                 parts: vec![ProjectionKey::Reconcile(format!("chat:{chat_id}"))],
             },
             Self::GroupThreadsDelete { group_id } => ProjectionRowKey {
@@ -1550,13 +2089,47 @@ impl ProjectionMutation {
                 parts: vec![ProjectionKey::Reconcile(format!("chat:{chat_id}"))],
             },
             Self::VaultUseUpsert(row) => row.key(),
+            Self::BotUpsert(row) => row.key(),
+            Self::BotDelete(id) => ProjectionRowKey::text(ProjectionTable::Bots, *id),
+            Self::ComputerUpsert(row) => row.key(),
+            Self::ComputerDelete(id) => ProjectionRowKey::text(ProjectionTable::Computers, *id),
+            Self::ComputerGrantUpsert(row) => row.key(),
+            Self::ComputerGrantDelete {
+                computer_id,
+                bot_id,
+            } => ProjectionRowKey {
+                table: ProjectionTable::ComputerGrants,
+                parts: vec![
+                    ProjectionKey::Text(computer_id.to_string()),
+                    ProjectionKey::Text(bot_id.to_string()),
+                ],
+            },
+            Self::ChatUpsert(row) => row.key(),
+            Self::ChatDelete(id) => ProjectionRowKey::text(ProjectionTable::Chats, *id),
+            Self::GroupUpsert(row) => row.key(),
+            Self::GroupDelete(id) => ProjectionRowKey::text(ProjectionTable::Groups, *id),
+            Self::GroupMemberUpsert(row) => row.key(),
+            Self::GroupMembersDelete { group_id } => ProjectionRowKey {
+                table: ProjectionTable::GroupMembers,
+                parts: vec![ProjectionKey::Reconcile(format!("group:{group_id}"))],
+            },
+            Self::BoardUpsert(row) => row.key(),
+            Self::BoardDelete(id) => ProjectionRowKey::text(ProjectionTable::Boards, *id),
+            Self::BoardGrantUpsert(row) => row.key(),
+            Self::BoardGrantsDelete { board_id } => ProjectionRowKey {
+                table: ProjectionTable::BoardGrants,
+                parts: vec![ProjectionKey::Reconcile(format!("board:{board_id}"))],
+            },
+            Self::StandingWorkUpsert(row) => row.key(),
+            Self::StandingWorkDelete(id) => {
+                ProjectionRowKey::text(ProjectionTable::StandingWorks, *id)
+            }
         }
     }
 
     pub fn row(&self) -> Option<&dyn ProjectionRow> {
         match self {
             Self::MessageUpsert(row) => Some(row.as_ref()),
-            Self::MessageCursorUpsert(row) => Some(row.as_ref()),
             Self::ThreadUpsert(row) => Some(row.as_ref()),
             Self::FileUpsert(row) => Some(row.as_ref()),
             Self::FileScopeUpsert(row) => Some(row.as_ref()),
@@ -1573,6 +2146,15 @@ impl ProjectionMutation {
             Self::MemoryUpsert(row) => Some(row.as_ref()),
             Self::VaultRequestUpsert(row) => Some(row.as_ref()),
             Self::VaultUseUpsert(row) => Some(row.as_ref()),
+            Self::BotUpsert(row) => Some(row.as_ref()),
+            Self::ComputerUpsert(row) => Some(row.as_ref()),
+            Self::ComputerGrantUpsert(row) => Some(row.as_ref()),
+            Self::ChatUpsert(row) => Some(row.as_ref()),
+            Self::GroupUpsert(row) => Some(row.as_ref()),
+            Self::GroupMemberUpsert(row) => Some(row.as_ref()),
+            Self::BoardUpsert(row) => Some(row.as_ref()),
+            Self::BoardGrantUpsert(row) => Some(row.as_ref()),
+            Self::StandingWorkUpsert(row) => Some(row.as_ref()),
             _ => None,
         }
     }

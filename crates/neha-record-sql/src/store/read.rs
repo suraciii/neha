@@ -3,17 +3,17 @@
 //! The pure request/response types and the `StoreReader` front half live in
 //! `neha-record::store::read`; the row decoders stay beside `DbRow`.
 
-use neha::id::Id;
 use neha::record::RunStatus;
 use neha::usage::Usage;
 
 use super::sql_error::SqlError as StoreError;
 use crate::db::DbRow;
-use crate::entities::{ENTITY_DTO_VERSION, EntityKindName};
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MemoryRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
     VaultRequestRow,
 };
+#[cfg(any(test, feature = "test-support"))]
+use neha::id::Id;
 #[cfg(any(test, feature = "test-support"))]
 use neha::record::{Author, EventDraft, EventKind, StandingOutcome};
 #[cfg(any(test, feature = "test-support"))]
@@ -442,31 +442,6 @@ impl FromDbRow for PushMessage {
             reply_to: optional_id(row.get_opt_str("reply_to_id")?)?,
         })
     }
-}
-
-pub fn push_bot_name_from_row(row: &DbRow) -> Result<(Id, String), StoreError> {
-    // Push needs only the display name. Validate the authoritative DTO version
-    // and row identity without decoding or returning instructions and the rest
-    // of the Bot configuration.
-    let bot = id(row.get_str("entity_id")?)?;
-    let dto_version = row.get_int("dto_version")?;
-    if dto_version != i64::from(ENTITY_DTO_VERSION) {
-        return Err(corrupt("a projected Bot has an unsupported DTO version").into());
-    }
-    let entity = row.get_opt_str("entity")?;
-    let identity = row.get_opt_str("identity")?;
-    if entity.as_deref() != Some(EntityKindName::Bot.as_str())
-        || identity.as_deref() != Some(bot.to_string().as_str())
-    {
-        return Err(corrupt("a projected Bot identity does not match its row").into());
-    }
-    let name_type = row.get_opt_str("name_type")?;
-    let name = row.get_opt_str("name")?;
-    if name_type.as_deref() != Some("string") {
-        return Err(corrupt("a projected Bot has no string name").into());
-    }
-    let name = name.ok_or_else(|| StoreError::from(corrupt("a projected Bot has no name")))?;
-    Ok((bot, name))
 }
 
 impl FromDbRow for ProjectionRecentRun {
@@ -960,7 +935,7 @@ mod tests {
     use neha::id::Id;
     use neha::record::StandingOutcome;
 
-    use super::{push_bot_name_from_row, search_like_pattern, sqlite_fts_query};
+    use super::{search_like_pattern, sqlite_fts_query};
 
     #[test]
     fn search_quotes_keep_literal_punctuation() {
@@ -989,69 +964,5 @@ mod tests {
         .unwrap();
         assert_eq!(baselines, [run].into_iter().collect());
         assert!(super::standing_baseline_runs(["{not json".to_owned()]).is_none());
-    }
-
-    #[tokio::test]
-    async fn push_bot_names_require_the_current_dto_and_matching_identity() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        let bot = Id::new();
-        for (version, entity, identity, name_type, valid) in [
-            (
-                1_i64,
-                Some("bot"),
-                Some(bot.to_string()),
-                Some("string"),
-                true,
-            ),
-            (
-                2_i64,
-                Some("bot"),
-                Some(bot.to_string()),
-                Some("string"),
-                false,
-            ),
-            (
-                1_i64,
-                Some("user"),
-                Some(bot.to_string()),
-                Some("string"),
-                false,
-            ),
-            (
-                1_i64,
-                Some("bot"),
-                Some(Id::new().to_string()),
-                Some("string"),
-                false,
-            ),
-            (
-                1_i64,
-                Some("bot"),
-                Some(bot.to_string()),
-                Some("number"),
-                false,
-            ),
-        ] {
-            let row = sqlx::query(
-                "SELECT ? AS entity_id, ? AS dto_version, ? AS entity, \
-                 ? AS identity, ? AS name, ? AS name_type",
-            )
-            .bind(bot.to_string())
-            .bind(version)
-            .bind(entity)
-            .bind(identity)
-            .bind(Some("Scout"))
-            .bind(name_type)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            let decoded = push_bot_name_from_row(&crate::db::DbRow::Sqlite(row));
-            if valid {
-                assert_eq!(decoded.unwrap(), (bot, "Scout".to_owned()));
-            } else {
-                assert!(decoded.is_err());
-            }
-        }
-        pool.close().await;
     }
 }

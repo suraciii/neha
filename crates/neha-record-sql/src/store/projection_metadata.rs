@@ -13,10 +13,13 @@ use neha::time::Timestamp;
 use serde::Serialize;
 
 use crate::db::DbExec;
+#[cfg(feature = "postgres")]
+use crate::entities::DualWriteOptions;
 use crate::entities::{EntityMaterializer, write_entities};
 use crate::projection::{
-    HotProjectionRows, HydratedProjectionTrust, ProjectionMetadata, ProjectionTable,
-    StoredActiveRunChildrenRow, StoredEntityRow, StoredVaultRunGrantRow, writer,
+    BoardGrantRow, BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, GroupMemberRow,
+    GroupRow, HotProjectionRows, HydratedProjectionTrust, ProjectionMetadata, ProjectionTable,
+    StandingWorkRow, StoredActiveRunChildrenRow, StoredEntityRow, StoredVaultRunGrantRow, writer,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::state::{State, WakeupState};
@@ -229,7 +232,8 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
 
 /// Loads all retained `space_entities` rows inside the caller's read snapshot,
 /// skipping retired large-collection kinds (`memory`, `vault_request`, `vault_use`)
-/// whose authority moved to dedicated relational tables in schema 50.
+/// promoted in schema 50 and Batch 1 core runtime entity kinds (`bot`, `computer`,
+/// `computer_grant`, `chat`, `group`, `board`, `standing_work`) promoted in schema 51.
 pub async fn load_stored_entities(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<StoredEntityRow>, StoreError> {
@@ -240,7 +244,11 @@ pub async fn load_stored_entities(
              FROM space_entities WHERE ",
         )
         .where_space()
-        .push("kind NOT IN ('memory', 'vault_request', 'vault_use') ORDER BY kind, entity_id");
+        .push(
+            "kind NOT IN ('memory', 'vault_request', 'vault_use', \
+             'bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work') \
+             ORDER BY kind, entity_id",
+        );
     let entity_rows = exec.fetch_all(entity_q).await?;
     entity_rows
         .into_iter()
@@ -326,10 +334,280 @@ pub async fn load_hot_projection_rows(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
+    let mut bots_q = exec.sql();
+    bots_q
+        .push(
+            "SELECT bot_id, owner_id, access_json, manage_bots, name, description, \
+             instructions, workspace_dir, computer_id, chat_id, created, full_access, \
+             grants_json, read_grants_json, computer_access_json, thinking, model_id, \
+             model_name, skills_json, mcps_json, picture_json, response_mode FROM bots",
+        )
+        .where_space_only()
+        .push(" ORDER BY bot_id ASC");
+    let bots = exec
+        .fetch_all(bots_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(BotRow {
+                bot_id: row.get_str("bot_id")?,
+                owner_id: row.get_str("owner_id")?,
+                access_json: row.get_str("access_json")?,
+                manage_bots: row.get_int("manage_bots")?,
+                name: row.get_str("name")?,
+                description: row.get_opt_str("description")?,
+                instructions: row.get_opt_str("instructions")?,
+                workspace_dir: row.get_opt_str("workspace_dir")?,
+                computer_id: row.get_str("computer_id")?,
+                chat_id: row.get_str("chat_id")?,
+                created: row.get_i64("created")?,
+                full_access: row.get_int("full_access")?,
+                grants_json: row.get_str("grants_json")?,
+                read_grants_json: row.get_str("read_grants_json")?,
+                computer_access_json: row.get_str("computer_access_json")?,
+                thinking: row.get_opt_str("thinking")?,
+                model_id: row.get_opt_str("model_id")?,
+                model_name: row.get_opt_str("model_name")?,
+                skills_json: row.get_str("skills_json")?,
+                mcps_json: row.get_str("mcps_json")?,
+                picture_json: row.get_opt_str("picture_json")?,
+                response_mode: row.get_str("response_mode")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut computers_q = exec.sql();
+    computers_q
+        .push(
+            "SELECT computer_id, owner_id, kind, workspace, name, sharing, is_space, \
+             ssh_json, execution_policy, screen_geometry FROM computers",
+        )
+        .where_space_only()
+        .push(" ORDER BY computer_id ASC");
+    let computers = exec
+        .fetch_all(computers_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ComputerRow {
+                computer_id: row.get_str("computer_id")?,
+                owner_id: row.get_str("owner_id")?,
+                kind: row.get_str("kind")?,
+                workspace: row.get_opt_str("workspace")?,
+                name: row.get_str("name")?,
+                sharing: row.get_str("sharing")?,
+                is_space: row.get_int("is_space")?,
+                ssh_json: row.get_opt_str("ssh_json")?,
+                execution_policy: row.get_opt_str("execution_policy")?,
+                screen_geometry: row.get_opt_str("screen_geometry")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut computer_grants_q = exec.sql();
+    computer_grants_q
+        .push("SELECT computer_id, bot_id FROM computer_grants")
+        .where_space_only()
+        .push(" ORDER BY computer_id ASC, bot_id ASC");
+    let computer_grants = exec
+        .fetch_all(computer_grants_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ComputerGrantRow {
+                computer_id: row.get_str("computer_id")?,
+                bot_id: row.get_str("bot_id")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut chats_q = exec.sql();
+    chats_q
+        .push(
+            "SELECT chat_id, owner_id, bot_id, status, active_run_id, plan_json, \
+             waiting_json, failed FROM chats",
+        )
+        .where_space_only()
+        .push(" ORDER BY chat_id ASC");
+    let chats = exec
+        .fetch_all(chats_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ChatRow {
+                chat_id: row.get_str("chat_id")?,
+                owner_id: row.get_str("owner_id")?,
+                bot_id: row.get_str("bot_id")?,
+                status: row.get_str("status")?,
+                active_run_id: row.get_opt_str("active_run_id")?,
+                plan_json: row.get_opt_str("plan_json")?,
+                waiting_json: row.get_opt_str("waiting_json")?,
+                failed: row.get_int("failed")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut groups_q = exec.sql();
+    groups_q
+        .push(
+            "SELECT group_id, owner_id, name, description, created, everyone_role, status, \
+             active_runs_json, deleted_bots_json, board_id, canvas_json, failed FROM groups",
+        )
+        .where_space_only()
+        .push(" ORDER BY group_id ASC");
+    let groups = exec
+        .fetch_all(groups_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(GroupRow {
+                group_id: row.get_str("group_id")?,
+                owner_id: row.get_str("owner_id")?,
+                name: row.get_str("name")?,
+                description: row.get_opt_str("description")?,
+                created: row.get_i64("created")?,
+                everyone_role: row.get_opt_str("everyone_role")?,
+                status: row.get_str("status")?,
+                active_runs_json: row.get_str("active_runs_json")?,
+                deleted_bots_json: row.get_str("deleted_bots_json")?,
+                board_id: row.get_opt_str("board_id")?,
+                canvas_json: row.get_opt_str("canvas_json")?,
+                failed: row.get_int("failed")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut group_members_q = exec.sql();
+    group_members_q
+        .push(
+            "SELECT group_id, member_kind, member_id, role, added_by, subscription, ordinal \
+             FROM group_members",
+        )
+        .where_space_only()
+        .push(" ORDER BY group_id ASC, ordinal ASC, member_kind ASC, member_id ASC");
+    let group_members = exec
+        .fetch_all(group_members_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(GroupMemberRow {
+                group_id: row.get_str("group_id")?,
+                member_kind: row.get_str("member_kind")?,
+                member_id: row.get_str("member_id")?,
+                role: row.get_str("role")?,
+                added_by: row.get_opt_str("added_by")?,
+                subscription: row.get_opt_str("subscription")?,
+                ordinal: row.get_int("ordinal")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut boards_q = exec.sql();
+    boards_q
+        .push(
+            "SELECT board_id, owner_id, name, description, claimants_json, tags_json, created, \
+             standalone, everyone_role, archived, canvas_json, deleted_bots_json, failed \
+             FROM boards",
+        )
+        .where_space_only()
+        .push(" ORDER BY board_id ASC");
+    let boards = exec
+        .fetch_all(boards_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(BoardRow {
+                board_id: row.get_str("board_id")?,
+                owner_id: row.get_str("owner_id")?,
+                name: row.get_str("name")?,
+                description: row.get_opt_str("description")?,
+                claimants_json: row.get_str("claimants_json")?,
+                tags_json: row.get_str("tags_json")?,
+                created: row.get_i64("created")?,
+                standalone: row.get_int("standalone")?,
+                everyone_role: row.get_opt_str("everyone_role")?,
+                archived: row.get_int("archived")?,
+                canvas_json: row.get_opt_str("canvas_json")?,
+                deleted_bots_json: row.get_str("deleted_bots_json")?,
+                failed: row.get_int("failed")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut board_grants_q = exec.sql();
+    board_grants_q
+        .push(
+            "SELECT board_id, principal_kind, principal_id, role, added_by, subscription, ordinal \
+             FROM board_grants",
+        )
+        .where_space_only()
+        .push(" ORDER BY board_id ASC, ordinal ASC, principal_kind ASC, principal_id ASC");
+    let board_grants = exec
+        .fetch_all(board_grants_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(BoardGrantRow {
+                board_id: row.get_str("board_id")?,
+                principal_kind: row.get_str("principal_kind")?,
+                principal_id: row.get_str("principal_id")?,
+                role: row.get_str("role")?,
+                added_by: row.get_opt_str("added_by")?,
+                subscription: row.get_opt_str("subscription")?,
+                ordinal: row.get_int("ordinal")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    let mut standing_works_q = exec.sql();
+    standing_works_q
+        .push(
+            "SELECT work_id, bot_id, conversation_id, creator_id, name, trigger_json, prompt, \
+             prompt_author_id, time_zone, paused, done, next_due, failures, seq, \
+             trigger_generation, last_failed_run_id, fingerprint FROM standing_works",
+        )
+        .where_space_only()
+        .push(" ORDER BY work_id ASC");
+    let standing_works = exec
+        .fetch_all(standing_works_q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(StandingWorkRow {
+                work_id: row.get_str("work_id")?,
+                bot_id: row.get_str("bot_id")?,
+                conversation_id: row.get_str("conversation_id")?,
+                creator_id: row.get_str("creator_id")?,
+                name: row.get_str("name")?,
+                trigger_json: row.get_str("trigger_json")?,
+                prompt: row.get_str("prompt")?,
+                prompt_author_id: row.get_opt_str("prompt_author_id")?,
+                time_zone: row.get_str("time_zone")?,
+                paused: row.get_int("paused")?,
+                done: row.get_int("done")?,
+                next_due: row.get_opt_i64("next_due")?,
+                failures: row.get_int("failures")?,
+                seq: row.get_i64("seq")?,
+                trigger_generation: row.get_i64("trigger_generation")?,
+                last_failed_run_id: row.get_opt_str("last_failed_run_id")?,
+                fingerprint: row.get_opt_str("fingerprint")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
     Ok(HotProjectionRows {
         active_runs,
         active_run_actions,
         vault_run_grants,
+        bots,
+        computers,
+        computer_grants,
+        chats,
+        groups,
+        group_members,
+        boards,
+        board_grants,
+        standing_works,
     })
 }
 
@@ -400,8 +678,7 @@ pub async fn read_projection_metadata(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
         )));
     }
-    let additive_projections_present =
-        tables.contains("proj_file_scopes") && tables.contains("proj_message_cursors");
+    let additive_projections_present = tables.contains("proj_file_scopes");
 
     let mut metadata = ProjectionMetadata {
         last_seq,
@@ -480,7 +757,7 @@ pub async fn delete_projection_table_batch(
 }
 
 /// Hydrates Hot [`State`] and [`WakeupState`] from `space_entities` and the
-/// four Hot projection tables at `expected_seq` inside the caller's read
+/// canonical Hot projection tables at `expected_seq` inside the caller's read
 /// snapshot. Returns `Ok(None)` when the persisted checkpoint cannot be
 /// validated cleanly so an unpruned rebuild can fall back to seq0.
 pub async fn hydrate_resume_state(
@@ -554,7 +831,7 @@ pub async fn finalize_rebuild_in_tx(
 pub async fn rebuild_projections_in_tx(
     exec: &mut DbExec<'_>,
     omit_run_actions_json: bool,
-    dual_write_large_collections: bool,
+    dual_write: DualWriteOptions,
 ) -> Result<(State, Seq), StoreError> {
     let floor_seq = auxiliary::read_floor_seq(exec).await?;
     if floor_seq > Seq::ZERO {
@@ -592,7 +869,7 @@ pub async fn rebuild_projections_in_tx(
             Timestamp::now(),
             Some(preload),
             omit_run_actions_json,
-            dual_write_large_collections,
+            dual_write,
         )
         .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
         write_rebuild_batch(exec, &plan).await?;
@@ -607,20 +884,39 @@ pub async fn rebuild_projections_in_tx(
         )));
     }
     finalize_rebuild_in_tx(exec, &state, applied_seq, last).await?;
-    if dual_write_large_collections {
+    if dual_write.large_collections {
         write_v50_tables_seq(exec, last).await?;
+    }
+    if dual_write.core_entities {
+        write_v51_tables_seq(exec, last).await?;
     }
     Ok((state, last))
 }
 
 /// Stamps `meta('v50_tables_seq') = seq` inside the caller's write transaction
-/// during a PostgreSQL schema 49 -> 50 rolling upgrade so open-time failover
-/// reconciliation detects any writes made by an N-1 (schema 49) Pod.
+/// during a PostgreSQL schema 49 -> 50/51 rolling upgrade so open-time failover
+/// reconciliation detects any writes made by a schema 49 Pod.
 #[cfg(feature = "postgres")]
 pub async fn write_v50_tables_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
     let mut q = exec.sql();
     q.insert("meta")
         .col("key", "v50_tables_seq")
+        .col("value", seq.as_i64().to_string())
+        .finish()
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Stamps `meta('v51_tables_seq') = seq` inside the caller's write transaction
+/// during a PostgreSQL schema 49/50 -> 51 rolling upgrade so open-time failover
+/// reconciliation detects any writes made by an N-1 (schema 50) or N-2 (schema 49) Pod.
+#[cfg(feature = "postgres")]
+pub async fn write_v51_tables_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("meta")
+        .col("key", "v51_tables_seq")
         .col("value", seq.as_i64().to_string())
         .finish()
         .on_conflict(&["key"])

@@ -1307,9 +1307,7 @@ fn model_message_with_text(
 ///
 /// The prompt is built from `proj_messages`, whose row for one Message ID is
 /// its last write across the Space. A compaction summarizes a prefix of this
-/// list, so this captured cursor is the only correct `up_to_seq`: re-deriving
-/// cursors from `proj_message_cursors` in the Chat and range can include a
-/// cursor the prompt does not show.
+/// list, so this captured cursor is the only correct `up_to_seq`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryCursor {
     pub seq: Seq,

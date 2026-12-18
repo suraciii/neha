@@ -166,14 +166,25 @@ pub struct StoredVaultRunGrantRow {
 }
 
 /// Authoritative projection rows read inside the same cold-open snapshot as
-/// `space_entities` to hydrate active-run state without duplicating large
-/// collections (`tasks`, `approvals`, `page_acls`, `memories`,
-/// `vault_requests`, `vault_uses`) into Hot memory.
+/// `space_entities` to hydrate active-run state and Batch 1 core runtime
+/// entities (`bots`, `computers`, `computer_grants`, `chats`, `groups`,
+/// `group_members`, `boards`, `board_grants`, `standing_works`) without
+/// duplicating large collections (`tasks`, `approvals`, `page_acls`,
+/// `memories`, `vault_requests`, `vault_uses`) into Hot memory.
 #[derive(Clone, Debug, Default)]
 pub struct HotProjectionRows {
     pub active_runs: Vec<StoredActiveRunChildrenRow>,
     pub active_run_actions: Vec<crate::projection::ActionRow>,
     pub vault_run_grants: Vec<StoredVaultRunGrantRow>,
+    pub bots: Vec<crate::projection::BotRow>,
+    pub computers: Vec<crate::projection::ComputerRow>,
+    pub computer_grants: Vec<crate::projection::ComputerGrantRow>,
+    pub chats: Vec<crate::projection::ChatRow>,
+    pub groups: Vec<crate::projection::GroupRow>,
+    pub group_members: Vec<crate::projection::GroupMemberRow>,
+    pub boards: Vec<crate::projection::BoardRow>,
+    pub board_grants: Vec<crate::projection::BoardGrantRow>,
+    pub standing_works: Vec<crate::projection::StandingWorkRow>,
 }
 
 /// A consistent snapshot of the cursor, trust markers, and required DTO rows.

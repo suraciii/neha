@@ -441,9 +441,7 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
         })
         .unwrap();
 
-    let encoded = EntityPayload::Computer(ComputerDto::from(&replayed.computers[&id]))
-        .encode(&id.to_string())
-        .unwrap();
+    let row = crate::projection::ComputerRow::from_view(&replayed.computers[&id]).unwrap();
     let settings = EntityPayload::SpaceSettings(SpaceSettingsDto {
         singleton: (),
         default_thinking: None,
@@ -459,23 +457,17 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
     .encode("singleton")
     .unwrap();
     let hydrated = super::hydrate_hot_state(
-        &[
-            StoredEntityRow {
-                kind: EntityKindName::SpaceSettings.as_str().to_owned(),
-                entity_id: "singleton".to_owned(),
-                dto_version: ENTITY_DTO_VERSION.into(),
-                data_json: settings,
-                updated_seq: 0,
-            },
-            StoredEntityRow {
-                kind: "computer".to_owned(),
-                entity_id: id.to_string(),
-                dto_version: ENTITY_DTO_VERSION.into(),
-                data_json: encoded,
-                updated_seq: 1,
-            },
-        ],
-        &HotProjectionRows::default(),
+        &[StoredEntityRow {
+            kind: EntityKindName::SpaceSettings.as_str().to_owned(),
+            entity_id: "singleton".to_owned(),
+            dto_version: ENTITY_DTO_VERSION.into(),
+            data_json: settings,
+            updated_seq: 0,
+        }],
+        &HotProjectionRows {
+            computers: vec![row],
+            ..HotProjectionRows::default()
+        },
     )
     .unwrap();
 
@@ -560,28 +552,26 @@ fn a_local_execution_policy_survives_hydration() {
         data_json: payload.to_string(),
         updated_seq: 1,
     };
+    let dto: ComputerDto = serde_json::from_value(json!({
+        "entity": "computer",
+        "id": id,
+        "owner": owner,
+        "kind": "local",
+        "workspace": "/home/ada/Neha",
+        "name": "Laptop",
+        "execution_policy": "ask_every",
+    }))
+    .unwrap();
     let state = super::hydrate_hot_state(
-        &[
-            row(
-                EntityKindName::SpaceSettings,
-                "singleton".to_owned(),
-                &json!({}),
-            ),
-            row(
-                EntityKindName::Computer,
-                id.to_string(),
-                &json!({
-                    "entity": "computer",
-                    "id": id,
-                    "owner": owner,
-                    "kind": "local",
-                    "workspace": "/home/ada/Neha",
-                    "name": "Laptop",
-                    "execution_policy": "ask_every",
-                }),
-            ),
-        ],
-        &HotProjectionRows::default(),
+        &[row(
+            EntityKindName::SpaceSettings,
+            "singleton".to_owned(),
+            &json!({}),
+        )],
+        &HotProjectionRows {
+            computers: vec![crate::projection::ComputerRow::from_dto(&dto).unwrap()],
+            ..HotProjectionRows::default()
+        },
     )
     .unwrap();
     assert_eq!(
@@ -617,25 +607,36 @@ fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached(
         data_json: payload.to_string(),
         updated_seq: 1,
     };
+    let board_dto: BoardDto = serde_json::from_value(data.clone()).unwrap();
+    let board_view = neha_record::state::BoardView::from(board_dto);
+    let legacy_dto: BoardDto = serde_json::from_value(json!({
+        "entity": "board",
+        "board": legacy, "owner": owner, "name": "Old", "claimants": [], "tags": [],
+        "created": Timestamp::UNIX_EPOCH,
+    }))
+    .unwrap();
+    let legacy_view = neha_record::state::BoardView::from(legacy_dto);
     let state = super::hydrate_hot_state(
-        &[
-            row(
-                EntityKindName::SpaceSettings,
-                "singleton".to_owned(),
-                &json!({}),
-            ),
-            row(EntityKindName::Board, board.to_string(), &data),
-            row(
-                EntityKindName::Board,
-                legacy.to_string(),
-                &json!({
-                    "entity": "board",
-                    "board": legacy, "owner": owner, "name": "Old", "claimants": [], "tags": [],
-                    "created": Timestamp::UNIX_EPOCH,
-                }),
-            ),
-        ],
-        &HotProjectionRows::default(),
+        &[row(
+            EntityKindName::SpaceSettings,
+            "singleton".to_owned(),
+            &json!({}),
+        )],
+        &HotProjectionRows {
+            boards: vec![
+                crate::projection::BoardRow::from_view(&board_view, false).unwrap(),
+                crate::projection::BoardRow::from_view(&legacy_view, false).unwrap(),
+            ],
+            board_grants: board_view
+                .members
+                .iter()
+                .enumerate()
+                .map(|(ordinal, grant)| {
+                    crate::projection::BoardGrantRow::from_view(board, grant, ordinal).unwrap()
+                })
+                .collect(),
+            ..HotProjectionRows::default()
+        },
     )
     .unwrap();
     let old = &state.boards[&legacy];
@@ -650,7 +651,17 @@ fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached(
     overlay.begin_event(seq(2));
     overlay.insert_board(board, state.boards[&board].clone());
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
+    // Dual-write mode (pre-contract PG) still persists Board rows in `space_entities`.
+    let mutations = EntityMaterializer::mutations_with_options(
+        &overlay.into_delta(),
+        &base,
+        &[],
+        crate::entities::DualWriteOptions {
+            large_collections: false,
+            core_entities: true,
+        },
+    )
+    .unwrap();
     let saved = find(&mutations, EntityKindName::Board, &board.to_string());
     let EntityChange::Upsert { data_json, .. } = &saved.change else {
         panic!("the Board must be persisted");
@@ -1985,7 +1996,16 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
     overlay.remove_group(&group);
     overlay.remove_group_threads(group);
     overlay.commit_event();
-    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
+    let mutations = EntityMaterializer::mutations_with_options(
+        &overlay.into_delta(),
+        &base,
+        &[],
+        crate::entities::DualWriteOptions {
+            large_collections: false,
+            core_entities: true,
+        },
+    )
+    .unwrap();
     assert!(mutations.iter().any(|mutation| {
         mutation.kind == EntityKindName::Group
             && matches!(mutation.change, EntityChange::Delete { .. })
@@ -2101,42 +2121,39 @@ fn locked_bot_folders_survive_materialization_and_hydration() {
         data_json: payload.to_string(),
         updated_seq: 1,
     };
+    let computer_dto: ComputerDto = serde_json::from_value(json!({
+        "entity": "computer",
+        "id": computer,
+        "owner": owner,
+        "kind": "local",
+        "workspace": "/home/ada/Neha",
+        "name": "Laptop",
+        "default_working_dir": "/home/ada/project",
+    }))
+    .unwrap();
+    let bot_dto: BotDto = serde_json::from_value(json!({
+        "entity": "bot",
+        "id": bot,
+        "owner": owner,
+        "name": "Scout",
+        "computer": computer,
+        "chat": Id::new(),
+        "workspace_dir": "Scout",
+        "working_dir": "/home/ada/project",
+    }))
+    .unwrap();
+    let bot_view = BotView::from(bot_dto);
     let state = super::hydrate_hot_state(
-        &[
-            row(
-                EntityKindName::SpaceSettings,
-                "singleton".to_owned(),
-                &json!({}),
-            ),
-            row(
-                EntityKindName::Computer,
-                computer.to_string(),
-                &json!({
-                    "entity": "computer",
-                    "id": computer,
-                    "owner": owner,
-                    "kind": "local",
-                    "workspace": "/home/ada/Neha",
-                    "name": "Laptop",
-                    "default_working_dir": "/home/ada/project",
-                }),
-            ),
-            row(
-                EntityKindName::Bot,
-                bot.to_string(),
-                &json!({
-                    "entity": "bot",
-                    "id": bot,
-                    "owner": owner,
-                    "name": "Scout",
-                    "computer": computer,
-                    "chat": Id::new(),
-                    "workspace_dir": "Scout",
-                    "working_dir": "/home/ada/project",
-                }),
-            ),
-        ],
-        &HotProjectionRows::default(),
+        &[row(
+            EntityKindName::SpaceSettings,
+            "singleton".to_owned(),
+            &json!({}),
+        )],
+        &HotProjectionRows {
+            computers: vec![crate::projection::ComputerRow::from_dto(&computer_dto).unwrap()],
+            bots: vec![crate::projection::BotRow::from_view(&bot_view).unwrap()],
+            ..HotProjectionRows::default()
+        },
     )
     .unwrap();
     assert_eq!(state.computers[&computer].workspace, "/home/ada/Neha");

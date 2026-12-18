@@ -27,12 +27,11 @@ use crate::store::{AppendRequest, ProjectedStore, Store};
 
 use super::*;
 
-const PROJECTION_TABLES: [&str; 18] = [
+const PROJECTION_TABLES: [&str; 26] = [
     "proj_messages",
     "proj_threads",
     "proj_files",
     "proj_file_scopes",
-    "proj_message_cursors",
     "proj_runs",
     "proj_run_actions",
     "proj_approvals",
@@ -46,6 +45,15 @@ const PROJECTION_TABLES: [&str; 18] = [
     "memories",
     "vault_requests",
     "vault_uses",
+    "bots",
+    "computers",
+    "computer_grants",
+    "chats",
+    "groups",
+    "group_members",
+    "boards",
+    "board_grants",
+    "standing_works",
 ];
 
 #[test]
@@ -367,7 +375,6 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
 
     for (table, expected) in [
         ("proj_messages", 2),
-        ("proj_message_cursors", 2),
         ("proj_files", 1),
         ("proj_file_scopes", 1),
         ("proj_runs", 1),
@@ -382,6 +389,9 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
         ("proj_standing_firings", 0),
         ("proj_group_bot_activity", 0),
         ("proj_messages_fts", 2),
+        ("bots", 1),
+        ("computers", 1),
+        ("chats", 1),
     ] {
         assert_eq!(count(&pool, table).await, expected, "{table}");
     }
@@ -833,7 +843,6 @@ async fn sqlite_page_and_bot_deletes_cascade_without_deleting_question_history()
     ])).await.unwrap();
     for table in [
         "proj_messages",
-        "proj_message_cursors",
         "proj_files",
         "proj_file_scopes",
         "proj_runs",
@@ -843,6 +852,8 @@ async fn sqlite_page_and_bot_deletes_cascade_without_deleting_question_history()
         "proj_page_versions",
         "proj_compactions",
         "proj_messages_fts",
+        "bots",
+        "chats",
     ] {
         assert_eq!(count(&pool, table).await, 0, "{table}");
     }
@@ -1148,14 +1159,21 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
         .unwrap();
         assert_eq!(entities, 0, "Run {run} kept an entity");
     }
-    let survivor: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities WHERE kind = 'bot' AND entity_id = ?",
-    )
-    .bind(survivor_bot.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(survivor, 1, "the surviving Bot's entity must stay");
+    let survivor: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bots WHERE bot_id = ?")
+        .bind(survivor_bot.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(survivor, 1, "the surviving Bot row must stay");
+    let legacy_bots: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'bot'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        legacy_bots, 0,
+        "retired bot rows must not enter space_entities"
+    );
 
     drop(projected);
     record.rebuild_projections().await.unwrap();
@@ -1560,26 +1578,6 @@ async fn sqlite_repeated_message_id_in_one_batch_keeps_the_last_row() {
     assert_eq!(text, "second");
     assert_eq!(stored_seq, 6);
     assert_eq!(count(&pool, "events").await, 6);
-    // The append-only cursor log keeps both writes at their own cursors. The
-    // bounded reader returns the prompt's last-wins set, so the whole range
-    // yields only the later write and an earlier range yields only the earlier
-    // one.
-    let cursors: Vec<(String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT text, seq, bot_id FROM proj_message_cursors \
-         WHERE chat_id = ? ORDER BY seq",
-    )
-    .bind(chat.to_string())
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        cursors,
-        [
-            ("first".to_owned(), 5, None),
-            ("second".to_owned(), 6, None)
-        ],
-        "the cursor log keeps both writes while proj_messages keeps the last"
-    );
     pool.close().await;
 }
 
@@ -1992,19 +1990,6 @@ async fn sqlite_compaction_boundary_ignores_a_cross_chat_rewrite() {
         [9, 10].map(|seq| Seq::from_i64(seq).unwrap()),
         "the prompt drops the cross-Chat rewrite"
     );
-    let legacy: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(seq) FROM proj_message_cursors WHERE chat_id = ? AND message_id = ?",
-    )
-    .bind(chat.to_string())
-    .bind(repeated.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        legacy,
-        Some(8),
-        "the cursor log still holds this Chat's old cursor"
-    );
     let snapshot = prompt_snapshot(chat, bot, owner, 10, prompt_messages);
     let visible = neha_bot::run::history_cursors_from_snapshot(&snapshot, None);
     assert_eq!(
@@ -2088,20 +2073,6 @@ async fn sqlite_compaction_boundary_ignores_a_rewrite_after_the_cutoff() {
             .collect::<Vec<_>>(),
         [6, 7].map(|seq| Seq::from_i64(seq).unwrap()),
         "the prompt drops the rewrite after the cutoff"
-    );
-    let legacy: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(seq) FROM proj_message_cursors \
-         WHERE chat_id = ? AND message_id = ? AND seq <= 9",
-    )
-    .bind(chat.to_string())
-    .bind(repeated.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        legacy,
-        Some(5),
-        "the cursor log's in-range cursor is not a prompt row"
     );
     let snapshot = prompt_snapshot(chat, bot, owner, 9, prompt_messages);
     let visible = neha_bot::run::history_cursors_from_snapshot(&snapshot, None);
@@ -2369,7 +2340,7 @@ async fn sqlite_cascade_delete_clears_only_the_removed_chats_cursors() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_message_cursors").await, 2);
+    assert_eq!(count(&pool, "proj_messages").await, 2);
 
     // A later batch removes the User and with it the private Chat it owned.
     projected
@@ -2385,14 +2356,14 @@ async fn sqlite_cascade_delete_clears_only_the_removed_chats_cursors() {
         .await
         .unwrap();
     let remaining: Vec<(String, String)> =
-        sqlx::query_as("SELECT chat_id, text FROM proj_message_cursors ORDER BY chat_id")
+        sqlx::query_as("SELECT chat_id, text FROM proj_messages ORDER BY chat_id")
             .fetch_all(&pool)
             .await
             .unwrap();
     assert_eq!(
         remaining,
         [(kept_chat.to_string(), "kept".to_owned())],
-        "only the removed Chat's cursor rows go"
+        "only the removed Chat's message rows go"
     );
     pool.close().await;
 }
@@ -2752,11 +2723,10 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
         .unwrap();
     let expected: Vec<(String, String, i64)> = {
         let pool = pool(&directory).await;
-        let rows =
-            sqlx::query_as("SELECT message_id, text, seq FROM proj_message_cursors ORDER BY seq")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
+        let rows = sqlx::query_as("SELECT message_id, text, seq FROM proj_messages ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
         pool.close().await;
         rows
     };
@@ -2769,31 +2739,19 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
             .execute(&pool)
             .await
             .unwrap();
-        // An old writer's rebuild can leave the cursor table untouched while
-        // signing manifest 3. Corrupt it so only a real seq0 replay restores
-        // the concrete rows.
-        sqlx::query("UPDATE proj_message_cursors SET text = 'corrupt'")
+        sqlx::query("UPDATE proj_messages SET text = 'corrupt'")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM proj_message_cursors WHERE seq = ?")
+        sqlx::query("DELETE FROM proj_messages WHERE seq = ?")
             .bind(expected[1].2)
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO proj_message_cursors \
-             (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
-              handoff_json, text, file_id, card_json) \
-             VALUES ('stale-chat', 'stale-message', 1, 1, NULL, NULL, '{}', NULL, NULL, 'stale', NULL, NULL)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
         pool.close().await;
     }
 
-    // Opening a manifest 3 database cannot trust the cursor table, so it
+    // Opening a manifest 3 database cannot trust the projection, so it
     // replays from seq0 and signs the current manifest.
     let home = Home::open(directory.path()).unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
@@ -2806,16 +2764,12 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
             .unwrap();
     assert_eq!(manifest.as_deref(), Some(HOT_STATE_MANIFEST_VERSION));
     assert_eq!(count(&pool, "proj_messages").await, 2);
-    assert_eq!(count(&pool, "proj_message_cursors").await, 2);
     let rebuilt: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT message_id, text, seq FROM proj_message_cursors ORDER BY seq")
+        sqlx::query_as("SELECT message_id, text, seq FROM proj_messages ORDER BY seq")
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(
-        rebuilt, expected,
-        "the replay restores the concrete cursors"
-    );
+    assert_eq!(rebuilt, expected, "the replay restores the messages");
     drop(projected);
     pool.close().await;
 }
@@ -2837,11 +2791,10 @@ async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manif
         .unwrap();
     let expected: Vec<(String, String, i64)> = {
         let pool = pool(&directory).await;
-        let rows =
-            sqlx::query_as("SELECT message_id, text, seq FROM proj_message_cursors ORDER BY seq")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
+        let rows = sqlx::query_as("SELECT message_id, text, seq FROM proj_messages ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
         pool.close().await;
         rows
     };
@@ -2850,13 +2803,13 @@ async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manif
     drop(record);
     {
         let pool = pool(&directory).await;
-        // The previous build signed manifest 15. Corrupt the cursor rows so
+        // The previous build signed manifest 15. Corrupt the message rows so
         // only a real seq0 replay can restore them.
         sqlx::query("UPDATE meta SET value = '15' WHERE key = 'hot_state_manifest_version'")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE proj_message_cursors SET text = 'corrupt'")
+        sqlx::query("UPDATE proj_messages SET text = 'corrupt'")
             .execute(&pool)
             .await
             .unwrap();
@@ -2878,7 +2831,7 @@ async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manif
         "a previous manifest cannot certify the projection this build writes"
     );
     let rebuilt: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT message_id, text, seq FROM proj_message_cursors ORDER BY seq")
+        sqlx::query_as("SELECT message_id, text, seq FROM proj_messages ORDER BY seq")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -2939,27 +2892,13 @@ async fn sqlite_a_manifest_twenty_eight_projection_rebuilds_and_recovers_the_scr
     drop(record);
     {
         let pool = pool(&directory).await;
-        // Sign the previous manifest and remove the field an older writer
-        // never stored, so only a replay from the record can recover HD.
-        let data_json: String = sqlx::query_scalar(
-            "SELECT data_json FROM space_entities WHERE kind = 'computer' AND entity_id = ?",
-        )
-        .bind(computer.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let mut dto: serde_json::Value = serde_json::from_str(&data_json).unwrap();
-        dto.as_object_mut()
-            .expect("a Computer DTO is an object")
-            .remove("screen_geometry");
-        sqlx::query(
-            "UPDATE space_entities SET data_json = ? WHERE kind = 'computer' AND entity_id = ?",
-        )
-        .bind(dto.to_string())
-        .bind(computer.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+        // Sign the previous manifest and clear `screen_geometry`, so only a
+        // replay from the record can recover HD.
+        sqlx::query("UPDATE computers SET screen_geometry = NULL WHERE computer_id = ?")
+            .bind(computer.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE meta SET value = '28' WHERE key = 'hot_state_manifest_version'")
             .execute(&pool)
             .await
@@ -3020,6 +2959,26 @@ impl ProjectionBase for CountingBase<'_> {
     fn is_threaded_container(&self, group: &Id) -> bool {
         self.reads.set(self.reads.get() + 1);
         crate::state::StateAccess::is_threaded_container(self.state, *group)
+    }
+
+    fn chat(&self, id: &Id) -> Option<&crate::state::ChatView> {
+        self.reads.set(self.reads.get() + 1);
+        self.state.chats.get(id)
+    }
+
+    fn group(&self, id: &Id) -> Option<&crate::state::GroupView> {
+        self.reads.set(self.reads.get() + 1);
+        self.state.groups.get(id)
+    }
+
+    fn board(&self, id: &Id) -> Option<&crate::state::BoardView> {
+        self.reads.set(self.reads.get() + 1);
+        self.state.boards.get(id)
+    }
+
+    fn chat_run_failed(&self, id: &Id) -> bool {
+        self.reads.set(self.reads.get() + 1);
+        self.state.chat_runs.get(id).is_some_and(|runs| runs.failed)
     }
 }
 
@@ -4258,6 +4217,8 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
         .unwrap();
     let warmup_entry = Id::new();
     let warmup_request = Id::new();
+    let warmup_local_computer = Id::new();
+    let warmup_board = Id::new();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -4350,6 +4311,33 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
                     json!({"request": warmup_request, "run": group.run, "user": group.owner}),
                 )
                 .acting(group.owner),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(group.owner),
+                    json!({
+                        "computer": warmup_local_computer,
+                        "owner": group.owner,
+                        "kind": "local",
+                        "workspace": "/tmp/local",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerGrantAdded,
+                    Author::User(group.owner),
+                    json!({"computer": warmup_local_computer, "bot": group.bot}),
+                ),
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    Author::User(group.owner),
+                    json!({
+                        "board": warmup_board,
+                        "owner": group.owner,
+                        "name": "Warmup Board",
+                        "claimants": [group.bot],
+                        "tags": ["warmup"],
+                        "standalone": true,
+                    }),
+                ),
             ],
         ))
         .await
@@ -4701,6 +4689,8 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
         .unwrap();
     let warmup_entry = Id::new();
     let warmup_request = Id::new();
+    let warmup_local_computer = Id::new();
+    let warmup_board = Id::new();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -4793,6 +4783,33 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
                     json!({"request": warmup_request, "run": group.run, "user": group.owner}),
                 )
                 .acting(group.owner),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(group.owner),
+                    json!({
+                        "computer": warmup_local_computer,
+                        "owner": group.owner,
+                        "kind": "local",
+                        "workspace": "/tmp/local",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerGrantAdded,
+                    Author::User(group.owner),
+                    json!({"computer": warmup_local_computer, "bot": group.bot}),
+                ),
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    Author::User(group.owner),
+                    json!({
+                        "board": warmup_board,
+                        "owner": group.owner,
+                        "name": "Warmup Board",
+                        "claimants": [group.bot],
+                        "tags": ["warmup"],
+                        "standalone": true,
+                    }),
+                ),
             ],
         ))
         .await
@@ -5905,7 +5922,7 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
             .await
             .unwrap();
         let rows = sqlx::query(
-            "SELECT text, seq, bot_id FROM proj_message_cursors \
+            "SELECT text, seq, bot_id FROM proj_messages \
              WHERE space_id = $1 ORDER BY seq",
         )
         .bind(*space.as_uuid())
@@ -5926,14 +5943,14 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
     };
     let sqlite_pool = pool(&directory).await;
     let sqlite_rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT text, seq, bot_id FROM proj_message_cursors WHERE chat_id = ? ORDER BY seq",
+        "SELECT text, seq, bot_id FROM proj_messages WHERE chat_id = ? ORDER BY seq",
     )
     .bind(chat.to_string())
     .fetch_all(&sqlite_pool)
     .await
     .unwrap();
     assert_eq!(pg_rows, sqlite_rows);
-    assert_eq!(pg_rows.len(), 2);
+    assert_eq!(pg_rows.len(), 1);
 
     // The Bot-reply gate reads the same cursor rows on both backends.
     let window = || BotReplyQuery {

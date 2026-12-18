@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 50;
+pub const SCHEMA_VERSION: i64 = 51;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -67,6 +67,17 @@ pub const RUN_ACTIONS_SOT_SCHEMA_VERSION: i64 = 49;
 /// throughout a rolling upgrade.
 pub const LARGE_COLLECTIONS_SOT_SCHEMA_VERSION: i64 = 50;
 
+/// Space schema version that promoted Batch 1 core runtime entities (`bots`,
+/// `computers`, `computer_grants`, `chats`, `groups`, `group_members`,
+/// `boards`, `board_grants`, `standing_works`) to canonical tables and retired
+/// `proj_message_cursors` (Phase B).
+///
+/// Stopping dual-writes of `bot`, `computer`, `computer_grant`, `chat`,
+/// `group`, `board`, and `standing_work` into `space_entities` is gated on
+/// this fixed baseline, not on [`SCHEMA_VERSION`], so N-1 schema 50 pods keep
+/// reading fresh entity rows throughout a rolling upgrade.
+pub const CORE_ENTITIES_SOT_SCHEMA_VERSION: i64 = 51;
+
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -74,6 +85,7 @@ const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMMAND_TTL_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(RUN_ACTIONS_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(LARGE_COLLECTIONS_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(CORE_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

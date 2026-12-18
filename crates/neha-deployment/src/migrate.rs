@@ -1743,7 +1743,7 @@ mod tests {
                         .unwrap();
                 }
                 "missing-v37" | "missing-v38" | "missing-v40" | "missing-v44" | "missing-v45"
-                | "missing-v50" => {
+                | "missing-v50" | "missing-v51" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
                         .execute(&mut *transaction)
@@ -1756,6 +1756,7 @@ mod tests {
                         "missing-v44" => &V44_TABLES,
                         "missing-v45" => &V45_TABLES,
                         "missing-v50" => &neha_space::schema::V50_TABLES,
+                        "missing-v51" => &neha_space::schema::V51_TABLES,
                         _ => unreachable!(),
                     };
                     for table in tables {
@@ -3018,10 +3019,6 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("DROP TABLE proj_message_cursors")
-            .execute(&mut source)
-            .await
-            .unwrap();
         sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
             .execute(&mut source)
             .await
@@ -3034,10 +3031,6 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(migrated.contains("proj_file_scopes: 0 -> 1"), "{migrated}");
-        assert!(
-            migrated.contains("proj_message_cursors: 0 -> "),
-            "{migrated}"
-        );
         assert!(migrated.contains("proj_files: 0 -> 1"), "{migrated}");
 
         let scoped: (String, String) =
@@ -3053,13 +3046,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(files, 1, "the rebuilt download projection lost its File");
-        let cursors: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM proj_message_cursors WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert!(cursors > 0, "the rebuilt cursor log lost its Messages");
         let marker: String = sqlx::query_scalar(
             "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
         )
