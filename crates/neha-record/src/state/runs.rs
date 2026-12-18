@@ -520,8 +520,13 @@ where
     // for: after it the run may act on what it sees. A failed
     // screenshot, and a server's tool that merely shares the name,
     // leave the guard on.
-    let screenshot =
-        data.server.is_none() && observed && data.status == neha::record::ActionStatus::Succeeded;
+    // A semantic `browser_snapshot` reads page text, not pixels: it must not
+    // clear the screen's pixel/resolution re-observation lock after a handoff
+    // or a resize.
+    let screenshot = data.server.is_none()
+        && observed
+        && data.tool != neha::tool::BROWSER_SNAPSHOT
+        && data.status == neha::record::ActionStatus::Succeeded;
     if screenshot
         && neha::tool::clears_observation(&data.tool)
         && state.handoff_run_contains(&data.run)
@@ -1483,6 +1488,15 @@ impl State {
     /// The stored decision binding, including a present picture-less binding.
     pub fn run_decision_binding(&self, run: Id) -> Option<Option<u64>> {
         self.run_decisions.get(&run).copied()
+    }
+
+    /// Returns the event cursor of the reply recorded for one step, when it
+    /// has one. A picture's action runs after its step's reply; comparing that
+    /// cursor with a compaction boundary tells whether the picture predates
+    /// the boundary.
+    #[must_use]
+    pub fn run_reply_seq(&self, run: Id, step: u32) -> Option<neha::seq::Seq> {
+        self.reply_seqs.get(&(run, step)).copied()
     }
 
     /// Returns whether one run's last picture of its screen is older than the

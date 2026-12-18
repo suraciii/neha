@@ -251,7 +251,7 @@ pub(super) struct Projection {
 }
 
 /// The largest number of tool results a projection keeps raw.
-const KEPT_TOOL_RESULTS: usize = 3;
+pub const KEPT_TOOL_RESULTS: usize = 3;
 
 /// The text a pruned tool result carries: it names the call it answered and
 /// the tool that reads the original back.

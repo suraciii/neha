@@ -1902,37 +1902,152 @@ async fn approve_computer_mcp(
     };
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
     let mode_skips = never_ask && may_skip;
-    // An externally tainted Run may keep reading, but a non-read-only MCP call
-    // asks a human first even under a lasting Allow rule or the owner's Allow
-    // policy, exactly as an externally tainted Local shell or file write does:
-    // injected text must not change the machine on the strength of a stored
-    // answer. Reading this machine's own output does not set that level. The
-    // same holds for a Hosted Computer's container.
-    let tainted_block = external && !read_only && ask_rule.is_none();
-    let (reason, rule, lasting_scope) = if let Some(rule) = ask_rule {
-        (ApprovalReason::Rule, Some(rule), None)
-    } else if computer.kind == "local"
-        && first_use
-        && (!solo || policy == LocalExecutionPolicy::AskFirst)
-    {
+    let local = computer.kind == "local";
+    // An externally tainted Run may keep reading, but a non-read-only Local
+    // Computer MCP call asks a human first even under a lasting Allow rule or
+    // the owner's Allow policy: injected text must not change the machine on
+    // the strength of a stored answer. Reading this machine's own output does
+    // not set that level. A Hosted Computer is an isolated container, so
+    // external text the Run read does not add a Human card there.
+    let tainted_block = local && external && !read_only && ask_rule.is_none();
+    // Under `AskEvery`, a read-only call runs without a card: reading changes
+    // nothing, and the User already chose the same policy that keeps writes
+    // asking. A write offers the same tool scope a hand-written rule would.
+    let ask_every =
+        local && policy == LocalExecutionPolicy::AskEvery && !mode_skips && !read_only && !trusted;
+    let (mut reason, mut rule, mut lasting_scope, reviewable) = if let Some(rule) = ask_rule {
+        (ApprovalReason::Rule, Some(rule), None, false)
+    } else if local && first_use && (!solo || policy == LocalExecutionPolicy::AskFirst) {
         (
             ApprovalReason::FirstUseLocal,
             None,
             Some(ApprovalScope::LocalComputer {
                 computer: computer.id,
             }),
+            false,
         )
     } else if tainted_block {
-        (ApprovalReason::Review, None, None)
-    } else if computer.kind == "local"
-        && policy == LocalExecutionPolicy::AskEvery
-        && !mode_skips
-        && !trusted
-    {
-        (ApprovalReason::Rule, None, None)
+        (ApprovalReason::Review, None, None, true)
+    } else if ask_every {
+        (
+            ApprovalReason::Rule,
+            None,
+            Some(ApprovalScope::Tool {
+                tool: tool.tool.clone(),
+            }),
+            true,
+        )
     } else {
         return Ok(neha_loop::Authorization::Allow(dispatched));
     };
+    // Auto review may judge a tainted or AskEvery card, exactly as it judges
+    // the same Local shell, file, and app cards; Minimal prompts hands a
+    // tainted card to a configured reviewer only where it already trusts the
+    // conversation. A first-use card, an explicit Ask rule, and a shared
+    // container stay with the owner. A reviewer refusal leaves the card, with
+    // its sentence attached.
+    let mut review_reason = None;
+    if reviewable {
+        let target = match approval_mode {
+            neha::record::ApprovalMode::Auto => {
+                match crate::run::auto_review::effective_gate(
+                    Some(recorder.log.deps),
+                    recorder.log.acting,
+                )
+                .await
+                {
+                    ApprovalGate::Auto(target) => Some(target),
+                    _ => None,
+                }
+            }
+            neha::record::ApprovalMode::NeverAsk
+                if may_skip && reason == ApprovalReason::Review =>
+            {
+                crate::run::auto_review::review_target(Some(recorder.log.deps), recorder.log.acting)
+                    .await
+                    .map(Box::new)
+            }
+            _ => None,
+        };
+        if let Some(target) = target {
+            let decision = crate::run::auto_review::review_call(
+                recorder.log.deps,
+                &recorder.log,
+                recorder.reasoning_redactor,
+                &target,
+                recorder.meter.as_deref(),
+                &tool.tool,
+                Some(&source.server),
+                &call.arguments,
+            )
+            .await?;
+            if decision.allows() {
+                // The review ran off the state read before the call. A User
+                // who tightened the mode, added an Ask rule, or left the
+                // owner's private conversation meanwhile wins over the stale
+                // answer: a refusal now refuses, a new Ask rule names the
+                // rule, and any other change keeps the human card.
+                let outcome = match recorder.log.state().read() {
+                    Ok(state) => match (
+                        state.runs.get(&recorder.log.run),
+                        state.bots.get(&recorder.log.bot),
+                    ) {
+                        (Some(run), Some(bot)) => {
+                            if let Some(refusal) = crate::computer_access::computer_mcp_refusal(
+                                &state,
+                                run,
+                                bot,
+                                recorder.log.acting,
+                                source.computer,
+                                recorder.log.links(),
+                            ) {
+                                Err(refusal)
+                            } else {
+                                let asked = state
+                                    .rules_of(run.bot)
+                                    .into_iter()
+                                    .filter(|rule| {
+                                        rule.user == recorder.log.acting
+                                            && rule.tool == tool.tool
+                                            && (rule.server.is_none()
+                                                || rule.server == Some(tool.server))
+                                            && rule.effect == RuleEffect::Ask
+                                            && rule.command_prefix.is_none()
+                                            && rule.path_prefix.is_none()
+                                            && rule.skill.is_none()
+                                            && rule.script.is_none()
+                                            && match rule.computer.or(rule.app_computer) {
+                                                Some(covered) => covered == source.computer,
+                                                None => true,
+                                            }
+                                    })
+                                    .max_by_key(|rule| rule_specificity(rule))
+                                    .map(|rule| rule.rule);
+                                let mode_changed =
+                                    state.approval_mode(recorder.log.acting) != approval_mode;
+                                Ok((mode_changed, asked))
+                            }
+                        }
+                        _ => Err("the Computer or its Run is gone".to_owned()),
+                    },
+                    // An unreadable state proves nothing: fall back to the card.
+                    Err(_) => Ok((true, None)),
+                };
+                match outcome {
+                    Ok((false, None)) => return Ok(neha_loop::Authorization::Allow(dispatched)),
+                    Ok((_, Some(ask))) => {
+                        reason = ApprovalReason::Rule;
+                        rule = Some(ask);
+                        lasting_scope = None;
+                    }
+                    Ok((true, None)) => {}
+                    Err(refusal) => return Ok(neha_loop::Authorization::Refuse(refusal)),
+                }
+            } else {
+                review_reason = decision.reason().map(str::to_owned);
+            }
+        }
+    }
     let index = recorder.call_index(step, call)?;
     let approval = Id::new();
     let mut data = json!({
@@ -1965,6 +2080,9 @@ async fn approve_computer_mcp(
         "decision": recorder.log.decision(),
         "expires_at": recorder.log.expires_at().await?,
     });
+    if let Some(reason) = review_reason {
+        data["review_reason"] = json!(reason);
+    }
     add_approval_skips(&mut data, skipped, handoff);
     let drafts = vec![recorder.log.bot_draft(EventKind::ApprovalRequested, data)];
     recorder.log.append(drafts).await?;

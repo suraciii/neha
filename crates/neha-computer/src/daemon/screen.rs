@@ -1009,6 +1009,13 @@ async fn screen_action(
             None,
         );
     }
+    // A screen input can change the page or its viewport under a semantic
+    // browser snapshot, so the next browser command must re-snapshot. Browser
+    // commands manage their own snapshot validity.
+    #[cfg(feature = "daemon")]
+    if context.worker && !command.is_browser() && command.is_input() {
+        context.desktops.invalidate_browser_snapshot(bot);
+    }
     let output = if context.worker {
         context.desktops.perform(bot, command).await
     } else {
@@ -1707,6 +1714,10 @@ pub(super) fn apply_control_mode(
     held: bool,
     generation: u64,
 ) -> Result<Vec<ControlEvent>, String> {
+    // Taking or leaving control can change what the page shows or where its
+    // controls sit; a semantic browser snapshot taken before that is stale.
+    #[cfg(feature = "daemon")]
+    desktops.invalidate_browser_snapshot(bot);
     let injector = controls.lock().ok().and_then(|state| state.inject.clone());
     if let Some(injector) = injector {
         for cancelled in control_notice_cancels(controls, session, bot, controlled) {

@@ -220,6 +220,16 @@ pub fn computer_mcp_refusal(
     if !state.attended_for_management(run) {
         return Some("a Computer's local MCP tools require its owner watching this Run".to_owned());
     }
+    // A Computer's local MCP servers belong to the machine's owner alone. A
+    // shared Group or Board carries other people's Messages, so an injected
+    // call there could reach the owner's tools without the owner's own
+    // consent; such a container never offers or approves Computer MCP.
+    if !neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, acting) {
+        return Some(
+            "a Computer's local MCP tools are available only in the owner's private conversation"
+                .to_owned(),
+        );
+    }
     if !links.online(source) {
         return Some(format!(
             "{} is offline, so nothing can run there now",
@@ -797,7 +807,7 @@ pub fn is_execution_or_write(tool: &str) -> bool {
             | "transfer_file"
             | "process_start"
             | "process_write"
-    ) || tool.starts_with("app_")
+    ) || (neha::tool::is_app_tool(tool) && !neha::tool::is_app_read(tool))
 }
 
 /// Whether one tool name runs as a Computer action.

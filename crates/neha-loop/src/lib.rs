@@ -16,11 +16,11 @@ pub use model::{
     Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, Role, ToolCall, ToolSpec,
 };
 pub use run::{
-    Authorization, BudgetExceeded, Compaction, Decision, Delivery, Dispatched, LoadedTools,
-    LoopError, McpIdentity, QuestionAnswer, RecordedCall, Recorder, Resume, RunOutcome, RunRequest,
-    Runtime, ScriptIdentity, Steer, VaultAnswer, Waiting, WaitingApproval, WaitingCredential,
-    WaitingQuestion, Yield, call_id, chars_of, context_threshold, estimate_tokens,
-    estimate_tokens_with_system, message_chars, prune_for_budget, run,
+    Authorization, BudgetExceeded, Compaction, Decision, Delivery, Dispatched, KEPT_TOOL_RESULTS,
+    LoadedTools, LoopError, McpIdentity, QuestionAnswer, RecordedCall, Recorder, Resume,
+    RunOutcome, RunRequest, Runtime, ScriptIdentity, Steer, VaultAnswer, Waiting, WaitingApproval,
+    WaitingCredential, WaitingQuestion, Yield, call_id, chars_of, context_threshold,
+    estimate_tokens, estimate_tokens_with_system, message_chars, prune_for_budget, run,
 };
 pub use tools::{
     BrowserBatch, BrowserStep, ScreenBatch, ScreenStep, SpaceCall, SpaceManagementCall,

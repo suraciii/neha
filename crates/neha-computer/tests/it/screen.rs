@@ -2962,11 +2962,12 @@ fn x11_button_receiver_helper() {
     }
 }
 
-/// The Hosted browser's CDP endpoint stays on loopback and serves semantic
-/// snapshots and actions against the same visible Chromium.
+/// The Hosted browser talks CDP over an inherited anonymous pipe (fd 3/4),
+/// never a loopback TCP port, and serves semantic snapshots and actions
+/// against the same visible Chromium.
 #[cfg(all(target_os = "linux", feature = "daemon"))]
 #[tokio::test]
-async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
+async fn the_hosted_browser_uses_a_devtools_pipe_and_answers_browser_tools() {
     if !present("Xvnc") || !present("openbox") {
         eprintln!("skipped: this machine has no Xvnc or openbox");
         return;
@@ -2988,6 +2989,9 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
         ..DesktopSettings::default()
     };
     let desktops = Desktops::new(root.path(), settings);
+    let bot_folder = root.path().join("bot-1");
+    std::fs::create_dir_all(&bot_folder).expect("the Bot folder");
+    std::fs::write(bot_folder.join("upload.txt"), b"hello").expect("an upload file");
 
     // A small local page the browser opens over plain HTTP (only loopback).
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2996,28 +3000,50 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
     let http_port = listener.local_addr().expect("the test HTTP address").port();
     let page = "<!doctype html><html><head><title>Neha Browser Test</title></head><body>\
         <h1>Sign in</h1>\
-        <label for=\"email\">Email</label><input id=\"email\" type=\"email\" placeholder=\"you@example.com\">\
-        <label for=\"password\">Password</label><input id=\"password\" type=\"password\">\
-        <label for=\"country\">Country</label><select id=\"country\"><option value=\"us\">United States</option><option value=\"ca\">Canada</option></select>\
-        <button id=\"go\" type=\"button\">Sign in</button><a href=\"/next\">Next</a>\
+        <form id=\"form\" onsubmit=\"event.preventDefault(); document.getElementById('status').textContent = 'submitted:' + document.getElementById('email').value; document.title = 'submitted:' + document.getElementById('email').value;\">\
+        <label for=\"email\">Email</label><input id=\"email\" name=\"email\" type=\"email\" placeholder=\"you@example.com\">\
+        <label for=\"password\">Password</label><input id=\"password\" name=\"password\" type=\"password\">\
+        <label for=\"country\">Country</label><select id=\"country\" name=\"country\"><option value=\"us\">United States</option><option value=\"ca\">Canada</option></select>\
+        <label for=\"keylog\">Keylog</label><input id=\"keylog\" name=\"keylog\" type=\"text\">\
+        <button id=\"go\" type=\"submit\">Sign in</button>\
+        <div id=\"host\"></div>\
+        <input id=\"upload\" type=\"file\" aria-label=\"Hidden upload\" style=\"display:none\" onchange=\"document.title = 'file:' + this.files[0].name\">\
+        </form>\
+        <iframe src=\"/frame\" title=\"Frame\"></iframe>\
+        <p id=\"status\">idle</p>\
+        <script>\
+        const root = document.getElementById('host').attachShadow({mode:'open'});\
+        root.innerHTML = '<button id=\"shadow\">Shadow Action</button>';\
+        root.getElementById('shadow').addEventListener('click', () => { document.title = 'Shadow clicked'; });\
+        </script>\
         </body></html>";
+    let frame = "<!doctype html><html><head><title>Frame</title></head><body><button>Frame button</button></body></html>";
     let page = page.as_bytes().to_vec();
+    let frame = frame.as_bytes().to_vec();
     let server = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
             let page = page.clone();
+            let frame = frame.clone();
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
                 let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf).await;
+                let read = stream.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let body = if path == "/frame" { &frame } else { &page };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    page.len()
+                    body.len()
                 );
                 let _ = stream.write_all(response.as_bytes()).await;
-                let _ = stream.write_all(&page).await;
+                let _ = stream.write_all(body).await;
                 let _ = stream.shutdown().await;
             });
         }
@@ -3027,44 +3053,74 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
         .ensure("bot-1")
         .await
         .expect("the Hosted desktop starts");
-    let port = address.cdp_port;
-    assert_eq!(port, 9220 + address.display);
-
-    // Chromium may take several seconds on a loaded CI runner to map its
-    // window and bind its loopback DevTools endpoint.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut last_error = None;
-    let mut version = None;
-    loop {
-        match neha_computer::browser::cdp_version(port).await {
-            Ok(found) => {
-                version = Some(found);
-                break;
-            }
-            Err(error) => {
-                last_error = Some(error);
-                if tokio::time::Instant::now() >= deadline {
-                    break;
+    let browser = |command: ScreenCommand| {
+        let desktops = &desktops;
+        async move {
+            // Under heavy parallel test load Chromium's cold start can miss
+            // the product's 8s pipe-readiness budget once. Retry only that
+            // timeout once so this evidence test measures the browser path
+            // rather than scheduler starvation; every other error fails now.
+            for attempt in 0..2 {
+                match ScreenBackend::perform(desktops, "bot-1", &command).await {
+                    Ok(ScreenOutput::Text(text)) => return text,
+                    Ok(other) => panic!("unexpected browser output: {other:?}"),
+                    Err(error) if attempt == 0 && error.contains("did not answer (timed out)") => {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    Err(error) => panic!("browser command failed ({command:?}): {error}"),
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            unreachable!("the retry loop returns or panics")
+        }
+    };
+
+    // The browser process carries the pipe flag and anonymous fd 3/4, never
+    // a loopback CDP listener argument.
+    let profile = format!("--user-data-dir={}", bot_folder.join(".browser").display());
+    let find_browser = |profile: &str| -> Option<(u32, String)> {
+        for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            let command = String::from_utf8_lossy(&raw).replace('\0', " ");
+            if command.contains("--remote-debugging-pipe") && command.contains(profile) {
+                return Some((pid, command));
             }
         }
-    }
-    let version = version.unwrap_or_else(|| {
-        panic!(
-            "the browser did not answer CDP /json/version on port {port} within 20s: {}",
-            last_error.unwrap_or_else(|| "no probe ran".to_owned())
-        )
+        None
+    };
+    let (browser_pid, browser_command) = find_browser(&profile).unwrap_or_else(|| {
+        panic!("no Chromium process with --remote-debugging-pipe for {profile} was found")
     });
-    let browser = version["Browser"].as_str().unwrap_or_default();
     assert!(
-        browser.contains("Chromium") || browser.contains("Chrome"),
-        "unexpected CDP browser version: {browser}"
+        browser_command.contains("--remote-debugging-pipe"),
+        "{browser_command}"
     );
-
-    // The listener exists on 127.0.0.1 and never on the wildcard address.
-    let port_hex = format!("{port:04X}");
-    let mut listeners = Vec::new();
+    assert!(
+        !browser_command.contains("--remote-debugging-port")
+            && !browser_command.contains("--remote-debugging-address"),
+        "the browser must not open a CDP TCP listener: {browser_command}"
+    );
+    let command_pipe = std::fs::read_link(format!("/proc/{browser_pid}/fd/3"))
+        .expect("Chromium must inherit the command pipe on fd 3");
+    let response_pipe = std::fs::read_link(format!("/proc/{browser_pid}/fd/4"))
+        .expect("Chromium must inherit the response pipe on fd 4");
+    for (fd, link) in [(3, &command_pipe), (4, &response_pipe)] {
+        assert!(
+            link.to_string_lossy().starts_with("pipe:["),
+            "Chromium's DevTools fd {fd} must be an anonymous pipe, got {link:?}"
+        );
+    }
+    assert_ne!(
+        command_pipe, response_pipe,
+        "commands and responses must use separate anonymous pipes"
+    );
+    // The old loopback port derivation must not be listened on.
+    let legacy_port = 9220 + address.display;
+    let legacy_hex = format!("{legacy_port:04X}");
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let Ok(contents) = std::fs::read_to_string(table) else {
             continue;
@@ -3074,102 +3130,143 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
             if fields.len() < 4 || fields[3] != "0A" {
                 continue;
             }
-            if let Some((address, local_port)) = fields[1].split_once(':')
-                && local_port == port_hex
-            {
-                listeners.push((table.to_owned(), address.to_owned()));
+            if let Some((_, local_port)) = fields[1].split_once(':') {
+                assert_ne!(
+                    local_port, legacy_hex,
+                    "no CDP TCP listener may exist on the old port {legacy_port} ({table})"
+                );
             }
         }
     }
-    assert!(
-        listeners.iter().any(|(_, address)| address == "0100007F"),
-        "expected a 127.0.0.1 listener on port {port}, found {listeners:?}"
-    );
-    for (table, address) in &listeners {
-        assert!(
-            address == "0100007F" || address == "00000000000000000000000001000000",
-            "CDP listener on {table} is not loopback: {address}"
-        );
-    }
 
-    let mut session = neha_computer::browser::BrowserSession::new(port);
-    let workspace_root = root.path();
     let url = format!("http://127.0.0.1:{http_port}/");
-    let navigated = neha_computer::browser::perform(
-        &mut session,
-        "bot-1",
-        workspace_root,
-        port,
-        &neha::computer::ScreenCommand::BrowserNavigate { url: url.clone() },
-    )
-    .await
-    .expect("the browser opens the local page");
+    let navigated = browser(ScreenCommand::BrowserNavigate { url: url.clone() }).await;
     assert!(navigated.contains("URL: http://127.0.0.1:"), "{navigated}");
     assert!(navigated.contains("Neha Browser Test"), "{navigated}");
     assert!(navigated.contains("Status: loaded"), "{navigated}");
 
-    let snapshot = neha_computer::browser::perform(
-        &mut session,
-        "bot-1",
-        workspace_root,
-        port,
-        &neha::computer::ScreenCommand::BrowserSnapshot { query: None },
-    )
-    .await
-    .expect("the browser reads a semantic snapshot");
+    let snapshot = browser(ScreenCommand::BrowserSnapshot { query: None }).await;
     assert!(snapshot.contains("Neha Browser Test"), "{snapshot}");
     assert!(snapshot.contains("Sign in"), "{snapshot}");
-    assert!(snapshot.contains("Email"), "{snapshot}");
-    assert!(snapshot.contains("Password"), "{snapshot}");
-    assert!(snapshot.contains("combobox"), "{snapshot}");
-    let email_ref = snapshot
-        .lines()
-        .find(|line| line.contains("textbox \"Email\""))
-        .and_then(|line| line.split_whitespace().next())
-        .expect("an Email ref")
-        .to_owned();
-    let filled = neha_computer::browser::perform(
-        &mut session,
-        "bot-1",
-        workspace_root,
-        port,
-        &neha::computer::ScreenCommand::BrowserAct {
-            action: neha::computer::BrowserAction::Fill {
-                target: email_ref,
-                text: "ada@example.com".to_owned(),
-            },
-        },
-    )
-    .await
-    .expect("fill sets the input value");
-    assert!(filled.contains("filled"), "{filled}");
-    let after = neha_computer::browser::perform(
-        &mut session,
-        "bot-1",
-        workspace_root,
-        port,
-        &neha::computer::ScreenCommand::BrowserSnapshot { query: None },
-    )
-    .await
-    .expect("a second snapshot");
+    assert!(snapshot.contains("Iframes: 1"), "{snapshot}");
     assert!(
-        after.contains("ada@example.com"),
-        "the filled value shows in the next snapshot: {after}"
+        !snapshot.contains("Frame button"),
+        "iframe content is not part of the main snapshot: {snapshot}"
     );
+    assert!(
+        snapshot.contains("file_input \"Hidden upload\" [hidden]"),
+        "a hidden file input keeps its role and ref: {snapshot}"
+    );
+    let reference = |text: &str, needle: &str| {
+        text.lines()
+            .find(|line| line.contains(needle))
+            .and_then(|line| line.split_whitespace().next())
+            .filter(|reference| reference.starts_with('@'))
+            .unwrap_or_else(|| panic!("no control matching {needle:?}: {text}"))
+            .to_owned()
+    };
+    let shadow_ref = reference(&snapshot, "button \"Shadow Action\"");
+
+    // Shadow DOM: the snapshot traverses the open shadow root and a trusted
+    // click reaches the button inside it.
+    let clicked = browser(ScreenCommand::BrowserAct {
+        action: neha::computer::BrowserAction::Click {
+            target: shadow_ref.clone(),
+        },
+    })
+    .await;
+    assert!(clicked.contains("clicked"), "{clicked}");
+    let after_shadow = browser(ScreenCommand::BrowserSnapshot { query: None }).await;
+    assert!(
+        after_shadow.contains("Title: Shadow clicked"),
+        "the shadow button's click ran: {after_shadow}"
+    );
+    let keylog_ref = reference(&after_shadow, "textbox \"Keylog\"");
+
+    // Shift+A and Shift+1 insert an uppercase A and shifted punctuation.
+    let focused = browser(ScreenCommand::BrowserAct {
+        action: neha::computer::BrowserAction::Type {
+            target: Some(keylog_ref.clone()),
+            text: String::new(),
+        },
+    })
+    .await;
+    assert!(focused.contains("typed into"), "{focused}");
+    for key in ["Shift+A", "Shift+1"] {
+        let pressed = browser(ScreenCommand::BrowserAct {
+            action: neha::computer::BrowserAction::Press {
+                key: key.to_owned(),
+            },
+        })
+        .await;
+        assert!(pressed.contains("pressed"), "{pressed}");
+    }
+    let after_keys = browser(ScreenCommand::BrowserSnapshot { query: None }).await;
+    assert!(
+        after_keys.contains("value=\"A!\""),
+        "Shift+A and Shift+1 inserted A and !: {after_keys}"
+    );
+    let country_ref = reference(&after_keys, "combobox \"Country\"");
+    let email_ref = reference(&after_keys, "textbox \"Email\"");
+
+    // Select returns the readable option label.
+    let selected = browser(ScreenCommand::BrowserAct {
+        action: neha::computer::BrowserAction::Select {
+            target: country_ref.clone(),
+            value: "ca".to_owned(),
+        },
+    })
+    .await;
+    assert_eq!(selected, format!("selected \"Canada\" on {country_ref}"));
+
+    // Enter submits the form on the focused email input.
+    let filled = browser(ScreenCommand::BrowserAct {
+        action: neha::computer::BrowserAction::Fill {
+            target: email_ref.clone(),
+            text: "ada@example.com".to_owned(),
+        },
+    })
+    .await;
+    assert!(filled.contains("filled"), "{filled}");
+    let pressed = browser(ScreenCommand::BrowserAct {
+        action: neha::computer::BrowserAction::Press {
+            key: "Enter".to_owned(),
+        },
+    })
+    .await;
+    assert!(pressed.contains("pressed"), "{pressed}");
+    let submitted = browser(ScreenCommand::BrowserSnapshot { query: None }).await;
+    assert!(
+        submitted.contains("Title: submitted:ada@example.com"),
+        "Enter submitted the form: {submitted}"
+    );
+    assert!(
+        submitted.contains("value=\"ca: Canada\""),
+        "the selected option shows in the next snapshot: {submitted}"
+    );
+    let upload_ref = reference(&submitted, "file_input \"Hidden upload\"");
+
+    // A hidden file input accepts a real upload through DOM.setFileInputFiles.
+    let uploaded = browser(ScreenCommand::BrowserAct {
+        action: neha::computer::BrowserAction::Upload {
+            target: upload_ref.clone(),
+            path: "upload.txt".to_owned(),
+        },
+    })
+    .await;
+    assert!(uploaded.contains("uploaded \"upload.txt\""), "{uploaded}");
+    let after_upload = browser(ScreenCommand::BrowserSnapshot { query: None }).await;
+    assert!(
+        after_upload.contains("Title: file:upload.txt"),
+        "the file input's change handler saw the upload: {after_upload}"
+    );
+    let password_ref = reference(&after_upload, "textbox \"Password\"");
 
     // A Vault secret fill on an HTTP page is refused and never echoes the value.
-    let password_ref = after
-        .lines()
-        .find(|line| line.contains("textbox \"Password\""))
-        .and_then(|line| line.split_whitespace().next())
-        .expect("a Password ref")
-        .to_owned();
-    let refused = neha_computer::browser::perform(
-        &mut session,
+    let refused = ScreenBackend::perform(
+        &desktops,
         "bot-1",
-        workspace_root,
-        port,
-        &neha::computer::ScreenCommand::BrowserAct {
+        &ScreenCommand::BrowserAct {
             action: neha::computer::BrowserAction::FillSecret {
                 target: password_ref,
                 text: "do-not-echo-me".into(),
@@ -3180,6 +3277,56 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
     .expect_err("plain HTTP refuses a secret fill");
     assert!(refused.contains("HTTPS"), "{refused}");
     assert!(!refused.contains("do-not-echo-me"), "{refused}");
+
+    // Cold start: stopping the desktop drops its browser and pipe; the next
+    // browser command starts a new desktop with a new pipe and page target.
+    desktops.stop("bot-1").await;
+    let restarted = browser(ScreenCommand::BrowserNavigate { url: url.clone() }).await;
+    assert!(restarted.contains("Status: loaded"), "{restarted}");
+    let cold_snapshot = browser(ScreenCommand::BrowserSnapshot { query: None }).await;
+    assert!(
+        cold_snapshot.contains("Neha Browser Test"),
+        "the cold-started browser serves the page: {cold_snapshot}"
+    );
+
+    // Crash and repair: killing the browser process while its desktop stays
+    // up makes the next browser command repair the browser on the same
+    // display, with a new pipe that still answers semantic tools.
+    let (cold_pid, _) = find_browser(&profile).expect("the cold-started browser process");
+    assert_ne!(
+        cold_pid, browser_pid,
+        "the cold start replaced the original browser process"
+    );
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &cold_pid.to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "the browser process was killed");
+    // The desktop owns the Child handle, so the exited browser may remain a
+    // zombie until repair reaps it with try_wait; give SIGKILL a moment to
+    // land instead of waiting for /proc to disappear.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let repaired = browser(ScreenCommand::BrowserNavigate { url: url.clone() }).await;
+    assert!(
+        repaired.contains("Status: loaded"),
+        "the repaired browser navigates: {repaired}"
+    );
+    let (repaired_pid, _) = find_browser(&profile).expect("the repaired browser process");
+    assert_ne!(
+        repaired_pid, cold_pid,
+        "repair started a new browser process"
+    );
+    let repaired_pipe = std::fs::read_link(format!("/proc/{repaired_pid}/fd/3"))
+        .expect("the repaired command pipe");
+    assert!(
+        repaired_pipe.to_string_lossy().starts_with("pipe:["),
+        "the repaired browser inherits an anonymous pipe, got {repaired_pipe:?}"
+    );
+    let repaired_snapshot = browser(ScreenCommand::BrowserSnapshot { query: None }).await;
+    assert!(
+        repaired_snapshot.contains("Neha Browser Test"),
+        "the repaired browser serves the page: {repaired_snapshot}"
+    );
 
     desktops.stop("bot-1").await;
     server.abort();

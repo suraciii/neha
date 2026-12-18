@@ -2234,6 +2234,12 @@ pub struct RunActionTool {
     pub intent: Option<String>,
     /// The first four `screen_act` action kinds joined by `|`.
     pub screen_kinds: Option<String>,
+    /// The URL a `browser_navigate` call opens, projected for list summaries.
+    pub browser_url: Option<String>,
+    /// The query a `browser_snapshot` call filters by.
+    pub browser_query: Option<String>,
+    /// The first four `browser_act` action kinds joined by `|`.
+    pub browser_kinds: Option<String>,
     /// The most descriptive non-sensitive scalar argument an MCP call carried.
     pub mcp_arg: Option<String>,
     /// The skill name a `run_skill_script` or `skill` call named.

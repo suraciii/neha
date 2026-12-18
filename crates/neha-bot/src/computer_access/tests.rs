@@ -9,6 +9,17 @@ use neha_record::state::{AccessView, BotView, ChatView, ComputerView, GroupView,
 
 use super::*;
 
+#[test]
+fn app_observation_is_a_read_while_app_input_is_an_execution() {
+    // App windows and observation are read-only observations of the
+    // Computer; only app_act changes the application. Reading them must not
+    // taint a Run or require an execution grant.
+    assert!(!is_execution_or_write(neha_loop::tools::APP_WINDOWS));
+    assert!(!is_execution_or_write(neha_loop::tools::APP_OBSERVE));
+    assert!(is_execution_or_write(neha_loop::tools::APP_ACT));
+    assert!(is_execution_or_write("shell"));
+}
+
 fn private_chat(bot: &BotView) -> ChatView {
     serde_json::from_value(json!({
         "id": bot.chat, "owner": bot.owner, "bot": bot.id,

@@ -1081,9 +1081,14 @@ pub enum AppToolsOffer {
 ///
 /// The semantic browser tools return text, so a Model that cannot read images
 /// may use them whenever the Hosted Worker desktop is available. A
-/// process-local Hosted Computer has no desktop and offers neither.
+/// process-local Hosted Computer has no desktop and offers neither. A live
+/// Worker older than [`neha::computer::BROWSER_CDP_VERSION`] cannot speak the
+/// tools, so the Run does not advertise them to it.
 pub fn browsers_offered_in(computer: &ComputerView, links: &dyn BotLinksPort) -> bool {
     links.offers_screen(computer.id, &computer.kind)
+        && links
+            .channel_version(computer.id)
+            .is_none_or(|version| version >= neha::computer::BROWSER_CDP_VERSION)
 }
 
 /// The model tool family permitted on the run's Computer.

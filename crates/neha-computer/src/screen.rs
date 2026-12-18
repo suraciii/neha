@@ -156,8 +156,6 @@ pub struct ScreenAddress {
     pub display: u16,
     /// The private Unix socket its VNC server listens on.
     pub vnc_socket: PathBuf,
-    /// The loopback port its browser's CDP endpoint listens on.
-    pub cdp_port: u16,
 }
 
 impl ScreenAddress {
@@ -167,19 +165,8 @@ impl ScreenAddress {
         Self {
             display,
             vnc_socket: vnc_socket_path(display),
-            cdp_port: cdp_port(display),
         }
     }
-}
-
-/// Returns the loopback CDP port a Hosted browser listens on for one display.
-///
-/// Chromium binds only `127.0.0.1` inside the Worker container; deriving the
-/// port from the display lets a start, a repair, and the browser tools agree
-/// without a second lookup.
-#[must_use]
-pub const fn cdp_port(display: u16) -> u16 {
-    9220 + display
 }
 
 /// The private RFB socket of one display.
@@ -267,6 +254,13 @@ struct Desktop {
     /// The X server's process id, so every later watch can ask whether the
     /// endpoint it is about to use is still this desktop's.
     x_pid: u32,
+    /// The parent ends of the browser's anonymous DevTools pipe.
+    ///
+    /// A fresh browser process owns a fresh pipe; once handed to its
+    /// [`crate::browser::BrowserSession`] this slot is empty until a repair
+    /// starts another browser.
+    #[cfg(feature = "daemon")]
+    browser_pipe: Option<crate::browser::BrowserPipes>,
 }
 
 /// The programs a start produced and has not yet handed to the desktop table.
@@ -274,6 +268,8 @@ struct StartedDesktop {
     server: Child,
     manager: Child,
     browser: Child,
+    #[cfg(feature = "daemon")]
+    browser_pipe: Option<crate::browser::BrowserPipes>,
     #[cfg(target_os = "linux")]
     ibus: Option<Child>,
     #[cfg(target_os = "linux")]
@@ -376,6 +372,12 @@ pub struct Desktops {
     #[cfg(feature = "daemon")]
     browser_sessions:
         Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<crate::browser::BrowserSession>>>>,
+    /// Bots whose semantic browser snapshot went stale because the screen
+    /// changed hands or changed size. `perform_browser` clears the snapshot
+    /// before the next browser command; a synchronous control or screen
+    /// action only records the mark, so it never waits for a browser call.
+    #[cfg(feature = "daemon")]
+    browser_stale: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Desktops {
@@ -394,6 +396,8 @@ impl Desktops {
             resize_override: None,
             #[cfg(feature = "daemon")]
             browser_sessions: Mutex::new(HashMap::new()),
+            #[cfg(feature = "daemon")]
+            browser_stale: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -456,6 +460,10 @@ impl Desktops {
         // Serialize with starts so a desktop cannot start at the old size while
         // this change is in flight.
         let _one_start = self.starting.lock().await;
+        // A resized screen invalidates every semantic browser snapshot: the
+        // page's viewport and element geometry changed under the old refs.
+        #[cfg(feature = "daemon")]
+        self.invalidate_all_browser_snapshots();
         let previous = self
             .geometry
             .lock()
@@ -569,7 +577,17 @@ impl Desktops {
             // serving a screen that will never show a window.
             let repaired = self.repair(bot).await;
             match repaired {
-                Ok(Some(address)) => return Ok(address),
+                Ok(Some((address, restarted))) => {
+                    #[cfg(feature = "daemon")]
+                    if restarted {
+                        // A new browser owns a new anonymous pipe; the old
+                        // session can never speak to it.
+                        self.clear_browser_session(bot);
+                    }
+                    #[cfg(not(feature = "daemon"))]
+                    let _ = restarted;
+                    return Ok(address);
+                }
                 // The desktop was stopped while the input method was being
                 // rebuilt. A shutdown must report Unavailable; otherwise a new
                 // desktop is started below instead of returning the stale
@@ -641,6 +659,8 @@ impl Desktops {
                 #[cfg(target_os = "linux")]
                 input_needs_restart: false,
                 x_pid: started.x_pid,
+                #[cfg(feature = "daemon")]
+                browser_pipe: started.browser_pipe,
             },
         );
         Ok(address)
@@ -664,7 +684,7 @@ impl Desktops {
     /// The input-method rebuild is the only part that waits for a program to
     /// start, so it runs outside the desktop-table lock; the sync repair below
     /// re-checks that the same X server owns the display before writing back.
-    async fn repair(&self, bot: &str) -> Result<Option<ScreenAddress>, ScreenError> {
+    async fn repair(&self, bot: &str) -> Result<Option<(ScreenAddress, bool)>, ScreenError> {
         #[cfg(target_os = "linux")]
         self.restore_input_method(bot).await?;
         let mut inner = self
@@ -674,8 +694,8 @@ impl Desktops {
         match inner.get_mut(bot) {
             Some(desktop) => {
                 let address = desktop.address.clone();
-                self.repair_programs(bot, desktop)?;
-                Ok(Some(address))
+                let restarted = self.repair_programs(bot, desktop)?;
+                Ok(Some((address, restarted)))
             }
             None => Ok(None),
         }
@@ -686,7 +706,7 @@ impl Desktops {
     /// `try_wait` also reaps a child that has exited, so a crashed browser
     /// leaves no `<defunct>` behind. The X server is not replaced here: the
     /// caller only repairs a desktop whose server still answers.
-    fn repair_programs(&self, bot: &str, desktop: &mut Desktop) -> Result<(), ScreenError> {
+    fn repair_programs(&self, bot: &str, desktop: &mut Desktop) -> Result<bool, ScreenError> {
         let display = format!(":{}", desktop.address.display);
         // A reaped child's id is gone; the process group id is still the
         // leader's, so capture it before `try_wait` reaps the leader.
@@ -705,6 +725,7 @@ impl Desktops {
         let browser_exited = desktop.browser.try_wait().map_err(|error| {
             ScreenError::Starting(format!("the browser could not be watched: {error}"))
         })?;
+        let mut restarted = false;
         if browser_exited.is_some() {
             // `try_wait` reaped the browser itself; its renderers and helpers
             // are still in its process group, which the group id still names.
@@ -717,16 +738,13 @@ impl Desktops {
                 .map(|_| crate::ibus_input::address(desktop.address.display));
             #[cfg(not(target_os = "linux"))]
             let ibus_address: Option<String> = None;
-            let mut browser = start(
-                browser_command(
-                    &self.settings,
-                    desktop.address.display,
-                    &folder,
-                    self.browser_proxy,
-                    ibus_address.as_deref(),
-                ),
-                "the browser",
-            )?;
+            let (mut browser, pipe) = start_browser(browser_command(
+                &self.settings,
+                desktop.address.display,
+                &folder,
+                self.browser_proxy,
+                ibus_address.as_deref(),
+            ))?;
             // A browser that quits at once is not a repair: let the caller
             // replace the whole desktop instead of serving an empty screen.
             let replacement = browser.id();
@@ -746,8 +764,15 @@ impl Desktops {
                 }
             }
             desktop.browser = browser;
+            #[cfg(feature = "daemon")]
+            {
+                desktop.browser_pipe = Some(pipe);
+            }
+            #[cfg(not(feature = "daemon"))]
+            let _ = pipe;
+            restarted = true;
         }
-        Ok(())
+        Ok(restarted)
     }
 
     /// Restarts the private input method when its daemon exited.
@@ -926,30 +951,112 @@ impl Desktops {
     /// Runs one Hosted browser semantic command through the Bot's CDP session.
     ///
     /// The session lives in the daemon so refs and the isolated world survive
-    /// one tool call to the next; it resets when the desktop's display moves or
-    /// the browser connection drops.
+    /// one tool call to the next. Its anonymous pipe belongs to the Chromium
+    /// that was spawned with it, so a lost pipe rebuilds the desktop's browser
+    /// before the command is retried once.
     #[cfg(feature = "daemon")]
     pub(crate) async fn perform_browser(
         &self,
         bot: &str,
-        display: u16,
         command: &crate::screen_driver::ScreenCommand,
     ) -> Result<crate::screen_backend::ScreenOutput, String> {
-        let session = {
-            let mut sessions = self
-                .browser_sessions
+        for attempt in 0..2 {
+            let session = {
+                let mut sessions = self
+                    .browser_sessions
+                    .lock()
+                    .expect("the browser session table is not poisoned");
+                std::sync::Arc::clone(sessions.entry(bot.to_owned()).or_insert_with(|| {
+                    std::sync::Arc::new(tokio::sync::Mutex::new(
+                        crate::browser::BrowserSession::new(),
+                    ))
+                }))
+            };
+            let mut session = session.lock().await;
+            if session.needs_restart() {
+                drop(session);
+                if attempt == 0 {
+                    // A cancelled or failed RPC dropped the pipe. A new pipe
+                    // requires a new Chromium, so rebuild the desktop once and
+                    // retry the command on the fresh session.
+                    self.stop(bot).await;
+                    self.ensure(bot).await.map_err(|error| error.to_string())?;
+                    continue;
+                }
+                return Err(
+                    "browser tools are unavailable: the browser connection was lost and could not be re-established; try again or ask the User to reopen the browser"
+                        .to_owned(),
+                );
+            }
+            let pipes = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .expect("the desktop table is not poisoned");
+                inner
+                    .get_mut(bot)
+                    .and_then(|desktop| desktop.browser_pipe.take())
+            };
+            if let Some(pipes) = pipes {
+                session.attach(pipes)?;
+            }
+            let stale = self
+                .browser_stale
                 .lock()
-                .expect("the browser session table is not poisoned");
-            std::sync::Arc::clone(sessions.entry(bot.to_owned()).or_insert_with(|| {
-                std::sync::Arc::new(tokio::sync::Mutex::new(
-                    crate::browser::BrowserSession::new(cdp_port(display)),
-                ))
-            }))
-        };
-        let mut session = session.lock().await;
-        crate::browser::perform(&mut session, bot, &self.root, cdp_port(display), command)
-            .await
-            .map(crate::screen_backend::ScreenOutput::Text)
+                .ok()
+                .is_some_and(|mut stale| stale.remove(bot));
+            if stale {
+                session.invalidate_snapshot();
+            }
+            return crate::browser::perform(&mut session, bot, &self.root, command)
+                .await
+                .map(crate::screen_backend::ScreenOutput::Text);
+        }
+        Err("browser tools are unavailable: the browser could not be started".to_owned())
+    }
+
+    /// Marks one Bot's semantic browser snapshot stale.
+    ///
+    /// Used when Take Control takes or leaves the screen, a `screen_act`
+    /// input changes it, or the screen is resized: the next browser command
+    /// must take a fresh snapshot before acting on old refs.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn invalidate_browser_snapshot(&self, bot: &str) {
+        if let Ok(mut stale) = self.browser_stale.lock() {
+            stale.insert(bot.to_owned());
+        }
+    }
+
+    /// Marks every running Bot's semantic browser snapshot stale.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn invalidate_all_browser_snapshots(&self) {
+        let mut bots = Vec::new();
+        if let Ok(sessions) = self.browser_sessions.lock() {
+            for bot in sessions.keys() {
+                bots.push(bot.clone());
+            }
+        }
+        if let Ok(inner) = self.inner.lock() {
+            for bot in inner.keys() {
+                bots.push(bot.clone());
+            }
+        }
+        if let Ok(mut stale) = self.browser_stale.lock() {
+            for bot in bots {
+                stale.insert(bot);
+            }
+        }
+    }
+
+    /// Forgets one Bot's browser session when its browser process is replaced.
+    #[cfg(feature = "daemon")]
+    fn clear_browser_session(&self, bot: &str) {
+        if let Ok(mut sessions) = self.browser_sessions.lock() {
+            sessions.remove(bot);
+        }
+        if let Ok(mut stale) = self.browser_stale.lock() {
+            stale.remove(bot);
+        }
     }
 
     /// Returns the Bots whose desktops are running now, without starting any.
@@ -1062,6 +1169,10 @@ impl Desktops {
         if let Ok(mut sessions) = self.browser_sessions.lock() {
             sessions.remove(bot);
         }
+        #[cfg(feature = "daemon")]
+        if let Ok(mut stale) = self.browser_stale.lock() {
+            stale.remove(bot);
+        }
         let desktop = self
             .inner
             .lock()
@@ -1108,6 +1219,10 @@ impl Desktops {
         #[cfg(feature = "daemon")]
         if let Ok(mut sessions) = self.browser_sessions.lock() {
             sessions.clear();
+        }
+        #[cfg(feature = "daemon")]
+        if let Ok(mut stale) = self.browser_stale.lock() {
+            stale.clear();
         }
         let desktops: Vec<Desktop> = self
             .inner
@@ -1258,10 +1373,10 @@ impl Desktops {
             self.browser_proxy,
             ibus_address.as_deref(),
         );
-        let mut browser = match start(browser, "the browser") {
-            Ok(child) => {
+        let (mut browser, browser_pipe) = match start_browser(browser) {
+            Ok((child, pipe)) => {
                 guard.watch(&child);
-                child
+                (child, pipe)
             }
             Err(error) => {
                 let mut children = vec![x_server, manager];
@@ -1281,11 +1396,15 @@ impl Desktops {
         // after a bounded wait: a screenshot waits for the window itself.
         match settle_browser(&display, &mut browser).await {
             Ok(()) => {
+                #[cfg(not(feature = "daemon"))]
+                let _ = browser_pipe;
                 guard.disarm();
                 Ok(StartedDesktop {
                     server: x_server,
                     manager,
                     browser,
+                    #[cfg(feature = "daemon")]
+                    browser_pipe: Some(browser_pipe),
                     #[cfg(target_os = "linux")]
                     ibus,
                     #[cfg(target_os = "linux")]
@@ -1294,6 +1413,8 @@ impl Desktops {
                 })
             }
             Err(error) => {
+                #[cfg(not(feature = "daemon"))]
+                let _ = browser_pipe;
                 let mut children = vec![x_server, manager, browser];
                 #[cfg(target_os = "linux")]
                 if let Some(ibus) = ibus {
@@ -1581,13 +1702,10 @@ fn browser_command(
         // Debian's chromium wrapper reorders unknown flags and their separate
         // values, so the profile must be one argument.
         .arg(format!("--user-data-dir={}", profile.display()))
-        // Chromium's DevTools endpoint stays on the Worker container's
-        // loopback. Both flags are one token for the same Debian wrapper
-        // reason as the profile: a separate value could be reordered or lost.
-        // The port is derived from the display so a repair or restart keeps
-        // the same endpoint.
-        .arg("--remote-debugging-address=127.0.0.1")
-        .arg(format!("--remote-debugging-port={}", cdp_port(display)))
+        // Chromium's DevTools protocol travels over inherited anonymous pipes
+        // (fd 3/4), never a loopback TCP port: another process in the Worker
+        // container cannot race the port or intercept a Vault secret fill.
+        .arg("--remote-debugging-pipe")
         .args([
             "--no-sandbox",
             "--disable-dev-shm-usage",
@@ -1835,6 +1953,28 @@ async fn start_input_method(
         }
         _ => (None, None),
     }
+}
+
+/// Spawns a browser whose DevTools protocol pipe is inherited on fd 3 and 4.
+///
+/// The child ends stay open until the spawn succeeds, then the parent drops
+/// its copies so Chromium sees EOF on a closed pipe exactly when the daemon
+/// drops its ends.
+#[cfg(feature = "daemon")]
+fn start_browser(
+    mut command: Command,
+) -> Result<(Child, crate::browser::BrowserPipes), ScreenError> {
+    let mut pipes =
+        crate::browser::BrowserPipes::configure(&mut command).map_err(ScreenError::Starting)?;
+    let child = start(command, "the browser")?;
+    pipes.release_child();
+    Ok((child, pipes))
+}
+
+/// A build without the daemon has no browser pipe to speak.
+#[cfg(not(feature = "daemon"))]
+fn start_browser(command: Command) -> Result<(Child, ()), ScreenError> {
+    Ok((start(command, "the browser")?, ()))
 }
 
 fn start(mut process: Command, what: &str) -> Result<Child, ScreenError> {
@@ -2302,6 +2442,139 @@ pub(crate) mod tests {
         settings_for(program, 200..=200)
     }
 
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn screen_changes_mark_browser_snapshots_stale() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let desktops = Desktops::new(root.path(), settings("x"));
+        desktops.invalidate_browser_snapshot("bot-1");
+        assert!(
+            desktops
+                .browser_stale
+                .lock()
+                .expect("stale lock")
+                .contains("bot-1")
+        );
+        desktops
+            .browser_sessions
+            .lock()
+            .expect("session lock")
+            .insert(
+                "bot-2".to_owned(),
+                std::sync::Arc::new(tokio::sync::Mutex::new(
+                    crate::browser::BrowserSession::new(),
+                )),
+            );
+        desktops.invalidate_all_browser_snapshots();
+        let stale = desktops.browser_stale.lock().expect("stale lock");
+        assert!(stale.contains("bot-1"));
+        assert!(stale.contains("bot-2"));
+        drop(stale);
+        desktops.clear_browser_session("bot-1");
+        assert!(
+            !desktops
+                .browser_stale
+                .lock()
+                .expect("stale lock")
+                .contains("bot-1")
+        );
+    }
+
+    #[cfg(all(unix, feature = "daemon"))]
+    #[tokio::test]
+    async fn a_poisoned_browser_pipe_restarts_the_desktop_once() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let starts = root.path().join("browser-starts");
+        // Every desktop program closes the inherited DevTools fds and stays
+        // alive: the desktop and browser processes start, but the pipe can
+        // never answer a CDP command.
+        let script = script(
+            root.path(),
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'; exec 3<&- 4>&-; sleep 60",
+                starts.display()
+            ),
+        );
+        let displays = TestDisplays::new(2);
+        let settings = DesktopSettings {
+            server: script.clone(),
+            window_manager: script.clone(),
+            browser: script,
+            displays: displays.range(),
+            ready_limit: Duration::from_millis(300),
+            ..settings("x")
+        };
+        let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+        desktops.ensure("bot-1").await.expect("the desktop starts");
+        let browser_starts = || {
+            std::fs::read_to_string(&starts)
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.contains("--remote-debugging-pipe"))
+                .count()
+        };
+        assert_eq!(browser_starts(), 1);
+
+        // A closed pipe is a transport error: the session drops its client
+        // and knows the browser needs a restart.
+        let (commands, server_commands) =
+            std::os::unix::net::UnixStream::pair().expect("command pair");
+        let (responses, server_responses) =
+            std::os::unix::net::UnixStream::pair().expect("response pair");
+        drop(server_commands);
+        drop(server_responses);
+        let mut dead = crate::browser::BrowserSession::new();
+        dead.attach(crate::browser::BrowserPipes::from_std(commands, responses))
+            .expect("the closed pipe attaches");
+        let failed = crate::browser::perform(
+            &mut dead,
+            "bot-1",
+            root.path(),
+            &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
+        )
+        .await;
+        assert!(failed.is_err(), "the closed pipe fails a browser command");
+        assert!(
+            dead.needs_restart(),
+            "a transport error poisons the session"
+        );
+        desktops
+            .browser_sessions
+            .lock()
+            .expect("session lock")
+            .insert("bot-1".to_owned(), Arc::new(tokio::sync::Mutex::new(dead)));
+
+        let restarted = desktops
+            .perform_browser(
+                "bot-1",
+                &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
+            )
+            .await
+            .expect_err("the replacement browser's closed pipe cannot answer either");
+        assert!(
+            restarted.contains("browser tools are unavailable"),
+            "{restarted}"
+        );
+        assert_eq!(
+            browser_starts(),
+            2,
+            "perform_browser stopped and restarted the desktop exactly once"
+        );
+        let session = Arc::clone(
+            desktops
+                .browser_sessions
+                .lock()
+                .expect("session lock")
+                .get("bot-1")
+                .expect("the restarted browser has a session"),
+        );
+        assert!(
+            session.lock().await.needs_restart(),
+            "the replacement pipe's transport error also marks it for restart"
+        );
+        desktops.stop("bot-1").await;
+    }
+
     #[test]
     fn the_browser_keeps_its_profile_in_the_bot_folder() {
         let folder = std::path::Path::new("/workspace/bot-1");
@@ -2332,7 +2605,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_browser_exposes_cdp_on_its_display_loopback_port() {
+    fn the_browser_uses_the_anonymous_devtools_pipe_and_no_tcp_port() {
         let folder = std::path::Path::new("/workspace/bot-1");
         for display in [10u16, 23, 90, 99] {
             let command = super::browser_command(&settings("x"), display, folder, false, None);
@@ -2341,38 +2614,25 @@ pub(crate) mod tests {
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
-            let port = 9220 + display;
-            assert_eq!(super::cdp_port(display), port);
-            assert_eq!(super::ScreenAddress::of(display).cdp_port, port);
             assert!(
-                args.iter()
-                    .any(|arg| arg == &format!("--remote-debugging-port={port}")),
-                "display {display} must pass its port as one token: {args:?}"
+                args.iter().any(|arg| arg == "--remote-debugging-pipe"),
+                "display {display} must use the inherited DevTools pipe: {args:?}"
             );
             assert!(
                 args.iter()
-                    .any(|arg| arg == "--remote-debugging-address=127.0.0.1"),
-                "the CDP listener must stay on loopback: {args:?}"
+                    .all(|arg| !arg.starts_with("--remote-debugging-port")
+                        && !arg.starts_with("--remote-debugging-address")),
+                "no loopback CDP listener may be opened: {args:?}"
             );
             assert!(
                 !args.iter().any(|arg| arg.contains("0.0.0.0")),
                 "CDP must never bind a container-wide address: {args:?}"
             );
-            assert!(
-                !args.iter().any(|arg| arg == "--remote-debugging-port"),
-                "the port must be one token, not a separate flag and value"
-            );
-            assert!(
-                !args.iter().any(|arg| arg == "--remote-debugging-address"),
-                "the address must be one token, not a separate flag and value"
-            );
         }
-        assert_eq!(super::cdp_port(10), 9230);
-        assert_eq!(super::cdp_port(99), 9319);
     }
 
     #[test]
-    fn a_browser_repair_keeps_the_same_loopback_cdp_port() {
+    fn a_browser_repair_uses_the_same_pipe_command() {
         let folder = std::path::Path::new("/workspace/bot-1");
         let first = super::browser_command(&settings("x"), 42, folder, true, None);
         let repaired = super::browser_command(&settings("x"), 42, folder, true, None);
@@ -2384,7 +2644,7 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(arguments(&first), arguments(&repaired));
-        assert!(arguments(&repaired).contains(&"--remote-debugging-port=9262".to_owned()));
+        assert!(arguments(&repaired).contains(&"--remote-debugging-pipe".to_owned()));
     }
 
     /// The browser reaches the private engine through its GTK IBus module;
@@ -2765,7 +3025,6 @@ pub(crate) mod tests {
         let address = ScreenAddress {
             display: 48,
             vnc_socket: directory.path().join("vnc.sock"),
-            cdp_port: super::cdp_port(48),
         };
         let _listener = tokio::net::UnixListener::bind(&address.vnc_socket).expect("a test socket");
         assert!(super::desktop_ready(std::process::id(), &address).await);
@@ -3655,6 +3914,8 @@ pub(crate) mod tests {
             ))),
             input_needs_restart: false,
             x_pid: 0,
+            #[cfg(feature = "daemon")]
+            browser_pipe: None,
         }
     }
 

@@ -226,9 +226,11 @@ pub fn is_subagent(name: &str) -> bool {
 /// Only the built-in `screenshot` and the Local app snapshot end the
 /// obligation. A `screen_act` trailing picture is a fresh look for the record
 /// and the next decision, not the deliberate observation the resumed run owes.
+/// A `browser_snapshot` reads page text, not screen pixels, so it never clears
+/// the pixel re-observation lock a screen handoff or resize requires.
 #[must_use]
 pub fn clears_observation(name: &str) -> bool {
-    name == SCREENSHOT || name == APP_OBSERVE || name == "app_snapshot" || name == BROWSER_SNAPSHOT
+    name == SCREENSHOT || name == APP_OBSERVE || name == "app_snapshot"
 }
 
 /// A screenshot the `screenshot` tool took, or a `screen_act` returned, needs

@@ -1,14 +1,16 @@
-//! Hosted browser semantic tools over the Worker browser's loopback CDP port.
+//! Hosted browser semantic tools over the Worker browser's DevTools pipe.
 //!
-//! The Hosted desktop's Chromium listens only on `127.0.0.1:<9220 + display>`
-//! inside the Worker container. A [`BrowserSession`] belongs to one Bot and
-//! keeps the page WebSocket and isolated-world execution context across tool
-//! calls, so a snapshot's `@eN` refs remain valid for the next `browser_act`.
-//! A navigation, tab switch, page change, or lost connection clears that
-//! context and the next action refuses stale refs instead of guessing.
+//! The Hosted desktop's Chromium inherits two anonymous pipe descriptors
+//! (fd 3/4) from the daemon that spawned it, so no loopback port exists inside
+//! the Worker container. A [`BrowserSession`] belongs to one Bot and keeps the
+//! pipe connection, the attached page session, and the isolated-world
+//! execution context across tool calls, so a snapshot's `@eN` refs remain
+//! valid for the next `browser_act`. A navigation, tab switch, page change,
+//! or lost connection clears that context and the next action refuses stale
+//! refs instead of guessing.
 
 mod cdp;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod cdp_tests;
 mod script;
 pub mod snapshot;
@@ -26,7 +28,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use cdp::{COMMAND_TIMEOUT, CdpClient, CdpError, CdpHttp, PageTarget};
+pub(crate) use cdp::BrowserPipes;
+use cdp::{COMMAND_TIMEOUT, CdpError, CdpPipe, PageTarget};
 use snapshot::{FormattedSnapshot, SnapshotData, TabInfo};
 
 /// How long `browser_navigate` waits for a page to reach `complete`.
@@ -37,6 +40,24 @@ const NAVIGATE_POLL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How often the navigation wait polls the document's readiness.
 const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long a cold-started or repaired browser gets to expose a page target.
+///
+/// A real Worker Chromium can take several seconds before its DevTools pipe
+/// answers; this stays within the 5-8 second bound for cold start and repair.
+const TARGET_READY_BUDGET: Duration = Duration::from_secs(8);
+/// The first backoff between page-target discovery attempts.
+const TARGET_READY_FIRST_DELAY: Duration = Duration::from_millis(100);
+/// The longest backoff between page-target discovery attempts.
+const TARGET_READY_MAX_DELAY: Duration = Duration::from_millis(800);
+/// How long one discovery attempt waits for the browser's target list.
+const TARGET_LIST_TIMEOUT: Duration = Duration::from_millis(1200);
+
+/// The main frame identity around one navigation: its loader id and URL.
+struct FrameIdentity {
+    loader_id: String,
+    url: String,
+}
 
 /// The isolated world name the browser tools use.
 const ISOLATED_WORLD: &str = "neha-browser-tools";
@@ -53,63 +74,146 @@ struct SnapshotState {
 
 /// One Bot's logical CDP session, kept in the daemon across tool calls.
 pub struct BrowserSession {
-    port: u16,
-    http: Option<CdpHttp>,
-    client: Option<CdpClient>,
+    client: Option<CdpPipe>,
+    /// Whether a pipe was ever attached. A later missing client means the
+    /// connection was lost or a cancelled RPC dropped it, so the browser must
+    /// be restarted instead of reusing this session.
+    had_client: bool,
     target_id: Option<String>,
+    /// The page target whose flattened session is attached to `client`.
+    attached_target: Option<String>,
     context_id: Option<u64>,
     snapshot: Option<SnapshotState>,
 }
 
 impl BrowserSession {
-    /// Creates a session for one Bot's loopback CDP port.
+    /// Creates an empty session for one Bot's browser.
     #[must_use]
-    pub fn new(port: u16) -> Self {
+    pub fn new() -> Self {
         Self {
-            port,
-            http: None,
             client: None,
+            had_client: false,
             target_id: None,
+            attached_target: None,
             context_id: None,
             snapshot: None,
         }
     }
 
-    /// Resets the session when the desktop moved to another display's port.
-    fn reset(&mut self, port: u16) {
-        self.port = port;
-        self.http = None;
-        self.client = None;
+    /// Attaches the anonymous DevTools pipe of a freshly started browser.
+    ///
+    /// # Errors
+    ///
+    /// Returns a readable error when the pipe cannot join the runtime.
+    pub(crate) fn attach(&mut self, pipes: BrowserPipes) -> Result<(), String> {
+        let client = pipes.into_pipe().map_err(|error| unavailable(&error))?;
+        self.client = Some(client);
+        self.had_client = true;
         self.target_id = None;
+        self.attached_target = None;
         self.context_id = None;
         self.snapshot = None;
+        Ok(())
     }
 
-    /// Returns the loopback HTTP endpoint, building it lazily.
-    fn http(&mut self) -> Result<CdpHttp, String> {
-        if let Some(http) = &self.http {
-            return Ok(http.clone());
+    /// Whether the session lost its pipe and needs a fresh browser process.
+    pub(crate) fn needs_restart(&self) -> bool {
+        self.had_client && self.client.is_none()
+    }
+
+    /// One page-target discovery attempt.
+    async fn page_targets_once(&mut self) -> Result<Vec<PageTarget>, CdpError> {
+        let Some(mut client) = self.client.take() else {
+            return Err(CdpError::Transport(
+                "the browser DevTools pipe is not attached".to_owned(),
+            ));
+        };
+        let result = client.page_targets(TARGET_LIST_TIMEOUT).await;
+        match &result {
+            Ok(_) => self.client = Some(client),
+            Err(error) if error.is_connection() => {
+                self.attached_target = None;
+                self.target_id = None;
+                self.invalidate_page();
+            }
+            Err(_) => self.client = Some(client),
         }
-        let http = CdpHttp::new(self.port).map_err(|error| unavailable(self.port, &error))?;
-        self.http = Some(http.clone());
-        Ok(http)
+        result
     }
 
-    /// Lists the page targets or reports CDP unavailable with fallback advice.
+    /// Lists the page targets, waiting with bounded exponential backoff for a
+    /// cold-started or just-repaired browser to expose its first page.
     async fn page_targets(&mut self) -> Result<Vec<PageTarget>, String> {
-        let http = self.http()?;
-        http.page_targets()
-            .await
-            .map_err(|error| unavailable(self.port, &error))
+        let deadline = Instant::now() + TARGET_READY_BUDGET;
+        let mut delay = TARGET_READY_FIRST_DELAY;
+        loop {
+            match self.page_targets_once().await {
+                Ok(pages) if !pages.is_empty() => return Ok(pages),
+                Ok(pages) if Instant::now() >= deadline => return Ok(pages),
+                Ok(_) => {}
+                Err(error) if error.is_connection() => {
+                    return Err(unavailable(&error.to_string()));
+                }
+                Err(error) if Instant::now() >= deadline => {
+                    return Err(unavailable(&error.to_string()));
+                }
+                Err(_) => {}
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(TARGET_READY_MAX_DELAY);
+        }
     }
 
-    /// Ensures a page target and a live page WebSocket.
+    /// Attaches one page target's flattened session.
+    async fn attach_target(&mut self, target_id: &str) -> Result<(), String> {
+        let Some(mut client) = self.client.take() else {
+            return Err(unavailable("the browser DevTools pipe is not attached"));
+        };
+        let result = client.attach_target(target_id, COMMAND_TIMEOUT).await;
+        match &result {
+            Ok(session) => {
+                client.set_session(Some(session.clone()));
+                self.client = Some(client);
+                self.attached_target = Some(target_id.to_owned());
+            }
+            Err(error) if error.is_connection() => {
+                self.attached_target = None;
+                self.target_id = None;
+                self.invalidate_page();
+            }
+            Err(_) => self.client = Some(client),
+        }
+        result
+            .map(|_| ())
+            .map_err(|error| unavailable(&error.to_string()))
+    }
+
+    /// Detaches the current page session, if one is attached.
+    async fn detach_target(&mut self) {
+        let Some(mut client) = self.client.take() else {
+            return;
+        };
+        if let Some(session) = client.session_id().map(str::to_owned) {
+            let _ = client
+                .call_browser(
+                    "Target.detachFromTarget",
+                    json!({"sessionId": session}),
+                    COMMAND_TIMEOUT,
+                )
+                .await;
+        }
+        client.set_session(None);
+        self.client = Some(client);
+        self.attached_target = None;
+    }
+
+    /// Ensures a page target and its attached flattened session.
     async fn ensure_target(&mut self) -> Result<(PageTarget, Vec<PageTarget>), String> {
         let pages = self.page_targets().await?;
         if pages.is_empty() {
-            self.client = None;
-            self.context_id = None;
-            self.snapshot = None;
+            self.detach_target().await;
+            self.target_id = None;
+            self.invalidate_page();
             return Err(no_page_target());
         }
         let previous = self.target_id.clone();
@@ -119,18 +223,13 @@ impl BrowserSession {
             .unwrap_or(0);
         let target = pages[index].clone();
         if previous.as_deref() != Some(target.id.as_str()) {
-            self.client = None;
-            self.context_id = None;
-            self.snapshot = None;
+            self.detach_target().await;
             self.target_id = Some(target.id.clone());
+            self.invalidate_page();
         }
-        if self.client.is_none() {
-            match CdpClient::connect(self.port, &target.id).await {
-                Ok(client) => self.client = Some(client),
-                Err(error) => {
-                    return Err(unavailable(self.port, &error.to_string()));
-                }
-            }
+        if self.attached_target.as_deref() != Some(target.id.as_str()) {
+            self.invalidate_page();
+            self.attach_target(&target.id).await?;
         }
         Ok((target, pages))
     }
@@ -141,18 +240,45 @@ impl BrowserSession {
         self.snapshot = None;
     }
 
-    /// Sends one CDP command, clearing a dead WebSocket and returning its result.
-    async fn command_raw(&mut self, method: &str, params: Value) -> Result<Value, CdpError> {
-        let Some(client) = self.client.as_mut() else {
+    /// Drops snapshot validity while keeping the page connection and its
+    /// isolated world; the next browser command must take a fresh snapshot.
+    pub(crate) fn invalidate_snapshot(&mut self) {
+        self.snapshot = None;
+    }
+
+    /// Sends one CDP command with a custom timeout.
+    ///
+    /// The pipe is taken for the RPC and returned only on a normal completion;
+    /// a dropped future (cancellation) closes the pipe so the next call knows
+    /// to restart the browser instead of trusting a half-read stream.
+    async fn command_raw_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, CdpError> {
+        let Some(mut client) = self.client.take() else {
             return Err(CdpError::Transport(
                 "the browser connection is closed".to_owned(),
             ));
         };
-        let result = client.call(method, params, COMMAND_TIMEOUT).await;
-        if matches!(&result, Err(error) if error.is_transport()) {
-            self.client = None;
+        let result = client.call(method, params, timeout).await;
+        match &result {
+            Ok(_) => self.client = Some(client),
+            Err(error) if error.is_connection() => {
+                self.attached_target = None;
+                self.target_id = None;
+                self.invalidate_page();
+            }
+            Err(_) => self.client = Some(client),
         }
         result
+    }
+
+    /// Sends one CDP command, clearing a dead pipe and returning its result.
+    async fn command_raw(&mut self, method: &str, params: Value) -> Result<Value, CdpError> {
+        self.command_raw_timeout(method, params, COMMAND_TIMEOUT)
+            .await
     }
 
     /// Sends one CDP command with parameters already serialized in a clearing
@@ -162,7 +288,7 @@ impl BrowserSession {
         method: &str,
         params: Zeroizing<String>,
     ) -> Result<Value, CdpError> {
-        let Some(client) = self.client.as_mut() else {
+        let Some(mut client) = self.client.take() else {
             return Err(CdpError::Transport(
                 "the browser connection is closed".to_owned(),
             ));
@@ -170,8 +296,14 @@ impl BrowserSession {
         let result = client
             .call_serialized(method, params, COMMAND_TIMEOUT)
             .await;
-        if matches!(&result, Err(error) if error.is_transport()) {
-            self.client = None;
+        match &result {
+            Ok(_) => self.client = Some(client),
+            Err(error) if error.is_connection() => {
+                self.attached_target = None;
+                self.target_id = None;
+                self.invalidate_page();
+            }
+            Err(_) => self.client = Some(client),
         }
         result
     }
@@ -180,7 +312,7 @@ impl BrowserSession {
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         match self.command_raw(method, params).await {
             Ok(value) => Ok(value),
-            Err(error) if error.is_transport() => Err(unavailable(self.port, &error.to_string())),
+            Err(error) if error.is_transport() => Err(unavailable(&error.to_string())),
             Err(error) => Err(format!(
                 "the browser refused {method}: {}",
                 truncate(&error.to_string(), 200)
@@ -302,8 +434,7 @@ impl BrowserSession {
                 return Err(stale_snapshot(None));
             }
             Err(error) if error.is_transport() => {
-                self.client = None;
-                return Err(unavailable(self.port, &error.to_string()));
+                return Err(unavailable(&error.to_string()));
             }
             Err(error) => {
                 return Err(format!(
@@ -351,7 +482,7 @@ impl BrowserSession {
                 self.invalidate_page();
                 Err(stale_snapshot(None))
             }
-            Err(error) if error.is_transport() => Err(unavailable(self.port, &error.to_string())),
+            Err(error) if error.is_transport() => Err(unavailable(&error.to_string())),
             Err(_) if sensitive => {
                 Err(
                     "fill_secret refused: the page did not accept the fill; call browser_snapshot and try again"
@@ -389,7 +520,7 @@ impl BrowserSession {
                     return Err(stale_snapshot(None));
                 }
                 Err(error) if error.is_transport() => {
-                    return Err(unavailable(self.port, &error.to_string()));
+                    return Err(unavailable(&error.to_string()));
                 }
                 Err(error) => {
                     return Err(format!(
@@ -403,6 +534,12 @@ impl BrowserSession {
     }
 }
 
+impl Default for BrowserSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Runs one browser command against a Bot's session and returns its text result.
 ///
 /// # Errors
@@ -413,12 +550,8 @@ pub async fn perform(
     session: &mut BrowserSession,
     bot: &str,
     workspace_root: &Path,
-    port: u16,
     command: &ScreenCommand,
 ) -> Result<String, String> {
-    if session.port != port {
-        session.reset(port);
-    }
     match command {
         ScreenCommand::BrowserNavigate { url } => {
             let url = validate_browser_url(url)?;
@@ -446,30 +579,18 @@ pub async fn perform(
     }
 }
 
-/// Reads Chromium's `/json/version` answer from a loopback CDP port.
-///
-/// The desktop integration test and a health probe use this to prove the
-/// browser endpoint is listening only on the expected loopback address.
-///
-/// # Errors
-///
-/// Returns a readable message when the endpoint does not answer.
-pub async fn cdp_version(port: u16) -> Result<Value, String> {
-    let http = CdpHttp::new(port).map_err(|error| unavailable(port, &error))?;
-    http.version()
-        .await
-        .map_err(|error| unavailable(port, &error))
-}
-
 impl BrowserSession {
     /// Opens one URL, waits for it to settle, and returns its final URL/title.
     async fn navigate(&mut self, url: &str) -> Result<String, String> {
         let _ = self.ensure_target().await?;
+        // Record the document identity before navigating: a stale page that
+        // already reports `complete` must never be mistaken for the new one.
+        let before = self.main_frame_identity().await;
         self.invalidate_page();
         let result = match self.command_raw("Page.navigate", json!({"url": url})).await {
             Ok(result) => result,
             Err(error) if error.is_transport() => {
-                return Err(unavailable(self.port, &error.to_string()));
+                return Err(unavailable(&error.to_string()));
             }
             Err(error) => {
                 return Err(format!(
@@ -489,7 +610,7 @@ impl BrowserSession {
                 truncate(error_text, 160)
             ));
         }
-        let (final_url, title, loaded) = self.wait_for_load().await?;
+        let (final_url, title, loaded) = self.wait_for_load(before).await?;
         let final_url = if final_url.is_empty() {
             truncated_url(url)
         } else {
@@ -515,95 +636,123 @@ impl BrowserSession {
         ))
     }
 
-    /// Waits until the document reports `complete` or the bounded timeout ends.
-    async fn wait_for_load(&mut self) -> Result<(String, String, bool), String> {
+    /// Reads the main frame's loader id and URL from `Page.getFrameTree`.
+    async fn main_frame_identity(&mut self) -> Option<FrameIdentity> {
+        let tree = self
+            .command_raw("Page.getFrameTree", json!({}))
+            .await
+            .ok()?;
+        let frame = tree.pointer("/frameTree/frame")?;
+        Some(FrameIdentity {
+            loader_id: frame
+                .get("loaderId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            url: frame
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+
+    /// Waits until the new document reports `complete` in the isolated world
+    /// or the bounded timeout ends.
+    ///
+    /// A loader-id or URL change proves the old `complete` document was
+    /// replaced. A poll timeout is not a broken pipe: it leaves the connection
+    /// in place and reports `still loading`.
+    async fn wait_for_load(
+        &mut self,
+        before: Option<FrameIdentity>,
+    ) -> Result<(String, String, bool), String> {
         let deadline = Instant::now() + NAVIGATE_LOAD_TIMEOUT;
-        let mut last_error: Option<String>;
+        let mut last_url = String::new();
+        let mut last_title = String::new();
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let poll_timeout = remaining
                 .min(NAVIGATE_POLL_TIMEOUT)
                 .max(Duration::from_millis(200));
-            let result = match self.client.as_mut() {
-                Some(client) => {
-                    client
-                        .call(
-                            "Runtime.evaluate",
-                            json!({
-                                "expression": "({ready: document.readyState, url: location.href, title: document.title})",
-                                "returnByValue": true,
-                                "awaitPromise": false
-                            }),
-                            poll_timeout,
-                        )
-                        .await
+            // Track the main frame's loader id/URL so a stale document that
+            // still reports `complete` cannot satisfy the wait.
+            let frame = match self
+                .command_raw_timeout("Page.getFrameTree", json!({}), poll_timeout)
+                .await
+            {
+                Ok(tree) => tree.pointer("/frameTree/frame").cloned(),
+                Err(error) if error.is_connection() => {
+                    return Err(unavailable(&error.to_string()));
                 }
-                None => {
-                    return Err(unavailable(
-                        self.port,
-                        "the browser connection closed while the page loaded",
-                    ));
-                }
+                // A timeout or a transient command failure is still loading:
+                // retry until the bounded deadline.
+                Err(_) => None,
             };
-            match result {
-                Ok(result) if result.get("exceptionDetails").is_some() => {
-                    last_error = Some("the page could not be inspected while loading".to_owned());
+            let changed = match (&before, &frame) {
+                (None, _) => true,
+                (Some(before), Some(frame)) => {
+                    let loader = frame.get("loaderId").and_then(Value::as_str).unwrap_or("");
+                    let url = frame.get("url").and_then(Value::as_str).unwrap_or("");
+                    (!before.loader_id.is_empty() && loader != before.loader_id)
+                        || (!url.is_empty() && url != before.url)
                 }
-                Ok(result) => {
-                    let value = result
-                        .get("result")
-                        .and_then(|remote| remote.get("value"))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                    let ready = value.get("ready").and_then(Value::as_str).unwrap_or("");
-                    let url = value
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    let title = value
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    if ready == "complete" {
-                        return Ok((url, title, true));
+                (Some(_), None) => false,
+            };
+            if changed {
+                if let Some(frame) = &frame
+                    && let Some(url) = frame.get("url").and_then(Value::as_str)
+                    && !url.is_empty()
+                {
+                    last_url = url.to_owned();
+                }
+                // The isolated world is destroyed by navigation, so create a
+                // fresh one for the new document's readiness and title.
+                match self.ensure_isolated_world().await {
+                    Ok(context_id) => {
+                        match self
+                            .evaluate_isolated(
+                                "({ready: document.readyState, url: location.href, title: document.title})",
+                                context_id,
+                            )
+                            .await
+                        {
+                            Ok(value) => {
+                                let ready =
+                                    value.get("ready").and_then(Value::as_str).unwrap_or("");
+                                let url = value.get("url").and_then(Value::as_str).unwrap_or("");
+                                let title =
+                                    value.get("title").and_then(Value::as_str).unwrap_or("");
+                                if !url.is_empty() {
+                                    last_url = url.to_owned();
+                                }
+                                if !title.is_empty() {
+                                    last_title = title.to_owned();
+                                }
+                                if ready == "complete" {
+                                    return Ok((last_url, last_title, true));
+                                }
+                            }
+                            Err(error) if error.context_lost() => {
+                                self.invalidate_page();
+                            }
+                            Err(error) if error.is_connection() => {
+                                return Err(unavailable(&error.to_string()));
+                            }
+                            // A timeout leaves the pipe open; keep polling.
+                            Err(_) => {}
+                        }
                     }
-                    if Instant::now() >= deadline {
-                        return Ok((url, title, false));
+                    Err(error) if error.starts_with("browser tools are unavailable") => {
+                        return Err(error);
                     }
-                    last_error = None;
-                }
-                Err(error) if error.context_lost() => {
-                    if Instant::now() >= deadline {
-                        return Err(format!(
-                            "the browser opened the page but its document did not settle within {}s",
-                            NAVIGATE_LOAD_TIMEOUT.as_secs()
-                        ));
-                    }
-                    tokio::time::sleep(LOAD_POLL_INTERVAL).await;
-                    continue;
-                }
-                Err(error) if error.is_transport() => {
-                    self.client = None;
-                    return Err(unavailable(self.port, &error.to_string()));
-                }
-                Err(error) => {
-                    last_error = Some(error.to_string());
+                    // A context lost while the new world was being installed
+                    // or a transient refusal: retry until the deadline.
+                    Err(_) => {}
                 }
             }
             if Instant::now() >= deadline {
-                return Err(match last_error {
-                    Some(detail) => format!(
-                        "the page did not finish loading within {}s: {}",
-                        NAVIGATE_LOAD_TIMEOUT.as_secs(),
-                        truncate(&detail, 160)
-                    ),
-                    None => format!(
-                        "the page did not finish loading within {}s",
-                        NAVIGATE_LOAD_TIMEOUT.as_secs()
-                    ),
-                });
+                return Ok((last_url, last_title, false));
             }
             tokio::time::sleep(LOAD_POLL_INTERVAL).await;
         }
@@ -791,7 +940,7 @@ impl BrowserSession {
                 .await
                 .map_err(|error| {
                     if error.is_transport() {
-                        unavailable(self.port, &error.to_string())
+                        unavailable(&error.to_string())
                     } else {
                         format!("type failed: {}", truncate(&error.to_string(), 160))
                     }
@@ -811,9 +960,15 @@ impl BrowserSession {
             "select",
             &[script::json_string(target), script::json_string(value)],
         );
-        let value = self.eval_action(&expression, false).await?;
-        Self::script_ok("select", &value, Some(target))?;
-        Ok(format!("selected {value:?} on {target}"))
+        let result = self.eval_action(&expression, false).await?;
+        Self::script_ok("select", &result, Some(target))?;
+        let label = result
+            .get("label")
+            .and_then(Value::as_str)
+            .map(|label| clean_line(label, 80))
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| value.to_owned());
+        Ok(format!("selected {label:?} on {target}"))
     }
 
     /// Presses one key or chord through CDP key events.
@@ -900,7 +1055,7 @@ impl BrowserSession {
                 if error.context_lost() {
                     stale_snapshot(Some(target))
                 } else if error.is_transport() {
-                    unavailable(self.port, &error.to_string())
+                    unavailable(&error.to_string())
                 } else {
                     format!("upload failed: {}", truncate(&error.to_string(), 160))
                 }
@@ -911,17 +1066,19 @@ impl BrowserSession {
             .ok_or_else(|| stale_snapshot(Some(target)))?
             .to_owned();
         let file_path = resolved.to_string_lossy().into_owned();
-        self.request(
-            "DOM.setFileInputFiles",
-            json!({"files": [file_path], "objectId": object_id}),
-        )
-        .await
-        .map_err(|error| format!("upload failed: {error}"))?;
+        let uploaded = self
+            .request(
+                "DOM.setFileInputFiles",
+                json!({"files": [file_path], "objectId": object_id}),
+            )
+            .await;
         // Release the remote file-input object after the upload so a long
-        // session does not retain page objects on every upload.
+        // session does not retain page objects on every upload, including a
+        // failed one.
         let _ = self
             .command_raw("Runtime.releaseObject", json!({"objectId": object_id}))
             .await;
+        uploaded.map_err(|error| format!("upload failed: {error}"))?;
         Ok(format!("uploaded {file_name:?} to {target}"))
     }
 
@@ -961,12 +1118,11 @@ impl BrowserSession {
                 clean_line(&target.url, 300)
             ));
         }
-        let client = CdpClient::connect(self.port, &target.id)
-            .await
-            .map_err(|error| unavailable(self.port, &error.to_string()))?;
-        self.client = Some(client);
+        self.detach_target().await;
         self.target_id = Some(target.id.clone());
+        self.attached_target = None;
         self.invalidate_page();
+        self.attach_target(&target.id).await?;
         // Bring the tab forward for the visible desktop viewer; a target that
         // already answers this call stays usable if bringToFront is refused.
         let _ = self
@@ -1013,10 +1169,11 @@ impl BrowserSession {
             return Err("there is no previous page in this tab's history".to_owned());
         };
         // Clear the old isolated world; the navigation replaces the document.
+        let before = self.main_frame_identity().await;
         self.invalidate_page();
         self.request("Page.navigateToHistoryEntry", json!({"entryId": entry_id}))
             .await?;
-        let (url, title, loaded) = self.wait_for_load().await?;
+        let (url, title, loaded) = self.wait_for_load(before).await?;
         let title = clean_line(&title, 160);
         let status = if loaded {
             "loaded".to_owned()
@@ -1150,6 +1307,21 @@ fn resolve_upload_path(workspace_root: &Path, bot: &str, path: &str) -> Result<P
             clean_line(path, 120)
         ));
     }
+    // The browser profile holds cookies, tokens, and saved logins. A Bot must
+    // not read a credential file into a page by uploading it.
+    if canonical
+        .strip_prefix(&canonical_root)
+        .is_ok_and(|relative| {
+            relative
+                .components()
+                .any(|component| component.as_os_str() == ".browser")
+        })
+    {
+        return Err(format!(
+            "upload refused: {:?} is inside a browser profile directory",
+            clean_line(path, 120)
+        ));
+    }
     let metadata = std::fs::metadata(&canonical)
         .map_err(|_| format!("upload refused: {:?} cannot be read", clean_line(path, 120)))?;
     if !metadata.is_file() {
@@ -1223,61 +1395,91 @@ fn parse_key_chord(input: &str) -> Result<KeyChord, String> {
         }
     }
     let key = key_name.ok_or_else(|| format!("invalid key chord {input:?}"))?;
-    let (key, code, key_code, text) = key_properties(key, modifiers)?;
+    let spec = key_properties(key, modifiers)?;
     let mut events = Vec::new();
-    if text.is_some() {
+    if let (Some(text), Some(unmodified_text)) = (spec.text, spec.unmodified_text) {
         events.push(json!({
             "type": "keyDown",
-            "key": key,
-            "code": code,
-            "windowsVirtualKeyCode": key_code,
-            "nativeVirtualKeyCode": key_code,
+            "key": spec.key,
+            "code": spec.code,
+            "windowsVirtualKeyCode": spec.key_code,
+            "nativeVirtualKeyCode": spec.key_code,
             "modifiers": modifiers,
-            "text": text.unwrap_or_default(),
-            "unmodifiedText": text.unwrap_or_default()
+            "text": text,
+            "unmodifiedText": unmodified_text
         }));
     } else {
         events.push(json!({
             "type": "rawKeyDown",
-            "key": key,
-            "code": code,
-            "windowsVirtualKeyCode": key_code,
-            "nativeVirtualKeyCode": key_code,
+            "key": spec.key,
+            "code": spec.code,
+            "windowsVirtualKeyCode": spec.key_code,
+            "nativeVirtualKeyCode": spec.key_code,
             "modifiers": modifiers
         }));
     }
     events.push(json!({
         "type": "keyUp",
-        "key": key,
-        "code": code,
-        "windowsVirtualKeyCode": key_code,
-        "nativeVirtualKeyCode": key_code,
+        "key": spec.key,
+        "code": spec.code,
+        "windowsVirtualKeyCode": spec.key_code,
+        "nativeVirtualKeyCode": spec.key_code,
         "modifiers": modifiers
     }));
     Ok(KeyChord { events })
 }
 
-/// Returns `(key, code, virtual-key, optional text)` for one key.
-fn key_properties(
-    key: &str,
-    modifiers: u32,
-) -> Result<(&'static str, &'static str, u32, Option<&'static str>), String> {
+/// One key's CDP event properties.
+struct KeySpec {
+    key: &'static str,
+    code: &'static str,
+    key_code: u32,
+    text: Option<&'static str>,
+    unmodified_text: Option<&'static str>,
+}
+
+/// Returns the CDP key properties for one key.
+///
+/// Text is produced only when Alt, Ctrl, and Meta are all absent: Shift keeps
+/// its uppercase letter or shifted punctuation instead of suppressing input.
+fn key_properties(key: &str, modifiers: u32) -> Result<KeySpec, String> {
+    let printable = modifiers & 0b0111 == 0;
+    let shift = modifiers & 8 != 0;
+    let simple = |key: &'static str, code: &'static str, key_code: u32| KeySpec {
+        key,
+        code,
+        key_code,
+        text: None,
+        unmodified_text: None,
+    };
     let named = match key.to_ascii_lowercase().as_str() {
-        "enter" | "return" => Some(("Enter", "Enter", 13, None)),
-        "tab" => Some(("Tab", "Tab", 9, None)),
-        "escape" | "esc" => Some(("Escape", "Escape", 27, None)),
-        "backspace" => Some(("Backspace", "Backspace", 8, None)),
-        "delete" => Some(("Delete", "Delete", 46, None)),
-        "insert" => Some(("Insert", "Insert", 45, None)),
-        "home" => Some(("Home", "Home", 36, None)),
-        "end" => Some(("End", "End", 35, None)),
-        "pageup" => Some(("PageUp", "PageUp", 33, None)),
-        "pagedown" => Some(("PageDown", "PageDown", 34, None)),
-        "arrowup" | "up" => Some(("ArrowUp", "ArrowUp", 38, None)),
-        "arrowdown" | "down" => Some(("ArrowDown", "ArrowDown", 40, None)),
-        "arrowleft" | "left" => Some(("ArrowLeft", "ArrowLeft", 37, None)),
-        "arrowright" | "right" => Some(("ArrowRight", "ArrowRight", 39, None)),
-        "space" | " " => Some((" ", "Space", 32, Some(" "))),
+        "enter" | "return" => Some(KeySpec {
+            key: "Enter",
+            code: "Enter",
+            key_code: 13,
+            text: printable.then_some("\r"),
+            unmodified_text: printable.then_some("\r"),
+        }),
+        "tab" => Some(simple("Tab", "Tab", 9)),
+        "escape" | "esc" => Some(simple("Escape", "Escape", 27)),
+        "backspace" => Some(simple("Backspace", "Backspace", 8)),
+        "delete" => Some(simple("Delete", "Delete", 46)),
+        "insert" => Some(simple("Insert", "Insert", 45)),
+        "home" => Some(simple("Home", "Home", 36)),
+        "end" => Some(simple("End", "End", 35)),
+        "pageup" => Some(simple("PageUp", "PageUp", 33)),
+        "pagedown" => Some(simple("PageDown", "PageDown", 34)),
+        "arrowup" | "up" => Some(simple("ArrowUp", "ArrowUp", 38)),
+        "arrowdown" | "down" => Some(simple("ArrowDown", "ArrowDown", 40)),
+        "arrowleft" | "left" => Some(simple("ArrowLeft", "ArrowLeft", 37)),
+        "arrowright" | "right" => Some(simple("ArrowRight", "ArrowRight", 39)),
+        "space" | " " => Some(KeySpec {
+            key: " ",
+            code: "Space",
+            key_code: 32,
+            text: printable.then_some(" "),
+            unmodified_text: printable.then_some(" "),
+        }),
         _ => None,
     };
     if let Some(found) = named {
@@ -1296,7 +1498,7 @@ fn key_properties(
             "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
         ];
         let index = (number - 1) as usize;
-        return Ok((names[index], codes[index], 111 + number, None));
+        return Ok(simple(names[index], codes[index], 111 + number));
     }
     let mut chars = key.chars();
     let Some(character) = chars.next() else {
@@ -1304,151 +1506,122 @@ fn key_properties(
     };
     if chars.next().is_some() {
         return Err(format!(
-            "unsupported key {key:?}; use Enter, Tab, Escape, arrows, F1-F12, or one character"
+            "unsupported key {key:?}; use Enter, Tab, Escape, arrows, F1-F12, or one printable ASCII character"
         ));
     }
-    let shift = modifiers & 8 != 0;
-    let printable = if shift && character.is_ascii_lowercase() {
-        character.to_ascii_uppercase()
-    } else {
-        character
-    };
-    let key_text: &'static str = match printable {
-        'a'..='z' | 'A'..='Z' => match printable.to_ascii_lowercase() {
-            'a' => "a",
-            'b' => "b",
-            'c' => "c",
-            'd' => "d",
-            'e' => "e",
-            'f' => "f",
-            'g' => "g",
-            'h' => "h",
-            'i' => "i",
-            'j' => "j",
-            'k' => "k",
-            'l' => "l",
-            'm' => "m",
-            'n' => "n",
-            'o' => "o",
-            'p' => "p",
-            'q' => "q",
-            'r' => "r",
-            's' => "s",
-            't' => "t",
-            'u' => "u",
-            'v' => "v",
-            'w' => "w",
-            'x' => "x",
-            'y' => "y",
-            'z' => "z",
-            _ => "",
-        },
-        '0'..='9' => match printable {
-            '0' => "0",
-            '1' => "1",
-            '2' => "2",
-            '3' => "3",
-            '4' => "4",
-            '5' => "5",
-            '6' => "6",
-            '7' => "7",
-            '8' => "8",
-            '9' => "9",
-            _ => "",
-        },
-        ' ' => " ",
-        _ => return Err(format!("unsupported key {key:?}")),
-    };
-    let (code, vk, text) = if key_text.len() == 1
-        && key_text
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic())
-    {
-        let upper = key_text.to_ascii_uppercase();
-        let code = match upper.as_str() {
-            "A" => "KeyA",
-            "B" => "KeyB",
-            "C" => "KeyC",
-            "D" => "KeyD",
-            "E" => "KeyE",
-            "F" => "KeyF",
-            "G" => "KeyG",
-            "H" => "KeyH",
-            "I" => "KeyI",
-            "J" => "KeyJ",
-            "K" => "KeyK",
-            "L" => "KeyL",
-            "M" => "KeyM",
-            "N" => "KeyN",
-            "O" => "KeyO",
-            "P" => "KeyP",
-            "Q" => "KeyQ",
-            "R" => "KeyR",
-            "S" => "KeyS",
-            "T" => "KeyT",
-            "U" => "KeyU",
-            "V" => "KeyV",
-            "W" => "KeyW",
-            "X" => "KeyX",
-            "Y" => "KeyY",
-            "Z" => "KeyZ",
-            _ => "",
+    if character == ' ' {
+        return Ok(KeySpec {
+            key: " ",
+            code: "Space",
+            key_code: 32,
+            text: printable.then_some(" "),
+            unmodified_text: printable.then_some(" "),
+        });
+    }
+    if character.is_ascii_alphabetic() {
+        let (upper, lower, code, key_code) = letter_properties(character.to_ascii_uppercase())?;
+        let key_character = if shift || character.is_ascii_uppercase() {
+            upper
+        } else {
+            lower
         };
-        let vk = u32::from(upper.as_bytes()[0]);
-        (
+        let text = printable.then_some(key_character);
+        return Ok(KeySpec {
+            key: key_character,
             code,
-            vk,
-            if modifiers & 0b1110 == 0 {
-                Some(key_text)
-            } else {
-                None
-            },
-        )
-    } else if key_text.len() == 1 && key_text.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        let code = match key_text {
-            "0" => "Digit0",
-            "1" => "Digit1",
-            "2" => "Digit2",
-            "3" => "Digit3",
-            "4" => "Digit4",
-            "5" => "Digit5",
-            "6" => "Digit6",
-            "7" => "Digit7",
-            "8" => "Digit8",
-            "9" => "Digit9",
-            _ => "",
+            key_code,
+            text,
+            unmodified_text: text.map(|_| lower),
+        });
+    }
+    if let Some((base, shifted, code, key_code)) = symbol_properties(character) {
+        let key_character = if shift || shifted.starts_with(character) {
+            shifted
+        } else {
+            base
         };
-        let vk = u32::from(key_text.as_bytes()[0]);
-        (
+        let text = printable.then_some(key_character);
+        return Ok(KeySpec {
+            key: key_character,
             code,
-            vk,
-            if modifiers & 0b1110 == 0 {
-                Some(key_text)
-            } else {
-                None
-            },
-        )
-    } else {
-        (
-            "Space",
-            32,
-            if modifiers & 0b1110 == 0 {
-                Some(" ")
-            } else {
-                None
-            },
-        )
-    };
-    // The key must keep the character the caller pressed when Shift is held.
-    let _ = (printable, shift);
-    Ok((key_text, code, vk, text))
+            key_code,
+            text,
+            unmodified_text: text.map(|_| base),
+        });
+    }
+    Err(format!(
+        "unsupported key {key:?}; use Enter, Tab, Escape, arrows, F1-F12, or one printable ASCII character"
+    ))
+}
+
+/// Returns `(uppercase, lowercase, code, virtual-key)` for one ASCII letter.
+fn letter_properties(
+    upper: char,
+) -> Result<(&'static str, &'static str, &'static str, u32), String> {
+    Ok(match upper {
+        'A' => ("A", "a", "KeyA", 65),
+        'B' => ("B", "b", "KeyB", 66),
+        'C' => ("C", "c", "KeyC", 67),
+        'D' => ("D", "d", "KeyD", 68),
+        'E' => ("E", "e", "KeyE", 69),
+        'F' => ("F", "f", "KeyF", 70),
+        'G' => ("G", "g", "KeyG", 71),
+        'H' => ("H", "h", "KeyH", 72),
+        'I' => ("I", "i", "KeyI", 73),
+        'J' => ("J", "j", "KeyJ", 74),
+        'K' => ("K", "k", "KeyK", 75),
+        'L' => ("L", "l", "KeyL", 76),
+        'M' => ("M", "m", "KeyM", 77),
+        'N' => ("N", "n", "KeyN", 78),
+        'O' => ("O", "o", "KeyO", 79),
+        'P' => ("P", "p", "KeyP", 80),
+        'Q' => ("Q", "q", "KeyQ", 81),
+        'R' => ("R", "r", "KeyR", 82),
+        'S' => ("S", "s", "KeyS", 83),
+        'T' => ("T", "t", "KeyT", 84),
+        'U' => ("U", "u", "KeyU", 85),
+        'V' => ("V", "v", "KeyV", 86),
+        'W' => ("W", "w", "KeyW", 87),
+        'X' => ("X", "x", "KeyX", 88),
+        'Y' => ("Y", "y", "KeyY", 89),
+        'Z' => ("Z", "z", "KeyZ", 90),
+        _ => return Err(format!("unsupported key {upper:?}")),
+    })
+}
+
+/// Returns `(unshifted, shifted, code, virtual-key)` for one US-layout digit
+/// or punctuation key.
+fn symbol_properties(character: char) -> Option<(&'static str, &'static str, &'static str, u32)> {
+    Some(match character {
+        '0' | ')' => ("0", ")", "Digit0", 48),
+        '1' | '!' => ("1", "!", "Digit1", 49),
+        '2' | '@' => ("2", "@", "Digit2", 50),
+        '3' | '#' => ("3", "#", "Digit3", 51),
+        '4' | '$' => ("4", "$", "Digit4", 52),
+        '5' | '%' => ("5", "%", "Digit5", 53),
+        '6' | '^' => ("6", "^", "Digit6", 54),
+        '7' | '&' => ("7", "&", "Digit7", 55),
+        '8' | '*' => ("8", "*", "Digit8", 56),
+        '9' | '(' => ("9", "(", "Digit9", 57),
+        '`' | '~' => ("`", "~", "Backquote", 192),
+        '-' | '_' => ("-", "_", "Minus", 189),
+        '=' | '+' => ("=", "+", "Equal", 187),
+        '[' | '{' => ("[", "{", "BracketLeft", 219),
+        ']' | '}' => ("]", "}", "BracketRight", 221),
+        '\\' | '|' => ("\\", "|", "Backslash", 220),
+        ';' | ':' => (";", ":", "Semicolon", 186),
+        '\'' | '"' => ("'", "\"", "Quote", 222),
+        ',' | '<' => (",", "<", "Comma", 188),
+        '.' | '>' => (".", ">", "Period", 190),
+        '/' | '?' => ("/", "?", "Slash", 191),
+        _ => return None,
+    })
 }
 
 /// Returns the unavailable-CDP error with fallback advice.
-fn unavailable(port: u16, detail: &str) -> String {
+fn unavailable(detail: &str) -> String {
     format!(
-        "browser tools are unavailable: Chromium's loopback CDP endpoint on 127.0.0.1:{port} did not answer ({}); try another available tool or strategy for the page, or ask the User to take over the Screen",
+        "browser tools are unavailable: Chromium's DevTools pipe did not answer ({}); try another available tool or strategy for the page, or ask the User to take over the Screen",
         truncate(detail, 160)
     )
 }
@@ -1464,8 +1637,7 @@ fn valid_https_origin(origin: &str, url: &str) -> bool {
     origin.starts_with("https://")
         && origin != "https://"
         && origin != "null"
-        && !url.is_empty()
-        && url != "about:blank"
+        && url.starts_with("https://")
 }
 
 /// Returns the recoverable stale-snapshot error.
@@ -1514,20 +1686,48 @@ mod tests {
         let enter = parse_key_chord("Enter").unwrap();
         let events = enter.events();
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0]["type"], "rawKeyDown");
+        assert_eq!(events[0]["type"], "keyDown");
         assert_eq!(events[0]["key"], "Enter");
         assert_eq!(events[0]["windowsVirtualKeyCode"], 13);
+        assert_eq!(events[0]["text"], "\r");
+        assert_eq!(events[0]["unmodifiedText"], "\r");
         assert_eq!(events[1]["type"], "keyUp");
 
         let chord = parse_key_chord("ctrl+a").unwrap();
         let events = chord.events();
+        assert_eq!(events[0]["type"], "rawKeyDown");
         assert_eq!(events[0]["modifiers"], 2);
         assert_eq!(events[0]["key"], "a");
         assert!(events[0].get("text").is_none());
+
+        // Shift keeps the shifted character instead of suppressing input.
+        for (input, key, code, vk, text, unmodified) in [
+            ("Shift+A", "A", "KeyA", 65, "A", "a"),
+            ("shift+a", "A", "KeyA", 65, "A", "a"),
+            ("a", "a", "KeyA", 65, "a", "a"),
+            ("Shift+1", "!", "Digit1", 49, "!", "1"),
+            ("?", "?", "Slash", 191, "?", "/"),
+        ] {
+            let chord = parse_key_chord(input).unwrap();
+            let events = chord.events();
+            assert_eq!(events[0]["type"], "keyDown", "{input}");
+            assert_eq!(events[0]["key"], key, "{input}");
+            assert_eq!(events[0]["code"], code, "{input}");
+            assert_eq!(events[0]["windowsVirtualKeyCode"], vk, "{input}");
+            assert_eq!(events[0]["text"], text, "{input}");
+            assert_eq!(events[0]["unmodifiedText"], unmodified, "{input}");
+        }
+        let shifted = parse_key_chord("Shift+A").unwrap().events();
+        assert_eq!(shifted[0]["modifiers"], 8);
+        let ctrl_shift = parse_key_chord("ctrl+shift+a").unwrap().events();
+        assert_eq!(ctrl_shift[0]["type"], "rawKeyDown");
+        assert!(ctrl_shift[0].get("text").is_none());
+
         assert!(parse_key_chord("ctrl+").is_err());
         assert!(parse_key_chord("not-a-key").is_err());
         assert!(parse_key_chord("a b").is_err());
         assert!(parse_key_chord("Enter+Tab").is_err());
+        assert!(parse_key_chord("\u{00e9}").is_err());
     }
 
     #[test]
@@ -1536,6 +1736,9 @@ mod tests {
         let bot = root.path().join("bot-1");
         std::fs::create_dir_all(&bot).expect("the Bot folder");
         std::fs::write(bot.join("notes.txt"), b"hello").expect("a file");
+        let profile = bot.join(".browser");
+        std::fs::create_dir_all(&profile).expect("the browser profile folder");
+        std::fs::write(profile.join("Cookies"), b"session cookie").expect("a profile file");
         let outside = tempfile::tempdir().expect("another folder");
         std::fs::write(outside.path().join("private.txt"), b"secret").expect("an outside file");
         assert_eq!(
@@ -1559,6 +1762,11 @@ mod tests {
         );
         assert!(resolve_upload_path(root.path(), "bot-1", "../bot-2/x").is_err());
         assert!(resolve_upload_path(root.path(), "bot-1", "missing.txt").is_err());
+        let refused = resolve_upload_path(root.path(), "bot-1", ".browser/Cookies").unwrap_err();
+        assert!(
+            refused.contains("browser profile"),
+            "the browser profile must never be uploaded: {refused}"
+        );
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside_path, bot.join("link.txt")).expect("a symlink");
@@ -1625,5 +1833,13 @@ mod tests {
         assert!(!valid_https_origin("https://", "https://"));
         assert!(!valid_https_origin("null", "about:blank"));
         assert!(!valid_https_origin("https://bank.example", "about:blank"));
+        assert!(
+            !valid_https_origin("https://bank.example", "blob:https://bank.example/id"),
+            "a blob URL is not a valid HTTPS page for a Vault fill"
+        );
+        assert!(!valid_https_origin(
+            "https://bank.example",
+            "http://bank.example/x"
+        ));
     }
 }
