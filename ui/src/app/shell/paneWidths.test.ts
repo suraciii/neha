@@ -3,9 +3,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CHAT_MIN_WIDTH,
   createPaneWidths,
+  PANEL_CLOSE_BELOW,
   type PaneSide,
   type PaneStorage,
   type PaneWidths,
+  ROSTER_COLLAPSE_BELOW,
+  ROSTER_EXPAND_AT,
+  ROSTER_FOLDED_WIDTH,
   ROSTER_PANE,
 } from "./paneWidths";
 
@@ -64,38 +68,65 @@ describe("the shell's pane widths", () => {
     expect(second.layout.width("panel")).toBe(320);
   });
 
-  it("keeps the conversation's reading width when a column grows", () => {
+  it("keeps a docked detail narrower than the Chat and within the reading floor", () => {
     const { layout } = setup(1280);
     flush(() => layout.setPanelVisible(true));
-    expect(layout.limit("panel")).toBe(1280 - CHAT_MIN_WIDTH - 316);
+    expect(layout.layout().panelPlacement).toBe("dock");
+    expect(layout.limit("panel")).toBe(482);
 
     setWidth(layout, "panel", 9999);
-    expect(layout.width("panel")).toBe(484);
-    expect(layout.width("roster") + layout.width("panel")).toBe(1280 - CHAT_MIN_WIDTH);
+    expect(layout.width("panel")).toBe(482);
+    expect(layout.width("roster")).toBe(316);
+    expect(layout.layout().chat).toBe(482);
+    expect(layout.layout().chat).toBeGreaterThanOrEqual(CHAT_MIN_WIDTH);
     expect(layout.limit("roster")).toBe(316);
 
     setWidth(layout, "roster", 300);
     expect(layout.width("roster")).toBe(300);
-    expect(layout.limit("panel")).toBe(500);
+    expect(layout.limit("panel")).toBe(490);
   });
 
-  it("shrinks both columns into a narrow window and restores their memory", () => {
-    const { layout, setViewport } = setup(1600);
+  it("lets the Chat grow without pushing the docked detail off its remembered width", () => {
+    const { layout } = setup(1440);
     flush(() => layout.setPanelVisible(true));
+    setWidth(layout, "panel", 560);
+    expect(layout.limit("roster")).toBe(320);
+
     setWidth(layout, "roster", 9999);
-    setWidth(layout, "panel", 9999);
-    expect(layout.width("roster")).toBe(460);
+    expect(layout.width("roster")).toBe(320);
     expect(layout.width("panel")).toBe(560);
+    expect(layout.layout().chat).toBe(560);
+  });
 
-    flush(() => setViewport(1280));
-    // 220px over the room, split over the columns' 220px and 280px of slack.
-    expect(layout.width("roster")).toBe(363);
-    expect(layout.width("panel")).toBe(437);
-    expect(layout.width("roster") + layout.width("panel")).toBe(1280 - CHAT_MIN_WIDTH);
+  it("uses an overlay at 1047 and docks the minimum detail at 1048", () => {
+    const { layout, setViewport } = setup(1047);
+    flush(() => layout.setPanelVisible(true));
+    expect(layout.layout().roster).toBe(288);
+    expect(layout.layout().panelPlacement).toBe("overlay");
+    expect(layout.layout().panel).toBe(320);
+    expect(layout.layout().chat).toBe(759);
 
-    flush(() => setViewport(1600));
-    expect(layout.width("roster")).toBe(460);
-    expect(layout.width("panel")).toBe(560);
+    flush(() => setViewport(1048));
+    expect(layout.layout().panelPlacement).toBe("dock");
+    expect(layout.layout().panel).toBe(280);
+    expect(layout.layout().chat).toBe(480);
+  });
+
+  it("turns a 1024 overlay into a dock after the Roster folds", () => {
+    const { layout } = setup(1024);
+    flush(() => layout.setPanelVisible(true));
+    expect(layout.layout().panelPlacement).toBe("overlay");
+    expect(layout.layout().roster).toBe(288);
+
+    flush(() => layout.setRosterCollapsed(true));
+    expect(layout.layout().roster).toBe(88);
+    expect(layout.layout().panelPlacement).toBe("dock");
+    expect(layout.layout().chat).toBe(616);
+    expect(layout.layout().panel).toBe(320);
+
+    flush(() => layout.setRosterCollapsed(false));
+    expect(layout.layout().panelPlacement).toBe("overlay");
+    expect(layout.layout().roster).toBe(288);
   });
 
   it("uses the compact Roster default below the shell's compact width", () => {
@@ -106,19 +137,32 @@ describe("the shell's pane widths", () => {
     expect(layout.width("roster")).toBe(316);
   });
 
-  it("does not move a fitted separator backwards at its limit or on release", () => {
-    const { layout, setViewport } = setup(1600);
+  it("uses fixed phone and tablet detail widths and the 900px boundary", () => {
+    const { layout, setViewport } = setup(390);
     flush(() => layout.setPanelVisible(true));
-    setWidth(layout, "roster", 460);
-    setWidth(layout, "panel", 560);
-    flush(() => setViewport(1280));
-    const edge = layout.width("roster"),
-      right = layout.width("panel");
-    setWidth(layout, "roster", edge + 8);
-    expect(layout.width("roster")).toBe(edge);
-    setWidth(layout, "roster", edge - 12);
-    expect(layout.width("roster")).toBe(edge - 12);
-    expect(layout.width("panel")).toBe(right);
+    expect(layout.layout().panelPlacement).toBe("full");
+    expect(layout.layout().panel).toBe(320);
+
+    for (const width of [560, 767]) {
+      flush(() => setViewport(width));
+      expect(layout.layout().panelPlacement).toBe("overlay");
+      expect(layout.layout().panel).toBe(320);
+      expect(layout.layout().chat).toBe(width);
+      expect(layout.width("roster")).toBe(0);
+    }
+    for (const [width, chat] of [
+      [768, 448],
+      [820, 500],
+      [900, 580],
+    ] as const) {
+      flush(() => setViewport(width));
+      expect(layout.layout().panelPlacement).toBe("dock");
+      expect(layout.layout().panel).toBe(320);
+      expect(layout.layout().chat).toBe(chat);
+    }
+    flush(() => setViewport(901));
+    expect(layout.layout().roster).toBe(288);
+    expect(layout.layout().panelPlacement).toBe("overlay");
   });
 
   it("ignores unreadable remembered widths", () => {
@@ -148,6 +192,7 @@ describe("the shell's pane widths", () => {
   it("shows a drag without storing it until release, and cancels cleanly", () => {
     const storage = memoryStorage();
     const { layout } = setup(1600, storage);
+    flush(() => layout.setPanelVisible(true));
     flush(() => layout.preview("roster", 400));
     expect(layout.width("roster")).toBe(400);
     expect(storage.contents()).toBeNull();
@@ -160,18 +205,112 @@ describe("the shell's pane widths", () => {
     expect(storage.contents()).toBe(JSON.stringify({ roster: 400 }));
   });
 
-  it("reserves room for the Bot sidebar only while it is visible", () => {
+  it("folds the Roster below the request threshold and reopens it with hysteresis", () => {
+    const storage = memoryStorage();
+    const { layout } = setup(1440, storage);
+    flush(() => layout.setPanelVisible(true));
+    const start = layout.width("roster");
+
+    flush(() => layout.preview("roster", ROSTER_COLLAPSE_BELOW - 1));
+    expect(layout.layout().rosterCollapsed).toBe(true);
+    expect(layout.width("roster")).toBe(88);
+    flush(() => layout.preview("roster", ROSTER_EXPAND_AT - 1));
+    expect(layout.layout().rosterCollapsed).toBe(true);
+    expect(layout.width("roster")).toBe(88);
+    flush(() => layout.preview("roster", ROSTER_EXPAND_AT));
+    expect(layout.layout().rosterCollapsed).toBe(false);
+    expect(layout.width("roster")).toBe(240);
+    // The expanded state stays across the hysteresis band.
+    flush(() => layout.preview("roster", ROSTER_COLLAPSE_BELOW + 1));
+    expect(layout.layout().rosterCollapsed).toBe(false);
+    expect(layout.width("roster")).toBe(240);
+
+    flush(() => layout.preview("roster", ROSTER_COLLAPSE_BELOW - 1));
+    flush(() => layout.commit("roster", layout.width("roster")));
+    expect(layout.layout().rosterCollapsed).toBe(true);
+    expect(JSON.parse(storage.contents() ?? "{}")).toEqual({ rosterCollapsed: true });
+
+    flush(() => layout.setRosterCollapsed(false));
+    expect(layout.width("roster")).toBe(start);
+    expect(storage.contents()).toBeNull();
+  });
+
+  it("keeps the remembered Roster width while folding and restores it on expand", () => {
+    const storage = memoryStorage();
+    const { layout } = setup(1440, storage);
+    setWidth(layout, "roster", 380);
+    flush(() => layout.setRosterCollapsed(true));
+    expect(layout.width("roster")).toBe(88);
+    expect(layout.layout().roster).toBe(88);
+    expect(JSON.parse(storage.contents() ?? "{}")).toEqual({
+      roster: 380,
+      rosterCollapsed: true,
+    });
+
+    flush(() => layout.setRosterCollapsed(false));
+    expect(layout.width("roster")).toBe(380);
+    expect(JSON.parse(storage.contents() ?? "{}")).toEqual({ roster: 380 });
+  });
+
+  it("arms a panel close below the request threshold without resizing below its floor", () => {
+    const storage = memoryStorage();
+    const { layout } = setup(1440, storage);
+    flush(() => layout.setPanelVisible(true));
+    flush(() => layout.preview("panel", 300));
+    expect(layout.width("panel")).toBe(300);
+    flush(() => layout.preview("panel", PANEL_CLOSE_BELOW));
+    expect(layout.width("panel")).toBe(280);
+    expect(layout.willClose("panel")).toBe(false);
+    flush(() => layout.preview("panel", PANEL_CLOSE_BELOW - 1));
+    expect(layout.width("panel")).toBe(280);
+    expect(layout.willClose("panel")).toBe(true);
+    // Moving back cancels the close intent until the release.
+    flush(() => layout.preview("panel", 300));
+    expect(layout.willClose("panel")).toBe(false);
+
+    flush(() => layout.commit("panel", layout.width("panel")));
+    expect(JSON.parse(storage.contents() ?? "{}")).toEqual({ panel: 300 });
+
+    flush(() => layout.preview("panel", 100));
+    expect(layout.willClose("panel")).toBe(true);
+    flush(() => layout.commit("panel", layout.width("panel")));
+    expect(JSON.parse(storage.contents() ?? "{}")).toEqual({ panel: 300 });
+
+    flush(() => layout.preview("panel", null));
+    expect(layout.willClose("panel")).toBe(false);
+    expect(layout.width("panel")).toBe(300);
+  });
+
+  it("shows a Roster overlay when the sidebar cannot dock and remembers the panel width", () => {
     const { layout } = setup(1200);
     setWidth(layout, "roster", 9999);
     expect(layout.width("roster")).toBe(460);
 
     flush(() => layout.setPanelVisible(true));
-    // room 720px: the 60px overrun comes out of both columns' slack.
-    expect(layout.width("roster")).toBe(409);
-    expect(layout.width("panel")).toBe(311);
-    expect(layout.width("roster") + layout.width("panel")).toBe(1200 - CHAT_MIN_WIDTH);
+    expect(layout.layout().roster).toBe(460);
+    expect(layout.layout().panelPlacement).toBe("overlay");
+    expect(layout.layout().panel).toBe(320);
 
     flush(() => layout.setPanelVisible(false));
-    expect(layout.width("roster")).toBe(460);
+    expect(layout.layout().panelPlacement).toBe("hidden");
+    expect(layout.layout().chat).toBe(740);
+  });
+
+  it("keeps the Roster at its width when the window narrows and restores its preference", () => {
+    const { layout, setViewport } = setup(1600);
+    flush(() => layout.setPanelVisible(true));
+    setWidth(layout, "roster", 460);
+    setWidth(layout, "panel", 560);
+    expect(layout.layout().roster).toBe(460);
+    expect(layout.layout().panel).toBe(560);
+
+    flush(() => setViewport(1280));
+    expect(layout.layout().roster).toBe(460);
+    expect(layout.layout().panel).toBe(340);
+    expect(layout.layout().chat).toBe(480);
+
+    flush(() => setViewport(1600));
+    expect(layout.layout().roster).toBe(460);
+    expect(layout.layout().panel).toBe(560);
   });
 });

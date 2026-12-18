@@ -610,10 +610,7 @@ describe("ChatHeader unified control geometry", () => {
     expect(back.getAttribute("aria-label")).toBe(t("chat.back"));
     expect(back.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-chevron-left");
 
-    const settings = element<HTMLButtonElement>(view.container, ".chat__bot-settings");
-    expect(settings.classList.contains("icon-btn--circle")).toBe(true);
-    expect(settings.getAttribute("aria-label")).toBe("Bot settings");
-    expect(settings.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+    expect(view.container.querySelector(".chat__bot-settings")).toBeNull();
 
     const more = element<HTMLButtonElement>(view.container, ".chat__group-more");
     expect(more.classList.contains("icon-btn--circle")).toBe(true);

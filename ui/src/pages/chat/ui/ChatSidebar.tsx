@@ -27,6 +27,8 @@ export default function ChatSidebar(props: {
   onTab: (tab: SidebarTab) => void;
   onBot: (tab: BotPanelEntry) => void;
   onClose: () => void;
+  /** The phone's full-page details use Back and put settings in the corner. */
+  fullPage?: boolean;
   children: JSX.Element;
 }) {
   const select = (name: SidebarTab) => props.onTab(name);
@@ -38,18 +40,42 @@ export default function ChatSidebar(props: {
       aria-label={t("bot.panel.aria", { name: props.bot.name })}
     >
       <header class="computer__head computer__head--identity">
-        <IconButton
-          icon="gear"
-          label={t("bot.settings.title")}
-          class="computer__settings"
-          onClick={() => props.onBot("info")}
-        />
-        <IconButton
-          icon="x"
-          label={t("chat.sidebar.close")}
-          class="computer__close"
-          onClick={props.onClose}
-        />
+        <Show
+          when={props.fullPage}
+          fallback={
+            <IconButton
+              icon="gear"
+              label={t("bot.settings.title")}
+              class="computer__settings"
+              onClick={() => props.onBot("info")}
+            />
+          }
+        >
+          <IconButton
+            icon="chevron-left"
+            label={t("chat.back")}
+            class="computer__back"
+            onClick={props.onClose}
+          />
+        </Show>
+        <Show
+          when={props.fullPage}
+          fallback={
+            <IconButton
+              icon="x"
+              label={t("chat.sidebar.close")}
+              class="computer__close"
+              onClick={props.onClose}
+            />
+          }
+        >
+          <IconButton
+            icon="gear"
+            label={t("bot.settings.title")}
+            class="computer__settings"
+            onClick={() => props.onBot("info")}
+          />
+        </Show>
         <div class="computer__identity">
           <BotAvatar name={props.bot.name} size="xl" picture={props.bot.picture} />
           <h2 class="computer__bot-name" title={props.bot.name}>

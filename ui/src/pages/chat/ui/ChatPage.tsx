@@ -125,6 +125,8 @@ export default function ChatPage(props: ChatPageProps) {
   } = props.shell.workspace;
   const { chatView, showChat, chatSurface, needsSetup } = props.shell.frame;
   const { isMobile, isWide } = props.shell.viewport;
+  const pane = props.shell.pane;
+  const paneLayout = () => pane.layout();
   const { open: overview, onOpen: onOpenOverview, onClose: onCloseOverview } = props.shell.overview;
   const { setup, failure, resizer } = props.shell.surfaces;
   const {
@@ -169,6 +171,8 @@ export default function ChatPage(props: ChatPageProps) {
   // unwind it on phones.
   const [collapsed, setCollapsed] = createSignal(!storedOverviewOpen());
   const [libraryBot, setLibraryBot] = createSignal<string | null>(null);
+  const wideDetail = () => paneLayout().viewport > 900;
+  const detailOpen = () => (wideDetail() ? overview() || !collapsed() : overview());
   const sidebarBot = () => {
     const { activeChat, activeBot, activeGroup } = chat;
     if (
@@ -178,9 +182,33 @@ export default function ChatPage(props: ChatPageProps) {
       activeChat.bot !== activeBot?.id
     )
       return null;
-    return overview() || (isWide() && !collapsed()) ? activeBot : null;
+    return detailOpen() ? activeBot : null;
   };
-  const compactOverview = () => overview() && !isWide() && !!sidebarBot();
+  const fullDetail = () => paneLayout().panelPlacement === "full";
+  const overlayDetail = () => paneLayout().panelPlacement === "overlay";
+  let focusAfterClose = false;
+  // Crossing into the phone/tablet shell keeps a detail the reader already
+  // chose open as a navigation step. The desktop preference is not rewritten.
+  let previousWideDetail: boolean | undefined;
+  createEffect(
+    () => ({ wide: wideDetail(), wants: !collapsed(), route: overview() }),
+    (next) => {
+      if (previousWideDetail === true && !next.wide && next.wants && !next.route) {
+        queueMicrotask(onOpenOverview);
+      }
+      previousWideDetail = next.wide;
+    },
+  );
+  createEffect(
+    () => !!sidebarBot(),
+    (visible) => {
+      pane.setPanelVisible(visible);
+      if (!visible && focusAfterClose) {
+        focusAfterClose = false;
+        focusChat(".chat__name");
+      }
+    },
+  );
   const sidebarTab = () => (libraryBot() === sidebarBot()?.id ? "library" : "activity");
   createEffect(
     () =>
@@ -200,22 +228,52 @@ export default function ChatPage(props: ChatPageProps) {
   }
 
   function closeSidebar() {
-    if (isWide()) {
+    if (wideDetail()) {
+      focusAfterClose = true;
       setCollapsed(true);
       storeOverviewOpen(false);
     }
+    // Drop the drawer before returning focus: an inert Chat cannot receive it.
+    pane.setPanelVisible(false);
     if (overview()) onCloseOverview();
-    else queueMicrotask(() => focusChat(".chat__name"));
   }
 
   function toggleSidebar() {
     if (sidebarBot()) return closeSidebar();
-    if (isWide()) {
+    if (wideDetail()) {
       setCollapsed(false);
       storeOverviewOpen(true);
     } else onOpenOverview();
-    queueMicrotask(() => document.querySelector<HTMLElement>(".computer__close")?.focus());
+    queueMicrotask(() =>
+      document.querySelector<HTMLElement>(".computer__close, .computer__back")?.focus(),
+    );
   }
+
+  // Choosing another contact is one navigation, not a click on the scrim. An
+  // overlay yields the stage after the new Chat is selected; a docked detail
+  // can stay open for the new Bot.
+  let previousChatKey: string | null | undefined;
+  createEffect(
+    () => ({
+      id: chat.activeChat?.id ?? chat.activeGroup?.id ?? null,
+      placement: paneLayout().panelPlacement,
+      wide: wideDetail(),
+      overview: overview(),
+    }),
+    (next) => {
+      if (previousChatKey === undefined) {
+        previousChatKey = next.id;
+        return;
+      }
+      if (next.id === previousChatKey) return;
+      previousChatKey = next.id;
+      if (next.placement !== "overlay") return;
+      if (next.wide) {
+        setCollapsed(true);
+        storeOverviewOpen(false);
+      } else if (next.overview) onCloseOverview();
+    },
+  );
 
   // On phones the overview must finish popping before the screen opens its
   // own history step. Otherwise the same pop would immediately close it.
@@ -485,9 +543,9 @@ export default function ChatPage(props: ChatPageProps) {
           );
           return (
             <div
-              class={`chat-pane${retiring() ? " chat-pane--retiring" : compactOverview() ? " chat-pane--covered" : ""}`}
-              aria-hidden={retiring() || compactOverview() ? "true" : undefined}
-              inert={compactOverview()}
+              class={`chat-pane${retiring() ? " chat-pane--retiring" : fullDetail() ? " chat-pane--covered" : ""}`}
+              aria-hidden={retiring() || fullDetail() || overlayDetail() ? "true" : undefined}
+              inert={retiring() || fullDetail() || overlayDetail()}
             >
               <ChatView
                 conversationId={pane.id}
@@ -686,7 +744,25 @@ export default function ChatPage(props: ChatPageProps) {
           );
         }}
       </For>
-      <Show when={isWide() && chatSurface() && sidebarBot()}>{resizer()}</Show>
+      <Show
+        when={
+          chatSurface() &&
+          sidebarBot() &&
+          paneLayout().panelPlacement === "dock" &&
+          paneLayout().viewport > 900
+        }
+      >
+        {resizer(closeSidebar)}
+      </Show>
+      <Show when={chatSurface() && sidebarBot() && overlayDetail()}>
+        <button
+          class="chat-shell-scrim"
+          type="button"
+          tabindex={-1}
+          aria-label={t("chat.sidebar.close")}
+          onClick={closeSidebar}
+        />
+      </Show>
       <Show when={chatSurface() && sidebarBot()}>
         {(bot) => (
           <ChatSidebar
@@ -702,6 +778,7 @@ export default function ChatPage(props: ChatPageProps) {
             onTab={(tab) => setLibraryBot(tab === "library" ? bot().id : null)}
             onBot={(tab) => openBotPanel(bot(), tab)}
             onClose={closeSidebar}
+            fullPage={fullDetail()}
           >
             <ComputerPanel
               bot={bot()}

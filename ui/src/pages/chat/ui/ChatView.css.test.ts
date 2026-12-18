@@ -31,7 +31,7 @@ function ruleFor(matches: (rule: Rule) => boolean): Rule {
 
 describe("ChatView stylesheet", () => {
   it("keeps every round phone header IconButton on the row's 40px height", () => {
-    const selectors = [".chat__back", ".chat__group-more", ".chat__bot-settings"];
+    const selectors = [".chat__back", ".chat__group-more"];
     const matches = rulesWhere((rule) => {
       if (!rule.selectors.every((selector) => selectors.includes(selector))) return false;
       const media = rule.parent;

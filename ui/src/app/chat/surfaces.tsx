@@ -65,13 +65,15 @@ export function createChatSurfaces(deps: ChatSurfacesDeps): ChatShellPorts["surf
       />
     ),
     failure: <WorkspaceFailure busy={deps.shellBusy()} onRetry={deps.retryWorkspace} />,
-    resizer: () => (
+    resizer: (onClose) => (
       <PaneResizer
         side="panel"
         layout={deps.paneWidths}
         controls="bot-overview"
         label={t("pane.overview")}
         hint={t("pane.hint")}
+        valueText={(width) => t("pane.width", { width })}
+        onClose={onClose}
       />
     ),
   };

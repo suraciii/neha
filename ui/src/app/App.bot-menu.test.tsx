@@ -6,6 +6,7 @@ import {
   drain,
   element,
   mobile,
+  openBotPanel,
   openChat,
   openPlugins,
   record,
@@ -377,7 +378,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
+    await openBotPanel(view);
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeTruthy());
     await openPlugins(view);
     const release = space.holdCommand("bot_list");
@@ -495,9 +496,8 @@ describe("the Bot row menu", () => {
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(element(view, ".chat__bot-settings")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
-    await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+    await openBotPanel(view);
     flush(() => fireEvent.click(element(view, "[data-bot-more] button")));
     const deleteItem = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),

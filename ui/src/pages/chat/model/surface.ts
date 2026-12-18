@@ -40,6 +40,15 @@ export interface ChatThreadRequest {
   request: number;
 }
 
+export interface ChatPaneLayout {
+  readonly viewport: number;
+  readonly roster: number;
+  readonly rosterCollapsed: boolean;
+  readonly panel: number;
+  readonly panelPlacement: "hidden" | "full" | "overlay" | "dock";
+  readonly chat: number;
+}
+
 // What only the app shell can supply: the signed-in account, the workspace's
 // own lifecycle, the route's viewport and overview, the surfaces another page
 // composes, and the navigation calls that change the shell.
@@ -73,6 +82,13 @@ export interface ChatShellPorts {
     isWide: Accessor<boolean>;
   };
 
+  /** The shell's one computed roster/chat/detail layout. */
+  pane: {
+    layout: Accessor<ChatPaneLayout>;
+    setPanelVisible: (visible: boolean) => void;
+    setRosterCollapsed: (collapsed: boolean, width?: number) => void;
+  };
+
   overview: {
     open: Accessor<boolean>;
     onOpen: () => void;
@@ -84,7 +100,7 @@ export interface ChatShellPorts {
     // the Chat page may not import either, so the host composes them.
     setup: JSX.Element;
     failure: JSX.Element;
-    resizer: () => JSX.Element;
+    resizer: (onClose: () => void) => JSX.Element;
   };
 
   navigate: {
