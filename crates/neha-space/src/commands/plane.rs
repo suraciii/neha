@@ -90,6 +90,8 @@ pub struct CommandPlane {
     pub(crate) assist: crate::assist_llm::Assist,
     /// The command layer's in-memory cache of validated empty-Chat suggestions.
     pub(crate) suggestions: crate::commands::suggestions::SuggestionCache,
+    /// The command layer's in-memory cache of validated digest summaries.
+    pub(crate) digests: crate::commands::attention::DigestCache,
     #[doc(hidden)]
     pub identity: Identity,
     pub(crate) links: Arc<ComputerLinks>,

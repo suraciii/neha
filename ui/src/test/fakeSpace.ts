@@ -2229,6 +2229,7 @@ export const space = {
     space.otherBot.usage = botUsageOf();
     space.otherBot.access = { kind: "owner_only" };
     space.otherBot.manage_bots = false;
+    space.otherBot.computer = "p1";
     space.thirdBot.response_mode = "mentions";
     space.thirdBot.instructions = null;
     space.thirdBot.description = null;
@@ -3088,7 +3089,19 @@ export class FakeCommands {
       case "digest_ack": {
         space.digestAcks += 1;
         space.digestSeenAt = "2026-01-01T00:00:00.000Z";
-        space.recentOutcomes = [];
+        const upTo = (args as { up_to_seq?: string } | undefined)?.up_to_seq;
+        // An explicit cursor keeps a newer outcome unread; the old no-args
+        // shape still marks everything seen.
+        space.recentOutcomes =
+          upTo === undefined
+            ? []
+            : space.recentOutcomes.filter((outcome) => {
+                try {
+                  return BigInt(outcome.seq) > BigInt(upTo);
+                } catch {
+                  return false;
+                }
+              });
         return {
           seen_at: space.digestSeenAt,
         } satisfies CommandResultMap["digest_ack"];

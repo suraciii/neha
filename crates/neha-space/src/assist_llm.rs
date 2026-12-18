@@ -1116,6 +1116,7 @@ mod tests {
                 ModelClient::new(SecurityPolicy::default()).unwrap(),
             )),
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
+            digests: crate::commands::attention::DigestCache::new(),
             identity: crate::identity::Identity::open(&home).await.unwrap(),
             links: Arc::new(crate::computer_link::ComputerLinks::new()),
             ssh: crate::ssh::SshPool::new(

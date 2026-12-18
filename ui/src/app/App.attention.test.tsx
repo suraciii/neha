@@ -4,29 +4,79 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ScreenCallbacks } from "@/pages/chat/model/screen";
 import type {
   Approval,
   BoardTaskOutcome,
   BoardView,
+  Chat,
   Group,
   PageView,
   QuestionView,
 } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { pageOf, space } from "@/test/fakeSpace";
-import { element, openChat, record, useView, type View } from "@/test/view";
+import {
+  element,
+  mobile,
+  openChat,
+  record,
+  renderApp,
+  rosterRow,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
+const screens = vi.hoisted(() => ({
+  opened: [] as string[],
+  claims: [] as string[],
+}));
+
+vi.mock("@/pages/chat/model/screen", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/pages/chat/model/screen")>()),
+  openScreen: (_target: HTMLElement, bot: string, callbacks: ScreenCallbacks) => {
+    screens.opened.push(bot);
+    queueMicrotask(() => callbacks.onState("live", null));
+    return {
+      claim: () => screens.claims.push(bot),
+      release: () => {},
+      send: () => {},
+      close: () => {},
+    };
+  },
+}));
+
 useView();
 
-const LAST_ACTIVE_KEY = "neha.attention.lastActive.v1";
+const LAST_ACTIVE_KEY = "neha.attention.lastActive.v1:u1";
 
 afterEach(() => {
   localStorage.removeItem(LAST_ACTIVE_KEY);
+  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
+  screens.opened.length = 0;
+  screens.claims.length = 0;
 });
+
+// Installs the desktop shell's bridge for one test and returns the File-open
+// mock to assert against.
+function desktopBridge() {
+  const openSpaceFile = vi.fn().mockResolvedValue({ ok: true });
+  (window as Window).nehaDesktop = {
+    openSpaces: vi.fn(),
+    getSpaceLabel: vi.fn().mockResolvedValue("This computer"),
+    localComputerId: vi.fn().mockResolvedValue(null),
+    hostedRoot: vi.fn().mockResolvedValue(null),
+    openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
+    onSpaceAttention: vi.fn(() => () => {}),
+    openSpaceFile,
+  } as unknown as NonNullable<Window["nehaDesktop"]>;
+  return openSpaceFile;
+}
 
 function boardFixture(overrides: Partial<BoardView> = {}): BoardView {
   return {
@@ -253,15 +303,27 @@ describe("the Space-wide waiting sheet", () => {
     }
     await waitFor(() => expect(framesNamed("question_decide")).toHaveLength(3));
 
-    // The last answer settles, then the sheet closes itself and marks the
-    // backlog seen.
+    // The last answer settles, but the unread completed outcome keeps the
+    // sheet open so it is not lost to an automatic close.
     await waitFor(
-      () => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull(),
+      () =>
+        expect(
+          view.baseElement.querySelectorAll(".board-requests-sheet__item--settled"),
+        ).toHaveLength(0),
       {
         timeout: 3_000,
       },
     );
-    expect(space.digestAcks).toBeGreaterThanOrEqual(1);
+    expect(element(view, ".board-requests-sheet")).toBeTruthy();
+    expect(view.baseElement.querySelector("[data-completed-task=t1]")).toBeTruthy();
+
+    // Mark seen sends the newest outcome the sheet showed, then Close leaves.
+    flush(() => fireEvent.click(buttonIn(view.baseElement, "Mark seen")));
+    await waitFor(() => expect(framesNamed("digest_ack")).toHaveLength(1));
+    expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
+    expect(space.digestAcks).toBe(1);
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
     await waitFor(() => expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull());
   });
 
@@ -285,7 +347,7 @@ describe("the Space-wide waiting sheet", () => {
       lasting: false,
     });
 
-    const failed = item(view, "task:t2");
+    const failed = item(view, "task:t2:10");
     flush(() => fireEvent.click(buttonIn(failed, "Retry")));
     await waitFor(() => expect(framesNamed("task_reopen")).toHaveLength(1));
     expect(framesNamed("task_reopen")[0]?.args).toEqual({ task: "t2" });
@@ -322,7 +384,7 @@ describe("the Space-wide waiting sheet", () => {
     expect(headings).not.toContain("Boards");
 
     // Opening the failed Group Task lands in its Group and Thread, not a Board.
-    flush(() => fireEvent.click(buttonIn(item(view, "task:t-group-failed"), "Open task")));
+    flush(() => fireEvent.click(buttonIn(item(view, "task:t-group-failed:10"), "Open task")));
     await waitFor(() =>
       expect(view.baseElement.querySelector(".chat__name--group")?.textContent).toContain("Launch"),
     );
@@ -443,6 +505,126 @@ describe("the Space-wide waiting sheet", () => {
       }),
     );
   });
+
+  it("settles Not now in place without leaving the Chat", async () => {
+    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
+    space.otherBot.computer = "p5";
+    space.statuses.h2 = "waiting";
+    space.activeRuns.h2 = "r2";
+    space.runs.r2 = { status: "waiting" };
+    space.waiting.r2 = {
+      reason: "takeover",
+      text: "Sign in to the bank.",
+      answer: null,
+      request: "q2",
+    };
+    const view = await openChat();
+    await waitFor(() => expect(element(view, ".chat__name").textContent).toContain("Scout"));
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
+
+    flush(() => fireEvent.click(buttonIn(item(view, "q2"), "Not now")));
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r2", request: "q2", take_control: false }]),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-settled-item="q2"]')).toBeTruthy(),
+    );
+    expect(element(view, ".board-requests-sheet")).toBeTruthy();
+    expect(element(view, ".chat__name").textContent).toContain("Scout");
+    expect(screens.opened).toEqual([]);
+  });
+
+  it("closes the sheet, opens the Bot's Chat, and claims the screen on Take control", async () => {
+    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
+    space.otherBot.computer = "p5";
+    space.statuses.h2 = "waiting";
+    space.activeRuns.h2 = "r2";
+    space.runs.r2 = { status: "waiting" };
+    space.waiting.r2 = {
+      reason: "takeover",
+      text: "Sign in to the bank.",
+      answer: null,
+      request: "q2",
+    };
+    const view = await openChat();
+    await waitFor(() => expect(element(view, ".chat__name").textContent).toContain("Scout"));
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
+
+    const take = buttonIn(item(view, "q2"), "Take control");
+    await waitFor(() => expect(take.disabled).toBe(false));
+    flush(() => fireEvent.click(take));
+    await waitFor(() =>
+      expect(space.takeovers).toEqual([{ run: "r2", request: "q2", take_control: true }]),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
+    await waitFor(() => expect(element(view, ".chat__name").textContent).toContain("Quill"));
+    await waitFor(() => expect(screens.opened).toEqual(["b2"]));
+    await waitFor(() => expect(screens.claims).toEqual(["b2"]));
+  });
+
+  it("refuses a takeover wait without a request identity instead of inventing one", async () => {
+    space.statuses.h1 = "waiting";
+    space.activeRuns.h1 = "r3";
+    space.runs.r3 = { status: "waiting" };
+    space.waiting.r3 = { reason: "takeover", text: "Stale wait", answer: null };
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(item(view, "r3")).toBeTruthy());
+    const before = framesNamed("attention_list").length;
+
+    flush(() => fireEvent.click(buttonIn(item(view, "r3"), "Not now")));
+    await waitFor(() => expect(framesNamed("attention_list").length).toBeGreaterThan(before));
+    expect(space.takeovers).toEqual([]);
+    expect(view.baseElement.querySelector('[role="alert"]')?.textContent).toContain(
+      "This request changed",
+    );
+  });
+
+  it("focuses the inline action first and walks into recently finished rows", async () => {
+    space.boards = [boardFixture()];
+    space.approvals = [boardApproval()];
+    space.recentOutcomes = [outcome({ task: "t1" })];
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll as unknown as typeof Element.prototype.scrollIntoView;
+    try {
+      const view = await openChat();
+      await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+      await waitFor(() => expect(item(view, "a-board")).toBeTruthy());
+      await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe("Allow once"));
+
+      // A modified arrow is a browser shortcut, not row navigation.
+      flush(() =>
+        fireEvent.keyDown(document.activeElement as HTMLElement, {
+          key: "ArrowDown",
+          altKey: true,
+        }),
+      );
+      expect(focusedItemKey()).toBe("a-board");
+
+      flush(() =>
+        fireEvent.keyDown(document.activeElement as HTMLElement, {
+          key: "ArrowDown",
+          ctrlKey: true,
+        }),
+      );
+      expect(focusedItemKey()).toBe("a-board");
+
+      // Down reaches the recently finished row and scrolls it into view.
+      flush(() => fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" }));
+      expect(focusedItemKey()).toBe("completed:t1:10");
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      if (original) Element.prototype.scrollIntoView = original;
+      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
 });
 
 describe("the Primary Bot digest card", () => {
@@ -463,8 +645,12 @@ describe("the Primary Bot digest card", () => {
     const cards = view.baseElement.querySelectorAll("[data-digest-card]");
     expect(cards).toHaveLength(1);
     expect(cards[0]?.textContent).toContain("Two tasks finished while you were away.");
-    expect(cards[0]?.textContent).toContain("Handle 2 items");
+    expect(cards[0]?.textContent).toContain("View 2 updates");
     expect(framesNamed("digest_snapshot")).toHaveLength(1);
+    expect(framesNamed("digest_snapshot")[0]?.args).toEqual({ locale: "en-US" });
+    // With nothing waiting, the roster bar names the recent updates instead
+    // of claiming something waits for the User.
+    expect(element(view, "[data-attention-bar]").textContent).toContain("Recent updates");
     // The card is not a Chat Message; the stream stays empty.
     expect(view.baseElement.querySelectorAll(".chat__stream .chat-row")).toHaveLength(0);
 
@@ -488,6 +674,7 @@ describe("the Primary Bot digest card", () => {
     );
     await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
     expect(framesNamed("digest_ack")).toHaveLength(1);
+    expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
     await waitFor(() => expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull(), {
       timeout: 3_000,
     });
@@ -511,6 +698,17 @@ describe("the Primary Bot digest card", () => {
     await waitFor(() => expect(framesNamed("message_send")).toHaveLength(1));
     expect(framesNamed("digest_snapshot")).toHaveLength(0);
 
+    // A code-shaped instruction that merely names a status or a report is not
+    // a progress question either.
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, "textarea"), {
+        target: { value: "Fix HTTP status 500" },
+      }),
+    );
+    fireEvent.submit(element(view, "form.composer"));
+    await waitFor(() => expect(framesNamed("message_send")).toHaveLength(2));
+    expect(framesNamed("digest_snapshot")).toHaveLength(0);
+
     // An explicit progress question asks the Space, which still answers no
     // summary below two items, so no card appears.
     flush(() =>
@@ -521,7 +719,7 @@ describe("the Primary Bot digest card", () => {
     fireEvent.submit(element(view, "form.composer"));
     await waitFor(() => expect(framesNamed("digest_snapshot")).toHaveLength(1));
     expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
-    expect(framesNamed("message_send")).toHaveLength(2);
+    expect(framesNamed("message_send")).toHaveLength(3);
   });
 
   it("opens on a progress question and refreshes the same card in place", async () => {
@@ -587,6 +785,8 @@ describe("the Primary Bot digest card", () => {
 
     const file = view.baseElement.querySelector<HTMLAnchorElement>("[data-digest-file=f1]");
     expect(file?.getAttribute("href")).toBe("/api/files/f1");
+    expect(file?.getAttribute("download")).toBe("report.txt");
+    expect(file?.getAttribute("target")).toBeNull();
     expect(file?.textContent).toContain("report.txt");
 
     flush(() => fireEvent.click(element(view, "[data-digest-page=pg1]")));
@@ -600,5 +800,192 @@ describe("the Primary Bot digest card", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
     expect(framesNamed("digest_ack")).toHaveLength(1);
     await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+  });
+
+  it("opens a digest File through the desktop bridge without leaving the page", async () => {
+    const openSpaceFile = desktopBridge();
+    space.pages = [];
+    space.recentOutcomes = [
+      outcome({
+        task: "t1",
+        files: [{ id: "f1", name: "report.txt" }],
+      }),
+      outcome({ task: "t2", title: "Second" }),
+    ];
+    space.digestSnapshot = {
+      summary: "Two tasks finished.",
+      summary_source: "model",
+      fingerprint: "fp-1",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeTruthy());
+    const entry = must(
+      view.baseElement.querySelector<HTMLButtonElement>("[data-digest-file=f1]"),
+      "desktop file entry",
+    );
+    expect(entry.tagName).toBe("BUTTON");
+    flush(() => fireEvent.click(entry));
+    await waitFor(() => expect(openSpaceFile).toHaveBeenCalledWith("f1", "report.txt"));
+    await waitFor(() => expect(entry.disabled).toBe(false));
+
+    // A refused open leaves a quiet notice instead of a browser tab.
+    openSpaceFile.mockResolvedValueOnce({ ok: false, error: "The file could not be opened." });
+    flush(() => fireEvent.click(entry));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".digest-card__notice")?.textContent).toContain(
+        "The file could not be opened.",
+      ),
+    );
+  });
+
+  it("marks the shown outcomes seen when the phone's Back closes the sheet", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.recentOutcomes = [
+      outcome({ task: "t1", seq: "10" }),
+      outcome({ task: "t2", seq: "20", title: "Second" }),
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
+    expect(history.state?.nehaBoardInbox).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
+    await waitFor(() => expect(framesNamed("digest_ack")).toHaveLength(1));
+    expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "20" });
+    await waitFor(() => expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull());
+  });
+
+  it("opens a Group Task from the sheet without leaving the inbox in the phone history", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.groups = [groupFixture()];
+    space.recentOutcomes = [
+      outcome({
+        board: "g1",
+        board_name: "Launch",
+        task: "t-group-done",
+        thread: "th-group-done",
+        title: "Finished in group",
+      }),
+      outcome({ task: "t2", title: "Second" }),
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-completed-task=t-group-done]")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        buttonIn(
+          must(
+            view.baseElement.querySelector<HTMLElement>("[data-completed-task=t-group-done]"),
+            "completed group outcome",
+          ),
+          "Open task",
+        ),
+      ),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__name--group")?.textContent).toContain("Launch"),
+    );
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+    expect(history.state?.chat).toBe("g1");
+    history.back();
+    await waitFor(() => expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull());
+  });
+
+  it("refreshes the one card when the composition changes at the same backlog count", async () => {
+    space.recentOutcomes = [
+      outcome({ task: "t1", seq: "10" }),
+      outcome({ task: "t2", seq: "20", title: "Second" }),
+    ];
+    space.digestSnapshot = {
+      summary: "Two tasks finished.",
+      summary_source: "model",
+      fingerprint: "fp-1",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-digest-fingerprint=fp-1]")).toBeTruthy(),
+    );
+    expect(framesNamed("digest_snapshot")).toHaveLength(1);
+
+    // Still two outcomes, but the set changed: t1 was replaced by t3.
+    space.recentOutcomes = [
+      outcome({ task: "t2", seq: "20", title: "Second" }),
+      outcome({ task: "t3", seq: "30", title: "Third" }),
+    ];
+    space.digestSnapshot = {
+      summary: "Two tasks remain.",
+      summary_source: "model",
+      fingerprint: "fp-2",
+    };
+    record("neha.task.state_changed", { task: "t3", state: "completed" });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-digest-fingerprint=fp-2]")).toBeTruthy(),
+    );
+    expect(framesNamed("digest_snapshot")).toHaveLength(2);
+  });
+
+  it("uses the Chinese digest copy and sends the Chinese locale", async () => {
+    space.recentOutcomes = [outcome({ task: "t1" }), outcome({ task: "t2", title: "Second" })];
+    space.digestSnapshot = {
+      summary: "两项任务已完成。",
+      summary_source: "model",
+      fingerprint: "fp-zh",
+    };
+    flush(() => setLocale("zh-CN"));
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    expect(element(view, "[data-digest-card]").textContent).toContain("查看 2 项结果");
+    expect(element(view, "[data-attention-bar]").textContent).toContain("近期完成");
+    expect(framesNamed("digest_snapshot")[0]?.args).toEqual({ locale: "zh-CN" });
+  });
+
+  it("names waiting requests and their batch on the card when something waits", async () => {
+    space.statuses.h1 = "waiting";
+    space.activeRuns.h1 = "r1";
+    space.runs.r1 = { status: "waiting" };
+    space.waiting.r1 = {
+      reason: "takeover",
+      text: "Sign in to the bank.",
+      answer: null,
+      request: "q1",
+    };
+    space.recentOutcomes = [outcome({ task: "t1" })];
+    space.digestSnapshot = {
+      waiting: 1,
+      unread_outcomes: 1,
+      backlog: 2,
+      summary: "One request waits and one task finished.",
+      summary_source: "model",
+      fingerprint: "fp-wait",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-digest-fingerprint=fp-wait]")).toBeTruthy(),
+    );
+    expect(element(view, "[data-digest-card]").textContent).toContain("Handle 2 items");
+    expect(element(view, "[data-attention-bar]").textContent).toContain("Waiting for you");
+    // The digest card's own button opens the same waiting sheet.
+    flush(() => fireEvent.click(element(view, "[data-digest-open]")));
+    await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
   });
 });

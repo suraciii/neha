@@ -461,6 +461,25 @@ pub async fn read_projection_snapshot(
             }
             Ok(ReadResponse::Tasks(tasks))
         }
+        ReadRequest::OutcomeTasks { owner, floor } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM proj_tasks WHERE ")
+                .where_space()
+                .push("owner_id = ")
+                .bind(owner)
+                .push(" AND state IN ('completed', 'failed')");
+            if let Some(floor) = floor {
+                q.push(" AND changed_seq > ").bind(floor.as_i64());
+            }
+            q.push(" ORDER BY changed_seq DESC, task_id DESC");
+            let mut tasks = Vec::new();
+            for row in exec.fetch_all(q).await? {
+                tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
         ReadRequest::Task { task } => {
             let mut q = exec.sql();
             q.push("SELECT ")

@@ -25,7 +25,7 @@ use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use zeroize::Zeroize;
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 41;
+pub const PROTOCOL_VERSION: u16 = 42;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -45,9 +45,13 @@ pub const PROTOCOL_VERSION: u16 = 41;
 /// array responses; version 40 adds the read-only `chat_suggestions` command
 /// for an empty Bot Chat, and version 41 adds the digest snapshot and
 /// acknowledgement commands, so a client sends them only to a Space that
-/// serves that version. A client gates a new command on the version: an older
-/// Space refuses the hello before the request leaves, so it never sees an
-/// unknown command. This build serves `33..=41`.
+/// serves that version. Version 42 gives `digest_snapshot` an optional `locale`
+/// and `digest_ack` an optional `up_to_seq` cursor; the server still decodes
+/// the version-41 frames that carry no `args` object, and a new client sends
+/// the argument frames only to a Space that serves version 42. A client gates
+/// a new command on the version: an older Space refuses the hello before the
+/// request leaves, so it never sees an unknown command. This build serves
+/// `33..=42`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
@@ -411,6 +415,47 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+}
+
+/// Decodes one client frame, keeping the version-41 no-arguments shapes of
+/// the digest commands readable.
+///
+/// Protocol version 42 gave `DigestSnapshot` an optional `locale` and
+/// `DigestAck` an optional `up_to_seq`. Both commands were unit variants in
+/// version 41, so an older client sends `{"name":"digest_snapshot"}` without an
+/// `args` object. The adjacent enum decoder requires `args` for a struct
+/// variant, so the decoder retries with an empty object only for those two
+/// legacy frames. Every other frame keeps the decoder's strict rejection.
+#[must_use = "a client frame must be matched or reported"]
+pub fn parse_client_frame(text: &str) -> Result<ClientFrame, serde_json::Error> {
+    let error = match serde_json::from_str::<ClientFrame>(text) {
+        Ok(frame) => return Ok(frame),
+        Err(error) => error,
+    };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Err(error);
+    };
+    let Some(command) = value
+        .get_mut("command")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Err(error);
+    };
+    let legacy = matches!(
+        command.get("name").and_then(serde_json::Value::as_str),
+        Some("digest_snapshot" | "digest_ack")
+    );
+    if !legacy || command.contains_key("args") {
+        return Err(error);
+    }
+    command.insert(
+        "args".to_owned(),
+        serde_json::Value::Object(serde_json::Map::new()),
+    );
+    match serde_json::from_value::<ClientFrame>(value) {
+        Ok(frame) => Ok(frame),
+        Err(_) => Err(error),
+    }
 }
 
 /// A command and its parameters.
@@ -1139,17 +1184,35 @@ pub enum CommandCall {
     /// a usable Model, or after a timeout, the answer carries a deterministic
     /// summary instead. A call with fewer than two items reads no Model.
     ///
-    /// The command arrived with protocol version 41, and a client sends it
-    /// only after a hello at that version: an older Space refuses the
-    /// handshake, so no unknown command reaches it.
-    DigestSnapshot,
+    /// The command arrived with protocol version 41, and version 42 added the
+    /// optional `locale`. A client sends the argument frame only after a hello
+    /// at that version: an older Space refuses the handshake, so no unknown
+    /// command reaches it. The Space still decodes the version-41 frame with
+    /// no `args` object.
+    DigestSnapshot {
+        /// The reader's language, `zh` or `en`; absent reads as `en`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        locale: Option<String>,
+    },
     /// Marks every recent Board Task result the caller's digest lists as seen.
     ///
     /// The watermark lives in this Space process's memory: it records no event
     /// and is forgotten when the Space restarts, while the next process's start
     /// cursor keeps older results hidden. Repeating the call with no newer
     /// result only advances the reported time.
-    DigestAck,
+    ///
+    /// The watermark advances to `up_to_seq`, or to the record's current end
+    /// when absent, and never moves backwards. Version 42 added the optional
+    /// cursor while the Space still decodes the version-41 frame with no
+    /// `args` object.
+    DigestAck {
+        /// The newest outcome sequence the caller saw; absent marks the
+        /// record's current end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        up_to_seq: Option<Seq>,
+    },
     /// Lists the approvals the caller can answer.
     ApprovalList {
         /// Only this Chat's approvals, when named.
@@ -4900,11 +4963,11 @@ mod protocol_version_tests {
     use super::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, protocol_version_supported};
 
     #[test]
-    fn this_build_speaks_protocol_forty_one_and_still_serves_thirty_three() {
+    fn this_build_speaks_protocol_forty_two_and_still_serves_thirty_three() {
         // Bumping the window is a deliberate release step: pin both ends so a
         // new command or closed-enum value cannot ship without the handshake
         // gate that protects older Spaces and older clients.
-        assert_eq!(PROTOCOL_VERSION, 41);
+        assert_eq!(PROTOCOL_VERSION, 42);
         assert_eq!(MIN_PROTOCOL_VERSION, 33);
     }
 

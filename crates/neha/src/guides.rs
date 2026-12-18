@@ -367,4 +367,17 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn the_primary_bot_reference_names_the_progress_summary_tool() {
+        let reference = get_reference(&DOC, "primary-bot").expect("the Primary Bot reference");
+        assert!(
+            reference.body.contains("space_attention_summary"),
+            "the Primary Bot reference names the read-only attention summary tool"
+        );
+        assert!(
+            reference.body.contains("progress"),
+            "the reference tells the Bot when to call it"
+        );
+    }
 }

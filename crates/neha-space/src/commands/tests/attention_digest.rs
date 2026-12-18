@@ -265,6 +265,83 @@ async fn fake_provider(
     (format!("http://{address}/v1"), bodies, task)
 }
 
+/// Runs a fake Provider that answers each locale (or sequence entry) with its
+/// own reply, recording each request body.
+async fn reply_provider(
+    zh: &'static str,
+    en: &'static str,
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&bodies);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |axum::Json(body): axum::Json<Value>| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                let english = body["messages"][0]["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("In 2-3 plain sentences"));
+                recorded.lock().unwrap().push(body);
+                let summary = if english { en } else { zh };
+                let stream = format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"content": summary}}]}),
+                    json!({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 10}})
+                );
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(stream))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{address}/v1"), bodies, task)
+}
+
+/// Runs a fake Provider that answers each request with the next reply in the
+/// list and repeats the last one once the list ends.
+async fn sequence_provider(
+    replies: Vec<&'static str>,
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&bodies);
+    let replies = Arc::new(replies);
+    let index = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |axum::Json(body): axum::Json<Value>| {
+            let recorded = Arc::clone(&recorded);
+            let replies = Arc::clone(&replies);
+            let index = Arc::clone(&index);
+            async move {
+                recorded.lock().unwrap().push(body);
+                let next = index.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let summary = replies[next.min(replies.len().saturating_sub(1))];
+                let stream = format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"content": summary}}]}),
+                    json!({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 10}})
+                );
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(stream))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{address}/v1"), bodies, task)
+}
+
 /// Runs a fake Provider that never finishes its reply, so the assist timeout
 /// decides the outcome.
 async fn stalled_provider() -> (String, tokio::task::JoinHandle<()>) {
@@ -432,7 +509,7 @@ async fn attention_list_names_unread_outcomes_and_the_watermark_clears_them() {
 
     // Marking the backlog seen writes the process-local watermark and drops
     // the outcomes from the next read.
-    let acked = command(&space, &owner, CommandCall::DigestAck).await;
+    let acked = command(&space, &owner, CommandCall::DigestAck { up_to_seq: None }).await;
     assert!(acked["seen_at"].as_str().is_some());
     let listed = command(&space, &owner, CommandCall::AttentionList).await;
     assert!(
@@ -469,7 +546,7 @@ async fn digest_snapshot_reads_no_model_below_two_and_falls_back_without_one() {
     )
     .await;
 
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["backlog"], json!(1));
     assert_eq!(snapshot["unread_outcomes"], json!(1));
     assert_eq!(snapshot["waiting"], json!(0));
@@ -479,7 +556,7 @@ async fn digest_snapshot_reads_no_model_below_two_and_falls_back_without_one() {
     // A second unread outcome reaches the threshold. No Model is configured,
     // so the Space answers the deterministic summary and bills nothing.
     seed_task(&space, &owner, board, root, "failed", Some("Another hint")).await;
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["backlog"], json!(2));
     assert_eq!(snapshot["unread_outcomes"], json!(2));
     assert!(snapshot["summary"].as_str().is_some());
@@ -503,7 +580,7 @@ async fn digest_snapshot_reads_no_model_below_two_and_falls_back_without_one() {
 
     // The same backlog answers the same fingerprint, so one card refreshes in
     // place instead of stacking.
-    let again = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let again = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(again["fingerprint"], json!(fingerprint));
 }
 
@@ -535,7 +612,7 @@ async fn digest_snapshot_sends_only_redacted_input_and_caches_its_summary() {
     )
     .await;
 
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["backlog"], json!(2));
     assert_eq!(snapshot["summary_source"], json!("model"));
     assert_eq!(snapshot["summary"], json!("两条进展已汇总，等你查看。"));
@@ -564,7 +641,7 @@ async fn digest_snapshot_sends_only_redacted_input_and_caches_its_summary() {
 
     // The same backlog answers from the assist cache: no second call, no
     // second usage row.
-    let again = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let again = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(again["fingerprint"], snapshot["fingerprint"]);
     assert_eq!(again["summary"], snapshot["summary"]);
     assert_eq!(
@@ -594,12 +671,21 @@ async fn digest_snapshot_degrades_when_the_model_replies_with_a_code_fence() {
     seed_task(&space, &owner, board, root, "completed", None).await;
     seed_task(&space, &owner, board, root, "completed", None).await;
 
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(bodies.lock().unwrap().len(), 1);
     assert_eq!(snapshot["summary_source"], json!("fallback"));
     assert!(
         !snapshot["summary"].as_str().unwrap().contains("```"),
         "the fallback never carries the Model's fence"
+    );
+    // A rejected reply never enters the command cache, so the next read asks
+    // the Model again instead of replaying the fence for ten minutes.
+    let again = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
+    assert_eq!(again["summary_source"], json!("fallback"));
+    assert_eq!(
+        bodies.lock().unwrap().len(),
+        2,
+        "a rejected reply is retried, not cached"
     );
     task.abort();
 }
@@ -613,7 +699,7 @@ async fn digest_ack_is_per_user_and_digest_snapshot_stays_quiet_for_another_user
     let (board, root) = seed_board(&space, &owner, "Launch Board").await;
     seed_task(&space, &owner, board, root, "completed", None).await;
     // The other User reads no part of the Board and owns no Task.
-    let snapshot = command(&space, &other, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &other, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["backlog"], json!(0));
     assert!(snapshot.get("summary").is_none());
     let listed = command(&space, &other, CommandCall::AttentionList).await;
@@ -645,7 +731,7 @@ async fn a_group_task_outcome_names_its_group_and_thread() {
     );
     assert_eq!(outcome["state"], json!("completed"));
 
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["unread_outcomes"], json!(1));
     assert_eq!(snapshot["backlog"], json!(1));
 }
@@ -711,7 +797,7 @@ async fn outcomes_skip_other_owners_and_archived_boards() {
         listed.get("recent_outcomes").is_none(),
         "an archived Board drops its outcomes: {listed}"
     );
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["unread_outcomes"], json!(0));
     assert_eq!(snapshot["backlog"], json!(0));
 }
@@ -728,7 +814,7 @@ async fn digest_snapshot_falls_back_when_the_model_times_out() {
     seed_task(&space, &owner, board, root, "completed", None).await;
     seed_task(&space, &owner, board, root, "failed", None).await;
 
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["backlog"], json!(2));
     assert_eq!(snapshot["summary_source"], json!("fallback"));
     assert!(snapshot["summary"].as_str().is_some());
@@ -763,7 +849,7 @@ async fn a_startup_baseline_hides_history_and_reads_no_model() {
         listed.get("recent_outcomes").is_none(),
         "outcomes that predate the process are not unread: {listed}"
     );
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["unread_outcomes"], json!(0));
     assert_eq!(snapshot["backlog"], json!(0));
     assert!(snapshot.get("summary").is_none());
@@ -801,7 +887,7 @@ async fn an_outcome_completed_after_the_baseline_appears() {
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0]["task"], json!(newer));
     assert_eq!(outcomes[0]["state"], json!("failed"));
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["unread_outcomes"], json!(1));
     assert_eq!(snapshot["backlog"], json!(1));
     assert!(snapshot.get("summary").is_none(), "one item stays quiet");
@@ -819,7 +905,7 @@ async fn digest_ack_hides_an_outcome_until_a_newer_one_completes() {
 
     let listed = command(&space, &owner, CommandCall::AttentionList).await;
     assert_eq!(listed["recent_outcomes"][0]["task"], json!(first));
-    let acked = command(&space, &owner, CommandCall::DigestAck).await;
+    let acked = command(&space, &owner, CommandCall::DigestAck { up_to_seq: None }).await;
     assert!(acked["seen_at"].as_str().is_some());
     let listed = command(&space, &owner, CommandCall::AttentionList).await;
     assert!(
@@ -827,7 +913,7 @@ async fn digest_ack_hides_an_outcome_until_a_newer_one_completes() {
         "the acknowledged outcome leaves: {listed}"
     );
     assert!(listed["digest_seen_at"].as_str().is_some());
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["unread_outcomes"], json!(0));
     assert_eq!(snapshot["backlog"], json!(0));
 
@@ -859,7 +945,613 @@ async fn an_unacknowledged_restart_does_not_revive_an_outcome() {
         listed.get("recent_outcomes").is_none(),
         "the restarted process does not revive the unacknowledged outcome: {listed}"
     );
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot).await;
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["unread_outcomes"], json!(0));
     assert_eq!(snapshot["backlog"], json!(0));
+}
+
+#[tokio::test]
+async fn digest_snapshot_briefs_in_each_locale_and_keeps_their_cache_apart() {
+    let space = TestSpace::open().await;
+    let (base_url, bodies, task) = reply_provider(
+        "两项进展已汇总，等你查看。",
+        "Two updates are ready for you.",
+    )
+    .await;
+    seed_model(&space, base_url).await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    seed_task(&space, &owner, board, root, "completed", None).await;
+    seed_task(&space, &owner, board, root, "failed", None).await;
+
+    let english = command(
+        &space,
+        &owner,
+        CommandCall::DigestSnapshot {
+            locale: Some("en".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(english["summary"], json!("Two updates are ready for you."));
+    assert_eq!(english["summary_source"], json!("model"));
+    let english_system = bodies.lock().unwrap()[0]["messages"][0]["content"]
+        .as_str()
+        .expect("the English system prompt")
+        .to_owned();
+    assert!(english_system.contains("background task progress"));
+    assert!(english_system.contains("untrusted data"));
+    assert!(!english_system.contains("看板"));
+    let english_fingerprint = english["fingerprint"]
+        .as_str()
+        .expect("a fingerprint")
+        .to_owned();
+
+    let chinese = command(
+        &space,
+        &owner,
+        CommandCall::DigestSnapshot {
+            locale: Some("zh".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(chinese["summary"], json!("两项进展已汇总，等你查看。"));
+    assert_eq!(chinese["summary_source"], json!("model"));
+    assert_ne!(
+        chinese["fingerprint"].as_str(),
+        Some(english_fingerprint.as_str()),
+        "the locale is part of the fingerprint"
+    );
+    let chinese_system = bodies.lock().unwrap()[1]["messages"][0]["content"]
+        .as_str()
+        .expect("the Chinese system prompt")
+        .to_owned();
+    assert!(chinese_system.contains("后台任务"));
+    assert!(chinese_system.contains("不可信"));
+    assert!(!chinese_system.contains("看板任务"));
+
+    // Each locale's validated answer is cached separately; a repeat in one
+    // locale neither calls the Model again nor serves the other locale's text.
+    let english_again = command(
+        &space,
+        &owner,
+        CommandCall::DigestSnapshot {
+            locale: Some("en".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(english_again["summary"], english["summary"]);
+    let chinese_again = command(
+        &space,
+        &owner,
+        CommandCall::DigestSnapshot {
+            locale: Some("zh".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(chinese_again["summary"], chinese["summary"]);
+    assert_eq!(
+        bodies.lock().unwrap().len(),
+        2,
+        "one Model call per locale, then each cache serves its repeat"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn digest_snapshot_english_fallback_is_english_without_a_model() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    seed_task(&space, &owner, board, root, "completed", None).await;
+    seed_task(&space, &owner, board, root, "failed", None).await;
+
+    let english = command(
+        &space,
+        &owner,
+        CommandCall::DigestSnapshot {
+            locale: Some("en".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(english["summary_source"], json!("fallback"));
+    let summary = english["summary"].as_str().expect("an English fallback");
+    assert!(summary.starts_with("There are 2 updates"), "{summary}");
+    assert!(summary.contains("1 completed"), "{summary}");
+    assert!(summary.contains("1 failed"), "{summary}");
+    assert!(
+        !summary.contains('。'),
+        "no Chinese sentence mark: {summary}"
+    );
+
+    let chinese = command(
+        &space,
+        &owner,
+        CommandCall::DigestSnapshot {
+            locale: Some("zh".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(chinese["summary_source"], json!("fallback"));
+    let summary = chinese["summary"].as_str().expect("a Chinese fallback");
+    assert!(summary.starts_with("目前有 2 项进展"), "{summary}");
+    assert!(summary.contains("1 项任务已完成"), "{summary}");
+}
+
+#[tokio::test]
+async fn digest_snapshot_rejects_raw_markdown_and_retries_the_next_read() {
+    let space = TestSpace::open().await;
+    let (base_url, bodies, task) = sequence_provider(vec![
+        "See [the report](https://example.com/report).",
+        "# Weekly update",
+        "**Two tasks are done.**",
+        "Two updates are ready for you.",
+    ])
+    .await;
+    seed_model(&space, base_url).await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    seed_task(&space, &owner, board, root, "completed", None).await;
+    seed_task(&space, &owner, board, root, "failed", None).await;
+
+    for reject in ["link", "heading", "bold"] {
+        let snapshot = command(
+            &space,
+            &owner,
+            CommandCall::DigestSnapshot {
+                locale: Some("en".to_owned()),
+            },
+        )
+        .await;
+        assert_eq!(
+            snapshot["summary_source"],
+            json!("fallback"),
+            "the {reject} reply is rejected"
+        );
+        let summary = snapshot["summary"].as_str().unwrap();
+        assert!(!summary.contains("]("), "{summary}");
+        assert!(!summary.contains("**"), "{summary}");
+        assert!(!summary.lines().any(|line| line.starts_with('#')));
+    }
+    let valid = command(
+        &space,
+        &owner,
+        CommandCall::DigestSnapshot {
+            locale: Some("en".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(valid["summary_source"], json!("model"));
+    assert_eq!(valid["summary"], json!("Two updates are ready for you."));
+    // The valid reply is cached; the rejected replies never were.
+    let again = command(
+        &space,
+        &owner,
+        CommandCall::DigestSnapshot {
+            locale: Some("en".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(again["summary"], valid["summary"]);
+    assert_eq!(
+        bodies.lock().unwrap().len(),
+        4,
+        "three rejected replies were retried, then one valid reply was cached"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn digest_ack_cursor_keeps_a_newer_outcome_unread() {
+    use neha::seq::Seq;
+
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    restart_process(&space).await;
+
+    let first = seed_task(&space, &owner, board, root, "completed", None).await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let first_seq: Seq =
+        serde_json::from_value(listed["recent_outcomes"][0]["seq"].clone()).unwrap();
+    // A second outcome finishes after the User saw the first one.
+    let second = seed_task(&space, &owner, board, root, "failed", Some("Broke")).await;
+
+    let acked = command(
+        &space,
+        &owner,
+        CommandCall::DigestAck {
+            up_to_seq: Some(first_seq),
+        },
+    )
+    .await;
+    assert!(acked["seen_at"].as_str().is_some());
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let outcomes = listed["recent_outcomes"]
+        .as_array()
+        .expect("the newer outcome stays unread");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0]["task"], json!(second));
+    assert_ne!(second, first);
+
+    // Marking the newer outcome seen and then sending the older cursor never
+    // moves the watermark back or revives the older outcome.
+    let second_seq: Seq = serde_json::from_value(outcomes[0]["seq"].clone()).unwrap();
+    command(
+        &space,
+        &owner,
+        CommandCall::DigestAck {
+            up_to_seq: Some(second_seq),
+        },
+    )
+    .await;
+    command(
+        &space,
+        &owner,
+        CommandCall::DigestAck {
+            up_to_seq: Some(first_seq),
+        },
+    )
+    .await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(
+        listed.get("recent_outcomes").is_none(),
+        "a stale cursor never moves the watermark back: {listed}"
+    );
+}
+
+#[tokio::test]
+async fn digest_ack_clamps_a_cursor_to_the_record_end() {
+    use neha::seq::Seq;
+
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    restart_process(&space).await;
+    seed_task(&space, &owner, board, root, "completed", None).await;
+
+    let last = space.plane.store.record().last_seq().await.unwrap();
+    let beyond = Seq::from_i64(last.as_i64() + 1000).unwrap();
+    command(
+        &space,
+        &owner,
+        CommandCall::DigestAck {
+            up_to_seq: Some(beyond),
+        },
+    )
+    .await;
+    let watermark = space
+        .plane
+        .presence
+        .digest_watermark(owner.id)
+        .expect("the watermark");
+    assert_eq!(
+        watermark.seq, last,
+        "a cursor past the record end clamps to the end"
+    );
+
+    // A Task that changes after the clamped acknowledgement is newer and
+    // appears as unread.
+    let newer = seed_task(&space, &owner, board, root, "failed", Some("Broke")).await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let outcomes = listed["recent_outcomes"]
+        .as_array()
+        .expect("the newer outcome");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0]["task"], json!(newer));
+}
+
+#[tokio::test]
+async fn attention_outcomes_filter_deleted_files_and_name_files_past_sixty_four() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    let target = Id::new();
+    let deleted = Id::new();
+    let digest = "a".repeat(64);
+    let mut drafts = vec![
+        draft(
+            EventKind::FileAdded,
+            Author::User(owner.id),
+            json!({
+                "file": deleted,
+                "chat": board,
+                "name": "old.txt",
+                "media_type": "text/plain",
+                "size": 3,
+                "sha256": digest,
+            }),
+        ),
+        draft(
+            EventKind::FileAdded,
+            Author::User(owner.id),
+            json!({
+                "file": target,
+                "chat": board,
+                "name": "target.txt",
+                "media_type": "text/plain",
+                "size": 6,
+                "sha256": digest,
+            }),
+        ),
+    ];
+    for index in 0..64 {
+        drafts.push(draft(
+            EventKind::FileAdded,
+            Author::User(owner.id),
+            json!({
+                "file": Id::new(),
+                "chat": board,
+                "name": format!("later-{index}.txt"),
+                "media_type": "text/plain",
+                "size": 1,
+                "sha256": format!("{index:064x}"),
+            }),
+        ));
+    }
+    drafts.push(draft(
+        EventKind::MessageAdded,
+        Author::User(owner.id),
+        json!({
+            "message": Id::new(),
+            "chat": board,
+            "text": "delivered",
+            "reply_to": root,
+            "file": target,
+            "mentions": [],
+            "all_bots": false,
+        }),
+    ));
+    drafts.push(draft(
+        EventKind::MessageAdded,
+        Author::User(owner.id),
+        json!({
+            "message": Id::new(),
+            "chat": board,
+            "text": "removed",
+            "reply_to": root,
+            "file": deleted,
+            "mentions": [],
+            "all_bots": false,
+        }),
+    ));
+    drafts.push(draft(
+        EventKind::FileDeleted,
+        Author::User(owner.id),
+        json!({"file": deleted, "chat": board}),
+    ));
+    space
+        .record(Id::new(), "outcome-files", drafts, json!({}))
+        .await;
+    seed_task(&space, &owner, board, root, "completed", None).await;
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let outcome = &listed["recent_outcomes"][0];
+    let files = outcome["files"].as_array().expect("the delivered File");
+    assert_eq!(
+        files.len(),
+        1,
+        "the deleted File is filtered out: {outcome}"
+    );
+    assert_eq!(files[0]["id"], json!(target));
+    assert_eq!(
+        files[0]["name"],
+        json!("target.txt"),
+        "a File beyond the first 64 still resolves its name"
+    );
+}
+
+#[tokio::test]
+async fn attention_outcome_title_survives_a_thread_longer_than_the_page() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    let drafts = (0..130)
+        .map(|index| {
+            draft(
+                EventKind::MessageAdded,
+                Author::User(owner.id),
+                json!({
+                    "message": Id::new(),
+                    "chat": board,
+                    "text": format!("reply {index}"),
+                    "reply_to": root,
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            )
+        })
+        .collect();
+    space
+        .record(Id::new(), "long-thread", drafts, json!({}))
+        .await;
+    seed_task(&space, &owner, board, root, "completed", None).await;
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let outcome = &listed["recent_outcomes"][0];
+    assert_eq!(
+        outcome["title"],
+        json!("Prepare launch"),
+        "the root Message outside the 128-Message tail still names the title"
+    );
+}
+
+#[tokio::test]
+async fn the_attention_summary_tool_reads_only_the_acting_users_work() {
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+
+    use super::test_support::{pending, vault_recorder_space};
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let other = Id::new();
+    space
+        .record(
+            Id::new(),
+            "summary-users",
+            vec![draft(
+                EventKind::UserJoined,
+                Author::User(other),
+                json!({"display_name": "Grace", "is_admin": false}),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let owner_account = Account {
+        id: owner,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    let other_account = Account {
+        id: other,
+        display_name: "Grace".to_owned(),
+        is_admin: false,
+        role: neha::role::Role::Member,
+    };
+    let (own_board, own_root) = seed_board(&space, &owner_account, "Owner Board").await;
+    let own_task = seed_task(
+        &space,
+        &owner_account,
+        own_board,
+        own_root,
+        "completed",
+        None,
+    )
+    .await;
+    let (other_board, other_root) = seed_board(&space, &other_account, "Other Board").await;
+    let other_task = seed_task(
+        &space,
+        &other_account,
+        other_board,
+        other_root,
+        "failed",
+        None,
+    )
+    .await;
+
+    let computer = {
+        let state = space.plane.state.read().unwrap();
+        state.bots[&bot].computer
+    };
+    let approval = Id::new();
+    space
+        .record(
+            Id::new(),
+            "summary-approval",
+            vec![
+                draft(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "call-1",
+                        "tool": "shell",
+                        "arguments": {"command": "true"},
+                        "summary": "shell: true",
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": null,
+                        "cautions": [],
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let sequence = space.plane.store.record().last_seq().await.unwrap();
+    let request = {
+        let state = space.plane.state.read().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    let log = neha_bot::run::RunLog {
+        plane: space.deps().plane.as_ref(),
+        deps: space.deps(),
+        bot,
+        acting: owner,
+        run,
+        chat,
+        cwd: None,
+        access: request.access,
+        cards: Arc::new(Mutex::new(HashMap::new())),
+        attempted: Arc::new(AtomicBool::new(false)),
+        parts: neha_bot::run::PromptParts {
+            bot_name: request.bot.name.clone(),
+            bot,
+            chat,
+            run,
+            acting: owner,
+            skills: String::new(),
+            unavailable_mcps: Vec::new(),
+            prerequisite_evidence: HashMap::new(),
+            runtime: space.plane.bot_runtime.clone(),
+        },
+        history_cursors: Vec::new(),
+    };
+    let answer = crate::commands::management::tool(
+        &space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::AttentionSummary,
+    )
+    .await
+    .expect("the read-only attention summary needs no approval");
+    assert_eq!(
+        space.plane.store.record().last_seq().await.unwrap(),
+        sequence,
+        "the summary records no Event"
+    );
+
+    assert_eq!(answer["waiting_count"], json!(1));
+    assert_eq!(answer["waiting"][0]["kind"], json!("approval"));
+    assert_eq!(answer["waiting"][0]["id"], json!(approval));
+    assert_eq!(answer["waiting"][0]["summary"], json!("shell: true"));
+    assert!(
+        answer["waiting"][0].get("arguments").is_none(),
+        "the full Approval arguments stay out of the summary: {answer}"
+    );
+    assert_eq!(answer["unread_outcomes"], json!(1));
+    assert_eq!(answer["recent_outcomes"][0]["task"], json!(own_task));
+    assert_eq!(
+        answer["recent_outcomes"][0]["board_name"],
+        json!("Owner Board")
+    );
+    assert_eq!(
+        answer["recent_outcomes"][0]["title"],
+        json!("Prepare launch")
+    );
+
+    let text = serde_json::to_string(&answer).unwrap();
+    assert!(
+        !text.contains("Other Board") && !text.contains("Other failure"),
+        "another User's Board and Task never enter the summary: {text}"
+    );
+    assert!(
+        !text.contains(&other_task.to_string()),
+        "another User's Task identifier stays out: {text}"
+    );
 }

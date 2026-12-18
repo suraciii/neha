@@ -1,17 +1,15 @@
 # Primary Bot
 
-This reference is only for the acting User's Primary Bot. Only that Bot is
-offered the Space management tools; a shared Bot never shares the capability,
-a Subagent never receives it, and a non-Primary Bot gets none of them. These
-tools never expose private Chats or Memory.
+This reference is only for the acting User's Primary Bot. Only that Bot gets
+the Space management tools: a shared Bot, a Subagent, and a non-Primary Bot
+never do. These tools never expose private Chats or Memory.
 
 ## Load the tools first
 
-Space management tools load on demand through `load_tools`. Call it with exact
-tool names, or with a query to find them in the `neha` group. The opening
-prompt names the group but does not list its tools. Load the tools you need
-before using them; loaded tools stay in your tool list for the Run. A Subagent
-can never load the `neha` group.
+Space management tools load on demand through `load_tools`, with exact tool
+names or a query for the `neha` group. The opening prompt names the group but
+does not list its tools. Loaded tools stay in your tool list for the Run. A
+Subagent can never load the `neha` group.
 
 ## What the tools cover
 
@@ -41,6 +39,9 @@ can never load the `neha` group.
 
 Read before you write. Choose a destination from descriptions and counts;
 never infer a Board's state from its name alone.
+
+When the User asks about progress, what is stuck, or what waits, call
+`space_attention_summary` first, then tell them in plain words.
 
 ## Local personal edition
 

@@ -10,25 +10,68 @@
 
 import type { Commands, Conversation, DigestSnapshotResult } from "@/shared/api";
 import { isGroup } from "@/shared/api";
+import { locale } from "@/shared/i18n";
+import { compareSeq } from "@/shared/lib/seq";
 import type { ChatState, DigestCardState, DigestTrigger } from "./store";
 
 // How long the User must be away before returning opens the digest window.
 export const DIGEST_AWAY_MS = 15 * 60_000;
-// Where this browser remembers its last active instant across visits.
+// The prefix of the per-account key this browser uses to remember its last
+// active instant across visits.
 export const DIGEST_LAST_ACTIVE_KEY = "neha.attention.lastActive.v1";
 // How often an active visit refreshes that remembered instant.
 const DIGEST_SAVE_INTERVAL_MS = 60_000;
+// The longest message that still counts as a direct progress question. A
+// longer message is work or a document request that merely names a keyword.
+const PROGRESS_ASK_MAX_CHARS = 40;
+// Code, tooling, and writing contexts that mention progress words without
+// asking the Primary Bot about waiting work.
+const PROGRESS_ASK_EXCLUDES: readonly RegExp[] = [
+  /\bgit\s+status\b/i,
+  /\bhttp\s+status\b/i,
+  /\bstatus\s*code\b/i,
+  /\bprogress\s+bar\b/i,
+  /\bcss\b/i,
+  /写(?:周报|汇报|报告|总结|文档)/,
+];
+// Word-bounded progress asks in either language.
+const PROGRESS_ASK_PATTERNS: readonly RegExp[] = [
+  /进展/,
+  /进度/,
+  /汇报/,
+  /卡住/,
+  /卡在/,
+  /待办/,
+  /什么情况/,
+  /忙完/,
+  /需要我(?:审批|处理|回复|确认|看)/,
+  /有什么.*(?:审批|处理|待办|要我)/,
+  /还有.*(?:没处理|待办|卡住|没看)/,
+  /(?:处理|做到)到哪/,
+  /\bprogress\b/i,
+  /\bstatus\b/i,
+  /\bcatch me up\b/i,
+  /\bwhat happened\b/i,
+  /\b(?:anything|any|what'?s|what is)\b[^.!?]{0,24}\b(?:waiting|pending|updates?|stuck|blocked|left|new)\b/i,
+  /\bshow me\b.*\b(?:progress|status|pending|waiting|updates?)\b/i,
+];
 
 // Whether one User Message asks the Primary Bot to report progress. The card
 // answers the same progress question the Bot's own reply does, so only a
-// direct progress or stuck-item request words it: an ordinary instruction
-// ("summarize this file", "总结这个文件") never opens it.
+// direct progress or stuck-item question words it: an ordinary instruction
+// ("summarize this file", "总结这个文件") never opens it, and a code or
+// writing context never counts as a progress ask.
 export function looksLikeProgressAsk(text: string): boolean {
   const trimmed = text.trim();
-  if (trimmed === "") return false;
-  return /(进展|进度|汇报|卡住|卡在|待办|什么情况|忙完|status|progress|catch me up|what happened)/i.test(
-    trimmed,
-  );
+  if (trimmed === "" || trimmed.length > PROGRESS_ASK_MAX_CHARS) return false;
+  if (PROGRESS_ASK_EXCLUDES.some((pattern) => pattern.test(trimmed))) return false;
+  return PROGRESS_ASK_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+// The storage key one account's last-active instant uses. An unknown account
+// keeps its visit local instead of reading another account's key.
+export function digestLastActiveKey(accountId: string | null): string | null {
+  return accountId === null ? null : `${DIGEST_LAST_ACTIVE_KEY}:${accountId}`;
 }
 
 export interface DigestDeps {
@@ -48,7 +91,7 @@ export interface DigestDeps {
 export interface DigestRuntime {
   // Reads the Space's snapshot and opens or refreshes the one card.
   refresh(trigger: DigestTrigger | "refresh"): Promise<void>;
-  // Marks every recent outcome seen and removes the card and its traces.
+  // Marks the recent outcomes the page showed seen, up to their newest seq.
   ack(): Promise<void>;
   // Folds or unfolds the card without marking anything seen.
   toggleCollapsed(): void;
@@ -56,6 +99,8 @@ export interface DigestRuntime {
   dismiss(): void;
   // Checks whether one outgoing User Message asks about progress.
   noteUserMessage(text: string): void;
+  // Flushes an away refresh that could not run while the connection was down.
+  connectionChanged(connected: boolean): void;
   // Starts and stops the away-return watcher and the backlog effect.
   start(): void;
   stop(): void;
@@ -80,16 +125,20 @@ function readStorage(): Storage | null {
   }
 }
 
-function readLastActive(): number | null {
-  const raw = readStorage()?.getItem(DIGEST_LAST_ACTIVE_KEY);
+function readLastActive(accountId: string | null): number | null {
+  const key = digestLastActiveKey(accountId);
+  if (key === null) return null;
+  const raw = readStorage()?.getItem(key);
   if (raw === null || raw === undefined) return null;
   const value = Number(raw);
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
-function writeLastActive(at: number): void {
+function writeLastActive(accountId: string | null, at: number): void {
+  const key = digestLastActiveKey(accountId);
+  if (key === null) return;
   try {
-    readStorage()?.setItem(DIGEST_LAST_ACTIVE_KEY, String(at));
+    readStorage()?.setItem(key, String(at));
   } catch {
     // A browser that refuses storage still keeps the visit-local wait.
   }
@@ -102,18 +151,32 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   let hiddenAt: number | null = null;
   let lastActive = 0;
   let lastSaved = 0;
+  // An away return that could not read the snapshot while the command
+  // connection was down; the next reconnect runs it once.
+  let pendingAwayRefresh = false;
   let cleanup: (() => void) | null = null;
 
   async function runRefresh(trigger: DigestTrigger | "refresh"): Promise<void> {
-    let snapshot: DigestSnapshotResult;
-    try {
-      snapshot = await deps.commands.command("digest_snapshot", undefined, undefined, undefined, {
-        certainOnFrameError: true,
-      });
-    } catch {
-      // An older Space or a transient failure stays quiet: no card, no error.
+    if (deps.commands.isConnected?.() === false) {
+      if (trigger === "away") pendingAwayRefresh = true;
       return;
     }
+    let snapshot: DigestSnapshotResult;
+    try {
+      snapshot = await deps.commands.command(
+        "digest_snapshot",
+        { locale: locale() },
+        undefined,
+        undefined,
+        { certainOnFrameError: true },
+      );
+    } catch {
+      // An older Space or a transient failure stays quiet: no card, no error.
+      // An away return keeps its marker so a reconnect can try once more.
+      if (trigger === "away") pendingAwayRefresh = true;
+      return;
+    }
+    if (trigger === "away") pendingAwayRefresh = false;
     if (
       snapshot.backlog < 2 ||
       snapshot.summary === null ||
@@ -140,6 +203,16 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   async function refresh(trigger: DigestTrigger | "refresh"): Promise<void> {
+    if (trigger === "away") {
+      // A return with nothing to summarize and an attention table already read
+      // needs no Model or command at all.
+      const backlog = deps.waitingCount() + deps.chat.recentOutcomes.length;
+      if (deps.chat.attentionLoaded && backlog < 2) {
+        pendingAwayRefresh = false;
+        if (deps.chat.digest !== null) deps.updateChat({ digest: null });
+        return;
+      }
+    }
     if (trigger === "refresh") {
       const current = deps.chat.digest;
       if (current === null) return;
@@ -148,7 +221,6 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         deps.updateChat({ digest: null });
         return;
       }
-      if (backlog === current.waiting + current.unreadOutcomes) return;
     }
     if (inflight) {
       // A refresh that arrives while a read is on its way runs once after it;
@@ -168,9 +240,17 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   async function ack(): Promise<void> {
+    // Mark only what the page actually showed. A Task that finished after the
+    // snapshot keeps its newer seq and stays unread; with no shown outcome the
+    // call advances nothing instead of swallowing new work.
+    let upToSeq: string | null = null;
+    for (const outcome of deps.chat.recentOutcomes) {
+      if (upToSeq === null || compareSeq(outcome.seq, upToSeq) > 0) upToSeq = outcome.seq;
+    }
     deps.updateChat({ digest: null, recentOutcomes: [] });
+    if (upToSeq === null) return;
     try {
-      await deps.commands.command("digest_ack", undefined, undefined, undefined, {
+      await deps.commands.command("digest_ack", { up_to_seq: upToSeq }, undefined, undefined, {
         certainOnFrameError: true,
       });
       deps.refreshAttention();
@@ -202,35 +282,59 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     void refresh("away");
   }
 
+  // The latest activity any tab of this account wrote. A tab that returns
+  // while another tab stayed active reads that newer instant and stays quiet.
+  function newestActive(now: number): number {
+    const stored = readLastActive(deps.accountId());
+    return stored === null ? lastActive : Math.max(lastActive, stored);
+  }
+
+  function awaySince(now: number, last: number): boolean {
+    // Both the hidden instant and the remembered activity must be old: a tab
+    // another tab kept active in the last fifteen minutes is not away.
+    const latest = Math.max(last, hiddenAt ?? 0);
+    return latest > 0 && now - latest >= DIGEST_AWAY_MS;
+  }
+
   function onVisibility(): void {
     const now = Date.now();
     if (document.visibilityState === "hidden") {
       hiddenAt = now;
-      writeLastActive(now);
+      lastActive = now;
+      writeLastActive(deps.accountId(), now);
       return;
     }
-    if (hiddenAt !== null && now - hiddenAt >= DIGEST_AWAY_MS) onReturn();
+    // Decide before writing this visit's instant, so a hidden window that
+    // returns after the threshold still notices it was away.
+    const away = awaySince(now, newestActive(now));
     hiddenAt = null;
     lastActive = now;
-    writeLastActive(now);
+    writeLastActive(deps.accountId(), now);
+    if (away) onReturn();
   }
 
   function onFocus(): void {
     const now = Date.now();
-    if (hiddenAt !== null && now - hiddenAt >= DIGEST_AWAY_MS) onReturn();
+    // A visible window on another display can lose focus for longer than the
+    // threshold, and a closed lid wakes into focus; both decide before this
+    // focus writes its own instant.
+    const away = awaySince(now, newestActive(now));
     hiddenAt = null;
     lastActive = now;
-    writeLastActive(now);
+    writeLastActive(deps.accountId(), now);
+    if (away) onReturn();
   }
 
   function onBlur(): void {
     const now = Date.now();
     lastActive = now;
-    writeLastActive(now);
+    writeLastActive(deps.accountId(), now);
   }
 
   function onPageHide(): void {
-    writeLastActive(Date.now());
+    const now = Date.now();
+    lastActive = now;
+    writeLastActive(deps.accountId(), now);
   }
 
   function touch(): void {
@@ -239,8 +343,14 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     lastActive = now;
     if (now - lastSaved >= DIGEST_SAVE_INTERVAL_MS) {
       lastSaved = now;
-      writeLastActive(now);
+      writeLastActive(deps.accountId(), now);
     }
+  }
+
+  function connectionChanged(connected: boolean): void {
+    if (!connected || !pendingAwayRefresh) return;
+    pendingAwayRefresh = false;
+    void refresh("away");
   }
 
   function start(): void {
@@ -249,11 +359,11 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     const now = Date.now();
     lastActive = now;
     lastSaved = now;
-    const stored = readLastActive();
+    const stored = readLastActive(deps.accountId());
     // A visit that returns to a remembered active time after the threshold
     // opens the digest window. The first visit writes its own time.
     if (stored !== null && now - stored >= DIGEST_AWAY_MS) onReturn();
-    writeLastActive(now);
+    writeLastActive(deps.accountId(), now);
     hiddenAt = document.visibilityState === "hidden" ? now : null;
     const listeners: Array<[string, EventListener, AddEventListenerOptions | undefined]> = [
       ["pointerdown", touch, { passive: true }],
@@ -294,6 +404,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     toggleCollapsed,
     dismiss,
     noteUserMessage,
+    connectionChanged,
     start,
     stop,
     dispose,

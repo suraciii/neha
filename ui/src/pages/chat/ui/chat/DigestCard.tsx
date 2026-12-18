@@ -1,6 +1,7 @@
-import { createUniqueId, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show } from "solid-js";
 import type { DigestCardState } from "@/pages/chat/model/store";
 import type { BoardTaskOutcome } from "@/shared/api";
+import { openSpaceFileInDesktop, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
@@ -64,6 +65,25 @@ function deliverablesOf(outcomes: readonly BoardTaskOutcome[]): Deliverable[] {
 export default function DigestCard(props: DigestCardProps) {
   const bodyId = createUniqueId();
   const entries = () => deliverablesOf(props.outcomes);
+  const [fileBusy, setFileBusy] = createSignal<string | null>(null);
+  const [fileNotice, setFileNotice] = createSignal<string | null>(null);
+  // The desktop shell opens a Space File itself. A browser keeps its plain
+  // download link because it has no shell to ask.
+  const desktopFiles = () => typeof spacePageBridge()?.openSpaceFile === "function";
+
+  async function openFile(entry: Deliverable) {
+    if (fileBusy() !== null) return;
+    setFileBusy(entry.id);
+    setFileNotice(null);
+    try {
+      const answer = await openSpaceFileInDesktop(entry.id, entry.label);
+      if (answer.revealed) setFileNotice(t("file.revealed"));
+      else if (!answer.ok) setFileNotice(answer.error ?? t("digest.fileError"));
+    } finally {
+      setFileBusy(null);
+    }
+  }
+
   return (
     <section
       class="digest-card"
@@ -116,27 +136,50 @@ export default function DigestCard(props: DigestCardProps) {
                         data-digest-page={entry.id}
                         onClick={() => props.onOpenPage(entry.id)}
                       >
-                        {entry.label}
+                        <span class="digest-card__entry-label">{entry.label}</span>
                       </Button>
                     }
                   >
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      icon="file"
-                      class="digest-card__entry"
-                      href={`/api/files/${encodeURIComponent(entry.id)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      data-digest-file={entry.id}
+                    <Show
+                      when={desktopFiles()}
+                      fallback={
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          icon="file"
+                          class="digest-card__entry"
+                          href={`/api/files/${encodeURIComponent(entry.id)}`}
+                          download={entry.label}
+                          data-digest-file={entry.id}
+                        >
+                          <span class="digest-card__entry-label">{entry.label}</span>
+                        </Button>
+                      }
                     >
-                      {entry.label}
-                    </Button>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        icon="file"
+                        class="digest-card__entry"
+                        loading={fileBusy() === entry.id}
+                        data-digest-file={entry.id}
+                        onClick={() => void openFile(entry)}
+                      >
+                        <span class="digest-card__entry-label">{entry.label}</span>
+                      </Button>
+                    </Show>
                   </Show>
                 </li>
               )}
             </For>
           </ul>
+        </Show>
+        <Show when={fileNotice()}>
+          {(notice) => (
+            <p class="digest-card__notice" role="status">
+              {notice()}
+            </p>
+          )}
         </Show>
         <div class="digest-card__actions">
           <Button
@@ -147,7 +190,9 @@ export default function DigestCard(props: DigestCardProps) {
             data-digest-open
             onClick={props.onOpenSheet}
           >
-            {t("digest.openSheet", { count: props.digest.backlog })}
+            {props.digest.waiting > 0
+              ? t("digest.openWaiting", { count: props.digest.backlog })
+              : t("digest.openRecent", { count: props.digest.unreadOutcomes })}
           </Button>
         </div>
       </div>

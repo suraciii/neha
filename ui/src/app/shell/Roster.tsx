@@ -793,9 +793,13 @@ export default function Roster(props: RosterProps) {
                 onClick={() => (props.onOpenAttention ?? props.onBoardRequests)?.()}
               >
                 <Icon name="inbox" size="sm" />
-                <span>{t("attention.bar")}</span>
+                <span>
+                  {props.attention.length > 0 ? t("attention.bar") : t("attention.bar.recent")}
+                </span>
                 <span class="roster__board-requests-count">
-                  {props.attention.length + (props.attentionOutcomeCount ?? 0)}
+                  {props.attention.length > 0
+                    ? props.attention.length + (props.attentionOutcomeCount ?? 0)
+                    : (props.attentionOutcomeCount ?? 0)}
                 </span>
               </button>
             </Show>

@@ -7,7 +7,7 @@ use super::{
     ProcessSessionStop, ProviderAdd, ProviderProtocol, QUESTION_CAPABILITY, SCREEN_CAPABILITY,
     STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
     ThinkingLevelInput, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
-    VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
+    VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability, parse_client_frame,
 };
 use crate::id::Id;
 use crate::record::EventKind;
@@ -48,6 +48,75 @@ fn board_list_defaults_to_active_boards_with_empty_arguments() {
     );
     // The former unit call has no arguments object and belongs to the old protocol.
     assert!(serde_json::from_str::<CommandCall>(r#"{"name":"board_list"}"#).is_err());
+}
+
+#[test]
+fn digest_frames_accept_their_version_42_arguments_and_the_version_41_shape() {
+    let id = Id::new();
+    let legacy = |name: &str| {
+        serde_json::to_string(&serde_json::json!({
+            "type": "command",
+            "id": id,
+            "command": {"name": name},
+        }))
+        .unwrap()
+    };
+    // Version 41 sent the digest commands as unit variants with no `args`.
+    assert_eq!(
+        parse_client_frame(&legacy("digest_snapshot")).unwrap(),
+        ClientFrame::Command {
+            id,
+            command: CommandCall::DigestSnapshot { locale: None },
+        }
+    );
+    assert_eq!(
+        parse_client_frame(&legacy("digest_ack")).unwrap(),
+        ClientFrame::Command {
+            id,
+            command: CommandCall::DigestAck { up_to_seq: None },
+        }
+    );
+    // The strict decoder still refuses the legacy shape for every other
+    // command, so the compatibility path cannot mask a missing argument.
+    assert!(
+        parse_client_frame(&legacy("board_list")).is_err(),
+        "only the two legacy digest frames are normalized"
+    );
+
+    let current = serde_json::to_string(&ClientFrame::Command {
+        id,
+        command: CommandCall::DigestSnapshot {
+            locale: Some("en".to_owned()),
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        parse_client_frame(&current).unwrap(),
+        ClientFrame::Command {
+            id,
+            command: CommandCall::DigestSnapshot {
+                locale: Some("en".to_owned()),
+            },
+        }
+    );
+    // A Seq value round-trips through the new cursor argument as well.
+    let seq = crate::seq::Seq::from_i64(7).unwrap();
+    let ack = serde_json::to_string(&ClientFrame::Command {
+        id,
+        command: CommandCall::DigestAck {
+            up_to_seq: Some(seq),
+        },
+    })
+    .unwrap();
+    assert_eq!(
+        parse_client_frame(&ack).unwrap(),
+        ClientFrame::Command {
+            id,
+            command: CommandCall::DigestAck {
+                up_to_seq: Some(seq),
+            },
+        }
+    );
 }
 
 #[test]

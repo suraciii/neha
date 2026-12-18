@@ -28,7 +28,7 @@ import type {
 import { isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { approvalConversation } from "@/shared/lib/approvals";
-import { compareBotIds, orderBots } from "@/shared/lib/domain";
+import { attentionId, compareBotIds, orderBots } from "@/shared/lib/domain";
 import { providerWriteError } from "@/shared/lib/errors";
 import { isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 import type { CustomProviderInput, ProviderConnectInput } from "@/shared/ui/ProviderConnectForm";
@@ -353,6 +353,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   commands.onConnectionChange = (connected) => {
     presence.connectionChanged(connected);
     if (connected && mutesLoaded) void notifications.loadMutes();
+    digestRuntime?.connectionChanged(connected);
   };
   commands.onComputerChanged = (computer) => {
     computerChangeGeneration += 1;
@@ -784,6 +785,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     backToList,
     closeChat,
   } = conversation;
+
+  // Opens a Bot's Chat and enters the same screen-claim state the Chat's own
+  // Takeover Card enters after its answer. The attention sheet already sent
+  // the command; this only carries the page to the claimed screen.
+  async function openTakeover(botId: string, run: string, request: string): Promise<void> {
+    const bot = chatState.bots.find((known) => known.id === botId);
+    if (!bot) return;
+    await openBotChat(bot);
+    if (chatState.activeChat?.bot !== bot.id) return;
+    takeover.setTakeoverIntent({ run, request });
+    takeover.setTakeoverClaim(true);
+    takeover.setScreenOpen(true);
+  }
 
   const calibration = createCalibrationRuntime({
     commands,
@@ -1534,39 +1548,46 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   });
   // One card refreshes in place when the backlog it describes moves; a card
   // whose backlog fell below two leaves the view and the roster with no trace.
-  // The signature keeps an answer whose counts mismatch the page from looping
-  // a refresh on every answer.
+  // The composition signature catches a same-count swap (answering one request
+  // while one Task finishes, or a full page of new Tasks pushing old ones out)
+  // that a total alone would miss, and keeps an answer whose counts mismatch
+  // the page from looping a refresh on every answer.
   createEffect(
     () => {
       const current = chatState.digest;
-      return current === null || !chatState.attentionLoaded
-        ? null
-        : {
-            current,
-            backlog: attentionEntries().length + chatState.recentOutcomes.length,
-            shown: current.waiting + current.unreadOutcomes,
-            tasks: chatState.recentOutcomes.map((outcome) => outcome.task).join(","),
-          };
+      if (current === null || !chatState.attentionLoaded) return null;
+      const entries = attentionEntries();
+      const outcomes = chatState.recentOutcomes;
+      return {
+        current,
+        backlog: entries.length + outcomes.length,
+        shown: current.waiting + current.unreadOutcomes,
+        signature:
+          entries.map(attentionId).join(",") +
+          "|" +
+          outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+      };
     },
     (value) => {
       if (value === null) {
         digestSignature = "";
         return;
       }
-      const signature = `${value.backlog}|${value.tasks}`;
-      if (signature === digestSignature) return;
-      digestSignature = signature;
+      if (value.signature === digestSignature) return;
+      const first = digestSignature === "";
+      digestSignature = value.signature;
       if (value.backlog < 2) {
         updateChat({ digest: null });
         return;
       }
-      if (value.backlog !== value.shown) {
-        // Run after this effect so the refresh reads the store outside the
-        // tracking scope the diagnostics guard.
-        queueMicrotask(() => {
-          void digestRuntime?.refresh("refresh");
-        });
-      }
+      // A freshly opened card already describes the snapshot its own counts
+      // came from; only a disagreement with the page asks for a re-read.
+      if (first && value.backlog === value.shown) return;
+      // Run after this effect so the refresh reads the store outside the
+      // tracking scope the diagnostics guard.
+      queueMicrotask(() => {
+        void digestRuntime?.refresh("refresh");
+      });
     },
   );
 
@@ -1783,6 +1804,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     notificationMuted: notifications.muted,
     setNotificationMuted: notifications.setMuted,
     openBotChat,
+    openTakeover,
     openBotPanel,
     pageBotId,
     pageEvents,
