@@ -228,9 +228,10 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::v50_schema_present(&mut connection).await?
             || !schema::v51_schema_present(&mut connection).await?
             || !schema::v52_schema_present(&mut connection).await?
+            || !schema::v54_schema_present(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, or 52 objects; run migrate-schema --expand before startup"
+                "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 53, or 54 objects; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }
