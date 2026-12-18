@@ -325,7 +325,8 @@ export async function openBotLoading(): Promise<View> {
   // The Chat's reads name the Bot, and then the page's own reads follow.
   await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
   await waitFor(() => expect(space.handlers).not.toBeNull());
-  const gear = await waitFor(() => element(view, ".chat__bot-settings, .computer__settings"));
+  flush(() => fireEvent.click(element(view, ".chat__name")));
+  const gear = await waitFor(() => element(view, ".computer__settings"));
   flush(() => fireEvent.click(gear));
   return view;
 }

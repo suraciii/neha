@@ -1,13 +1,18 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush, Show } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PaneResizer from "./PaneResizer";
 import { createPaneWidths, PANE_WIDTH_STORAGE_KEY, type PaneStorage } from "./paneWidths";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => cleanup());
 
-function Shell(props: { viewport: number; panelOpen: boolean; storage: PaneStorage }) {
+function Shell(props: {
+  viewport: number;
+  panelOpen: boolean;
+  storage: PaneStorage;
+  onClose?: () => void;
+}) {
   const layout = createPaneWidths({ viewport: () => props.viewport, storage: props.storage });
   return (
     <div class="app" style={layout.style()}>
@@ -30,6 +35,7 @@ function Shell(props: { viewport: number; panelOpen: boolean; storage: PaneStora
             hint="Drag to resize"
             controls="bot-sidebar"
             valueText={(width) => `${width} pixels`}
+            onClose={props.onClose}
           />
           <aside class="computer" />
         </Show>
@@ -38,11 +44,18 @@ function Shell(props: { viewport: number; panelOpen: boolean; storage: PaneStora
   );
 }
 
-function renderShell(options: { viewport?: number; panelOpen?: boolean } = {}) {
+function renderShell(
+  options: { viewport?: number; panelOpen?: boolean; onClose?: () => void } = {},
+) {
   const [viewport, setViewport] = createSignal(options.viewport ?? 1440);
   const [panelOpen, setPanelOpen] = createSignal(options.panelOpen ?? true);
   const view = render(() => (
-    <Shell viewport={viewport()} panelOpen={panelOpen()} storage={localStorage} />
+    <Shell
+      viewport={viewport()}
+      panelOpen={panelOpen()}
+      storage={localStorage}
+      onClose={options.onClose}
+    />
   ));
   flush();
   return { view, setViewport, setPanelOpen };
@@ -138,7 +151,9 @@ describe("the pane separator", () => {
     flush(() => fireEvent.keyDown(roster, { key: "End" }));
     expect(cssWidth(view, "--roster-width")).toBe("460px");
     flush(() => fireEvent.keyDown(roster, { key: "Home" }));
-    expect(cssWidth(view, "--roster-width")).toBe("240px");
+    expect(cssWidth(view, "--roster-width")).toBe("88px");
+    expect(roster.getAttribute("aria-valuemin")).toBe("88");
+    expect(roster.getAttribute("aria-valuenow")).toBe("88");
 
     flush(() => fireEvent.keyDown(roster, { key: "Enter" }));
     expect(cssWidth(view, "--roster-width")).toBe("316px");
@@ -155,7 +170,7 @@ describe("the pane separator", () => {
     const { view } = renderShell({ viewport: 1440, panelOpen: true });
     flush(() => fireEvent.keyDown(handle(view, "panel"), { key: "End" }));
     flush(() => fireEvent.keyDown(handle(view, "roster"), { key: "ArrowRight" }));
-    expect(stored()).toEqual({ panel: 560, roster: 324 });
+    expect(stored()).toEqual({ panel: 560, roster: 320 });
 
     flush(() => fireEvent.dblClick(handle(view, "roster")));
     expect(cssWidth(view, "--roster-width")).toBe("316px");
@@ -187,8 +202,8 @@ describe("the pane separator", () => {
     expect(cssWidth(view, "--panel-width")).toBe("560px");
 
     flush(() => setViewport(1280));
-    expect(cssWidth(view, "--roster-width")).toBe("363px");
-    expect(cssWidth(view, "--panel-width")).toBe("437px");
+    expect(cssWidth(view, "--roster-width")).toBe("460px");
+    expect(cssWidth(view, "--panel-width")).toBe("340px");
 
     flush(() => setViewport(1600));
     expect(cssWidth(view, "--roster-width")).toBe("460px");
@@ -208,11 +223,77 @@ describe("the pane separator", () => {
     flush(() => setPanelOpen(true));
     flush();
     expect(handle(view, "panel")).toBeTruthy();
-    expect(cssWidth(view, "--roster-width")).toBe("409px");
-    expect(cssWidth(view, "--panel-width")).toBe("311px");
+    expect(cssWidth(view, "--roster-width")).toBe("460px");
+    expect(cssWidth(view, "--panel-width")).toBe("320px");
 
     flush(() => setPanelOpen(false));
     flush();
     expect(cssWidth(view, "--roster-width")).toBe("460px");
+  });
+
+  it("folds a dragged Roster past the pointer threshold and expands it back in place", () => {
+    const { view } = renderShell({ viewport: 1440, panelOpen: true });
+    const roster = handle(view, "roster");
+    flush(() => fireEvent(roster, pointer("pointerdown", 316)));
+    flush(() => fireEvent(roster, pointer("pointermove", 240)));
+    expect(cssWidth(view, "--roster-width")).toBe("240px");
+    flush(() => fireEvent(roster, pointer("pointermove", 209)));
+    expect(cssWidth(view, "--roster-width")).toBe("88px");
+    expect(roster.getAttribute("aria-valuetext")).toBe("88 pixels");
+    flush(() => fireEvent(roster, pointer("pointermove", 219)));
+    expect(cssWidth(view, "--roster-width")).toBe("88px");
+    flush(() => fireEvent(roster, pointer("pointermove", 220)));
+    expect(cssWidth(view, "--roster-width")).toBe("240px");
+    flush(() => fireEvent(roster, pointer("pointermove", 209)));
+    flush(() => fireEvent(roster, pointer("pointerup", 209)));
+    expect(JSON.parse(localStorage.getItem(PANE_WIDTH_STORAGE_KEY) ?? "{}")).toEqual({
+      rosterCollapsed: true,
+    });
+    flush(() => fireEvent.keyDown(roster, { key: "Enter" }));
+    expect(cssWidth(view, "--roster-width")).toBe("316px");
+  });
+
+  it("cancels a Roster drag and restores its previous fold state", () => {
+    const { view } = renderShell({ viewport: 1440, panelOpen: true });
+    const roster = handle(view, "roster");
+    flush(() => fireEvent(roster, pointer("pointerdown", 316)));
+    flush(() => fireEvent(roster, pointer("pointermove", 209)));
+    expect(cssWidth(view, "--roster-width")).toBe("88px");
+    flush(() => fireEvent.keyDown(roster, { key: "Escape" }));
+    expect(cssWidth(view, "--roster-width")).toBe("316px");
+    expect(stored()).toBeNull();
+  });
+
+  it("closes a panel only after release below its dismiss request and lets the pointer withdraw", () => {
+    const onClose = vi.fn();
+    const { view } = renderShell({ viewport: 1440, panelOpen: true, onClose });
+    const panel = handle(view, "panel");
+    flush(() => fireEvent(panel, pointer("pointerdown", 1000)));
+    flush(() => fireEvent(panel, pointer("pointermove", 1100)));
+    expect(cssWidth(view, "--panel-width")).toBe("280px");
+    expect(onClose).not.toHaveBeenCalled();
+    flush(() => fireEvent(panel, pointer("pointermove", 1040)));
+    expect(onClose).not.toHaveBeenCalled();
+    flush(() => fireEvent(panel, pointer("pointermove", 1020)));
+    flush(() => fireEvent(panel, pointer("pointerup", 1020)));
+    expect(cssWidth(view, "--panel-width")).toBe("300px");
+    expect(stored()).toEqual({ panel: 300 });
+
+    flush(() => fireEvent(panel, pointer("pointerdown", 1000)));
+    flush(() => fireEvent(panel, pointer("pointermove", 1100)));
+    flush(() => fireEvent(panel, pointer("pointerup", 1100)));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(stored()).toEqual({ panel: 300 });
+  });
+
+  it("closes a panel from the keyboard at its minimum width", () => {
+    const onClose = vi.fn();
+    const { view } = renderShell({ viewport: 1440, panelOpen: true, onClose });
+    const panel = handle(view, "panel");
+    flush(() => fireEvent.keyDown(panel, { key: "Home" }));
+    expect(cssWidth(view, "--panel-width")).toBe("280px");
+    expect(onClose).not.toHaveBeenCalled();
+    flush(() => fireEvent.keyDown(panel, { key: "ArrowRight" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,7 +3,13 @@
 // and a hairline appears on hover, focus, and drag. Pointer events cover mouse,
 // touch, and pen; the keyboard moves and resets it.
 import { createSignal, onSettled } from "solid-js";
-import { PANEL_PANE, type PaneSide, type PaneWidths, ROSTER_PANE } from "./paneWidths";
+import {
+  PANEL_PANE,
+  type PaneSide,
+  type PaneWidths,
+  ROSTER_FOLDED_WIDTH,
+  ROSTER_PANE,
+} from "./paneWidths";
 import "./PaneResizer.css";
 
 const STEP = 8;
@@ -19,17 +25,30 @@ export interface PaneResizerProps {
   /** The id of the column this separator sizes. */
   controls?: string;
   /** How assistive technology reads the current value. */
-  valueText?: (width: number) => string;
+  valueText?: (width: number, collapsed: boolean) => string;
+  /** The page's own close command for a panel dragged past its dismiss edge. */
+  onClose?: () => void;
 }
 
 export default function PaneResizer(props: PaneResizerProps) {
   let handle: HTMLDivElement | undefined;
   const [dragging, setDragging] = createSignal(false);
-  let drag: { pointer: number; x: number; start: number; moved: boolean } | null = null;
+  let drag: {
+    pointer: number;
+    x: number;
+    start: number;
+    moved: boolean;
+    max: number;
+    folded: boolean;
+  } | null = null;
 
   const size = () => (props.side === "roster" ? ROSTER_PANE : PANEL_PANE);
   const width = () => Math.round(props.layout.width(props.side));
   const limit = () => Math.round(props.layout.limit(props.side));
+  const valueMin = () =>
+    props.side === "roster" && props.layout.layout().rosterCollapsed
+      ? ROSTER_FOLDED_WIDTH
+      : size().min;
 
   function capture(pointer: number): void {
     try {
@@ -54,18 +73,39 @@ export default function PaneResizer(props: PaneResizerProps) {
     setDragging(false);
     document.body.classList.remove("pane-resizer-sizing");
     release(pointer);
-    // A click without a move leaves no remembered width behind.
-    if (commit && moved) props.layout.commit(props.side, width());
-    else props.layout.preview(props.side, null);
+    // A click without a move leaves no remembered width behind. A panel that
+    // crossed its dismiss edge closes only now, when the pointer is released.
+    if (commit && moved) {
+      if (props.side === "panel" && props.layout.willClose("panel")) {
+        props.layout.preview("panel", null);
+        if (props.onClose) props.onClose();
+        else props.layout.setPanelVisible(false);
+      } else {
+        props.layout.commit(props.side, width());
+      }
+    } else props.layout.preview(props.side, null);
   }
 
   function setWidth(next: number): void {
     props.layout.commit(props.side, next);
   }
 
+  function closePanel(): void {
+    props.layout.preview("panel", null);
+    if (props.onClose) props.onClose();
+    else props.layout.setPanelVisible(false);
+  }
+
   function onPointerDown(event: PointerEvent): void {
     if (drag !== null || event.button !== 0 || !event.isPrimary) return;
-    drag = { pointer: event.pointerId, x: event.clientX, start: width(), moved: false };
+    drag = {
+      pointer: event.pointerId,
+      x: event.clientX,
+      start: width(),
+      moved: false,
+      max: limit(),
+      folded: props.layout.layout().rosterCollapsed,
+    };
     setDragging(true);
     document.body.classList.add("pane-resizer-sizing");
     handle?.focus({ preventScroll: true });
@@ -74,9 +114,20 @@ export default function PaneResizer(props: PaneResizerProps) {
 
   function onPointerMove(event: PointerEvent): void {
     if (drag === null || event.pointerId !== drag.pointer) return;
+    if (!drag.moved && Math.abs(event.clientX - drag.x) < 2) return;
     drag.moved = true;
     const direction = props.side === "roster" ? 1 : -1;
-    props.layout.preview(props.side, drag.start + (event.clientX - drag.x) * direction);
+    let requested = drag.start + (event.clientX - drag.x) * direction;
+    if (props.side === "roster") requested = Math.min(requested, drag.max);
+    props.layout.preview(props.side, requested);
+    if (props.side === "roster") {
+      const folded = props.layout.layout().rosterCollapsed;
+      if (folded !== drag.folded) {
+        drag.folded = folded;
+        drag.max = limit();
+        if (!folded) props.layout.preview("roster", Math.min(requested, drag.max));
+      }
+    }
   }
 
   function onKeyDown(event: KeyboardEvent): void {
@@ -85,6 +136,28 @@ export default function PaneResizer(props: PaneResizerProps) {
     if (event.key === "Enter") {
       event.preventDefault();
       props.layout.reset(props.side);
+      return;
+    }
+    if (props.side === "roster") {
+      if (event.key === "Home" || (event.key === "ArrowLeft" && width() <= size().min)) {
+        event.preventDefault();
+        props.layout.setRosterCollapsed(true);
+        return;
+      }
+      if (event.key === "ArrowRight" && props.layout.layout().rosterCollapsed) {
+        event.preventDefault();
+        props.layout.setRosterCollapsed(false, ROSTER_PANE.min);
+        return;
+      }
+      if (event.key === "End" && props.layout.layout().rosterCollapsed) {
+        event.preventDefault();
+        props.layout.setRosterCollapsed(false, ROSTER_PANE.min);
+        setWidth(limit());
+        return;
+      }
+    } else if (event.key === "ArrowRight" && width() <= size().min) {
+      event.preventDefault();
+      closePanel();
       return;
     }
     // Arrow keys move the divider the way they point; Shift takes a larger step.
@@ -134,10 +207,10 @@ export default function PaneResizer(props: PaneResizerProps) {
       aria-orientation="vertical"
       aria-label={props.label}
       aria-controls={props.controls}
-      aria-valuemin={size().min}
+      aria-valuemin={valueMin()}
       aria-valuemax={limit()}
       aria-valuenow={width()}
-      aria-valuetext={props.valueText?.(width())}
+      aria-valuetext={props.valueText?.(width(), props.layout.layout().rosterCollapsed)}
       title={props.hint}
       tabindex={0}
       onPointerDown={onPointerDown}

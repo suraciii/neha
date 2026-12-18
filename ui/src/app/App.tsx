@@ -1611,6 +1611,11 @@ export default function App() {
       },
       frame: { chatView, showChat, chatSurface, needsSetup },
       viewport: { isMobile: route.isMobile, isWide: route.isWide },
+      pane: {
+        layout: paneWidths.layout,
+        setPanelVisible: paneWidths.setPanelVisible,
+        setRosterCollapsed: paneWidths.setRosterCollapsed,
+      },
       overview: {
         open: () => view() === "bot-overview",
         onOpen: route.openBotOverview,
@@ -1755,6 +1760,8 @@ export default function App() {
                           providers={shellState.providers}
                           canCreateBot={canCreateBot()}
                           mobile={isMobile()}
+                          collapsed={paneWidths.layout().rosterCollapsed}
+                          onExpand={() => paneWidths.setRosterCollapsed(false)}
                           onCreateBot={(name, computer, picture, instructions, description) =>
                             createBot(name, computer, picture, instructions, description)
                           }
@@ -1860,10 +1867,26 @@ export default function App() {
                             controls="bot-roster"
                             label={t("pane.roster")}
                             hint={t("pane.hint")}
+                            valueText={(width, collapsed) =>
+                              collapsed
+                                ? t("pane.roster.folded", { width })
+                                : t("pane.width", { width })
+                            }
                           />
                         </Show>
                         <FaultBoundary onClose={closeMainSurface}>
-                          <main class="main" inert={libraryView()}>
+                          <main
+                            class={`main${
+                              paneWidths.layout().panelPlacement === "overlay"
+                                ? " main--detail-overlay"
+                                : paneWidths.layout().panelPlacement === "dock"
+                                  ? " main--detail-dock"
+                                  : paneWidths.layout().panelPlacement === "full"
+                                    ? " main--detail-full"
+                                    : ""
+                            }`}
+                            inert={libraryView()}
+                          >
                             <BoardsPage
                               section={boardSection}
                               soloLocal={soloLocal}

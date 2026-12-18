@@ -136,7 +136,7 @@ describe("the Chat's Computer panel", () => {
     expect(view.baseElement.querySelector(".computer")).toBeNull();
     expect(element(view, ".chat__name").getAttribute("aria-expanded")).toBe("false");
     expect(element(view, ".chat__name-chev")).toBeTruthy();
-    expect(element(view, ".chat__bot-settings")).toBeTruthy();
+    expect(view.container.querySelector(".chat__bot-settings")).toBeNull();
     flush(() => fireEvent.click(element(view, ".chat__name")));
     expect(element(view, ".computer__settings")).toBeTruthy();
     expect(view.container.querySelector(".chat__bot-settings")).toBeNull();
@@ -144,7 +144,7 @@ describe("the Chat's Computer panel", () => {
     flush(() => fireEvent.click(element(view, ".computer__close")));
     expect(view.baseElement.querySelector(".computer")).toBeNull();
     const reopen = element<HTMLButtonElement>(view, ".chat__name");
-    expect(element(view, ".chat__bot-settings").getAttribute("aria-label")).toBe("Bot settings");
+    expect(view.container.querySelector(".chat__bot-settings")).toBeNull();
     expect(reopen.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(document.activeElement).toBe(reopen));
 
@@ -195,7 +195,7 @@ describe("the Chat's Computer panel", () => {
     flush(() => fireEvent.click(element(view, ".chat__name")));
     await waitFor(() => expect(element(view, ".computer")).toBeTruthy());
     expect(view.container.querySelector(".chat-pane--covered")).toBeTruthy();
-    flush(() => fireEvent.click(element(view, ".computer__close")));
+    flush(() => fireEvent.click(element(view, ".computer__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".computer")).toBeNull());
     expect(view.container.querySelector(".chat-pane--covered")).toBeNull();
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
@@ -511,7 +511,7 @@ describe("the Chat's Computer panel", () => {
     expect(element(view, ".app").className).toContain("app--chat");
   });
 
-  it("adds and removes the panel as the window crosses its breakpoint", async () => {
+  it("keeps the panel and the draft as the window crosses its breakpoints", async () => {
     desktop();
     const view = await inspectComputer();
     // The Chat is a wide Chat: the panel is its third column.
@@ -523,16 +523,23 @@ describe("the Chat's Computer panel", () => {
     fireEvent.input(input, { target: { value: draft } });
     await waitFor(() => expect(input.value).toBe(draft));
 
-    // The window narrows below the breakpoint: the panel leaves the DOM, and
-    // the Chat keeps its view, its composer, and the draft it held.
-    flush(() => setViewWidth(1279));
-    expect(view.baseElement.querySelector(".computer")).toBeNull();
+    // The window narrows: the panel becomes a Chat-only drawer, and the Chat
+    // keeps its view, its composer, and the draft it held.
+    flush(() => setViewWidth(1024));
+    expect(view.baseElement.querySelector(".computer")).toBeTruthy();
+    expect(element(view, ".main").className).toContain("main--detail-overlay");
     expect(element(view, ".chat")).toBe(chat);
     expect(element(view, "form.composer")).toBe(composer);
     expect(input.value).toBe(draft);
 
-    // The breakpoint itself has room for the third column.
-    flush(() => setViewWidth(1280));
+    // The phone/tablet shell keeps the chosen detail as a navigation step.
+    flush(() => setViewWidth(900));
+    await waitFor(() => expect(element(view, ".computer")).toBeTruthy());
+    expect(element(view, ".main").className).toContain("main--detail-dock");
+    expect(input.value).toBe(draft);
+
+    // Returning to the wide shell restores the three-column arrangement.
+    flush(() => setViewWidth(1440));
     expect(element(view, ".computer")).toBeTruthy();
     expect(element(view, ".computer__screen-title").textContent).toBe("Workstation");
     expect(element(view, ".chat")).toBe(chat);

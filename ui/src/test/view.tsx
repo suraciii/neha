@@ -409,9 +409,13 @@ export function openComputerPanel(view: View) {
   return element<HTMLElement>(view, ".computer");
 }
 
-// The gear belongs to the open overview or, when collapsed, the Chat header.
 export async function openBotPanel(view: View): Promise<void> {
-  const gear = await waitFor(() => element(view, ".computer__settings, .chat__bot-settings"));
+  if (!view.baseElement.querySelector(".computer__settings")) {
+    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".chat__name")));
+    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
+  }
+  const gear = element(view, ".computer__settings");
   flush(() => fireEvent.click(gear));
   await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
 }
@@ -531,6 +535,8 @@ export function setViewWidth(width: number) {
   const before = new Map<string, boolean>();
   for (const query of viewportListeners.keys()) before.set(query, matchesViewport(query));
   viewWidth = width;
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+  window.dispatchEvent(new Event("resize"));
   for (const [query, listeners] of viewportListeners) {
     const matches = matchesViewport(query);
     if (before.get(query) === matches) continue;
@@ -559,6 +565,11 @@ export function useView() {
 
   beforeEach(() => {
     viewWidth = 1024;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    });
     systemTheme = "light";
     space.reset();
   });
@@ -568,6 +579,11 @@ export function useView() {
     vi.restoreAllMocks();
     flush(() => setLocale("en-US"));
     viewWidth = 1024;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    });
     systemTheme = "light";
     // A test that chose a theme leaves the document and the stored choice as
     // the next test would find a fresh browser.

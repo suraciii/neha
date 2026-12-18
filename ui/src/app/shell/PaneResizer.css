@@ -93,11 +93,10 @@
 }
 
 @layer pages {
-  /* Only the wide three-column Chat has a third column to size. Narrower
-     viewports show the compact overview full width instead. */
-  @media (min-width: 1280px) {
-    .main > .computer {
-      width: var(--panel-width, 320px);
-    }
+  /* The pane component owns this column's page geometry, which sits above the
+     shell layer that positions the separator and the overlay. */
+  .main--detail-dock > #bot-overview,
+  .main--detail-overlay > #bot-overview {
+    width: var(--panel-width, 320px);
   }
 }

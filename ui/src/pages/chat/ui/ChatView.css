@@ -90,7 +90,7 @@
     /* The reading column the stream, its bubbles, and the composer share. The
      side gutters grow with the viewport; the column stops growing before the
      line length stops reading. */
-    --chat-read: clamp(var(--measure-read), 64vw, var(--measure-wide));
+    --chat-read: 768px;
     --chat-gutter: var(--gutter-page);
     --chat-gap: 10px;
     height: 100%;
@@ -395,8 +395,8 @@
     align-items: center;
     gap: 10px;
     flex: none;
-    min-height: var(--h-head-chat);
-    padding: var(--sp-3) var(--sp-4);
+    min-height: 56px;
+    padding: 8px var(--sp-4);
     background: var(--bg);
   }
 
@@ -873,10 +873,6 @@
     min-height: var(--h-ctl-md);
     padding: 0;
     cursor: pointer;
-  }
-
-  .chat__screen-long {
-    display: none;
   }
 
   /* The Group's low-frequency controls (Mute, Leave or Delete) live in one
@@ -1485,7 +1481,7 @@
 
   .chat__bubble {
     min-width: 0;
-    max-width: min(82%, 72ch);
+    max-width: min(86%, 520px);
     padding: var(--sp-2) var(--sp-4);
     border-radius: var(--r-bubble);
     background: var(--accent-wash);
@@ -1501,7 +1497,7 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font-size: var(--text-lg);
-    line-height: 1.5;
+    line-height: 1.625;
     text-wrap: pretty;
   }
 
@@ -2054,8 +2050,8 @@
     /* No bar: the controls themselves are the floating white surfaces. */
     .chat__head {
       gap: 8px;
-      min-height: 0;
-      padding: 8px var(--chat-gutter) 6px;
+      min-height: 56px;
+      padding: 4px var(--chat-gutter);
       border-bottom: 0;
       background: transparent;
     }
@@ -2103,6 +2099,12 @@
       grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
     }
 
+    /* The name itself sits on the screen's centre line, not the whole pill:
+       the avatar and chevron around it balance to the same optical centre. */
+    .chat__head--quiet .chat__identity {
+      transform: translateX(-3px);
+    }
+
     .chat__avatar .bav {
       --bav-size: 32px;
     }
@@ -2115,10 +2117,6 @@
     }
 
     .chat__head::after {
-      display: none;
-    }
-
-    .chat__head--stoppable .chat__bot-settings {
       display: none;
     }
 
@@ -2189,11 +2187,6 @@
       padding: 0 var(--sp-3);
       justify-content: center;
       margin-left: 0;
-    }
-
-    /* The phone band gives the toggle its word back beside the glyph. */
-    .chat__screen-long {
-      display: inline;
     }
 
     .chat__screen .icon {
@@ -2275,9 +2268,9 @@
 
     .chat__bubble {
       /* The iOS reference draws the Bot bubble at about 85% of the phone's
-       content width; the 561-900 band holds 84%, and a 560px viewport and
-       narrower keeps 86% below. */
-      max-width: 84%;
+       content width; the same 86% ceiling holds across the phone and tablet
+       bands, with the wide Chat's 520px cap. */
+      max-width: min(86%, 520px);
       padding: var(--sp-2) var(--sp-3);
     }
 
@@ -2389,17 +2382,17 @@
      phone band every control sits at the 40px touch floor instead of the
      tablet's 44px: three 44px circles were the loudest thing above the
      stream, and the round IconButtons that inherit the tablet's 44px
-     (Back, the Group menu, and Bot settings) step down with the rest of the
+     (Back and the Group menu) step down with the rest of the
      row. The picture steps down too, and the title keeps the same type. */
     .chat__head {
       flex-wrap: wrap;
+      min-height: 56px;
       gap: 4px;
       padding: 6px var(--chat-gutter) 4px;
     }
 
     .chat__back,
-    .chat__group-more,
-    .chat__bot-settings {
+    .chat__group-more {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
     }
@@ -2496,10 +2489,6 @@
       justify-content: center;
     }
 
-    .chat__screen-long {
-      display: none;
-    }
-
     .chat__attention-long,
     .chat__attention-short,
     .chat__stop-label {
@@ -2507,7 +2496,7 @@
     }
 
     .chat__bubble {
-      max-width: 86%;
+      max-width: min(86%, 520px);
     }
   }
 

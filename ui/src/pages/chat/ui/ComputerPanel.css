@@ -82,6 +82,15 @@
     inset-inline-end: 0;
   }
 
+  .computer__back {
+    inset-inline-start: 0;
+  }
+
+  .main--detail-full #bot-overview .computer__settings {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+  }
+
   .computer__identity {
     display: flex;
     flex-direction: column;

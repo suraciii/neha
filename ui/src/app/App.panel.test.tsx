@@ -115,7 +115,7 @@ describe("the Bot details panel", () => {
     // Back restores the gear; closing the overview returns to the Chat title.
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
-    expect(document.activeElement).toBe(element(view, ".computer__settings"));
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".computer__settings")));
     flush(() => fireEvent.click(element(view, ".computer__close")));
     expect(document.activeElement).toBe(element(view, ".chat__name"));
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
@@ -126,7 +126,9 @@ describe("the Bot details panel", () => {
     const view = await openChat();
     space.holdBotShow();
     try {
-      flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
+      flush(() => fireEvent.click(element(view, ".chat__name")));
+      await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, ".computer__settings")));
       await waitFor(() =>
         expect(element(view, ".bot-panel .page__empty").textContent).toBe("Loading the Bot…"),
       );
@@ -504,7 +506,9 @@ describe("the Bot details panel", () => {
     const reads = space.asked.filter((name) => name === "bot_show").length;
     space.holdBotShow(true);
     try {
-      flush(() => fireEvent.click(element(view, ".chat__bot-settings")));
+      flush(() => fireEvent.click(element(view, ".chat__name")));
+      await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, ".computer__settings")));
       await waitFor(() =>
         expect(space.asked.filter((name) => name === "bot_show")).toHaveLength(reads + 1),
       );
@@ -603,6 +607,6 @@ describe("the Bot details panel on a phone", () => {
     flush(() => fireEvent.click(element(view, ".page__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
-    await waitFor(() => expect(document.activeElement).toBe(element(view, ".chat__bot-settings")));
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".computer__settings")));
   });
 });
