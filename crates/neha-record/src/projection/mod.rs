@@ -334,6 +334,7 @@ impl ProjectionTable {
                     | "usage_reasoning"
                     | "delivered"
                     | "tainted"
+                    | "finished_at"
             ),
             Self::Actions => matches!(
                 column,
@@ -825,6 +826,7 @@ pub struct RunRow {
     /// on [`crate::state::RunView`]. The SQL column name stays `tainted`.
     #[serde(rename = "tainted")]
     pub taint_code: Option<i64>,
+    pub finished_at: Option<i64>,
 }
 projection_row!(
     RunRow,
@@ -874,7 +876,8 @@ projection_row!(
         input,
         result,
         delivered,
-        tainted
+        tainted,
+        finished_at
     ]
 );
 

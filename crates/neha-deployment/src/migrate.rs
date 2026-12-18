@@ -280,6 +280,7 @@ async fn migrate_locked(
             }
         }
         transaction.rollback().await?;
+        drop(owner_connection);
     } else {
         let target_versions =
             target_versions.expect("non-dry-run target versions were verified before preflight");
@@ -305,17 +306,19 @@ async fn migrate_locked(
             )
             .await?;
         }
+        drop(owner_connection);
         for space in &source.spaces {
-            let space_plans = space
-                .build_plans(
-                    &mut owner_connection,
-                    target_versions.space_min_reader_version,
-                )
-                .await?;
+            let space_plans = {
+                let mut connection = owner.acquire().await?;
+                space
+                    .build_plans(&mut connection, target_versions.space_min_reader_version)
+                    .await?
+            };
             space.validate_plans(&space_plans)?;
             migrate_space(
                 space,
                 &space_plans,
+                &owner,
                 &runtime,
                 &space_keys,
                 target_versions.space_min_reader_version,
@@ -332,7 +335,6 @@ async fn migrate_locked(
     }
 
     writeln!(report, "Elapsed: {} ms", started.elapsed().as_millis()).ok();
-    drop(owner_connection);
     runtime.close().await;
     catalog.close().await;
     owner.close().await;
@@ -1884,8 +1886,9 @@ mod tests {
             "missing-v50",
             "missing-v51",
             "missing-v52",
-            "missing-v56",
             "missing-v55",
+            "missing-v56",
+            "missing-v57",
             "missing-v14",
             "missing-v15",
             "missing-v16",
@@ -1957,6 +1960,17 @@ mod tests {
                         .await
                         .unwrap();
                     sqlx::query("DROP TABLE IF EXISTS page_public_links CASCADE")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-v57" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE runs DROP COLUMN finished_at")
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
@@ -2848,9 +2862,14 @@ mod tests {
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
             "DROP INDEX IF EXISTS standing_firings_admitted".to_owned(),
+            "DROP INDEX IF EXISTS messages_bot_chat".to_owned(),
+            "DROP INDEX IF EXISTS messages_handoff_chat".to_owned(),
+            "DROP INDEX IF EXISTS file_scopes_author_chat".to_owned(),
             "ALTER TABLE run_actions DROP COLUMN screenshot_generation".to_owned(),
             "ALTER TABLE messages DROP COLUMN bot_id".to_owned(),
             "DROP TABLE IF EXISTS page_public_links".to_owned(),
+            "ALTER TABLE messages DROP COLUMN files_json".to_owned(),
+            "ALTER TABLE runs DROP COLUMN finished_at".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut source)
@@ -4096,7 +4115,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v55_source_copies_directly_into_v56_and_resumes_on_expanded_55_target() {
+    async fn certified_v56_source_copies_directly_into_v57_and_resumes_on_expanded_56_target() {
         let Some(url) = neha_space::postgres::test_database_url() else {
             return;
         };
@@ -4104,28 +4123,27 @@ mod tests {
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         append_rich_migration_corpus(&seed).await;
 
-        // Rewind the certified SQLite source cleanly to schema 55 (without the
-        // additive schema 56 `page_public_links` projection table) while keeping
-        // its trust markers certified so migration copies rows directly without
-        // rebuilding projections (exercising the optional schema 56 source table
+        // Rewind the certified SQLite source cleanly to schema 56 (without the
+        // additive schema 57 `runs.finished_at` column and indexes) while
+        // keeping its trust markers certified so migration copies rows directly
+        // without rebuilding projections (exercising `OPTIONAL_SPACE_SOURCE_COLUMNS`
         // and SHA-256 checksum parity under `plan.target`).
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite_rw(&database).await;
-        sqlx::query("DROP TABLE IF EXISTS page_public_links")
-            .execute(&mut source)
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA user_version = 55")
-            .execute(&mut source)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE meta SET value = '55' WHERE key = 'min_reader_version'")
-            .execute(&mut source)
-            .await
-            .unwrap();
+        for statement in [
+            "DROP INDEX IF EXISTS messages_bot_chat",
+            "DROP INDEX IF EXISTS messages_handoff_chat",
+            "DROP INDEX IF EXISTS file_scopes_author_chat",
+            "ALTER TABLE runs DROP COLUMN finished_at",
+            "PRAGMA user_version = 56",
+            "UPDATE meta SET value = '56' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(statement).execute(&mut source).await.unwrap();
+        }
         source.close().await.unwrap();
 
-        // 1. Direct copy into a contracted 56/56 PostgreSQL target.
+        // 1. Direct copy + atomic `--resume` on a contracted 57/57 target
+        //    (verifying owner-routed delete works without `neha.migration_resume`).
         let target = TestTarget::fresh(&url).await;
         let migrated = run_migration(&seed.root, &target, false, false)
             .await
@@ -4139,20 +4157,30 @@ mod tests {
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert!(msg_count > 0, "v55 messages must copy into v56 messages");
+        assert!(msg_count > 0, "v56 messages must copy into v57 messages");
         let run_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
             .bind(*seed.space.as_uuid())
             .fetch_one(&target.admin)
             .await
             .unwrap();
-        assert!(run_count > 0, "v55 runs must copy into v56 runs");
+        assert!(run_count > 0, "v56 runs must copy into v57 runs");
+        run_migration(&seed.root, &target, false, true)
+            .await
+            .unwrap();
+        let resumed_contracted_runs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(resumed_contracted_runs, run_count);
 
-        // 2. Direct copy + `--resume` onto an expanded 55/55 PostgreSQL target
-        //    (schema 56 objects present while the physical version and reader
-        //    gate stay at 55).
+        // 2. Direct copy + `--resume` onto an expanded 56/56 PostgreSQL target
+        //    (schema 57 objects present while the physical version and reader
+        //    gate stay at 56).
         target.reset().await;
         let mut admin_conn = target.admin.acquire().await.unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 55, min_reader_version = 55")
+        sqlx::query("UPDATE neha_schema SET version = 56, min_reader_version = 56")
             .execute(&mut *admin_conn)
             .await
             .unwrap();

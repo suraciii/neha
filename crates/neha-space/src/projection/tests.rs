@@ -4672,6 +4672,7 @@ fn run_row_with_origin(
         result: None,
         delivered: 0,
         taint_code: None,
+        finished_at: None,
     }
 }
 
