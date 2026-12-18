@@ -1413,14 +1413,14 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".board-thread__requests .approval")).toBeTruthy(),
     );
-    flush(() => fireEvent.click(button(view, "Allow all my Bots")));
+    flush(() => fireEvent.click(button(view, "Allow all Bots on Laptop")));
     await waitFor(() =>
       expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: true }),
     );
     await waitFor(() =>
       expect(
         view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
-      ).toBe("Allowed · all your Bots can use this computer"),
+      ).toBe("Allowed · all your Bots can use Laptop"),
     );
   });
 

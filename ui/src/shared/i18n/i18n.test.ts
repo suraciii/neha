@@ -207,7 +207,6 @@ describe("i18n", () => {
       "settings.account.phone.manualPlaceholder",
       "settings.computers.add.placeholder",
       "settings.providers.addModel.placeholder",
-      "settings.approvals.source.config",
       "spaces.add.placeholder",
       "desktop.remoteAccess.relayUrlPlaceholder",
     ]);
@@ -289,17 +288,29 @@ describe("i18n", () => {
     }
   });
 
-  it("names tainted Local changes and Ask every time in both approval notes", () => {
+  it("keeps each approval mode's one-sentence description in both languages", () => {
     const english = catalogs["en-US"] as Record<string, string>;
     const chinese = catalogs["zh-CN"] as Record<string, string>;
-    expect(english["settings.approvals.model.note"]).toContain("tainted Local changes");
-    expect(english["settings.approvals.model.note"]).toContain("Ask every time");
-    expect(english["settings.approvals.neverAsk.hint"]).toContain(
-      "Local changes after reading external content",
+    expect(english["settings.approvals.standard.hint"]).toBe(
+      "Sandbox and read-only actions run automatically; external writes and risky actions ask.",
     );
-    expect(chinese["settings.approvals.model.note"]).toContain("读取过外部内容后的本机变更");
-    expect(chinese["settings.approvals.model.note"]).toContain("「每次询问」");
-    expect(chinese["settings.approvals.neverAsk.hint"]).toContain("读取过外部内容后的本机变更");
+    expect(english["settings.approvals.neverAsk.hint"]).toBe(
+      "Skip routine prompts in private Chats and solo Groups or Boards; high-risk and tainted actions still ask.",
+    );
+    expect(english["settings.approvals.auto.hint"]).toBe(
+      "A review model checks routine writes and tainted changes, asking you when uncertain.",
+    );
+    expect(chinese["settings.approvals.standard.hint"]).toBe(
+      "沙盒与只读自动放行，外部写入与高风险操作先询问。",
+    );
+    expect(chinese["settings.approvals.neverAsk.hint"]).toBe(
+      "私聊和个人群组跳过常规确认，高风险和受污点操作仍询问。",
+    );
+    expect(chinese["settings.approvals.auto.hint"]).toBe(
+      "由模型判断常规写入与受污点变更，不确定时再交给你确认。",
+    );
+    expect(english["settings.approvals.source.config"]).toBe("Deployment config");
+    expect(chinese["settings.approvals.source.config"]).toBe("部署配置");
   });
 
   it("keeps implementation copy out of the client", () => {

@@ -77,6 +77,7 @@ describe("the Settings dialog", () => {
   it("saves the Space review Model from Settings → Approvals", async () => {
     const base = space.models[0];
     if (!base) throw new Error("no default Model");
+    space.approvalMode = "auto";
     space.models = [
       base,
       { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
@@ -93,13 +94,14 @@ describe("the Settings dialog", () => {
     flush(() => fireEvent.change(select, { target: { value: "m2" } }));
     await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current review model: Mini · Space model"),
+      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
     );
     expect(space.reviewModelConfigured).toBe("m2");
   });
 
   it("keeps Approvals working for an older Space that omits the review Model fields", async () => {
     space.omitReviewModelFields = true;
+    space.approvalMode = "auto";
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
@@ -112,6 +114,7 @@ describe("the Settings dialog", () => {
   it("does not report an older Space's unstated review model as none", async () => {
     space.omitReviewModelFields = true;
     space.reviewModelAvailable = true;
+    space.approvalMode = "auto";
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
@@ -194,6 +197,7 @@ describe("the Settings dialog", () => {
   it("follows another client's review Model change while Approvals is open", async () => {
     const base = space.models[0];
     if (!base) throw new Error("no default Model");
+    space.approvalMode = "auto";
     space.models = [
       base,
       { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
@@ -208,7 +212,7 @@ describe("the Settings dialog", () => {
     space.reviewModelEffective = { id: "m2", name: "mini", source: "space" };
     record("neha.space.review_model", { model: "m2" });
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current review model: Mini · Space model"),
+      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
     );
   });
 
@@ -245,13 +249,14 @@ describe("the Settings dialog", () => {
     flush(() => fireEvent.click(settingsSection(view, "Approvals", "approvals")));
     await waitFor(() => expect(panelText(view, "Approvals")).toContain("Approval mode"));
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current review model: Mini · Space model"),
+      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
     );
   });
 
   it("does not let a review Model event race the save in flight", async () => {
     const base = space.models[0];
     if (!base) throw new Error("no default Model");
+    space.approvalMode = "auto";
     space.models = [
       base,
       { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
@@ -282,7 +287,7 @@ describe("the Settings dialog", () => {
     releaseSave();
     await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current review model: Mini · Space model"),
+      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
     );
   });
 

@@ -278,8 +278,8 @@ export interface SettingsDialogActions {
   onReviewModel: (model: string | null) => Promise<boolean>;
   /** From createSettings().refreshRules. */
   onRefreshRules: () => Promise<void>;
-  /** From createSettings().removeRule. */
-  onRemoveRule: (rule: string) => Promise<boolean>;
+  /** From createSettings().removeRules. */
+  onRemoveRules: (rules: string[]) => Promise<boolean>;
   /** From SettingsPage's shell route close callback. */
   onClose: () => void;
   /** From createSettings().createComputer. */
@@ -943,7 +943,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onReviewModel={props.actions.onReviewModel}
               onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
               onRefreshRules={props.actions.onRefreshRules}
-              onRemoveRule={props.actions.onRemoveRule}
+              onRemoveRules={props.actions.onRemoveRules}
             />
 
             <UsageSection

@@ -119,7 +119,7 @@ target/debug/neha model list
 
 ## Create a Bot and chat
 
-A new Bot gets its own Chat and starts on your Default Computer. That is normally the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one. On a machine where Neha cannot provide a Hosted Computer (for example the packaged desktop app on macOS or Windows), your Default Computer is the machine running the Space: Neha appears as soon as you sign in, and the desktop app starts and pairs its Local Computer automatically. A new Local Computer starts at Ask first, so the Bot's first action on it asks in Chat; choose **Allow** for that Bot, or **Allow all my Bots** to set Allow for every Bot. Its Workspace defaults to `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows); change the working directory in **Settings → Personal Computers**. Chat works before the daemon connects; Computer tools answer offline only until it does.
+A new Bot gets its own Chat and starts on your Default Computer. That is normally the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one. On a machine where Neha cannot provide a Hosted Computer (for example the packaged desktop app on macOS or Windows), your Default Computer is the machine running the Space: Neha appears as soon as you sign in, and the desktop app starts and pairs its Local Computer automatically. A new Local Computer starts at Ask first, so the Bot's first action on it asks in Chat; choose **Only {Bot}** for that Bot, or **Allow all Bots on {Computer}** to set Allow for every Bot. Its Workspace defaults to `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows); change the working directory in **Settings → Personal Computers**. Chat works before the daemon connects; Computer tools answer offline only until it does.
 
 ```bash
 target/debug/neha bot create Scout
@@ -134,7 +134,7 @@ A Bot uses the Space's default Model and thinking level. Choose its own with `--
 
 `neha bot create <name> --description "..."` gives a new Bot a one-line statement of what it does; `neha bot set <bot> --description "..."` changes it and `--clear-description` removes it. The Space refuses an empty description.
 
-Your Primary Bot manages the Space: it lists metadata and can create, update, or delete your Bots and manage your Groups and Boards. Routine changes in an attended private Chat you started may run without a card; deletion, instructions, Grants, adding or removing a person, and writes in a Group, Board, or Run you did not start ask for Approval. `neha bot primary set <bot>` makes another Bot the Primary Bot and moves management with it; sharing a Bot never shares management. The tools never read another Bot's private Chat or Memory.
+Your Primary Bot manages the Space: it lists metadata and can create, update, or delete your Bots and manage your Groups and Boards. Routine changes in an attended private Chat you started may run without a card, including setting a new Bot's first instructions and binding your own Bot to your own Computer that still asks before it runs; deletion, changing an existing Bot's instructions, Grants, adding or removing a person, and writes in a Group, Board, or Run you did not start ask for Approval. `neha bot primary set <bot>` makes another Bot the Primary Bot and moves management with it; sharing a Bot never shares management. The tools never read another Bot's private Chat or Memory.
 
 The output names the Bot, its Chat, and its Computer. Show them again, including the Bot's Workspace folder:
 

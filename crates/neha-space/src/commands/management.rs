@@ -85,7 +85,7 @@ async fn serve(
                     thinking: arguments.thinking,
                     model: arguments.model,
                     picture: None,
-                    instructions: None,
+                    instructions: arguments.instructions,
                 },
             )
             .await?;

@@ -589,8 +589,10 @@ describe("App management", () => {
 
     expect(anyPanelText(view, "Approval rules")).toContain("Allow");
     expect(anyPanelText(view, "Approval rules")).toContain("Shell command");
-    // A rule that names no prefix covers every action of its tool.
-    expect(element(view, ".rows .row__meta").textContent).toBe("Every Shell command action");
+    // A rule that names no prefix names only its tool, without the old
+    // every-action line.
+    expect(element(view, ".rows .row__name").textContent).toBe("Shell command");
+    expect(view.baseElement.querySelector(".rows .row__meta")).toBeNull();
 
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
@@ -617,9 +619,11 @@ describe("App management", () => {
       path_prefix: "/data",
       command_prefix: null,
     });
-    await waitFor(() => expect(element(view, ".rows .row__name").textContent).toBe("Write file"));
+    await waitFor(() =>
+      expect(element(view, ".rows .row__name").textContent).toBe("Write file · /data"),
+    );
     expect(anyPanelText(view, "Approval rules")).toContain("Ask");
-    expect(element(view, ".rows .row__meta").textContent).toContain("/data");
+    expect(view.baseElement.querySelector(".rows .row__meta")).toBeNull();
   });
 
   it("shows the skill and the script a rule runs", async () => {
@@ -639,11 +643,8 @@ describe("App management", () => {
     await openBotTab(view, "rules");
 
     await waitFor(() =>
-      expect(element(view, ".rows .row__meta").textContent).toBe(
-        'skill "Weekly report" · script "report.sh"',
-      ),
+      expect(element(view, ".rows .row__name").textContent).toBe("Weekly report · report.sh"),
     );
-    expect(element(view, ".rows .row__name").textContent).toBe("Skill script");
     expect(anyPanelText(view, "Approval rules")).not.toContain("Every Skill script action");
   });
 
@@ -661,12 +662,8 @@ describe("App management", () => {
     const rows = () => Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row"));
     await waitFor(() => expect(rows()).toHaveLength(2));
     expect(rows().map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
-      "search",
-      "search",
-    ]);
-    expect(rows().map((row) => row.querySelector(".row__meta")?.textContent)).toEqual([
-      'tool "search" on server "Search"',
-      'tool "search" on server "Reports"',
+      "Search · search",
+      "Reports · search",
     ]);
     expect(
       rows().map((row) => row.querySelector(".row__remove")?.getAttribute("aria-label")),
@@ -3232,7 +3229,7 @@ describe("App management", () => {
     ];
     const view = await openBots();
     await openBotTab(view, "rules");
-    expect(element(view, ".rows .row__name").textContent).toBe("Shell command");
+    expect(element(view, ".rows .row__name").textContent).toBe("Shell command · git");
 
     // The write goes out, and the read that would bring the rules back is held.
     space.holdRules("b1");

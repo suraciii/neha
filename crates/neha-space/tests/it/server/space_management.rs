@@ -839,6 +839,37 @@ async fn allowing_create_writes_the_bot_and_chat_once_without_making_it_primary(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn space_create_bot_passes_initial_instructions_and_description() {
+    let mut fixture = Fixture::new(vec![
+        tool(
+            SPACE_CREATE_BOT,
+            json!({
+                "name": "Researcher",
+                "description": "Reads the docs",
+                "instructions": "Cite sources.",
+            }),
+        ),
+        text("done"),
+    ])
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a researcher", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let created = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::BotCreated && event.data["name"] == json!("Researcher")
+        })
+        .expect("the tool created its Bot");
+    assert_eq!(created.data["instructions"], json!("Cite sources."));
+    assert_eq!(created.data["description"], json!("Reads the docs"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn revoking_management_refuses_a_waiting_write() {
     let mut fixture = Fixture::new(vec![
         tool(SPACE_CREATE_BOT, json!({"name":"After"})),
@@ -1846,15 +1877,12 @@ async fn a_primary_bot_claims_and_moves_itself_off_its_home() {
     let approval: Id = serde_json::from_value(claimed["approval"].clone()).unwrap();
     decide_approval(&mut local.socket, approval, true, false).await;
 
-    let moved = approval_for_run(&mut local.socket, run).await;
-    assert_eq!(moved["reason"], "space_management");
-    assert_eq!(moved["tool"], SPACE_MOVE_BOT);
-    assert_eq!(moved["computer"], json!(local.computer));
-    let approval: Id = serde_json::from_value(moved["approval"].clone()).unwrap();
-    decide_approval(&mut local.socket, approval, true, false).await;
+    // Moving the User's own Bot to a Hosted Computer that will ask before it
+    // runs anything needs no second card.
     assert_eq!(
         wait_run(&mut local.socket, run).await["status"],
-        "succeeded"
+        "succeeded",
+        "the approved claim is followed by an unasked move"
     );
 
     let computers = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
@@ -2389,7 +2417,7 @@ async fn a_group_with_people_always_asks_and_a_rule_cannot_cover_it() {
     for tool_name in neha_loop::tools::SPACE_MANAGEMENT_NAMES
         .iter()
         .copied()
-        .filter(|name| neha_loop::tools::space_management_tool_always_asks(name))
+        .filter(|name| neha_loop::tools::space_management_tool_never_covered(name))
     {
         let refused = try_command(
             &mut fixture.socket,
@@ -3599,6 +3627,17 @@ async fn space_add_ssh_computer_refuses_a_missing_credential_without_a_card() {
 async fn space_move_bot_asks_with_both_homes_and_moves_only_after_approval() {
     let mut fixture = Fixture::new(vec![text("unused")]).await;
     let (computer, _token) = paired_computer(&mut fixture.socket, &fixture.running).await;
+    // A target set to Allow keeps one non-persistable confirmation card;
+    // moving onto a Computer that still asks needs no card.
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer,
+            policy: neha::record::LocalExecutionPolicy::Allow,
+        },
+    )
+    .await;
     let other = fixture.add_owned_bot().await;
     let shown = command(
         &mut fixture.socket,

@@ -366,10 +366,42 @@ export function createBotPage(deps: BotPageDeps) {
     return writeRule(id, "rule_add", { bot: id, ...rule });
   }
 
-  async function removeRule(rule: string): Promise<void> {
+  // Removes several rules for the open Bot in order and reads its rules once
+  // at the end. A rule that is already gone does not stop the remaining
+  // removals; the list is still read so the page matches the record.
+  async function removeRules(ruleIds: string[]): Promise<boolean> {
+    if (ruleIds.length === 0) return true;
     const id = pageBot()?.id;
-    if (!id) return;
-    await writeRule(id, "rule_remove", { rule });
+    if (!id) return false;
+    const gen = pageGen;
+    updateSettings({ managing: true, manageError: null });
+    let failed = false;
+    let failure: unknown = null;
+    for (const rule of ruleIds) {
+      try {
+        await commands.write("rule_remove", { rule });
+      } catch (reason) {
+        failed = true;
+        failure = reason;
+      }
+    }
+    if (gen !== pageGen) return false;
+    try {
+      const rules = await commands.readRules(id);
+      if (gen !== pageGen) return false;
+      updateChat({ rules });
+    } catch (reason) {
+      if (gen !== pageGen) return false;
+      updateSettings({ manageError: failure ?? reason, managing: false });
+      return !failed;
+    }
+    if (failed) updateSettings({ manageError: failure, managing: false });
+    else updateSettings({ managing: false });
+    return !failed;
+  }
+
+  async function removeRule(rule: string): Promise<void> {
+    await removeRules([rule]);
   }
 
   // A memory change names its Bot only when it adds an entry; a removal belongs
@@ -513,6 +545,7 @@ export function createBotPage(deps: BotPageDeps) {
     moveBotTo,
     refreshRules,
     addRule,
+    removeRules,
     removeRule,
     memoryChanged,
     refreshMemories,

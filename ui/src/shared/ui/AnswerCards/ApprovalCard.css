@@ -185,6 +185,16 @@
     border-top: 1px solid var(--line);
   }
 
+  /* An answer names the machine, and a machine name can be long: let the
+   label wrap inside the card instead of widening it, in every container the
+   card appears in. */
+
+  .approval__actions .btn {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   /* The answer the User gave, in place of the actions. */
 
   .approval__outcome {
@@ -632,7 +642,6 @@
       width: 100%;
       height: auto;
       padding-block: 8px;
-      white-space: normal;
     }
     .credential__row {
       flex-wrap: wrap;

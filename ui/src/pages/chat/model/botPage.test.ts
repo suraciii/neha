@@ -398,6 +398,58 @@ describe("Bot page reads and writes", () => {
     expect(settings.managing).toBe(false);
   });
 
+  it("removes a rule family in order and rereads the Bot's rules once", async () => {
+    const remaining: Rule = {
+      rule: "r3",
+      bot: "b1",
+      user: "u1",
+      effect: "allow",
+      tool: "shell",
+      command_prefix: "cargo",
+      path_prefix: null,
+      screen: false,
+      seq: "3",
+    };
+    const commands = {
+      write: vi.fn(async () => ({})),
+      readRules: vi.fn(async () => [remaining]),
+    };
+    const { page, state, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(page.removeRules(["r1", "r2", "r3"])).resolves.toBe(true);
+
+    expect(commands.write.mock.calls).toEqual([
+      ["rule_remove", { rule: "r1" }],
+      ["rule_remove", { rule: "r2" }],
+      ["rule_remove", { rule: "r3" }],
+    ]);
+    expect(commands.readRules).toHaveBeenCalledTimes(1);
+    expect(commands.readRules).toHaveBeenCalledWith("b1");
+    expect(state.rules).toEqual([remaining]);
+    expect(settings.managing).toBe(false);
+  });
+
+  it("still rereads the rules after one removal fails and reports the failure", async () => {
+    const commands = {
+      write: vi.fn(async (_name: unknown, args: unknown) => {
+        if ((args as { rule: string }).rule === "r2") throw new Error("rule already gone");
+        return {};
+      }),
+      readRules: vi.fn(async () => []),
+    };
+    const { page, state, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(page.removeRules(["r1", "r2", "r3"])).resolves.toBe(false);
+
+    expect(commands.write).toHaveBeenCalledTimes(3);
+    expect(commands.readRules).toHaveBeenCalledTimes(1);
+    expect(state.rules).toEqual([]);
+    expect(settings.managing).toBe(false);
+    expect(settings.manageError).toBeTruthy();
+  });
+
   it("passes the Computer a new rule names to rule_add", async () => {
     const commands = {
       write: vi.fn(async () => ({})),

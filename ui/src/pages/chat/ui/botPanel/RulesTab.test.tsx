@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Computer, MemoryList, Rule } from "@/shared/api";
@@ -56,6 +56,7 @@ interface TabOptions {
   ruleComputerStale?: boolean;
   tool?: string;
   memories?: MemoryList;
+  onRulesRemove?: (rules: string[]) => unknown;
 }
 
 function renderTab(rules: Rule[], options: TabOptions = {}) {
@@ -68,6 +69,7 @@ function renderTab(rules: Rule[], options: TabOptions = {}) {
   const [path, setPath] = createSignal("");
   const [effect, setEffect] = createSignal<Rule["effect"]>("ask");
   const addRule = vi.fn(async () => {});
+  const onRulesRemove = vi.fn(options.onRulesRemove ?? (async () => {}));
   const patch = (write: Partial<Draft>) => {
     if (write.effect !== undefined) setEffect(write.effect);
     if (write.tool !== undefined) setTool(write.tool);
@@ -99,12 +101,12 @@ function renderTab(rules: Rule[], options: TabOptions = {}) {
       }}
       patch={patch}
       addRule={addRule}
-      onRuleRemove={vi.fn(async () => {})}
+      onRulesRemove={onRulesRemove}
       onMemorySave={vi.fn(async () => true)}
       onMemoryRemove={vi.fn(async () => {})}
     />
   ));
-  return Object.assign(view, { target, stale, tool, command, path, addRule });
+  return Object.assign(view, { target, stale, tool, command, path, addRule, onRulesRemove });
 }
 
 function addButton(view: { container: HTMLElement }): HTMLButtonElement {
@@ -183,7 +185,7 @@ describe("RulesTab Computers", () => {
     const names = [...view.container.querySelectorAll(".row__name")].map(
       (node) => node.textContent,
     );
-    expect(names).toEqual(["My MacBook · Shell command", "Shell command"]);
+    expect(names).toEqual(["Shell command · My MacBook", "Shell command"]);
   });
 
   it("binds the chosen Computer instead of sending a Home sentinel", () => {
@@ -305,7 +307,7 @@ describe("RulesTab Computers", () => {
       computers: [home, laptop],
     });
     expect(restored.container.textContent).not.toContain("not in effect");
-    expect(restored.container.textContent).toContain("My MacBook · Shell command");
+    expect(restored.container.textContent).toContain("Shell command · My MacBook");
   });
 
   it("keeps an MCP rule effective when its row names a Computer without a grant", () => {
@@ -326,7 +328,7 @@ describe("RulesTab Computers", () => {
       bot: grantedBot,
       computers: [home, laptop],
     });
-    expect(view.container.querySelector(".row__name")?.textContent).toBe("search");
+    expect(view.container.querySelector(".row__name")?.textContent).toBe("s1 · search");
     expect(view.container.textContent).not.toContain("Removed Computer");
     expect(view.container.textContent).not.toContain("not in effect");
   });
@@ -403,5 +405,51 @@ describe("RulesTab Computers", () => {
       computers: [sshHome],
     });
     expect(view.container.textContent).toContain("No SSH Computer named · not in effect");
+  });
+});
+
+describe("RulesTab rule families", () => {
+  it("folds a screen consent family and removes it in one batch", async () => {
+    let finish!: () => void;
+    const onRulesRemove = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const view = renderTab(
+      [
+        rule({ rule: "r1", tool: "left_click", computer: "p1" }),
+        rule({ rule: "r2", tool: "double_click", computer: "p1" }),
+      ],
+      { onRulesRemove },
+    );
+    expect(
+      [...view.container.querySelectorAll(".row__name")].map((node) => node.textContent),
+    ).toEqual(["Screen control"]);
+    const remove = view.getByRole("button", {
+      name: "Remove the rules for Screen control",
+    }) as HTMLButtonElement;
+
+    flush(() => fireEvent.click(remove));
+    await waitFor(() => expect(onRulesRemove).toHaveBeenCalledWith(["r1", "r2"]));
+    expect(remove.disabled).toBe(true);
+    finish();
+    await waitFor(() => expect(remove.disabled).toBe(false));
+  });
+
+  it("shows a family's warning when any underlying rule is not in effect", () => {
+    const view = renderTab(
+      [
+        rule({ rule: "r1", tool: "app_click", app_computer: "p2" }),
+        rule({ rule: "r2", tool: "app_type", app_computer: "p2" }),
+      ],
+      { bot, computers: [home, laptop] },
+    );
+    expect(view.container.querySelector(".row__name")?.textContent).toBe(
+      "App control · My MacBook",
+    );
+    expect(view.container.querySelectorAll(".row__warning")).toHaveLength(1);
+    expect(view.container.textContent).toContain("Computer access revoked · not in effect");
   });
 });

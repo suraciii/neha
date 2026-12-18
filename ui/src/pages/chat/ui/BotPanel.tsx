@@ -210,7 +210,7 @@ interface BotPanelProps {
     path_prefix: string | null;
     computer?: string | null;
   }) => boolean | void | Promise<boolean | void>;
-  onRuleRemove: (rule: string) => void | Promise<void>;
+  onRulesRemove: (rules: string[]) => unknown;
   onMemoryRemove: (memory: string) => void | Promise<void>;
   // Saves one memory entry, and answers whether the Space accepted it.
   onMemorySave: (write: MemorySave) => Promise<boolean>;
@@ -1520,7 +1520,7 @@ export default function BotPanel(props: BotPanelProps) {
                       chooseRuleTarget={chooseRuleTarget}
                       patch={patch}
                       addRule={addRule}
-                      onRuleRemove={props.onRuleRemove}
+                      onRulesRemove={props.onRulesRemove}
                       onMemorySave={props.onMemorySave}
                       onMemoryRemove={props.onMemoryRemove}
                       parts="memory"
@@ -1733,7 +1733,7 @@ export default function BotPanel(props: BotPanelProps) {
                       chooseRuleTarget={chooseRuleTarget}
                       patch={patch}
                       addRule={addRule}
-                      onRuleRemove={props.onRuleRemove}
+                      onRulesRemove={props.onRulesRemove}
                       onMemorySave={props.onMemorySave}
                       onMemoryRemove={props.onMemoryRemove}
                       parts={isOwner() ? "rules" : "memory"}

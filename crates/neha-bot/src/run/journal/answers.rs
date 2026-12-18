@@ -5,17 +5,29 @@
 //! catalogs and lists. They take state or a history snapshot by reference and
 //! never lock, admit, append, or touch the command plane.
 
+use std::collections::HashSet;
+
+use neha::folder::PathStyle;
 use neha::id::Id;
+use neha::record::{ApprovalMode, ApprovalScope, LocalExecutionPolicy, RuleEffect};
+use neha::surface::BotComputer;
 use neha::vault::{
     VaultKind, VaultSchema, VaultTemplate, check_hint, check_kind_usable, check_label, check_name,
     entry_variables, secret_variable,
 };
-use neha_loop::RecordedCall as LoopCall;
+use neha_loop::tools::{
+    SpaceManagementApproval, SpaceManagementCall, SpaceManagementRisk,
+    space_management_always_asks, space_management_lasting_scope, space_management_risk,
+    space_management_rule_may_cover,
+};
+use neha_loop::{Decision, RecordedCall as LoopCall};
 use serde_json::json;
 
 use neha_record::approval_text::{clip_summary, sanitize_text};
-use neha_record::state::State;
+use neha_record::state::{BotView, ContainerKind, RuleView, RunView, State, StateAccess};
 use neha_record::store::read::HistorySnapshot;
+
+use crate::approval::{decisive_rule, rule_matches_at_for};
 
 /// Builds the `RunQueued` record of one Subagent Run.
 ///
@@ -232,6 +244,371 @@ pub fn named_bots_owned(
         .all(|bot| state.owned_bot(bot, acting).is_some())
 }
 
+/// Returns whether a Computer runs its owner's Bots without asking.
+///
+/// This is the one authority for the execution boundary a management write
+/// reads: the target must exist, belong to the acting User, be a Local
+/// Computer, and have an Allow execution policy. A Hosted or SSH Computer, a
+/// Local Computer on any other policy, and another User's machine all answer
+/// false, so a write that only binds a Bot there still runs on its own gate.
+#[must_use]
+pub fn target_computer_executes_without_asking(state: &State, acting: Id, computer_id: Id) -> bool {
+    let Some(computer) = state.computers.get(&computer_id) else {
+        return false;
+    };
+    computer.owner == acting
+        && computer.kind == "local"
+        && state.effective_local_execution_policy(computer) == LocalExecutionPolicy::Allow
+}
+
+/// Returns the Local Computer the acting User owns, when one exists.
+fn local_computer_id(state: &State, acting: Id) -> Option<Id> {
+    state
+        .computer_order
+        .iter()
+        .filter_map(|computer| state.computers.get(computer))
+        .find(|view| view.owner == acting && view.kind == "local")
+        .map(|view| view.id)
+}
+
+/// Returns the Space Computer the acting User's new Bot would join.
+///
+/// `bot_create` reuses an existing `space` Computer (which in a Local Space
+/// may be the owner's paired Local Computer) and only creates a fresh Hosted
+/// Computer when none exists. The approval boundary must inspect that real
+/// target: a Local Space Computer set to Allow still needs its one
+/// confirmation before a new Bot lands there.
+fn space_computer_id(state: &State, acting: Id) -> Option<Id> {
+    state
+        .computer_order
+        .iter()
+        .filter_map(|computer| state.computers.get(computer))
+        .find(|view| view.owner == acting && view.space)
+        .map(|view| view.id)
+}
+
+/// Returns the concrete Computer a management call targets, when it names one.
+fn management_target_computer(state: &State, acting: Id, call: &SpaceManagementCall) -> Option<Id> {
+    match call {
+        SpaceManagementCall::CreateBot(arguments) => match arguments.computer {
+            Some(BotComputer::Local) => local_computer_id(state, acting),
+            Some(BotComputer::Id(computer)) => Some(computer),
+            Some(BotComputer::Hosted) => None,
+            None => space_computer_id(state, acting),
+        },
+        SpaceManagementCall::GrantComputer(arguments)
+        | SpaceManagementCall::UngrantComputer(arguments) => Some(arguments.computer),
+        SpaceManagementCall::MoveBot(arguments) => Some(arguments.computer),
+        _ => None,
+    }
+}
+
+/// Returns whether every Computer a management call names belongs to the
+/// acting User. A call that names no Computer answers true.
+fn named_computers_owned(state: &State, acting: Id, call: &SpaceManagementCall) -> bool {
+    let named = match call {
+        SpaceManagementCall::CreateBot(arguments) => match arguments.computer {
+            Some(BotComputer::Id(computer)) => Some(computer),
+            _ => None,
+        },
+        SpaceManagementCall::GrantComputer(arguments)
+        | SpaceManagementCall::UngrantComputer(arguments) => Some(arguments.computer),
+        SpaceManagementCall::MoveBot(arguments) => Some(arguments.computer),
+        _ => None,
+    };
+    named.is_none_or(|computer| {
+        state
+            .computers
+            .get(&computer)
+            .is_some_and(|view| view.owner == acting)
+    })
+}
+
+/// Returns whether this call sets the initial instructions of a Bot this Run
+/// created empty and has not yet had its instructions written or cleared.
+///
+/// The Bot must belong to the acting User, must have been created without
+/// instructions in this Run, and must not already carry instructions or have
+/// had them set or cleared by an earlier successful call in this Run. A clear
+/// that the User approved does not re-open the initial-setting shortcut:
+/// clearing instructions is never an initial setting, and a later set is a
+/// rewrite of an existing Bot.
+#[must_use]
+pub fn new_bot_initial_instructions(
+    state: &State,
+    acting: Id,
+    created_bots: &HashSet<Id>,
+    run: &RunView,
+    call: &SpaceManagementCall,
+) -> bool {
+    let SpaceManagementCall::UpdateBot(arguments) = call else {
+        return false;
+    };
+    arguments.instructions.is_some()
+        && !arguments.clear_instructions
+        && created_bots.contains(&arguments.bot)
+        && created_bot_without_instructions_in_run(run, arguments.bot)
+        && !instruction_written_in_run(run, arguments.bot)
+        && state
+            .owned_bot(arguments.bot, acting)
+            .is_some_and(|bot| bot.instructions.is_none())
+}
+
+/// Returns whether one recorded successful action can establish Bot state.
+fn is_succeeded_space_action(action: &neha_record::state::ActionView, tool: &str) -> bool {
+    action.finished
+        && action.status == neha::record::ActionStatus::Succeeded
+        && action.server.is_none()
+        && action.tool == tool
+}
+
+/// Returns whether a successful `space_create_bot` action carried initial
+/// instructions, reading both the recorded arguments and the returned Bot.
+fn create_action_had_instructions(action: &neha_record::state::ActionView) -> bool {
+    let from_arguments = action
+        .arguments
+        .get("instructions")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|text| !text.is_empty());
+    let from_output = serde_json::from_str::<serde_json::Value>(&action.output)
+        .ok()
+        .and_then(|value| value.get("bot").cloned())
+        .and_then(|bot| bot.get("instructions").cloned())
+        .and_then(|instructions| instructions.as_str().map(str::to_owned))
+        .is_some_and(|text| !text.is_empty());
+    from_arguments || from_output
+}
+
+/// Returns whether this Run successfully created `bot` with no instructions.
+fn created_bot_without_instructions_in_run(run: &RunView, bot: Id) -> bool {
+    let mut created = false;
+    for action in &run.actions {
+        if !is_succeeded_space_action(action, neha_loop::tools::SPACE_CREATE_BOT)
+            || action.truncated
+            || created_bot_from_output(&action.output) != Some(bot)
+        {
+            continue;
+        }
+        if create_action_had_instructions(action) {
+            return false;
+        }
+        created = true;
+    }
+    created
+}
+
+/// Returns whether this Run already wrote or cleared `bot`'s instructions.
+fn instruction_written_in_run(run: &RunView, bot: Id) -> bool {
+    run.actions.iter().any(|action| {
+        is_succeeded_space_action(action, neha_loop::tools::SPACE_UPDATE_BOT)
+            && action
+                .arguments
+                .get("bot")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|id| id.parse::<Id>().ok())
+                == Some(bot)
+            && (action.arguments.get("clear_instructions") == Some(&serde_json::Value::Bool(true))
+                || action
+                    .arguments
+                    .get("instructions")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|text| !text.is_empty()))
+    })
+}
+
+/// Builds the contextual approval facts of one Space management call.
+#[allow(clippy::too_many_arguments)]
+pub fn management_approval(
+    state: &State,
+    acting: Id,
+    call: &SpaceManagementCall,
+    created_bots: &HashSet<Id>,
+    run: &RunView,
+    attended: bool,
+    private_chat: bool,
+    tainted: bool,
+) -> SpaceManagementApproval {
+    let target = management_target_computer(state, acting, call);
+    SpaceManagementApproval {
+        attended,
+        private_chat,
+        tainted,
+        all_named_bots_owned: named_bots_owned(state, acting, call),
+        all_named_computers_owned: named_computers_owned(state, acting, call),
+        target_executes_without_asking: target.is_some_and(|computer| {
+            target_computer_executes_without_asking(state, acting, computer)
+        }),
+        new_bot_initial_instructions: new_bot_initial_instructions(
+            state,
+            acting,
+            created_bots,
+            run,
+            call,
+        ),
+    }
+}
+
+/// What one Space management approval gate decided.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ManagementGate {
+    /// The write runs without a card.
+    Allow,
+    /// The write waits on a card with the decisions this gate made.
+    Ask(ManagementCard),
+}
+
+/// The properties of the card a management gate decided to raise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ManagementCard {
+    /// The lasting scope the card may offer, when any.
+    pub lasting_scope: Option<ApprovalScope>,
+    /// The Ask rule that forced the card, when one did.
+    pub rule: Option<Id>,
+    /// Whether Auto review may judge the write.
+    pub reviewable: bool,
+    /// The acting User's approval mode when the call was classified.
+    pub approval_mode: ApprovalMode,
+}
+
+/// Decides whether one Space management write runs or waits on a card.
+///
+/// This is the pure decision the Run records: it reads Hot state and the
+/// side-effect-free classification helpers, never locks, appends, or touches a
+/// clock. `created_bots` is the Run's own set of Bots its successful
+/// `space_create_bot` calls returned.
+#[allow(clippy::too_many_arguments)]
+pub fn management_gate(
+    state: &State,
+    acting: Id,
+    run: &RunView,
+    bot: &BotView,
+    call: &LoopCall,
+    management: &SpaceManagementCall,
+    created_bots: &HashSet<Id>,
+    tainted: bool,
+    cwd: Option<&str>,
+) -> ManagementGate {
+    let attended = state.attended_for_management(run);
+    let private_chat = StateAccess::container_kind(state, run.chat) == Some(ContainerKind::Chat);
+    let may_skip = super::approval::minimal_prompts_may_skip(state, run);
+    let approval = management_approval(
+        state,
+        acting,
+        management,
+        created_bots,
+        run,
+        attended,
+        private_chat,
+        tainted,
+    );
+    let risk = space_management_risk(management, approval);
+    let always_asks = space_management_always_asks(management, approval);
+    let rules_may_cover = space_management_rule_may_cover(management, approval);
+    let matching: Vec<RuleView> = if always_asks {
+        Vec::new()
+    } else {
+        state
+            .rules_of(bot.id)
+            .into_iter()
+            .filter(|rule| rule.user == acting && rule.tool == call.tool)
+            .filter(|rule| rule_matches_at_for(rule, call, cwd, None, PathStyle::Posix))
+            .filter(|rule| rules_may_cover || rule.effect == RuleEffect::Ask)
+            .cloned()
+            .collect()
+    };
+    let decision = decisive_rule(&matching);
+    let decided_allow = decision == Some(Decision::Allow);
+    let approval_mode = state.approval_mode(acting);
+    // A routine write runs by itself only in the private Chat where a person
+    // chose it. In a Group or on the Board every management write raises its
+    // card; a lasting Allow rule the User wrote still answers later cards. A
+    // tainted Run never runs a management write silently.
+    let runs = matches!(risk, SpaceManagementRisk::Allow)
+        && private_chat
+        && !tainted
+        && decision != Some(Decision::Wait);
+    // Minimal prompts skips routine organization, never a boundary action or
+    // an Ask rule the User wrote.
+    let never_ask = attended
+        && private_chat
+        && may_skip
+        && !always_asks
+        && approval_mode == ApprovalMode::NeverAsk
+        && !tainted
+        && decision != Some(Decision::Wait);
+    if runs || never_ask || (attended && !always_asks && decided_allow && !tainted) {
+        return ManagementGate::Allow;
+    }
+    let tainted_card = tainted && !always_asks;
+    let lasting_scope = if always_asks || !attended || tainted_card {
+        None
+    } else {
+        space_management_lasting_scope(management)
+    };
+    let ask_rule = matching
+        .iter()
+        .find(|rule| rule.effect == RuleEffect::Ask)
+        .map(|rule| rule.rule);
+    let reviewable = (!attended || tainted)
+        && !always_asks
+        && ask_rule.is_none()
+        && management_reviewable(state, acting, management);
+    ManagementGate::Ask(ManagementCard {
+        lasting_scope,
+        rule: ask_rule,
+        reviewable,
+        approval_mode,
+    })
+}
+
+/// Returns the Bots one Run created through its successful `space_create_bot`
+/// calls.
+///
+/// The set is rebuilt from the recorded Actions, so a resumed Run reaches the
+/// same answer without a new event or a clock read.
+#[must_use]
+pub fn created_bots_in_run(run: &RunView) -> HashSet<Id> {
+    run.actions
+        .iter()
+        .filter(|action| action.finished)
+        .filter(|action| action.status == neha::record::ActionStatus::Succeeded)
+        .filter(|action| {
+            action.server.is_none()
+                && !action.truncated
+                && action.tool == neha_loop::tools::SPACE_CREATE_BOT
+        })
+        .filter_map(|action| created_bot_from_output(&action.output))
+        .collect()
+}
+
+/// Returns the Bot identifier in one successful `space_create_bot` answer.
+///
+/// The command answers with the full Bot view under `bot`; an older answer
+/// and the approval record's own example may carry the identifier directly.
+pub fn created_bot_from_output(output: &str) -> Option<Id> {
+    let value: serde_json::Value = serde_json::from_str(output).ok()?;
+    let bot = value.get("bot")?;
+    let id = match bot {
+        serde_json::Value::String(text) => text.as_str(),
+        serde_json::Value::Object(_) => bot.get("id")?.as_str()?,
+        _ => return None,
+    };
+    id.parse().ok()
+}
+
+/// The most characters of a new Bot's instructions an approval summary keeps.
+const MAX_INSTRUCTION_PREVIEW_CHARS: usize = 240;
+
+/// Returns a bounded, control-escaped preview of a new Bot's instructions.
+fn instruction_preview(text: &str) -> String {
+    let clean = sanitize_text(text);
+    if clean.chars().count() <= MAX_INSTRUCTION_PREVIEW_CHARS {
+        return clean;
+    }
+    let head: String = clean.chars().take(MAX_INSTRUCTION_PREVIEW_CHARS).collect();
+    format!("{head}…")
+}
+
 /// Returns whether Auto review may judge one management write.
 ///
 /// Creating a Group with people or as public, or widening a Bot's access,
@@ -284,18 +661,47 @@ pub fn space_management_summary(
     let (named, secondary) = crate::run::naming::summary_names(state, acting, call);
     let text = match call {
         Management::CreateBot(arguments) => {
+            let target = management_target_computer(state, acting, call);
             let computer = match arguments.computer {
-                Some(neha::surface::BotComputer::Local) => " on the Local Computer",
-                Some(neha::surface::BotComputer::Hosted) => " on a new Hosted Computer",
-                Some(neha::surface::BotComputer::Id(computer)) => {
-                    return clip_summary(&sanitize_text(&format!(
-                        "Create Bot {:?} on Computer {computer}",
-                        arguments.name
-                    )));
+                Some(BotComputer::Local) => target
+                    .and_then(|computer| {
+                        crate::run::naming::owned_computer_name(state, acting, computer)
+                    })
+                    .map_or_else(
+                        || "on the Local Computer".to_owned(),
+                        |name| format!("on Computer {name:?}"),
+                    ),
+                Some(BotComputer::Hosted) => "on a new Hosted Computer".to_owned(),
+                Some(BotComputer::Id(computer)) => {
+                    crate::run::naming::owned_computer_name(state, acting, computer).map_or_else(
+                        || "on a Computer".to_owned(),
+                        |name| format!("on Computer {name:?}"),
+                    )
                 }
-                None => " on the Space Computer",
+                None => target
+                    .and_then(|computer| state.computers.get(&computer))
+                    .filter(|view| view.kind == "local")
+                    .and_then(|view| {
+                        crate::run::naming::owned_computer_name(state, acting, view.id)
+                    })
+                    .map_or_else(
+                        || "on the Space Computer".to_owned(),
+                        |name| format!("on Computer {name:?}"),
+                    ),
             };
-            format!("Create Bot {:?}{computer}", arguments.name)
+            let mut text = format!("Create Bot {:?} {computer}", arguments.name);
+            if target.is_some_and(|computer| {
+                target_computer_executes_without_asking(state, acting, computer)
+            }) {
+                text.push_str(" (this Computer is set to run your Bots directly)");
+            }
+            if let Some(instructions) = &arguments.instructions {
+                text.push_str(&format!(
+                    " with instructions {:?}",
+                    instruction_preview(instructions)
+                ));
+            }
+            text
         }
         Management::UpdateBot(arguments) => {
             let mut changes = Vec::new();

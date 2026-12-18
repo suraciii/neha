@@ -228,7 +228,7 @@ Each line gives one Computer's id, name, kind, sharing, state, and workspace. Th
 
 Every User owns a Default Computer. On a Space that can provide Hosted Computers it is the shared Hosted Computer named `Space Computer`; it appears in the list once the Space has created it, which happens the first time a Bot needs one. On a worker-backed Space, open **Default Computer** in **Settings → Personal Computers** to wake or stop it. **Settings → Space Computers** shows it in the Admin's Hosted Computers list.
 
-When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is a Local Computer recorded the first time Neha is offered. The desktop app starts and pairs this machine whenever its Local Space opens, without a `neha` command on `PATH`; there is no separate Connect or Stop step. A new Local Computer starts at Ask first, so the first action there asks in the Bot's Chat, where the owner can choose **Allow** for that Bot or **Allow all my Bots**; the working directory is in **Settings → Personal Computers**, as [the execution policy](#the-execution-policy) describes. The Bot's Chat works before the daemon connects, and Computer tools answer offline only until it does.
+When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is a Local Computer recorded the first time Neha is offered. The desktop app starts and pairs this machine whenever its Local Space opens, without a `neha` command on `PATH`; there is no separate Connect or Stop step. A new Local Computer starts at Ask first, so the first action there asks in the Bot's Chat, where the owner can choose **Only {Bot}** for that Bot or **Allow all Bots on {Computer}**; the working directory is in **Settings → Personal Computers**, as [the execution policy](#the-execution-policy) describes. The Bot's Chat works before the daemon connects, and Computer tools answer offline only until it does.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 
@@ -258,7 +258,7 @@ Ask the Bot to work and check where the work ran:
 target/debug/neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
 ```
 
-The first action on this Local Computer follows its execution policy. A new machine starts at Ask first, so the Bot waits once until you answer; choose **Allow** to allow that Bot there, or **Allow all my Bots** to set the machine's policy to Allow. A desktop Local Space asks on that first action in Chat instead of at startup. A Bot moved to another Local Computer follows that machine's policy in turn. [Approvals](approvals.md) covers the card and the commands.
+The first action on this Local Computer follows its execution policy. A new machine starts at Ask first, so the Bot waits once until you answer; choose **Only {Bot}** to allow that Bot there, or **Allow all Bots on {Computer}** to set the machine's policy to Allow. A desktop Local Space asks on that first action in Chat instead of at startup. A Bot moved to another Local Computer follows that machine's policy in turn. [Approvals](approvals.md) covers the card and the commands.
 
 ## The Hosted Computer
 
@@ -483,7 +483,7 @@ Each Local Computer has one execution policy, which only its owner sets in Setti
 | Ask first | Each Bot asks once on this machine, then runs; the owner's lasting answer can allow every Bot they have there. |
 | Ask every | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
 
-An unallowed machine starts at Ask first, so its first action asks once; **Allow** on that card lets that Bot use the machine, **Allow all my Bots** records the owner's consent for every Bot (setting the policy to Allow), and the policy control in **Settings → Approvals** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory in **Settings → Personal Computers**. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Approvals**, or from the CLI:
+An unallowed machine starts at Ask first, so its first action asks once; **Only {Bot}** on that card lets that Bot use the machine, **Allow all Bots on {Computer}** records the owner's consent for every Bot (setting the policy to Allow), and the policy control in **Settings → Approvals** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory in **Settings → Personal Computers**. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Approvals**, or from the CLI:
 
 ```bash
 target/debug/neha computer policy <computer-id> allow
@@ -567,7 +567,7 @@ A Local Computer daemon older than channel version 22 is offered the seven earli
 
 ### Approvals
 
-Application control shares the Local Computer’s consent. The first use asks with the unified `first_use_local` card (**Allow** allows that Bot there and **Allow all my Bots** records the machine’s policy as Allow). Once the owner has consented or set the machine policy to Allow, later application observations and actions follow the same machine policy and external-taint boundary as `shell`, without an extra app-control approval card. The owner’s explicit `Ask` or `Deny` rules still win, and an unattended Run or a non-owner never receives application control. Blind typing into a saved Vault entry still asks a one-time `Review` confirmation for every use (even after a lasting Allow) and lasting approval cannot cover it.
+Application control shares the Local Computer’s consent. The first use asks with the unified `first_use_local` card (**Only {Bot}** allows that Bot there and **Allow all Bots on {Computer}** records the machine’s policy as Allow). Once the owner has consented or set the machine policy to Allow, later application observations and actions follow the same machine policy and external-taint boundary as `shell`, without an extra app-control approval card. The owner’s explicit `Ask` or `Deny` rules still win, and an unattended Run or a non-owner never receives application control. Blind typing into a saved Vault entry still asks a one-time `Review` confirmation for every use (even after a lasting Allow) and lasting approval cannot cover it.
 
 ### Common errors and recovery
 
