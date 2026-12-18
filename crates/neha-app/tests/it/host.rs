@@ -88,14 +88,6 @@ struct ReceivedInvitation {
     created_at: i64,
     expires_at: i64,
     taken_name: Option<String>,
-    refusal: Option<InvitationRefusal>,
-}
-
-#[derive(Clone)]
-struct InvitationRefusal {
-    status: StatusCode,
-    code: &'static str,
-    message: &'static str,
 }
 
 const CREATED_AT: i64 = 1_764_112_704_000_000;
@@ -884,16 +876,6 @@ async fn host_received_accept(
         )
             .into_response();
     };
-    if let Some(refusal) = received[index].refusal.clone() {
-        return (
-            refusal.status,
-            Json(json!({
-                "code": refusal.code,
-                "message": refusal.message,
-            })),
-        )
-            .into_response();
-    }
     if let Some(taken_name) = received[index].taken_name.clone()
         && provided_name
             .as_deref()
@@ -1911,17 +1893,6 @@ async fn deployment_email_verification_reports_an_unconfigured_mailer_unchanged(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deployment_email_verification_requires_a_saved_deployment() {
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let credential = directory.path().join("credential.json");
-    let refused = cli(&credential, &["email", "verify", "--code", "123456"], None);
-    assert!(!refused.status.success(), "{refused:?}");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("not signed in to a deployment"), "{stderr}");
-    assert!(stderr.contains("neha login --url"), "{stderr}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deployment_email_change_sends_a_code_with_the_current_password() {
     let (server, requests) = email_change_server(EmailChangeSetup {
         has_password: true,
@@ -2331,21 +2302,10 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
     );
     assert!(login.status.success(), "{login:?}");
 
-    let unknown_id = Id::new().to_string();
-    for arguments in [
-        vec!["operator", "invite"],
-        vec!["operator", "invitations"],
-        vec!["operator", "revoke", invitation.id.as_str()],
-        vec!["operator", "accounts"],
-        vec!["operator", "spaces"],
-        vec!["operator", "account", "disable", unknown_id.as_str()],
-        vec!["operator", "account", "resume", "member@example.com"],
-        vec!["operator", "space", "disable", "work"],
-        vec!["operator", "space", "resume", unknown_id.as_str()],
-        vec!["operator", "space", "restore", "work"],
-        vec!["operator", "address", "release", "work"],
-        vec!["operator", "mail", "test", "ops@example.test"],
-    ] {
+    // The full command-matrix gate lives in `cli::operator` unit tests; here
+    // we prove the real binary enforces the Operator gate on management
+    // commands while still allowing a Member to accept an invitation.
+    for arguments in [vec!["operator", "invite"], vec!["operator", "accounts"]] {
         let refused = cli(&member, &arguments, None);
         assert!(!refused.status.success(), "{refused:?}");
         assert!(
@@ -3318,48 +3278,6 @@ async fn space_delete_cli_refuses_a_member_without_a_delete_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_delete_cli_rejects_a_wrong_name_locally() {
-    let (server, _, requests) = space_delete_server(StatusCode::NO_CONTENT).await;
-    let directory = tempfile::tempdir().expect("an owner directory");
-    let owner = directory.path().join("owner.json");
-    saved_deployment_with_token(&owner, &server, "owner-token", true);
-
-    for name in ["work", " Work", "Work "] {
-        let refused = cli(&owner, &["space", "delete", "work", "--name", name], None);
-        assert!(!refused.status.success(), "{refused:?}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert!(stderr.contains("does not exactly match Work"), "{stderr}");
-        assert!(stderr.contains("the Space was not deleted"), "{stderr}");
-        assert_eq!(
-            take_space_invitation_requests(&requests).await,
-            vec![json!({
-                "method": "GET",
-                "path": "/api/host/spaces",
-                "body": null,
-                "origin": null,
-                "cookie": "neha_host=owner-token",
-            })],
-            "a wrong name must not send a deletion request"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_delete_cli_requires_a_name_when_stdin_is_not_a_terminal() {
-    let (server, _, requests) = space_delete_server(StatusCode::NO_CONTENT).await;
-    let directory = tempfile::tempdir().expect("an owner directory");
-    let owner = directory.path().join("owner.json");
-    saved_deployment_with_token(&owner, &server, "owner-token", true);
-
-    let refused = cli(&owner, &["space", "delete", "work"], None);
-    assert!(!refused.status.success(), "{refused:?}");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("stdin is not a terminal"), "{stderr}");
-    assert!(stderr.contains("--name <space-name>"), "{stderr}");
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn space_delete_cli_preserves_server_confirmation_and_not_found_errors() {
     for (status, code, message) in [
         (
@@ -3574,21 +3492,6 @@ async fn space_leave_cli_refuses_the_owner_without_a_leave_request() {
             "cookie": "neha_host=owner-token",
         })]
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn space_leave_cli_requires_yes_when_stdin_is_not_a_terminal() {
-    let (server, _, requests) = space_leave_server(StatusCode::NO_CONTENT).await;
-    let directory = tempfile::tempdir().expect("a member directory");
-    let member = directory.path().join("member.json");
-    saved_deployment_with_token(&member, &server, "member-token", false);
-
-    let refused = cli(&member, &["space", "leave", "work"], None);
-    assert!(!refused.status.success(), "{refused:?}");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("stdin is not a terminal"), "{stderr}");
-    assert!(stderr.contains("--yes"), "{stderr}");
-    assert!(take_space_invitation_requests(&requests).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3920,7 +3823,6 @@ fn pending_received(
         created_at: CREATED_AT,
         expires_at: EXPIRES_AT,
         taken_name: None,
-        refusal: None,
     }
 }
 
@@ -4200,121 +4102,81 @@ async fn space_invitation_refusal_server(
     (server, requests)
 }
 
+/// Smoke-checks end-to-end refusal wire plumbing across sent and received
+/// invitation commands; exhaustive code-to-hint mapping lives in `cli::account`
+/// unit tests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn direct_invitation_refusals_map_each_backend_code() {
-    for (status, code, message, hint) in [
-        (
-            StatusCode::BAD_REQUEST,
-            "direct_invitations_unavailable",
-            "this deployment does not offer direct invitations",
-            "create an invitation link instead",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "already_member",
-            "that Account is already a Member of this Space",
-            "already a Member of this Space",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "invitation_already_pending",
-            "an invitation for that recipient is already pending",
-            "already pending",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "invitation_limit_reached",
-            "this Space has too many pending direct invitations",
-            "limit of pending direct invitations",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "conflict",
-            "the invitation is no longer pending",
-            "the invitation is no longer pending; run `neha invitation list`",
-        ),
-        (
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "the invitation was not found",
-            "the invitation was not found; run `neha invitation list`",
-        ),
+async fn invitation_refusals_wire_through_sent_and_received_commands() {
+    let (server, requests) = space_invitation_refusal_server(
+        StatusCode::CONFLICT,
+        "invitation_not_pending",
+        "the invitation is no longer pending",
+    )
+    .await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    saved_deployment_with_token(&credential, &server, "host-token", true);
+
+    let refused = cli(
+        &credential,
+        &["invitation", "create", "--to", "ghost"],
+        None,
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    for expected in [
+        "invitation_not_pending",
+        "the invitation is no longer pending",
+        "run `neha invitation list`",
     ] {
-        let (server, requests) = space_invitation_refusal_server(status, code, message).await;
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let credential = directory.path().join("credential.json");
-        saved_deployment_with_token(&credential, &server, "host-token", true);
-
-        let refused = cli(
-            &credential,
-            &["invitation", "create", "--to", "ghost"],
-            None,
-        );
-        assert!(!refused.status.success(), "{code}: {refused:?}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        for expected in [code, message, hint] {
-            assert!(stderr.contains(expected), "{code}: {stderr}");
-        }
-        assert!(
-            !stderr.contains("/__auth") && !stderr.contains("code="),
-            "{code}: {stderr}"
-        );
-        assert!(
-            !stderr.contains("neha invitation received"),
-            "{code}: {stderr}"
-        );
-        assert!(refused.stdout.is_empty(), "{code}: {refused:?}");
-        assert_eq!(
-            take_space_invitation_requests(&requests).await,
-            vec![json!({"label": null, "max_uses": 1, "recipient": "ghost"})]
-        );
+        assert!(stderr.contains(expected), "{stderr}");
     }
-}
+    assert!(
+        !stderr.contains("/__auth")
+            && !stderr.contains("code=")
+            && !stderr.contains("neha invitation received"),
+        "{stderr}"
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![json!({"label": null, "max_uses": 1, "recipient": "ghost"})]
+    );
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn revoking_an_invitation_refusal_maps_the_backend_code() {
-    for (status, code, message, hint) in [
-        (
-            StatusCode::CONFLICT,
-            "invitation_not_pending",
-            "the invitation is no longer pending",
-            "the invitation is no longer pending; run `neha invitation list`",
-        ),
-        (
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "the invitation was not found",
-            "the invitation was not found; run `neha invitation list`",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "conflict",
-            "the invitation is no longer pending",
-            "the invitation is no longer pending; run `neha invitation list`",
-        ),
-    ] {
-        let (server, requests) = space_invitation_refusal_server(status, code, message).await;
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let credential = directory.path().join("credential.json");
-        saved_deployment_with_token(&credential, &server, "host-token", true);
+    let invitation_id = Id::new().to_string();
+    let refused = cli(&credential, &["invitation", "revoke", &invitation_id], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("invitation_not_pending"), "{stderr}");
+    assert!(stderr.contains("run `neha invitation list`"), "{stderr}");
+    assert!(!stderr.contains("neha invitation received"), "{stderr}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![json!({})]
+    );
 
-        let invitation_id = Id::new().to_string();
-        let refused = cli(&credential, &["invitation", "revoke", &invitation_id], None);
-        assert!(!refused.status.success(), "{code}: {refused:?}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        for expected in [code, message, hint] {
-            assert!(stderr.contains(expected), "{code}: {stderr}");
-        }
-        assert!(
-            !stderr.contains("neha invitation received"),
-            "{code}: {stderr}"
-        );
-        assert!(refused.stdout.is_empty(), "{code}: {refused:?}");
-        assert_eq!(
-            take_space_invitation_requests(&requests).await,
-            vec![json!({})]
-        );
-    }
+    let (received_server, received, _accept_requests) = received_host(vec![pending_received(
+        &invitation_id,
+        &Id::new().to_string(),
+        "Studio",
+        "studio",
+    )])
+    .await;
+    let member = directory.path().join("member.json");
+    saved_deployment_with_token(&member, &received_server, "member-token", false);
+    let refused = cli(&member, &["invitation", "received"], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("email_unverified"), "{stderr}");
+    assert!(stderr.contains("neha email verify"), "{stderr}");
+    assert!(!stderr.contains("member-token"), "{stderr}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(
+        received.lock().await.len(),
+        1,
+        "an unverified Account cannot consume the invitation"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4519,86 +4381,6 @@ async fn accepting_a_received_invitation_with_a_taken_name_asks_for_display_name
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn received_invitation_refusals_map_each_backend_code() {
-    for (status, code, message, hint) in [
-        (
-            StatusCode::CONFLICT,
-            "membership_cleanup_pending",
-            "the previous Membership is still being cleaned up; try again",
-            "wait a moment and run this command again",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "already_member",
-            "that Account is already a Member of this Space",
-            "already a Member of this Space",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "invitation_already_pending",
-            "an invitation for that recipient is already pending",
-            "already pending",
-        ),
-        (
-            StatusCode::BAD_REQUEST,
-            "direct_invitations_unavailable",
-            "this deployment does not offer direct invitations",
-            "create an invitation link instead",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "invitation_limit_reached",
-            "this Space has too many pending direct invitations",
-            "limit of pending direct invitations",
-        ),
-        (
-            StatusCode::CONFLICT,
-            "conflict",
-            "the invitation is no longer pending",
-            "the invitation is no longer pending; run `neha invitation received`",
-        ),
-    ] {
-        let invitation_id = Id::new().to_string();
-        let mut pending =
-            pending_received(&invitation_id, &Id::new().to_string(), "Studio", "studio");
-        pending.refusal = Some(InvitationRefusal {
-            status,
-            code,
-            message,
-        });
-        let (server, received, accept_requests) = received_host(vec![pending]).await;
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let credential = directory.path().join("credential.json");
-        saved_deployment_with_token(&credential, &server, "host-token", true);
-
-        let refused = cli(&credential, &["invitation", "accept", &invitation_id], None);
-        assert!(!refused.status.success(), "{code}: {refused:?}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        for expected in [code, message, hint] {
-            assert!(stderr.contains(expected), "{code}: {stderr}");
-        }
-        assert!(!stderr.contains("neha invitation list"), "{code}: {stderr}");
-        assert!(
-            !stderr.contains("/__auth")
-                && !stderr.contains("code=")
-                && !stderr.contains("host-token"),
-            "{code}: {stderr}"
-        );
-        assert!(refused.stdout.is_empty(), "{code}: {refused:?}");
-        assert_eq!(
-            received.lock().await.len(),
-            1,
-            "{code}: the invitation stays pending"
-        );
-        assert_eq!(
-            take_accept_requests(&accept_requests).await.len(),
-            1,
-            "{code}: the accept request was sent once"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn declining_a_received_invitation_clears_it_and_explains_a_stale_id() {
     let invitation_id = Id::new().to_string();
     let (server, received, _accept_requests) = received_host(vec![pending_received(
@@ -4644,44 +4426,4 @@ async fn declining_a_received_invitation_clears_it_and_explains_a_stale_id() {
     assert!(!missing.status.success(), "{missing:?}");
     let stderr = String::from_utf8_lossy(&missing.stderr);
     assert!(stderr.contains("invitation was not found"), "{stderr}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn received_invitation_commands_ask_an_unverified_account_to_verify_its_email() {
-    let invitation_id = Id::new().to_string();
-    let (server, received, _accept_requests) = received_host(vec![pending_received(
-        &invitation_id,
-        &Id::new().to_string(),
-        "Studio",
-        "studio",
-    )])
-    .await;
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let credential = directory.path().join("credential.json");
-    saved_deployment_with_token(&credential, &server, "member-token", false);
-    let id = invitation_id.as_str();
-    for arguments in [
-        vec!["invitation", "received"],
-        vec!["invitation", "accept", id],
-        vec!["invitation", "decline", id],
-    ] {
-        let output = cli(&credential, &arguments, None);
-        assert!(!output.status.success(), "{arguments:?}: {output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("neha email verify"),
-            "{arguments:?}: {stderr}"
-        );
-        assert!(
-            stderr.contains("email_unverified"),
-            "{arguments:?}: {stderr}"
-        );
-        assert!(!stderr.contains("member-token"), "{arguments:?}: {stderr}");
-        assert!(output.stdout.is_empty(), "{arguments:?}: {output:?}");
-    }
-    assert_eq!(
-        received.lock().await.len(),
-        1,
-        "an unverified Account cannot consume the invitation"
-    );
 }

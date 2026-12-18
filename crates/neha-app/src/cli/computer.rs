@@ -575,15 +575,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             let credential = Credential::load()?;
             let result: ControlReleaseResult =
                 client::command_typed(&credential, CommandCall::ControlRelease { bot }).await?;
-            let bot = result.bot;
-            // The Space says which of the two happened: a release gives the
-            // screen back, and an accepted takeover nobody claimed is
-            // withdrawn because the release names no screen to give back.
-            if result.action == "withdrawn" {
-                println!("Withdrew the takeover request for Bot {bot}.");
-            } else {
-                println!("Released the screen of Bot {bot}.");
-            }
+            println!("{}", control_release_line(&result));
         }
         ComputerCommand::Process { command } => {
             let credential = Credential::load()?;
@@ -708,6 +700,20 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
     Ok(())
 }
 
+/// Formats the one-line summary of a `computer control release` answer.
+///
+/// The Space says which of the two happened: a release gives the screen back,
+/// and an accepted takeover nobody claimed is withdrawn because the release
+/// names no screen to give back.
+fn control_release_line(result: &ControlReleaseResult) -> String {
+    let bot = result.bot;
+    if result.action == "withdrawn" {
+        format!("Withdrew the takeover request for Bot {bot}.")
+    } else {
+        format!("Released the screen of Bot {bot}.")
+    }
+}
+
 /// Returns the extra lines a Local Computer's list row shows: its execution
 /// policy.
 ///
@@ -826,25 +832,41 @@ async fn default_process_view(
         }),
     )
     .await?;
+    Ok(select_default_process_view(&list, session_id))
+}
+
+/// Chooses the default view for `computer process show` from a process listing.
+fn select_default_process_view(
+    list: &ProcessSessionListResult,
+    session_id: &str,
+) -> ProcessSessionView {
     let pty = list
         .sessions
         .iter()
         .find(|item| item.session_id == session_id && item.can_inspect)
         .and_then(|item| item.pty);
-    Ok(if pty == Some(false) {
+    if pty == Some(false) {
         ProcessSessionView::Stream
     } else {
         ProcessSessionView::Screen
-    })
+    }
 }
 
 /// Prints one process's rendered terminal screen exactly as the Computer
 /// rendered it.
 fn print_process_screen(snapshot: &ProcessSessionSnapshot) -> Result<()> {
+    write_process_screen(&mut std::io::stdout().lock(), snapshot)
+}
+
+/// Writes one process's rendered terminal screen to `out`.
+fn write_process_screen(
+    out: &mut impl std::io::Write,
+    snapshot: &ProcessSessionSnapshot,
+) -> Result<()> {
     let screen = snapshot.screen.as_ref().with_context(
         || "this background process has no terminal screen; pass --stream to read its output",
     )?;
-    print!("{}", screen.content);
+    write!(out, "{}", screen.content)?;
 
     Ok(())
 }
@@ -852,19 +874,33 @@ fn print_process_screen(snapshot: &ProcessSessionSnapshot) -> Result<()> {
 /// Prints one process's raw stream exactly, and names any loss or the end of
 /// the retained output on stderr so stdout stays scriptable.
 fn print_process_stream(snapshot: &ProcessSessionSnapshot) -> Result<()> {
+    write_process_stream(
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+        snapshot,
+    )
+}
+
+/// Writes one process's raw stream to `out` and any truncation/end notes to `err`.
+fn write_process_stream(
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+    snapshot: &ProcessSessionSnapshot,
+) -> Result<()> {
     let stream = snapshot
         .stream
         .as_ref()
         .context("the Space answered no stream for this background process")?;
-    print!("{}", stream.text);
+    write!(out, "{}", stream.text)?;
     if stream.lost_bytes > 0 {
-        eprintln!(
+        writeln!(
+            err,
             "note: the Computer dropped {} bytes before this output",
             stream.lost_bytes
-        );
+        )?;
     }
     if stream.at_end {
-        eprintln!("note: this is the end of the retained output");
+        writeln!(err, "note: this is the end of the retained output")?;
     }
 
     Ok(())
@@ -1604,5 +1640,173 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn pairings_unpair_and_control_release_commands_parse_and_format() {
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "computer", "pairings"])
+                .unwrap()
+                .command,
+            Top::Computer {
+                command: ComputerCommand::Pairings {
+                    json: false,
+                    command: None,
+                },
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "neha",
+                "computer",
+                "unpair",
+                "--space",
+                "https://a.example.com",
+            ])
+            .unwrap()
+            .command,
+            Top::Computer {
+                command: ComputerCommand::Unpair { space },
+            } if space == "https://a.example.com"
+        ));
+
+        let bot = Id::new();
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "computer", "control", "release", &bot.to_string()])
+                .unwrap()
+                .command,
+            Top::Computer {
+                command: ComputerCommand::Control {
+                    command: super::ControlCommand::Release { bot: shown },
+                },
+            } if shown == bot
+        ));
+
+        let released: neha_space::commands::responses::ControlReleaseResult =
+            serde_json::from_value(serde_json::json!({
+                "user": Id::new(),
+                "bot": bot,
+                "computer": Id::new(),
+                "action": "released",
+            }))
+            .unwrap();
+        assert_eq!(
+            super::control_release_line(&released),
+            format!("Released the screen of Bot {bot}.")
+        );
+        let withdrawn: neha_space::commands::responses::ControlReleaseResult =
+            serde_json::from_value(serde_json::json!({
+                "user": Id::new(),
+                "bot": bot,
+                "computer": Id::new(),
+                "action": "withdrawn",
+                "session": null,
+            }))
+            .unwrap();
+        assert_eq!(
+            super::control_release_line(&withdrawn),
+            format!("Withdrew the takeover request for Bot {bot}.")
+        );
+    }
+
+    #[test]
+    fn process_redaction_default_view_and_screen_stream_output() {
+        use neha::surface::{
+            ProcessSessionListResult, ProcessSessionScreen, ProcessSessionSnapshot,
+            ProcessSessionStream, ProcessSessionView,
+        };
+
+        let mut inspectable = process();
+        inspectable.session_id = "pty-1".to_owned();
+        inspectable.pty = Some(true);
+
+        let mut pipe = process();
+        pipe.session_id = "pipe-1".to_owned();
+        pipe.pty = Some(false);
+
+        let mut redacted = process();
+        redacted.session_id = "secret-1".to_owned();
+        redacted.can_inspect = false;
+        redacted.thread = Some(Id::new());
+
+        let mut list = ProcessSessionListResult {
+            sessions: vec![inspectable, pipe, redacted],
+        };
+        super::redact_process_list(&mut list);
+        assert_eq!(list.sessions[0].label.as_deref(), Some("dev server"));
+        let hidden = &list.sessions[2];
+        assert!(hidden.chat.is_none());
+        assert!(hidden.thread.is_none());
+        assert!(hidden.label.is_none());
+        assert!(hidden.command.is_none());
+        assert!(hidden.cwd.is_none());
+        assert!(hidden.pty.is_none() && hidden.watch_armed.is_none());
+
+        assert_eq!(
+            super::select_default_process_view(&list, "pty-1"),
+            ProcessSessionView::Screen
+        );
+        assert_eq!(
+            super::select_default_process_view(&list, "pipe-1"),
+            ProcessSessionView::Stream
+        );
+        assert_eq!(
+            super::select_default_process_view(&list, "unknown"),
+            ProcessSessionView::Screen
+        );
+
+        let mut snap = ProcessSessionSnapshot {
+            session_id: "session-1".to_owned(),
+            computer: Id::new(),
+            bot: Id::new(),
+            status: ProcessSessionStatus::Running,
+            started_at: None,
+            exit_code: None,
+            pty: true,
+            can_stop: true,
+            label: Some("dev server".to_owned()),
+            command: Some("npm run dev".to_owned()),
+            cwd: Some("/home/ada/app".to_owned()),
+            screen: Some(ProcessSessionScreen {
+                columns: 80,
+                rows: 24,
+                cursor_row: 1,
+                cursor_col: 4,
+                content: "hello\nworld".to_owned(),
+            }),
+            stream: None,
+        };
+        let mut out = Vec::new();
+        super::write_process_screen(&mut out, &snap).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "hello\nworld");
+        assert!(
+            super::write_process_stream(&mut Vec::new(), &mut Vec::new(), &snap).is_err(),
+            "missing stream is refused"
+        );
+
+        let tail = "日志已滚动，先前的输出不再保留\n构建完成 ✅\n";
+        snap.screen = None;
+        snap.pty = false;
+        snap.stream = Some(ProcessSessionStream {
+            text: tail.to_owned(),
+            stdout_cursor: 0,
+            next_stdout_cursor: tail.len() as u64,
+            lost_bytes: 12,
+            at_end: true,
+        });
+        let missing_screen = super::write_process_screen(&mut Vec::new(), &snap)
+            .unwrap_err()
+            .to_string();
+        assert!(missing_screen.contains("--stream"), "{missing_screen}");
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        super::write_process_stream(&mut out, &mut err, &snap).unwrap();
+        let stdout = String::from_utf8(out).unwrap();
+        let stderr = String::from_utf8(err).unwrap();
+        assert_eq!(stdout, tail);
+        assert!(!stdout.contains('\u{fffd}'), "{stdout}");
+        assert!(stderr.contains("12 bytes"), "{stderr}");
+        assert!(stderr.contains("end of the retained output"), "{stderr}");
     }
 }

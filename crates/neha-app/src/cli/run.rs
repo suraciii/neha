@@ -89,13 +89,7 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
         } => {
             let result: RunListResult = client::command_typed(
                 &credential,
-                CommandCall::RunList(RunList {
-                    bot,
-                    chat: chat.or(group).or(board),
-                    thread: None,
-                    before_seq: None,
-                    limit,
-                }),
+                CommandCall::RunList(run_list_request(bot, chat, group, board, limit)),
             )
             .await?;
             if json {
@@ -135,12 +129,7 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
             .await?;
             let stdout = std::io::stdout();
             if json {
-                let answer = json!({
-                    "run": result.run,
-                    "steps": result.steps,
-                    "subagents": result.subagents,
-                });
-                println!("{}", serde_json::to_string_pretty(&answer)?);
+                println!("{}", serde_json::to_string_pretty(&trace_json(&result))?);
             } else {
                 write_trace(&mut stdout.lock(), &result, raw, reasoning)?;
             }
@@ -159,6 +148,32 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Builds the wire `RunList` filter from the CLI's mutually exclusive flags.
+fn run_list_request(
+    bot: Option<Id>,
+    chat: Option<Id>,
+    group: Option<Id>,
+    board: Option<Id>,
+    limit: Option<u32>,
+) -> RunList {
+    RunList {
+        bot,
+        chat: chat.or(group).or(board),
+        thread: None,
+        before_seq: None,
+        limit,
+    }
+}
+
+/// Shapes one collected trace into the 3-key `run show --json` document.
+fn trace_json(trace: &Trace) -> serde_json::Value {
+    json!({
+        "run": &trace.run,
+        "steps": &trace.steps,
+        "subagents": &trace.subagents,
+    })
 }
 
 /// Prints one run's plan the way `run plan` reports it.
@@ -887,6 +902,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(String::from_utf8(shown).unwrap(), "No runs.\n");
+
+        let group = Id::new();
+        assert_eq!(
+            super::run_list_request(None, None, Some(group), None, Some(2)),
+            neha::surface::RunList {
+                bot: None,
+                chat: Some(group),
+                thread: None,
+                before_seq: None,
+                limit: Some(2),
+            }
+        );
     }
 
     #[test]
@@ -1272,6 +1299,38 @@ mod tests {
         assert!(action.arguments.inlined);
         assert_eq!(action.output.text.as_deref(), Some("/tmp\n"));
         assert!(action.output.inlined);
+
+        #[derive(serde::Deserialize)]
+        struct TraceDocument {
+            run: RunListItem,
+            steps: Vec<TraceStep>,
+            subagents: Vec<RunListItem>,
+        }
+
+        let answer = super::trace_json(&trace);
+        let keys: std::collections::BTreeSet<&str> = answer
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            std::collections::BTreeSet::from(["run", "steps", "subagents"]),
+            "{answer}"
+        );
+        let decoded: TraceDocument = serde_json::from_value(answer).unwrap();
+        assert_eq!(decoded.run.run, run_id);
+        assert_eq!(decoded.steps.len(), 2);
+        assert_eq!(decoded.subagents[0].run, subagent_id);
+        let second = &decoded.steps[1].actions[0];
+        assert_eq!(
+            second.arguments.text.as_deref(),
+            Some("{\"command\":\"pwd\"}")
+        );
+        assert!(second.arguments.inlined);
+        assert_eq!(second.output.text.as_deref(), Some("/tmp\n"));
+        assert!(second.output.inlined);
     }
 
     #[tokio::test]

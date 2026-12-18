@@ -178,12 +178,10 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
         }
     }
     let credential = Credential::load()?;
+    reject_bot_shell_only_page_command(&command)?;
     match command {
-        PageCommand::Get { .. } => {
-            bail!("only a Bot's shell downloads a Page with `neha page get`; use `neha page show`")
-        }
-        PageCommand::Save { .. } => {
-            bail!("only a Bot's shell creates or updates a Page")
+        PageCommand::Get { .. } | PageCommand::Save { .. } => {
+            unreachable!("bot-shell-only commands are refused above")
         }
         PageCommand::Show { page } => {
             let result: PageView =
@@ -238,6 +236,18 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
     Ok(())
 }
 
+fn reject_bot_shell_only_page_command(command: &PageCommand) -> Result<()> {
+    match command {
+        PageCommand::Get { .. } => {
+            bail!("only a Bot's shell downloads a Page with `neha page get`; use `neha page show`")
+        }
+        PageCommand::Save { .. } => {
+            bail!("only a Bot's shell creates or updates a Page")
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +260,29 @@ mod tests {
             PageAccess::Board
         );
         assert!(source_board_access(board, Id::new()).is_err());
+    }
+
+    #[test]
+    fn page_save_and_get_are_refused_outside_a_bot_shell() {
+        let save = reject_bot_shell_only_page_command(&PageCommand::Save {
+            file: Some(PathBuf::from("page.html")),
+            named: None,
+            title: Some("Report".to_owned()),
+            page: None,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            save.contains("only a Bot's shell creates or updates a Page"),
+            "{save}"
+        );
+
+        let get = reject_bot_shell_only_page_command(&PageCommand::Get {
+            page: Id::new(),
+            out: None,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(get.contains("only a Bot's shell downloads a Page"), "{get}");
     }
 }

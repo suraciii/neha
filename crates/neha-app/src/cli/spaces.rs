@@ -254,11 +254,7 @@ async fn rename(target: &str, name: &str) -> Result<()> {
 }
 
 async fn leave(target: &str, yes: bool) -> Result<()> {
-    if !yes && !std::io::stdin().is_terminal() {
-        bail!(
-            "Space leaving is not confirmed: stdin is not a terminal; pass --yes to leave without a prompt"
-        );
-    }
+    require_leave_confirmation(yes, std::io::stdin().is_terminal())?;
     let mut credential = HostCredential::load()?;
     let spaces = refresh_spaces(&mut credential).await?;
     let space = pick_from(&spaces, target)?;
@@ -321,11 +317,7 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
 }
 
 async fn delete(target: &str, name: Option<&str>) -> Result<()> {
-    if name.is_none() && !std::io::stdin().is_terminal() {
-        bail!(
-            "Space deletion is not confirmed: stdin is not a terminal; pass --name <space-name> to delete without a prompt"
-        );
-    }
+    require_delete_confirmation(name, std::io::stdin().is_terminal())?;
     let mut credential = HostCredential::load()?;
     let spaces = refresh_spaces(&mut credential).await?;
     let space = pick_from(&spaces, target)?;
@@ -512,6 +504,26 @@ fn confirm_space_delete(
     let answer = answer.strip_suffix('\n').unwrap_or(&answer);
     let answer = answer.strip_suffix('\r').unwrap_or(answer);
     confirm_space_name(answer, name)
+}
+
+/// Refuses a non-interactive `space leave` that omitted `--yes`.
+fn require_leave_confirmation(yes: bool, interactive: bool) -> Result<()> {
+    if !yes && !interactive {
+        bail!(
+            "Space leaving is not confirmed: stdin is not a terminal; pass --yes to leave without a prompt"
+        );
+    }
+    Ok(())
+}
+
+/// Refuses a non-interactive `space delete` that omitted `--name`.
+fn require_delete_confirmation(name: Option<&str>, interactive: bool) -> Result<()> {
+    if name.is_none() && !interactive {
+        bail!(
+            "Space deletion is not confirmed: stdin is not a terminal; pass --name <space-name> to delete without a prompt"
+        );
+    }
+    Ok(())
 }
 
 /// Accepts only the Space's exact name as confirmation.
@@ -721,6 +733,38 @@ mod tests {
     #[test]
     fn exact_space_name_is_the_deletion_confirmation() {
         assert!(confirm_space_name("Work", NAME).is_ok());
-        assert!(confirm_space_name("work", NAME).is_err());
+        for wrong in ["work", " Work", "Work "] {
+            let error = confirm_space_name(wrong, NAME).unwrap_err().to_string();
+            assert!(
+                error.contains("does not exactly match Work"),
+                "{wrong:?}: {error}"
+            );
+            assert!(
+                error.contains("the Space was not deleted"),
+                "{wrong:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_terminal_space_delete_and_leave_require_explicit_flags() {
+        let delete_err = super::require_delete_confirmation(None, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            delete_err.contains("stdin is not a terminal"),
+            "{delete_err}"
+        );
+        assert!(delete_err.contains("--name <space-name>"), "{delete_err}");
+        super::require_delete_confirmation(Some("Work"), false).unwrap();
+        super::require_delete_confirmation(None, true).unwrap();
+
+        let leave_err = super::require_leave_confirmation(false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(leave_err.contains("stdin is not a terminal"), "{leave_err}");
+        assert!(leave_err.contains("--yes"), "{leave_err}");
+        super::require_leave_confirmation(true, false).unwrap();
+        super::require_leave_confirmation(false, true).unwrap();
     }
 }

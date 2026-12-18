@@ -1853,4 +1853,70 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
+
+    #[test]
+    fn decode_message_send_accepts_receipt_and_legacy_shapes_and_refuses_malformed() {
+        use neha::id::Id;
+
+        use super::{SendAnswer, decode_message_send};
+
+        let message = Id::new();
+        let sender = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+
+        // Current v11 receipt.
+        let receipt = decode_message_send(serde_json::json!({
+            "message": message,
+            "sender": sender,
+            "targets": [{"kind": "queued", "bot": bot, "run": run, "position": 2}],
+        }))
+        .unwrap();
+        assert!(
+            matches!(receipt, SendAnswer::Receipt(r) if r.message == message && r.targets.len() == 1)
+        );
+
+        // Legacy Chat replay.
+        let legacy_chat =
+            decode_message_send(serde_json::json!({"run": run, "status": "succeeded"})).unwrap();
+        assert!(matches!(
+            legacy_chat,
+            SendAnswer::Legacy { run: Some(shown), status } if shown == run && status == "succeeded"
+        ));
+
+        // Legacy Group replay.
+        let legacy_group = decode_message_send(serde_json::json!({
+            "runs": [{"bot": bot, "run": run, "position": 1}],
+            "status": "queued",
+        }))
+        .unwrap();
+        assert!(matches!(
+            legacy_group,
+            SendAnswer::Legacy { run: None, status } if status == "queued"
+        ));
+
+        // Malformed shapes are all refused cleanly.
+        let malformed = [
+            serde_json::json!({
+                "message": Id::new(),
+                "sender": Id::new(),
+                "targets": [{"kind": "bogus"}],
+            }),
+            serde_json::json!({"run": Id::new(), "status": 17}),
+            serde_json::json!({"runs": [null], "status": "bogus"}),
+            serde_json::json!({
+                "message": Id::new(),
+                "sender": Id::new(),
+            }),
+        ];
+        for payload in malformed {
+            let error = decode_message_send(payload.clone())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("Message result") || error.contains("legacy"),
+                "{payload}: {error}"
+            );
+        }
+    }
 }

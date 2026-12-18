@@ -2601,6 +2601,15 @@ mod tests {
     }
 
     #[test]
+    fn missing_deployment_credential_tells_caller_to_log_in() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("credential.json");
+        let error = HostCredential::load_from(&missing).unwrap_err().to_string();
+        assert!(error.contains("not signed in to a deployment"), "{error}");
+        assert!(error.contains("neha login --url"), "{error}");
+    }
+
+    #[test]
     fn path_segments_refuse_route_changing_identifiers() {
         for good in [
             "client-1",
@@ -3292,10 +3301,16 @@ impl HostRefusal {
     /// One refusal for a classification test.
     #[cfg(test)]
     pub(crate) fn for_test(status: reqwest::StatusCode) -> Self {
+        Self::for_test_code(status, "", "")
+    }
+
+    /// One refusal with an explicit status, code, and message for unit tests.
+    #[cfg(test)]
+    pub(crate) fn for_test_code(status: reqwest::StatusCode, code: &str, message: &str) -> Self {
         Self {
             status,
-            code: String::new(),
-            message: String::new(),
+            code: code.to_owned(),
+            message: message.to_owned(),
         }
     }
 

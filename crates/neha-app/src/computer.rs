@@ -365,25 +365,28 @@ where
 
 /// Prints the Spaces this machine is paired with.
 pub fn pairings() -> Result<()> {
-    let Some(saved) = Pairings::load_optional()? else {
-        println!("This machine is not paired with any Space; run `neha computer pair`.");
-        return Ok(());
+    let saved = Pairings::load_optional()?;
+    print!("{}", format_pairings(saved.as_ref()));
+
+    Ok(())
+}
+
+/// Renders the human-readable `computer pairings` output.
+fn format_pairings(saved: Option<&Pairings>) -> String {
+    let Some(saved) = saved.filter(|saved| !saved.is_empty()) else {
+        return "This machine is not paired with any Space; run `neha computer pair`.\n".to_owned();
     };
-    if saved.is_empty() {
-        println!("This machine is not paired with any Space; run `neha computer pair`.");
-        return Ok(());
-    }
+    let mut out = String::new();
     for config in saved.spaces() {
-        println!(
-            "{}  {}  {}  {}",
+        out.push_str(&format!(
+            "{}  {}  {}  {}\n",
             config.space_key,
             config.space_url,
             config.computer,
             config.workspace.display()
-        );
+        ));
     }
-
-    Ok(())
+    out
 }
 
 /// Prints the validated pairing table as JSON for the desktop shell.
@@ -498,16 +501,7 @@ fn read_pairing_token() -> Result<String> {
 
 /// Forgets one Space's pairing and keeps every other Space.
 pub fn unpair(space: &str) -> Result<()> {
-    // Re-read under the machine's lock: another Space may have been paired or
-    // forgotten while this command was starting.
-    let config = Pairings::update(|saved| {
-        let config = saved
-            .find(space)?
-            .with_context(|| format!("no Local Computer pairing matches {space}"))?;
-        saved.remove(&config.space_key);
-
-        Ok(config)
-    })?;
+    let config = unpair_at(&pairing::config_path()?, space)?;
     println!(
         "Unpaired Computer {} from {}.",
         config.computer, config.space_url
@@ -516,9 +510,28 @@ pub fn unpair(space: &str) -> Result<()> {
     Ok(())
 }
 
+/// Forgets one Space's pairing in the table at `path` under its lock.
+fn unpair_at(path: &Path, space: &str) -> Result<Config> {
+    // Re-read under the machine's lock: another Space may have been paired or
+    // forgotten while this command was starting.
+    Pairings::update_at(path, |saved| {
+        let config = saved
+            .find(space)?
+            .with_context(|| format!("no Local Computer pairing matches {space}"))?;
+        saved.remove(&config.space_key);
+
+        Ok(config)
+    })
+}
+
 /// Returns the Space the desktop shell expects this daemon to serve.
 fn desktop_space_url() -> Result<Option<String>> {
-    let Some(value) = std::env::var_os("NEHA_DESKTOP_SPACE_URL") else {
+    desktop_space_url_from(std::env::var_os("NEHA_DESKTOP_SPACE_URL").as_deref())
+}
+
+/// Parses one `NEHA_DESKTOP_SPACE_URL` value, when present.
+fn desktop_space_url_from(value: Option<&std::ffi::OsStr>) -> Result<Option<String>> {
+    let Some(value) = value else {
         return Ok(None);
     };
     let value = value
@@ -616,6 +629,26 @@ fn apply_workspace(
     paired: usize,
     workspace: Option<PathBuf>,
 ) -> Result<()> {
+    apply_workspace_with(
+        configs,
+        pairings,
+        explicit_space,
+        paired,
+        workspace,
+        pairing::refuse_protected_workspace,
+    )
+}
+
+/// Applies one `--workspace` override using `check_protected` before creating
+/// the directory and again after canonicalizing it.
+fn apply_workspace_with(
+    configs: &mut [Config],
+    pairings: &Pairings,
+    explicit_space: bool,
+    paired: usize,
+    workspace: Option<PathBuf>,
+    check_protected: impl Fn(&Path, &[PathBuf]) -> Result<()>,
+) -> Result<()> {
     let Some(workspace) = workspace else {
         return Ok(());
     };
@@ -628,14 +661,14 @@ fn apply_workspace(
         .filter(|saved| Some(saved.space_key.as_str()) != target)
         .map(|saved| saved.workspace.clone())
         .collect();
-    pairing::refuse_protected_workspace(&workspace, &others)?;
+    check_protected(&workspace, &others)?;
     std::fs::create_dir_all(&workspace)
         .with_context(|| format!("cannot create {}", workspace.display()))?;
     let workspace = std::fs::canonicalize(&workspace)
         .with_context(|| format!("cannot resolve {}", workspace.display()))?;
     // A symlink between the requested path and creation can still land in a
     // protected directory, so the resolved path is checked again.
-    pairing::refuse_protected_workspace(&workspace, &others)?;
+    check_protected(&workspace, &others)?;
     if let Some(config) = configs.first_mut() {
         config.workspace = workspace;
     }
@@ -1226,5 +1259,260 @@ mod tests {
         assert!(!second.claim("https://b.example.com"));
         first.release("https://a.example.com");
         assert!(second.claim("https://b.example.com"));
+    }
+
+    fn saved_config(key: &str, url: &str, computer: &str, workspace: &Path) -> Config {
+        Config {
+            space_key: key.to_owned(),
+            space_url: url.to_owned(),
+            computer: computer.to_owned(),
+            token: "machine-token".to_owned(),
+            workspace: workspace.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn desktop_origin_assertion_refuses_wrong_port_wrong_space_and_unselected_multi_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_a = dir.path().join("ws-a");
+        let ws_b = dir.path().join("ws-b");
+
+        // A single pairing on another port is refused (both IPv4 loopback and
+        // `.localhost` subdomain).
+        let single_ip = saved_config(
+            "http://127.0.0.1:8002",
+            "http://127.0.0.1:8002",
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+            &ws_a,
+        );
+        let mut pairings = Pairings::default();
+        pairings.upsert(single_ip.clone());
+        let error = assert_desktop_origin(&[single_ip], &pairings, "http://127.0.0.1:8001")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("pairing belongs to another Space"),
+            "{error}"
+        );
+
+        let single_local = saved_config(
+            "http://neha-0123456789abcdef.localhost",
+            "http://neha-0123456789abcdef.localhost:7337",
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+            &ws_a,
+        );
+        let mut local_pairings = Pairings::default();
+        local_pairings.upsert(single_local.clone());
+        let error = assert_desktop_origin(
+            std::slice::from_ref(&single_local),
+            &local_pairings,
+            "http://neha-0123456789abcdef.localhost:7444",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("pairing belongs to another Space")
+                && error.contains("paired with 1 Space")
+                && error.contains("--space"),
+            "{error}"
+        );
+        // Exact origin match succeeds.
+        assert_desktop_origin(
+            &[single_local],
+            &local_pairings,
+            "http://neha-0123456789abcdef.localhost:7337",
+        )
+        .unwrap();
+
+        // Several pairings without `--space` are refused even when the desktop
+        // origin matches one of them: the env var is an assertion, not a selector.
+        let first = saved_config(
+            "https://a.example.com",
+            "https://a.example.com",
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+            &ws_a,
+        );
+        let second = saved_config(
+            "https://b.example.com",
+            "https://b.example.com",
+            "01890a5d-ac96-774b-bcce-b302099a8058",
+            &ws_b,
+        );
+        let mut multi = Pairings::default();
+        multi.upsert(first.clone());
+        multi.upsert(second.clone());
+        let error =
+            assert_desktop_origin(&[first.clone(), second], &multi, "https://a.example.com")
+                .unwrap_err()
+                .to_string();
+        assert!(
+            error.contains("paired with 2 Spaces") && error.contains("pass --space"),
+            "{error}"
+        );
+        // Selecting that one Space with `--space` satisfies the assertion.
+        assert_desktop_origin(&[first], &multi, "https://a.example.com").unwrap();
+
+        assert_eq!(desktop_space_url_from(None).unwrap(), None);
+        assert_eq!(
+            desktop_space_url_from(Some(std::ffi::OsStr::new("https://a.example.com/"))).unwrap(),
+            Some("https://a.example.com".to_owned())
+        );
+    }
+
+    #[test]
+    fn pairings_formatting_and_unpair_forgets_only_one_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let table = dir.path().join("computer.json");
+        let first_ws = dir.path().join("first");
+        let second_ws = dir.path().join("second");
+        let first = saved_config(
+            "https://a.example.com",
+            "https://a.example.com",
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+            &first_ws,
+        );
+        let second = saved_config(
+            "http://neha-0123456789abcdef.localhost",
+            "http://neha-0123456789abcdef.localhost:7337",
+            "01890a5d-ac96-774b-bcce-b302099a8058",
+            &second_ws,
+        );
+
+        assert!(format_pairings(None).contains("not paired with any Space"));
+        assert!(format_pairings(Some(&Pairings::default())).contains("not paired with any Space"));
+
+        Pairings::update_at(&table, |saved| {
+            saved.upsert(first.clone());
+            saved.upsert(second.clone());
+            Ok(())
+        })
+        .unwrap();
+        let loaded = Pairings::load_from(&table).unwrap();
+        let listing = format_pairings(Some(&loaded));
+        assert!(listing.contains("https://a.example.com"), "{listing}");
+        assert!(
+            listing.contains("http://neha-0123456789abcdef.localhost:7337"),
+            "{listing}"
+        );
+        assert!(
+            listing.contains("01890a5d-ac96-774b-bcce-b302099a8057"),
+            "{listing}"
+        );
+        assert!(
+            listing.contains("01890a5d-ac96-774b-bcce-b302099a8058"),
+            "{listing}"
+        );
+        assert!(listing.contains(first_ws.to_str().unwrap()), "{listing}");
+
+        // Unpairing one Space leaves the other pairing untouched and private.
+        let removed = unpair_at(&table, "https://a.example.com").unwrap();
+        assert_eq!(removed.computer, "01890a5d-ac96-774b-bcce-b302099a8057");
+        assert_eq!(removed.space_url, "https://a.example.com");
+        let after = Pairings::load_from(&table).unwrap();
+        assert_eq!(after.spaces().len(), 1);
+        assert_eq!(
+            after.spaces()[0].space_key,
+            "http://neha-0123456789abcdef.localhost"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&table).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "the saved pairings stay private");
+        }
+
+        // An unknown Space is refused and leaves the table unchanged.
+        let error = unpair_at(&table, "https://missing.example.com")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("no Local Computer pairing matches https://missing.example.com"),
+            "{error}"
+        );
+        assert_eq!(Pairings::load_from(&table).unwrap().spaces().len(), 1);
+    }
+
+    #[test]
+    fn workspace_override_refuses_multi_space_overlap_and_protected_dirs_before_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        let first_ws = dir.path().join("first-workspace");
+        let second_ws = dir.path().join("second-workspace");
+        let one_ws = dir.path().join("one-workspace");
+
+        // Refusing one `--workspace` for every paired Space without `--space`.
+        let error = refuse_workspace_override(false, 2, &one_ws)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("this machine is paired with 2 Spaces")
+                && error.contains("--space with --workspace"),
+            "{error}"
+        );
+        refuse_workspace_override(true, 2, &one_ws).unwrap();
+        refuse_workspace_override(false, 1, &one_ws).unwrap();
+
+        // Selecting one Space cannot override its workspace onto another pairing's root.
+        let first = saved_config(
+            "https://a.example.com",
+            "https://a.example.com",
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+            &first_ws,
+        );
+        let second = saved_config(
+            "https://b.example.com",
+            "https://b.example.com",
+            "01890a5d-ac96-774b-bcce-b302099a8058",
+            &second_ws,
+        );
+        let mut pairings = Pairings::default();
+        pairings.upsert(first.clone());
+        pairings.upsert(second);
+        let mut selected = vec![first.clone()];
+        let error = apply_workspace_with(
+            &mut selected,
+            &pairings,
+            true,
+            2,
+            Some(second_ws.clone()),
+            |workspace, others| {
+                pairing::refuse_protected_workspace_in(&config_dir, workspace, others)
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("is used by more than one Space"), "{error}");
+
+        // Whole-table validation also catches an overlapping substituted root.
+        let mut substituted = first;
+        substituted.workspace = second_ws;
+        let table = pairing_table_workspaces(&pairings, &[substituted]);
+        let error = refuse_workspaces(&config_dir, &table)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is used by more than one Space"), "{error}");
+
+        // A protected explicit `--workspace` is refused before `create_dir_all` creates it.
+        let inside_config = config_dir.join("chosen-workspace");
+        let error = apply_workspace_with(
+            &mut selected,
+            &pairings,
+            true,
+            2,
+            Some(inside_config.clone()),
+            |workspace, others| {
+                pairing::refuse_protected_workspace_in(&config_dir, workspace, others)
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("the Computer's configuration directory"),
+            "{error}"
+        );
+        assert!(
+            !inside_config.exists(),
+            "a refused explicit Workspace is not created"
+        );
     }
 }
