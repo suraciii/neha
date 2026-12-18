@@ -18,9 +18,12 @@ import type { createAccountSectionState, ReadStatus } from "./state";
 export default function AccountPasskeys(props: {
   state: ReturnType<typeof createAccountSectionState>;
   onSessionExpired: () => void;
-  // Reports a changed passkey set so the Account section can re-read the
-  // Host identity that says whether a passkey now exists.
-  onChanged?: () => void;
+  // Reports the passkey set after a successful add or removal: true when a
+  // passkey is known to exist, false when none remains or the list could not
+  // be re-read, and null when the remaining set is unknown. The Account section
+  // applies this before its identity re-read so a failed read cannot keep the
+  // sign-out controls enabled after the last passkey is gone.
+  onChanged?: (hasPasskeys: boolean | null) => void;
 }) {
   const { armedPasskeyRemove, setArmedPasskeyRemove } = props.state;
   const [keys, setKeys] = createSignal<Awaited<ReturnType<typeof api.passkeys>> | null>(null);
@@ -113,8 +116,9 @@ export default function AccountPasskeys(props: {
       );
       setNewName("");
       setStatus(t("settings.account.passkeys.added"));
+      // The ceremony created a passkey even if the list refresh fails.
+      props.onChanged?.(true);
       await load();
-      props.onChanged?.();
     } catch (reason) {
       if (sessionExpired(reason)) return;
       setError(message(reason));
@@ -221,8 +225,13 @@ export default function AccountPasskeys(props: {
       }
       setArmedPasskeyRemove(null);
       setStatus(t("settings.account.passkeys.removed"));
+      // Report the removal before re-reading the list: a slow or failed list
+      // read must not leave the old "has a passkey" answer enabling sign-out.
+      props.onChanged?.(false);
       await load();
-      props.onChanged?.();
+      // If the list did load, refine the answer with the remaining passkeys; an
+      // unreadable list stays fail-closed (no confirmed passkey).
+      props.onChanged?.(loadStatus() === "ready" ? (keys()?.length ?? 0) > 0 : null);
     } catch (reason) {
       if (sessionExpired(reason)) return;
       setError(message(reason));

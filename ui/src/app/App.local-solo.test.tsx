@@ -4,16 +4,19 @@
 // Group response mode. A Local Space with another member keeps the full shell.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, type BoardView, type HostMe } from "@/shared/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, api, type BoardView, type HostMe } from "@/shared/api";
+import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
   element,
   maybeButton,
+  mobile,
   openBotPanel,
   openComputerPanel,
+  openSettingsSurface,
   record,
   renderApp,
   setViewWidth,
@@ -26,6 +29,16 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
+
+vi.mock("@/shared/lib/webauthn", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/webauthn")>();
+  return { ...actual, passkeySupported: vi.fn(() => true), createPasskey: vi.fn() };
+});
+
+beforeEach(() => {
+  vi.mocked(createPasskey).mockReset().mockResolvedValue({ id: "credential" });
+  vi.mocked(passkeySupported).mockReturnValue(true);
+});
 
 afterEach(() => {
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
@@ -79,6 +92,93 @@ function spaceUsageCommands(): unknown[] {
       frame.name === "usage_summary" &&
       (frame.args as { scope?: string } | undefined)?.scope === "space",
   );
+}
+
+// A promise a test settles after the page has had a chance to read it.
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function accountMenu(view: View): HTMLElement {
+  const menu = view.baseElement.querySelector<HTMLElement>('[role="menu"]');
+  if (!menu) throw new Error("no account menu");
+  return menu;
+}
+
+function menuLabels(view: View): string[] {
+  return [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(
+    (item) => item.textContent?.trim() ?? "",
+  );
+}
+
+function menuItem(view: View, label: string): HTMLElement {
+  const item = [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!item) throw new Error(`no ${label} menu item`);
+  return item;
+}
+
+async function openAccountMenu(view: View): Promise<HTMLElement> {
+  flush(() => fireEvent.click(element(view, ".roster__account")));
+  await waitFor(() => expect(accountMenu(view)).toBeTruthy());
+  return accountMenu(view);
+}
+
+async function openAccountSettings(view: View): Promise<void> {
+  await openAccountMenu(view);
+  flush(() => fireEvent.click(menuItem(view, "Settings")));
+  await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+  await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+}
+
+async function closeSettings(view: View): Promise<void> {
+  flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
+  await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+}
+
+// Opens the quiet credential fold and then the passkey manager inside it.
+async function openPasskeys(view: View): Promise<void> {
+  const fold = view.baseElement.querySelector<HTMLDetailsElement>(
+    "details.settings-account__login-methods",
+  );
+  if (!fold) throw new Error("no login methods fold");
+  flush(() => fireEvent.click(fold.querySelector("summary") as HTMLElement));
+  const manage = button(view, "Manage passkeys");
+  await waitFor(() => expect(manage.disabled).toBe(false));
+  flush(() => fireEvent.click(manage));
+  await waitFor(() =>
+    expect(view.baseElement.querySelector("#settings-account-passkeys")).toBeTruthy(),
+  );
+}
+
+async function openPasswordForm(view: View, label: "Set password" | "Change password") {
+  const fold = view.baseElement.querySelector<HTMLDetailsElement>(
+    "details.settings-account__login-methods",
+  );
+  if (!fold) throw new Error("no login methods fold");
+  flush(() => fireEvent.click(fold.querySelector("summary") as HTMLElement));
+  const action = button(view, label);
+  await waitFor(() => expect(action.disabled).toBe(false));
+  flush(() => fireEvent.click(action));
+  await waitFor(() =>
+    expect(
+      view.baseElement.querySelector<HTMLInputElement>('input[name="new_password"]'),
+    ).toBeTruthy(),
+  );
+}
+
+function typeField(view: View, name: string, value: string): void {
+  const field = view.baseElement.querySelector<HTMLInputElement>(`[name="${name}"]`);
+  if (!field) throw new Error(`no field ${name}`);
+  flush(() => fireEvent.input(field, { target: { value } }));
 }
 
 // Opens the client on a Local Deployment and waits for its first Chat.
@@ -428,6 +528,417 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
         item.textContent?.trim(),
       ),
     ).toContain("Sign out");
+  });
+
+  it("keeps sign-out hidden while the identity read is pending and after it fails", async () => {
+    soloUsers();
+    installDesktopBridge();
+    const pending = deferred<HostMe>();
+    const hostMe = vi.spyOn(api, "hostMe").mockReturnValue(pending.promise);
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+
+    await openAccountMenu(view);
+    expect(menuLabels(view)).not.toContain("Sign out");
+    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    expect(maybeButton(view, "Sign out everywhere")).toBeNull();
+    expect(view.baseElement.textContent).toContain(
+      "Set a password or passkey under Password & sign-in before signing out this client.",
+    );
+    // The read is still in flight; opening the pane must not start a second one.
+    expect(hostMe).toHaveBeenCalledOnce();
+
+    pending.reject(new ApiError(500, "internal", "read failed"));
+    await drain();
+    flush();
+    // The cold read failed while the pane was open: the pane retries once,
+    // then stays fail-closed when that retry also cannot answer.
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    expect(maybeButton(view, "Sign out everywhere")).toBeNull();
+
+    await closeSettings(view);
+    await openAccountMenu(view);
+    expect(menuLabels(view)).not.toContain("Sign out");
+  });
+
+  it("retries a failed identity read when the Account pane opens", async () => {
+    soloUsers();
+    installDesktopBridge();
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockRejectedValueOnce(new ApiError(500, "internal", "read failed"))
+      .mockResolvedValue({ ...hostIdentity({ has_password: true }) });
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    await drain();
+    flush();
+
+    await openAccountMenu(view);
+    expect(menuLabels(view)).not.toContain("Sign out");
+    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
+    expect(view.baseElement.textContent).not.toContain(
+      "Set a password or passkey under Password & sign-in before signing out this client.",
+    );
+
+    await closeSettings(view);
+    await openAccountMenu(view);
+    expect(menuLabels(view)).toContain("Sign out");
+  });
+
+  it("keeps the known identity when a password change's identity refresh fails", async () => {
+    soloUsers();
+    installDesktopBridge();
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockResolvedValueOnce({ ...hostIdentity({ has_password: true }) })
+      .mockRejectedValue(new ApiError(500, "internal", "read failed"));
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    await drain();
+    await openAccountSettings(view);
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+
+    await openPasswordForm(view, "Change password");
+    typeField(view, "current_password", "correct horse battery");
+    typeField(view, "new_password", "new password");
+    typeField(view, "new_password_again", "new password");
+    const form = view.baseElement.querySelector<HTMLFormElement>("#settings-account-password");
+    if (!form) throw new Error("no password form");
+    fireEvent.submit(form);
+
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await drain();
+    flush();
+    expect(maybeButton(view, "Sign out this client")).toBeTruthy();
+    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
+    expect(view.baseElement.textContent).not.toContain(
+      "Set a password or passkey under Password & sign-in before signing out this client.",
+    );
+  });
+
+  it("ignores a slow cold-start identity read after a newer passkey change", async () => {
+    soloUsers();
+    installDesktopBridge();
+    const cold = deferred<HostMe>();
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockReturnValueOnce(cold.promise)
+      .mockResolvedValue({ ...hostIdentity({ has_passkey: true }) });
+    let keys: Awaited<ReturnType<typeof api.passkeys>> = [];
+    vi.spyOn(api, "passkeys").mockImplementation(async () => keys.map((key) => ({ ...key })));
+    vi.spyOn(api, "passkeyRegisterStart").mockResolvedValue({
+      challenge: "challenge",
+      options: {},
+    });
+    vi.spyOn(api, "passkeyRegisterFinish").mockImplementation(async () => {
+      const added = { id: "pk1", createdAt: 1_700_000_000_000, name: null };
+      keys = [added];
+      return added;
+    });
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+
+    await openAccountSettings(view);
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    await openPasskeys(view);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("No passkey yet."));
+    flush(() => fireEvent.click(button(view, "Add a passkey")));
+
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+
+    // The cold-start answer predates the passkey: it must not replace the
+    // identity the credential change reported.
+    cold.resolve(hostIdentity());
+    await drain();
+    flush();
+    expect(maybeButton(view, "Sign out this client")).toBeTruthy();
+    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
+    expect(hostMe).toHaveBeenCalledTimes(2);
+  });
+
+  it("updates Account and the account menu live when the last passkey is added and removed", async () => {
+    soloUsers();
+    installDesktopBridge();
+    let me = hostIdentity();
+    const hostMe = vi.spyOn(api, "hostMe").mockImplementation(async () => ({ ...me }));
+    let keys: Awaited<ReturnType<typeof api.passkeys>> = [];
+    vi.spyOn(api, "passkeys").mockImplementation(async () => keys.map((key) => ({ ...key })));
+    vi.spyOn(api, "passkeyRegisterStart").mockResolvedValue({
+      challenge: "challenge",
+      options: {},
+    });
+    const finish = vi
+      .spyOn(api, "passkeyRegisterFinish")
+      .mockImplementation(async (_challenge, _credential, name) => {
+        const added = { id: "pk1", createdAt: 1_700_000_000_000, name: name ?? null };
+        keys = [added];
+        me = { ...me, has_passkey: true };
+        return added;
+      });
+    const removePasskey = vi.spyOn(api, "removePasskey").mockImplementation(async (id) => {
+      keys = keys.filter((key) => key.id !== id);
+      me = { ...me, has_passkey: false };
+    });
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    await drain();
+
+    await openAccountSettings(view);
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    await openPasskeys(view);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("No passkey yet."));
+    typeField(view, "passkey_name", "Work key");
+    flush(() => fireEvent.click(button(view, "Add a passkey")));
+
+    await waitFor(() =>
+      expect(finish).toHaveBeenCalledWith("challenge", { id: "credential" }, "Work key"),
+    );
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
+    expect(
+      view.baseElement.textContent?.includes(
+        "Set a password or passkey under Password & sign-in before signing out this client.",
+      ),
+    ).toBe(false);
+
+    await closeSettings(view);
+    await openAccountMenu(view);
+    expect(menuLabels(view)).toContain("Sign out");
+    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    if (!view.baseElement.querySelector(".settings-account")) {
+      flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+    }
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    await openPasskeys(view);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Work key"));
+    flush(() => fireEvent.click(button(view, "Remove")));
+    await waitFor(() => expect(button(view, "Remove passkey?")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Remove passkey?")));
+
+    await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeNull());
+    expect(maybeButton(view, "Sign out everywhere")).toBeNull();
+    expect(view.baseElement.textContent).toContain(
+      "Set a password or passkey under Password & sign-in before signing out this client.",
+    );
+
+    await closeSettings(view);
+    await openAccountMenu(view);
+    expect(menuLabels(view)).not.toContain("Sign out");
+  });
+
+  it("ignores an older passkey refresh that lands after a newer removal", async () => {
+    soloUsers();
+    installDesktopBridge();
+    const me = hostIdentity();
+    const stale = deferred<HostMe>();
+    const latest = deferred<HostMe>();
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockResolvedValueOnce({ ...me })
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(latest.promise);
+    let keys: Awaited<ReturnType<typeof api.passkeys>> = [];
+    vi.spyOn(api, "passkeys").mockImplementation(async () => keys.map((key) => ({ ...key })));
+    vi.spyOn(api, "passkeyRegisterStart").mockResolvedValue({
+      challenge: "challenge",
+      options: {},
+    });
+    const finish = vi
+      .spyOn(api, "passkeyRegisterFinish")
+      .mockImplementation(async (_challenge, _credential, name) => {
+        const added = { id: "pk1", createdAt: 1_700_000_000_000, name: name ?? null };
+        keys = [added];
+        return added;
+      });
+    const removePasskey = vi.spyOn(api, "removePasskey").mockImplementation(async (id) => {
+      keys = keys.filter((key) => key.id !== id);
+    });
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    await drain();
+
+    await openAccountSettings(view);
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    await openPasskeys(view);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("No passkey yet."));
+    typeField(view, "passkey_name", "Work key");
+    flush(() => fireEvent.click(button(view, "Add a passkey")));
+    await waitFor(() =>
+      expect(finish).toHaveBeenCalledWith("challenge", { id: "credential" }, "Work key"),
+    );
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Work key"));
+
+    // The add's identity refresh is still in flight when the last passkey is
+    // removed; the removal starts the newer read.
+    flush(() => fireEvent.click(button(view, "Remove")));
+    await waitFor(() => expect(button(view, "Remove passkey?")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Remove passkey?")));
+    await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(3));
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+
+    stale.resolve({ ...me, has_passkey: true });
+    await drain();
+    flush();
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    expect(maybeButton(view, "Sign out everywhere")).toBeNull();
+
+    latest.resolve({ ...me, has_passkey: false });
+    await drain();
+    flush();
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    expect(view.baseElement.textContent).toContain(
+      "Set a password or passkey under Password & sign-in before signing out this client.",
+    );
+  });
+
+  it("hides sign-out when the last passkey is removed but the identity refresh fails", async () => {
+    soloUsers();
+    installDesktopBridge();
+    const me = hostIdentity({ has_passkey: true });
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockResolvedValueOnce({ ...me })
+      .mockRejectedValue(new ApiError(500, "internal", "read failed"));
+    let keys: Awaited<ReturnType<typeof api.passkeys>> = [
+      { id: "pk1", createdAt: 1_700_000_000_000, name: "Work key" },
+    ];
+    vi.spyOn(api, "passkeys").mockImplementation(async () => keys.map((key) => ({ ...key })));
+    const removePasskey = vi.spyOn(api, "removePasskey").mockImplementation(async (id) => {
+      keys = keys.filter((key) => key.id !== id);
+    });
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    await drain();
+
+    await openAccountSettings(view);
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    await openPasskeys(view);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Work key"));
+    flush(() => fireEvent.click(button(view, "Remove")));
+    await waitFor(() => expect(button(view, "Remove passkey?")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Remove passkey?")));
+
+    await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeNull());
+    expect(maybeButton(view, "Sign out everywhere")).toBeNull();
+    expect(view.baseElement.textContent).toContain(
+      "Set a password or passkey under Password & sign-in before signing out this client.",
+    );
+
+    await closeSettings(view);
+    await openAccountMenu(view);
+    expect(menuLabels(view)).not.toContain("Sign out");
+  });
+
+  it("keeps sign-out in an external browser when the identity read fails", async () => {
+    soloUsers();
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockRejectedValue(new ApiError(404, "not_found", "not found"));
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalled());
+
+    await openAccountMenu(view);
+    expect(menuLabels(view)).toContain("Sign out");
+    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
+  });
+
+  it("keeps sign-out in a shared Local Space in the Desktop app when the identity read fails", async () => {
+    installDesktopBridge();
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockRejectedValue(new ApiError(404, "not_found", "not found"));
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalled());
+
+    await openAccountMenu(view);
+    expect(menuLabels(view)).toContain("Sign out");
+    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
+  });
+
+  it("keeps sign-out in a Hosted Space when the identity read fails", async () => {
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockRejectedValue(new ApiError(404, "not_found", "not found"));
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await waitFor(() => expect(hostMe).toHaveBeenCalled());
+
+    await openAccountMenu(view);
+    expect(menuLabels(view)).toContain("Sign out");
+  });
+
+  it("keeps the phone Settings list open from the account menu in a personal Local Space", async () => {
+    soloUsers();
+    history.replaceState(null, "", "/");
+    mobile();
+    const view = renderApp(localDeployment());
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+
+    await openSettingsSurface(view);
+    expect(element(view, ".settings__nav")).toBeTruthy();
+    expect(view.baseElement.querySelectorAll(".settings__item").length).toBeGreaterThan(0);
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
+    expect(view.baseElement.querySelector(".settings__item.is-active")).toBeNull();
+    expect(location.pathname).toBe("/");
+    expect(history.state?.settings).toBe(true);
+    expect(history.state?.section ?? null).toBeNull();
+  });
+
+  it("returns from a folded phone Settings deep link to the list and then the root", async () => {
+    soloUsers();
+    history.replaceState(null, "", "/settings/general");
+    mobile();
+    const view = renderApp(localDeployment());
+
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    await waitFor(() => expect(location.pathname).toBe("/settings/preferences"));
+    await waitFor(() =>
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Preferences"),
+    );
+    expect(view.baseElement.querySelector(".settings__nav")).toBeNull();
+
+    // The pane's Back returns to the list within the one Settings step.
+    flush(() => fireEvent.click(element(view, ".settings__back")));
+    await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
+
+    // The system Back then closes the dialog over the root the link replaced.
+    history.back();
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(location.pathname).toBe("/"));
+    expect(history.state?.settings).toBe(false);
   });
 
   it.each([

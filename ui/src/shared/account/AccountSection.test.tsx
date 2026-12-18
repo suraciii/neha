@@ -56,10 +56,11 @@ function renderSection(
   overrides: Partial<DeploymentConfig> = {},
   extra: Partial<SectionProps> = {},
   liveHostIdentity?: () => HostMe | null,
+  liveShown?: () => boolean,
 ) {
   return render(() => (
     <AccountSection
-      shown
+      shown={liveShown ? liveShown() : true}
       hideTitle
       state={createAccountSectionState()}
       account={{ id: "account-1", display_name: "Ada", is_admin: false, role: "member" }}
@@ -87,6 +88,12 @@ function renderSection(
       hostIdentity={liveHostIdentity ? liveHostIdentity() : extra.hostIdentity}
     />
   ));
+}
+
+// Lets the microtask chains a settled answer starts run before a test reads the view.
+async function settle() {
+  for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+  flush();
 }
 
 // The change-email panel, whether it shows its closed form or its fields.
@@ -895,6 +902,176 @@ describe("AccountSection Local loopback mode", () => {
 });
 
 describe("AccountSection sign-out self-lockout guard", () => {
+  it("keeps sign-out hidden while the identity is pending or its read fails", async () => {
+    installDesktopBridge();
+    let rejectMe!: (reason?: unknown) => void;
+    const pendingMe = new Promise<HostMe>((_resolve, reject) => {
+      rejectMe = reject;
+    });
+    const read = vi.spyOn(api, "hostMe").mockReturnValue(pendingMe);
+    const view = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      sessions: sessionFixtures(),
+      sessionsStatus: "ready",
+    });
+
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(
+      view.getByText(
+        "Set a password or passkey under Password & sign-in before signing out this client.",
+      ),
+    ).toBeTruthy();
+
+    rejectMe(new ApiError(500, "internal", "read failed"));
+    await settle();
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("keeps sign-out hidden when the shell has no identity yet", () => {
+    installDesktopBridge();
+    const view = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      hostIdentity: null,
+      sessions: sessionFixtures(),
+      sessionsStatus: "ready",
+    });
+
+    expect(hostMe).not.toHaveBeenCalled();
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(
+      view.getByText(
+        "Set a password or passkey under Password & sign-in before signing out this client.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("retries an unknown identity when the pane shows again, but not a known one", async () => {
+    installDesktopBridge();
+    hostMe
+      .mockRejectedValueOnce(new ApiError(500, "internal", "read failed"))
+      .mockResolvedValue({ ...identity, has_password: true });
+    const [shown, setShown] = createSignal(true);
+    const view = renderSection(
+      soloLocalDeployment,
+      { soloLocal: true, sessions: sessionFixtures() },
+      undefined,
+      () => shown(),
+    );
+
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+
+    // The failed read left no identity; showing the pane again reads it once.
+    setShown(false);
+    flush();
+    setShown(true);
+    flush();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy(),
+    );
+
+    // The known identity is not re-read on every show.
+    setShown(false);
+    flush();
+    setShown(true);
+    flush();
+    await settle();
+    expect(hostMe).toHaveBeenCalledTimes(2);
+    expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+  });
+
+  it("keeps the known identity when a credential refresh fails", async () => {
+    installDesktopBridge();
+    hostMe
+      .mockResolvedValueOnce({ ...identity, has_password: true })
+      .mockRejectedValueOnce(new ApiError(500, "internal", "read failed"));
+    const onChangePassword = vi.fn(async () => true);
+    const view = renderSection(soloLocalDeployment, { soloLocal: true, onChangePassword });
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy(),
+    );
+
+    const fold = view.container.querySelector<HTMLDetailsElement>(
+      "details.settings-account__login-methods",
+    );
+    if (!fold) throw new Error("no login methods fold");
+    flush(() => fireEvent.click(fold.querySelector("summary") as HTMLElement));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change password" })));
+    const current = view.container.querySelector<HTMLInputElement>(
+      'input[name="current_password"]',
+    );
+    const next = view.container.querySelector<HTMLInputElement>('input[name="new_password"]');
+    const again = view.container.querySelector<HTMLInputElement>(
+      'input[name="new_password_again"]',
+    );
+    if (!current || !next || !again) throw new Error("no password fields");
+    flush(() => fireEvent.input(current, { target: { value: "old password" } }));
+    flush(() => fireEvent.input(next, { target: { value: "new password" } }));
+    flush(() => fireEvent.input(again, { target: { value: "new password" } }));
+    fireEvent.submit(current.closest("form") as HTMLFormElement);
+
+    await waitFor(() =>
+      expect(onChangePassword).toHaveBeenCalledWith("old password", "new password"),
+    );
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+    expect(
+      view.queryByText(
+        "Set a password or passkey under Password & sign-in before signing out this client.",
+      ),
+    ).toBeNull();
+  });
+
+  it("hides sign-out live after removing the last passkey", async () => {
+    installDesktopBridge();
+    let me = { ...identity, has_password: false, has_passkey: true };
+    const read = vi.spyOn(api, "hostMe").mockImplementation(async () => ({ ...me }));
+    let keys = [{ id: "pk1", createdAt: 1_700_000_000_000, name: "Work key" }];
+    vi.spyOn(api, "passkeys").mockImplementation(async () => keys.map((key) => ({ ...key })));
+    const removePasskey = vi.spyOn(api, "removePasskey").mockImplementation(async (id) => {
+      keys = keys.filter((key) => key.id !== id);
+      me = { ...me, has_passkey: false };
+    });
+    const view = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      sessions: sessionFixtures(),
+    });
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy(),
+    );
+
+    const fold = view.container.querySelector<HTMLDetailsElement>(
+      "details.settings-account__login-methods",
+    );
+    if (!fold) throw new Error("no login methods fold");
+    flush(() => fireEvent.click(fold.querySelector("summary") as HTMLElement));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage passkeys" })));
+    await waitFor(() => expect(view.getByText("Work key")).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Remove passkey?" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove passkey?" })));
+
+    await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull(),
+    );
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(
+      view.getByText(
+        "Set a password or passkey under Password & sign-in before signing out this client.",
+      ),
+    ).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("hides the self-lockout sign-outs on a passwordless Desktop solo Space and keeps other-session revocation", async () => {
     installDesktopBridge();
     const view = renderSection(soloLocalDeployment, {
@@ -968,6 +1145,29 @@ describe("AccountSection sign-out self-lockout guard", () => {
     multiMember.unmount();
 
     const hosted = renderSection({}, { soloLocal: false, hostIdentity: passwordless });
+    expect(hosted.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(hosted.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+  });
+
+  it("keeps sign-out available for an unknown identity outside a Desktop personal Local Space", () => {
+    const browser = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      hostIdentity: null,
+    });
+    expect(browser.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(browser.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+    browser.unmount();
+
+    installDesktopBridge();
+    const multiMember = renderSection(soloLocalDeployment, {
+      soloLocal: false,
+      hostIdentity: null,
+    });
+    expect(multiMember.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(multiMember.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+    multiMember.unmount();
+
+    const hosted = renderSection({}, { soloLocal: false, hostIdentity: null });
     expect(hosted.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
     expect(hosted.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
   });

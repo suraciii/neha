@@ -10,6 +10,9 @@ function renderSection(
   options: {
     standingWorkPaused?: boolean;
     canManage?: boolean;
+    loaded?: boolean;
+    status?: "idle" | "loading" | "ready" | "error";
+    onRefresh?: () => Promise<void>;
     onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
   } = {},
 ) {
@@ -23,11 +26,11 @@ function renderSection(
       welcomeBot
       standingWorkPaused={options.standingWorkPaused ?? false}
       allowPersonalProviders
-      loaded
-      status="ready"
+      loaded={options.loaded ?? true}
+      status={options.status ?? "ready"}
       canManage={options.canManage ?? true}
       busy={false}
-      onRefresh={async () => {}}
+      onRefresh={options.onRefresh ?? (async () => {})}
       onWelcomeBot={async () => true}
       onAllowPersonalProviders={onAllowPersonalProviders}
       onStandingWorkPaused={onStandingWorkPaused}
@@ -99,5 +102,18 @@ describe("GeneralSection", () => {
     expect(view.container.textContent).toContain(
       "Only the Space Owner and Admins can change these.",
     );
+  });
+
+  it("shows the Automations read failure outside the row value and retries it", () => {
+    const onRefresh = vi.fn(async () => {});
+    const view = renderSection({ loaded: false, status: "error", onRefresh });
+
+    const banner = view.getByText("This could not be read.").closest<HTMLElement>(".banner");
+    expect(banner).toBeTruthy();
+    expect(banner?.closest(".detail-row__value")).toBeNull();
+    const retry = view.getByRole("button", { name: "Try again" });
+    expect(retry.closest(".detail-row__value")).toBeNull();
+    flush(() => fireEvent.click(retry));
+    expect(onRefresh).toHaveBeenCalledOnce();
   });
 });

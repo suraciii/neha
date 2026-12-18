@@ -196,6 +196,30 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+// Keeps the first Page preview poll pending, so a poller started a second time
+// is the only way another pending poll can appear.
+function holdFirstPreviewPoll(previews) {
+  const first = deferred();
+  return {
+    sessionFetch: async (url) => {
+      previews.push(String(url));
+      if (previews.length === 1) return first.promise;
+      return jsonResponse({ pages: [] });
+    },
+    release() {
+      first.resolve(jsonResponse({ pages: [] }));
+    },
+  };
+}
+
+function respondHeaders(main, details) {
+  const handler = main.webRequest.onHeadersReceived;
+  assert.equal(typeof handler, "function");
+  const callbacks = [];
+  handler({ responseHeaders: {}, ...details }, (value) => callbacks.push(value));
+  return callbacks;
+}
+
 function stopLocalSpace(t, main) {
   t.after(async () => {
     try {
@@ -1232,4 +1256,354 @@ test("the application menu wires Open Local Space in Browser to the main action"
   assert.equal(opened, 1);
   await flush();
   assert.equal(main.dialogs.length, 0, "a successful browser open stays quiet");
+});
+
+test("a signed-out Local Space starts page previews once its own sign-in establishes the session", async (t) => {
+  const previews = [];
+  const poller = holdFirstPreviewPoll(previews);
+  const main = loadMain(t, {
+    fetch: async () => new Response("Not found", { status: 404 }),
+    sessionFetch: poller.sessionFetch,
+  });
+  t.after(() => poller.release());
+  installWindow(main);
+  const loads = [];
+  installViews(main, loads);
+  stubLocalStart(main);
+  stopLocalSpace(t, main);
+
+  await vm.runInContext("openLocalSpace()", main.context);
+  assert.deepEqual(loads, [`${ORIGIN}/`]);
+  assert.equal(previews.length, 0, "a signed-out Local Space polls no previews");
+
+  // Another origin, a refused login, a non-POST login, another path, and a
+  // 2xx login that still needs the Authenticator (no Host Session cookie yet)
+  // all leave the preview poller off.
+  respondHeaders(main, {
+    method: "POST",
+    statusCode: 200,
+    url: "https://other.example.com/api/host/login",
+    responseHeaders: { "set-cookie": [hostCookieHeader("other-session")] },
+  });
+  respondHeaders(main, {
+    method: "POST",
+    statusCode: 401,
+    url: `${ORIGIN}/api/host/login`,
+    responseHeaders: { "set-cookie": [hostCookieHeader("refused-session")] },
+  });
+  respondHeaders(main, {
+    method: "GET",
+    statusCode: 200,
+    url: `${ORIGIN}/api/host/login`,
+    responseHeaders: { "set-cookie": [hostCookieHeader("get-session")] },
+  });
+  respondHeaders(main, {
+    method: "POST",
+    statusCode: 200,
+    url: `${ORIGIN}/api/host/sessions`,
+    responseHeaders: { "set-cookie": [hostCookieHeader("other-route-session")] },
+  });
+  respondHeaders(main, {
+    method: "POST",
+    statusCode: 200,
+    url: `${ORIGIN}/api/host/login`,
+    responseHeaders: { "set-cookie": ["theme=dark; Path=/; Max-Age=60"] },
+  });
+  assert.equal(previews.length, 0);
+
+  const callbacks = respondHeaders(main, {
+    method: "POST",
+    statusCode: 200,
+    url: `${ORIGIN}/api/host/login`,
+    responseHeaders: { "set-cookie": [hostCookieHeader("login-session")] },
+  });
+  assert.equal(callbacks.length, 1, "the observer still answers the webRequest callback");
+  assert.deepEqual(previews, [`${ORIGIN}/api/page-previews/pending`]);
+
+  // A later successful sign-in while the poller runs does not start a second.
+  respondHeaders(main, {
+    method: "POST",
+    statusCode: 200,
+    url: `${ORIGIN}/api/host/login/totp`,
+    responseHeaders: { "set-cookie": [hostCookieHeader("totp-session")] },
+  });
+  assert.deepEqual(
+    previews,
+    [`${ORIGIN}/api/page-previews/pending`],
+    "a running poller is not started again",
+  );
+});
+
+test("a stopped Local Space never restarts previews from a late sign-in response", async (t) => {
+  const previews = [];
+  const poller = holdFirstPreviewPoll(previews);
+  const main = loadMain(t, {
+    fetch: async () => new Response("Not found", { status: 404 }),
+    sessionFetch: poller.sessionFetch,
+  });
+  t.after(() => poller.release());
+  installWindow(main);
+  const loads = [];
+  installViews(main, loads);
+  stubLocalStart(main);
+  stopLocalSpace(t, main);
+
+  await vm.runInContext("openLocalSpace()", main.context);
+  assert.equal(previews.length, 0, "a signed-out Local Space polls no previews");
+  await vm.runInContext("stopSpace()", main.context);
+  assert.equal(
+    vm.runInContext("ctx.localOrigin", main.context),
+    ORIGIN,
+    "the stopped Space keeps its last address available to the shell",
+  );
+
+  respondHeaders(main, {
+    method: "POST",
+    statusCode: 200,
+    url: `${ORIGIN}/api/host/login`,
+    responseHeaders: { "set-cookie": [hostCookieHeader("late-login-session")] },
+  });
+  assert.deepEqual(previews, [], "a stopped Local Space is never polled again");
+});
+
+test("each Local sign-in route starts page previews from a signed-out cold start", async (t) => {
+  const paths = [
+    "/api/host/login",
+    "/api/host/setup",
+    "/api/host/passkeys/login/finish",
+    "/api/host/login/totp",
+  ];
+  for (const [index, path] of paths.entries()) {
+    const previews = [];
+    const main = loadMain(t, {
+      fetch: async () => new Response("Not found", { status: 404 }),
+      sessionFetch: async (url) => {
+        previews.push(String(url));
+        return jsonResponse({ pages: [] });
+      },
+    });
+    installWindow(main);
+    installViews(main, []);
+    stubLocalStart(main);
+    stopLocalSpace(t, main);
+    await vm.runInContext("openLocalSpace()", main.context);
+    assert.equal(previews.length, 0, `${path}: no previews before sign-in`);
+
+    respondHeaders(main, {
+      method: "POST",
+      statusCode: 200,
+      url: `${ORIGIN}${path}`,
+      responseHeaders: { "set-cookie": [hostCookieHeader(`session-${index}`)] },
+    });
+    await until(
+      () => previews.includes(`${ORIGIN}/api/page-previews/pending`),
+      `${path}: the sign-in starts previews`,
+    );
+    await vm.runInContext("stopSpace()", main.context);
+  }
+});
+
+test("a 401 recovery starts page previews only when the ticket renews the session", async (t) => {
+  for (const outcome of ["renewed", "refused"]) {
+    const previews = [];
+    const requests = [];
+    const main = loadMain(t, {
+      fetch: async (url, init = {}) => {
+        requests.push({ url: String(url), init });
+        if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
+          if (outcome === "refused") return new Response("unauthorized", { status: 401 });
+          return jsonResponse(
+            { username: "ada" },
+            { headers: { "set-cookie": hostCookieHeader("fresh-cookie") } },
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+      sessionFetch: async (url) => {
+        previews.push(String(url));
+        return jsonResponse({ pages: [] });
+      },
+    });
+    installWindow(main);
+    installViews(main, []);
+    stubLocalStart(main);
+    stopLocalSpace(t, main);
+    await vm.runInContext("openLocalSpace()", main.context);
+    assert.equal(previews.length, 0, `${outcome}: no previews before the session exists`);
+    // The ticket exists after the cold start stopped on the sign-in page.
+    ticketFile(main, "recover-ticket");
+
+    respondHeaders(main, {
+      method: "GET",
+      statusCode: 401,
+      url: `${ORIGIN}/api/me`,
+      responseHeaders: {},
+    });
+    await until(() => requests.length === 1, `${outcome}: the recovery exchanged the ticket`);
+    const page = vm.runInContext("spaces.get('local').view.webContents", main.context);
+    if (outcome === "refused") {
+      await until(
+        () => main.logLines.some((line) => line.includes("could not be restored from its ticket")),
+        "the refused recovery settled",
+      );
+      await flush();
+      assert.equal(previews.length, 0, "a refused renewal starts no previews");
+      assert.equal(main.cookiesSet.length, 0);
+      assert.equal(page.reloads, 0);
+    } else {
+      await until(
+        () => previews.includes(`${ORIGIN}/api/page-previews/pending`),
+        "the renewed session starts previews",
+      );
+      await until(() => page.reloads === 1, "the Local view reloaded");
+      assert.equal(main.cookiesSet[0]?.value, "fresh-cookie");
+      await vm.runInContext("stopSpace()", main.context);
+    }
+  }
+});
+
+test("a running page preview poller is not started again by a later sign-in or recovery", async (t) => {
+  const previews = [];
+  const poller = holdFirstPreviewPoll(previews);
+  const requests = [];
+  const main = loadMain(t, {
+    cookies: [{ name: "neha_host", value: "session-cookie" }],
+    fetch: async (url, init = {}) => {
+      requests.push({ url: String(url), init });
+      if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
+        return jsonResponse(
+          { username: "ada" },
+          { headers: { "set-cookie": hostCookieHeader("renewed-cookie") } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    },
+    sessionFetch: poller.sessionFetch,
+  });
+  t.after(() => poller.release());
+  installWindow(main);
+  installViews(main, []);
+  stubLocalStart(main);
+  stopLocalSpace(t, main);
+  ticketFile(main, "recover-ticket");
+  await vm.runInContext("openLocalSpace()", main.context);
+  assert.deepEqual(
+    previews,
+    [`${ORIGIN}/api/page-previews/pending`],
+    "the existing Host Session started previews at start",
+  );
+
+  respondHeaders(main, {
+    method: "POST",
+    statusCode: 200,
+    url: `${ORIGIN}/api/host/login`,
+    responseHeaders: { "set-cookie": [hostCookieHeader("login-session")] },
+  });
+  await flush();
+  await flush();
+  assert.deepEqual(
+    previews,
+    [`${ORIGIN}/api/page-previews/pending`],
+    "a later sign-in does not duplicate the poller",
+  );
+
+  respondHeaders(main, {
+    method: "GET",
+    statusCode: 401,
+    url: `${ORIGIN}/api/host/me`,
+    responseHeaders: {},
+  });
+  await until(() => main.cookiesSet.length === 1, "the 401 recovery renewed the cookie");
+  await flush();
+  await flush();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(
+    previews,
+    [`${ORIGIN}/api/page-previews/pending`],
+    "a renewal does not duplicate the poller",
+  );
+  poller.release();
+  await flush();
+  await flush();
+});
+
+test("an explicit sign-out suppresses ticket sign-in from every path until the next Local start", async (t) => {
+  const requests = [];
+  const main = loadMain(t, {
+    cookies: [{ name: "neha_host", value: "session-cookie" }],
+    fetch: async (url, init = {}) => {
+      requests.push({ url: String(url), init });
+      if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
+        return jsonResponse(
+          { username: "ada" },
+          { headers: { "set-cookie": hostCookieHeader("restored-cookie") } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    },
+  });
+  installWindow(main);
+  installViews(main, []);
+  stubLocalStart(main);
+  stopLocalSpace(t, main);
+  ticketFile(main, "logout-ticket");
+  await vm.runInContext("openLocalSpace()", main.context);
+  assert.equal(requests.length, 0, "the start reused the existing cookie");
+
+  respondHeaders(main, {
+    method: "POST",
+    statusCode: 200,
+    url: `${ORIGIN}/api/host/logout`,
+    responseHeaders: {},
+  });
+  await main.electron.session.defaultSession.cookies.remove(ORIGIN, "neha_host");
+
+  const ensure = () =>
+    vm.runInContext(`ensureLocalSession(${JSON.stringify(ORIGIN)})`, main.context);
+  const exchange = () =>
+    vm.runInContext(`exchangeDesktopSessionTicket(${JSON.stringify(ORIGIN)})`, main.context);
+  assert.equal(await ensure(), false);
+  assert.equal(await exchange(), false);
+  assert.equal(requests.length, 0, "no ticket exchange runs after an explicit sign-out");
+
+  const opened = await vm.runInContext("openLocalSpaceInBrowser()", main.context);
+  assert.deepEqual(JSON.parse(JSON.stringify(opened)), { ok: true });
+  assert.deepEqual(main.openedExternal, [`${ORIGIN}/`], "the browser opens the sign-in page");
+  assert.equal(requests.length, 0, "opening in the browser does not silently sign back in");
+
+  // The next Local Space start clears the sign-out suppression.
+  vm.runInContext("localUrl = null; localOrigin = null;", main.context);
+  await vm.runInContext("openLocalSpace()", main.context);
+  assert.equal(requests.length, 1, "the next start restores the session from the ticket");
+  assert.equal(requests[0].url, `${ORIGIN}/api/host/session/desktop`);
+  assert.deepEqual(JSON.parse(requests[0].init.body), { ticket: "logout-ticket" });
+  assert.equal(main.cookiesSet[0]?.value, "restored-cookie");
+});
+
+test("a failed Local Session ensure is retried on the next call", async (t) => {
+  const requests = [];
+  let calls = 0;
+  const main = loadMain(t, {
+    fetch: async (url, init = {}) => {
+      requests.push({ url: String(url), init });
+      if (String(url) === `${ORIGIN}/api/host/session/desktop`) {
+        calls += 1;
+        if (calls === 1) throw new Error("the Space did not answer");
+        return jsonResponse(
+          { username: "ada" },
+          { headers: { "set-cookie": hostCookieHeader("retry-cookie") } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    },
+  });
+  ticketFile(main, "retry-ticket");
+  const ensure = () =>
+    vm.runInContext(`ensureLocalSession(${JSON.stringify(ORIGIN)})`, main.context);
+
+  assert.equal(await ensure(), false, "the first attempt failed");
+  assert.equal(requests.length, 1);
+  assert.equal(await ensure(), true, "the next attempt is not poisoned by the failed one");
+  assert.equal(requests.length, 2);
+  assert.equal(main.cookiesSet[0]?.value, "retry-cookie");
 });

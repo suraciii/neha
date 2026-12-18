@@ -237,7 +237,7 @@ const app = {
   "boards.threadPlaceholder": "Reply to this Task",
   "boards.thread.requests": "Waiting for you",
   "boards.thread.waitingApproval": "This Task waits for an Approval from a member who can post.",
-  "boards.thread.waitingApprovalPersonal": "This task waits for an Approval.",
+  "boards.thread.waitingApprovalPersonal": "This Task waits for an Approval.",
   "boards.threadReadOnly": "You can read this Thread but not reply.",
   "boards.threadReply": "Reply",
   "boards.threadSend": "Reply",

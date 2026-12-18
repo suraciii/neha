@@ -982,10 +982,12 @@ impl ControlPlane {
             .reset_password(account.id, &email, code, &hash)
             .await?
             .ok_or_else(Self::invalid_email_code)?;
+        // Withdraw the Desktop ticket before the Space notification, so a
+        // `NotificationPending` answer cannot skip removing the old file.
+        self.withdraw_desktop_session_tickets().await?;
         self.space_control()?
             .notify_revoked_sessions(&space_ids, &revoked, true)
             .await?;
-        self.withdraw_desktop_session_tickets().await?;
         Ok(())
     }
 
@@ -1320,12 +1322,12 @@ impl ControlPlane {
             .ok_or_else(|| {
                 HostingError::Message("the password changed concurrently; try again".to_owned())
             })?;
+        // A password is an explicit credential: automatic Desktop restore must
+        // not outlive it, even when notifying the Spaces answers 202.
+        self.withdraw_desktop_session_tickets().await?;
         self.space_control()?
             .notify_revoked_sessions(&space_ids, &revoked, false)
             .await?;
-        // A password is an explicit credential: automatic Desktop restore must
-        // not outlive it.
-        self.withdraw_desktop_session_tickets().await?;
         Ok(())
     }
 
