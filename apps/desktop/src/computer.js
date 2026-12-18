@@ -1647,6 +1647,9 @@ function startPairedController(controller) {
   const state = ctx.pairingState(controller);
   if (!state.paired || state.error !== null) return false;
   cancelControllerRestart(controller);
+  // Saved pairings start without installDriver, so every paired controller
+  // schedules the managed runtime before its daemon advertises the machine.
+  officeRuntime.schedule();
   ctx.runLocalComputer(controller, origin);
   return true;
 }

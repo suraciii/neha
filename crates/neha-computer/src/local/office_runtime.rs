@@ -63,8 +63,26 @@ struct RuntimeReceipt {
 /// along the way returns `None`.
 #[must_use]
 pub fn office_python(home: &Path) -> Option<PathBuf> {
+    let canonical_home = std::fs::canonicalize(home).ok()?;
     let runtime_root = home.join(RUNTIME_DIR);
     let office_root = runtime_root.join("office");
+    // Every managed root is a real directory, not a symlink to another
+    // location under the home or runtime. Only the interpreter inside the
+    // office environment may link to the managed Python installation.
+    if !real_directory(&runtime_root) {
+        return None;
+    }
+    let canonical_runtime = std::fs::canonicalize(&runtime_root).ok()?;
+    if canonical_runtime != canonical_home.join(RUNTIME_DIR) {
+        return None;
+    }
+    if !real_directory(&office_root) {
+        return None;
+    }
+    let canonical_root = std::fs::canonicalize(&office_root).ok()?;
+    if canonical_root != canonical_runtime.join("office") {
+        return None;
+    }
     let receipt = std::fs::read_to_string(office_root.join(RECEIPT_FILE)).ok()?;
     let receipt: RuntimeReceipt = serde_json::from_str(&receipt).ok()?;
     if receipt.schema_version != RECEIPT_SCHEMA_VERSION || receipt.manifest_digest.trim().is_empty()
@@ -77,29 +95,21 @@ pub fn office_python(home: &Path) -> Option<PathBuf> {
         return None;
     }
 
-    let canonical_home = std::fs::canonicalize(home).ok()?;
-    let canonical_runtime = std::fs::canonicalize(&runtime_root).ok()?;
-    let canonical_root = std::fs::canonicalize(&office_root).ok()?;
-    if !canonical_runtime.starts_with(&canonical_home) || canonical_runtime == canonical_home {
-        return None;
-    }
-    if !canonical_root.starts_with(&canonical_runtime) || canonical_root == canonical_runtime {
-        return None;
-    }
     let canonical_python = std::fs::canonicalize(&joined).ok()?;
     let in_office =
         canonical_python.starts_with(&canonical_root) && canonical_python != canonical_root;
     // A standard POSIX uv venv links the office interpreter to a managed
     // Python under `runtime/python/`; accept only that directory, never the
     // rest of the runtime or anything outside it.
-    let in_managed_python = std::fs::canonicalize(runtime_root.join(MANAGED_PYTHON_DIR))
-        .ok()
-        .filter(|python_root| {
-            python_root.starts_with(&canonical_runtime) && python_root != &canonical_runtime
-        })
-        .is_some_and(|python_root| {
-            canonical_python.starts_with(&python_root) && canonical_python != python_root
-        });
+    let python_root = runtime_root.join(MANAGED_PYTHON_DIR);
+    let in_managed_python = real_directory(&python_root)
+        && std::fs::canonicalize(&python_root)
+            .ok()
+            .is_some_and(|python_root| {
+                python_root == canonical_runtime.join(MANAGED_PYTHON_DIR)
+                    && canonical_python.starts_with(&python_root)
+                    && canonical_python != python_root
+            });
     if !in_office && !in_managed_python {
         return None;
     }
@@ -120,6 +130,13 @@ pub fn office_python(home: &Path) -> Option<PathBuf> {
     // the installed office packages. `absolute` keeps that spelling while
     // still reporting an absolute path.
     std::path::absolute(&joined).ok()
+}
+
+/// Whether `path` exists as a real directory, never a symbolic link.
+fn real_directory(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_dir() && !metadata.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 /// Returns the relative interpreter path when every component is a normal name.
@@ -160,7 +177,7 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
-    use super::{OFFICE_RUNTIME_DIR, RECEIPT_FILE, RUNTIME_DIR, office_python};
+    use super::{MANAGED_PYTHON_DIR, OFFICE_RUNTIME_DIR, RECEIPT_FILE, RUNTIME_DIR, office_python};
 
     fn home_fixture() -> (tempfile::TempDir, PathBuf) {
         let fixture = tempfile::tempdir().unwrap();
@@ -501,6 +518,76 @@ mod tests {
             office_python(&home),
             None,
             "a receipt naming a missing target is refused"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_root_symlinks_are_refused() {
+        let fixture = tempfile::tempdir().unwrap();
+
+        // runtime/office itself must be a real directory, not a link to
+        // another directory under the runtime.
+        let home = fixture.path().join("office-link-home");
+        let runtime = home.join(RUNTIME_DIR);
+        let elsewhere = runtime.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("bin")).unwrap();
+        let python = elsewhere.join("bin/python");
+        std::fs::write(&python, "#!/bin/sh\n").unwrap();
+        executable(&python);
+        std::fs::write(elsewhere.join(RECEIPT_FILE), valid_receipt("bin/python")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, runtime.join("office")).unwrap();
+        assert_eq!(
+            office_python(&home),
+            None,
+            "a runtime/office symlink is refused"
+        );
+
+        // runtime itself must be a real directory too.
+        let home = fixture.path().join("runtime-link-home");
+        let actual = home.join("actual-runtime");
+        std::fs::create_dir_all(actual.join("office/bin")).unwrap();
+        let python = actual.join("office/bin/python");
+        std::fs::write(&python, "#!/bin/sh\n").unwrap();
+        executable(&python);
+        std::fs::write(
+            actual.join("office").join(RECEIPT_FILE),
+            valid_receipt("bin/python"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.join(".neha")).unwrap();
+        std::os::unix::fs::symlink(&actual, home.join(RUNTIME_DIR)).unwrap();
+        assert_eq!(
+            office_python(&home),
+            None,
+            "a runtime root symlink is refused"
+        );
+
+        // runtime/python itself must be a real directory; a linked managed
+        // Python root cannot smuggle the interpreter into another directory.
+        let home = fixture.path().join("python-link-home");
+        let runtime = home.join(RUNTIME_DIR);
+        let elsewhere = runtime.join("elsewhere-python/cpython/bin");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let python = elsewhere.join("python3.12");
+        std::fs::write(&python, "#!/bin/sh\n").unwrap();
+        executable(&python);
+        std::fs::create_dir_all(runtime.join("office/bin")).unwrap();
+        std::os::unix::fs::symlink(
+            runtime.join("elsewhere-python"),
+            runtime.join(MANAGED_PYTHON_DIR),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&python, runtime.join("office/bin/python")).unwrap();
+        std::fs::write(
+            runtime.join("office").join(RECEIPT_FILE),
+            valid_receipt("bin/python"),
+        )
+        .unwrap();
+        assert_eq!(
+            office_python(&home),
+            None,
+            "a runtime/python symlink is refused"
         );
     }
 

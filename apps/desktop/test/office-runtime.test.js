@@ -6,9 +6,12 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
+const vm = require("node:vm");
 const zlib = require("node:zlib");
 
 const createComputer = require("../src/computer");
+const { originKey } = require("../src/selection");
+const { loadMain } = require("./support/main-harness");
 const {
   MANIFEST,
   RUNTIME_ROOT_ENV,
@@ -1848,4 +1851,158 @@ test("installDriver queues the office runtime after the driver without blocking 
   await flush();
   await ctx.officeTask;
   assert.deepEqual(restarts, [controller]);
+});
+
+test("a same-URL download failure is reported cleanly", async (t) => {
+  const base = await tempDir(t, "neha-office-same-url-");
+  const home = path.join(base, "home");
+  const runtimeRoot = path.join(base, "runtime");
+  const fixture = await writeFixture(base, { name: "same-url.json", binary: Buffer.from("uv") });
+  const failing = await serve(t, (request, response) => {
+    response.writeHead(500);
+    response.end("unavailable");
+  });
+  const url = failing.url(`/${fixture.artifact.archive}`);
+  await assert.rejects(
+    ensureOfficeRuntime(
+      makeOptions(fixture, runtimeRoot, home, {
+        env: { HOME: home, NEHA_UV_MIRROR: url },
+        url,
+        runCommand: fakeUvRunner("linux").runner,
+      }),
+    ),
+    (error) => {
+      assert.match(error.message, /uv download failed/i);
+      assert.doesNotMatch(error.message, /Cannot read properties/i);
+      return true;
+    },
+  );
+  const entries = await fs.readdir(runtimeRoot);
+  assert.equal(
+    entries.some((name) => name.startsWith(".staging-")),
+    false,
+    "no staging directory is left behind",
+  );
+});
+
+test("refuses symlinked managed paths and hidden Neha directories before writing", async (t) => {
+  const base = await tempDir(t, "neha-office-symlink-");
+  const home = path.join(base, "home");
+  await fs.mkdir(home, { recursive: true });
+  const protectedDir = path.join(base, "appdata-neha-space");
+  await fs.mkdir(protectedDir, { recursive: true });
+  const runtimeRoot = path.join(home, ".neha", "runtime");
+  await fs.mkdir(path.dirname(runtimeRoot), { recursive: true });
+  await fs.symlink(protectedDir, runtimeRoot, "dir");
+  const fixture = await writeFixture(base, { name: "symlink.json", binary: Buffer.from("uv") });
+  const options = makeOptions(fixture, undefined, home, {
+    env: { HOME: home },
+    fetch: async () => {
+      throw new Error("download must not start for an unsafe runtime path");
+    },
+  });
+  delete options.runtimeRoot;
+  await assert.rejects(ensureOfficeRuntime(options), /real directory|link/i);
+  assert.deepEqual(await fs.readdir(protectedDir), [], "the symlink target stays untouched");
+
+  const hiddenRoot = path.join(base, "hidden-runtime");
+  await fs.mkdir(hiddenRoot, { recursive: true });
+  const hiddenOptions = makeOptions(fixture, hiddenRoot, home, {
+    env: { HOME: home, NEHA_HOME: hiddenRoot },
+    fetch: async () => {
+      throw new Error("download must not start inside NEHA_HOME");
+    },
+  });
+  await assert.rejects(ensureOfficeRuntime(hiddenOptions), /outside Neha/i);
+  assert.deepEqual(await fs.readdir(hiddenRoot), [], "NEHA_HOME stays untouched");
+
+  // A child directory whose name merely starts with ".." is still inside
+  // NEHA_HOME and must be rejected rather than treated as outside.
+  const dotted = path.join(base, "protected", "..runtime");
+  const dottedOptions = makeOptions(fixture, dotted, home, {
+    env: { HOME: home, NEHA_HOME: path.join(base, "protected") },
+    fetch: async () => {
+      throw new Error("download must not start inside NEHA_HOME");
+    },
+  });
+  await assert.rejects(ensureOfficeRuntime(dottedOptions), /outside Neha/i);
+  await assert.rejects(fs.lstat(dotted), { code: "ENOENT" });
+
+  // The authoritative non-Windows standard config directory is lowercase
+  // `neha` under an absolute XDG_CONFIG_HOME or `~/.config`.
+  const configHome = path.join(base, "xdg");
+  const configRuntime = path.join(configHome, "neha", "runtime");
+  const configOptions = makeOptions(fixture, configRuntime, home, {
+    env: { HOME: home, XDG_CONFIG_HOME: configHome },
+    fetch: async () => {
+      throw new Error("download must not start inside the config directory");
+    },
+  });
+  await assert.rejects(ensureOfficeRuntime(configOptions), /outside Neha/i);
+  await assert.rejects(fs.lstat(configRuntime), { code: "ENOENT" });
+
+  // A symlinked parent outside home cannot redirect an explicit root into
+  // NEHA_HOME: the nearest existing ancestor and the resolved target are both
+  // checked.
+  const linkedParent = path.join(base, "linked-parent");
+  await fs.symlink(protectedDir, linkedParent, "dir");
+  const linkedOptions = makeOptions(fixture, path.join(linkedParent, "runtime"), home, {
+    env: { HOME: home, NEHA_HOME: protectedDir },
+    fetch: async () => {
+      throw new Error("download must not start through a symlinked parent");
+    },
+  });
+  await assert.rejects(ensureOfficeRuntime(linkedOptions), /real directories|outside Neha/i);
+  assert.deepEqual(await fs.readdir(protectedDir), [], "the linked target stays untouched");
+});
+
+test("a saved paired Space cold start schedules the office runtime", async () => {
+  const after = [];
+  let officeCalls = 0;
+  let daemonStarts = 0;
+  const main = loadMain(
+    { after: (fn) => after.push(fn) },
+    {
+      modules: {
+        "./office-runtime": {
+          MANIFEST: "manifest-v1.json",
+          ensureOfficeRuntime: async () => {
+            officeCalls += 1;
+            return { changed: false };
+          },
+        },
+      },
+    },
+  );
+  try {
+    const key = originKey("https://acme.example.com");
+    main.context.__key = key;
+    vm.runInContext(
+      `
+        model.remotes = [{ url: "https://acme.example.com", label: "Acme" }];
+        computerControllers.set(__key, {
+          key: __key,
+          credentialRejected: false,
+          daemon: undefined,
+          watcher: undefined,
+          connect: undefined,
+          pairing: undefined,
+          pairingRequest: null,
+          driverState: undefined,
+        });
+        controllerBusy = () => false;
+        pairingState = () => ({ paired: true, error: null });
+        spaceOriginFor = () => "https://acme.example.com";
+        runLocalComputer = () => { __daemonStarts += 1; };
+        __daemonStarts = 0;
+        startSavedComputerControllers();
+      `,
+      main.context,
+    );
+    for (let index = 0; index < 5; index += 1) await flush();
+    assert.equal(main.context.__daemonStarts, 1);
+    assert.ok(officeCalls >= 1, "the cold-start daemon path schedules the office runtime");
+  } finally {
+    for (const fn of after.reverse()) await fn();
+  }
 });

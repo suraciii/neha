@@ -533,6 +533,120 @@ function resolveRuntimeRoot(options = {}) {
   return path.join(machineHome(options), ".neha", "runtime");
 }
 
+function pathWithin(parent, child) {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return (
+    relative === "" ||
+    (relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative))
+  );
+}
+
+/** The directories the runtime must never overlap: Neha's hidden stores. */
+function protectedRuntimeRoots(env, platform, home) {
+  const roots = [];
+  for (const key of ["NEHA_HOME", "NEHA_COMPUTER_HOME", "NEHA_DESKTOP_HOME"]) {
+    if (typeof env[key] === "string" && env[key].trim() !== "") {
+      roots.push(path.resolve(env[key]));
+    }
+  }
+  if (platform === "win32") {
+    if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim() !== "") {
+      roots.push(path.join(path.resolve(env.LOCALAPPDATA), "Neha"));
+    }
+    if (typeof env.APPDATA === "string" && env.APPDATA.trim() !== "") {
+      roots.push(path.join(path.resolve(env.APPDATA), "Neha"));
+    }
+    roots.push(path.join(home, "AppData", "Local", "Neha"));
+    roots.push(path.join(home, "AppData", "Roaming", "Neha"));
+  } else if (platform === "darwin") {
+    roots.push(path.join(home, "Library", "Application Support", "Neha"));
+  }
+  if (platform !== "win32") {
+    // Mirror `standard_config_directory`: an absolute XDG_CONFIG_HOME or
+    // `~/.config`, with the lowercase `neha` directory name.
+    const config =
+      typeof env.XDG_CONFIG_HOME === "string" && path.isAbsolute(env.XDG_CONFIG_HOME)
+        ? path.resolve(env.XDG_CONFIG_HOME)
+        : path.join(home, ".config");
+    roots.push(path.join(config, "neha"));
+    // Also cover the Electron userData spelling on Linux/macOS.
+    roots.push(path.join(config, "Neha"));
+  }
+  return roots;
+}
+
+async function requireRealDirectory(directory, label) {
+  let stat;
+  try {
+    stat = await fs.lstat(directory);
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Office runtime ${label} must be a real directory, not a link`);
+  }
+  return true;
+}
+
+async function nearestExistingPath(target) {
+  let current = path.resolve(target);
+  for (;;) {
+    try {
+      return { path: current, stat: await fs.lstat(current) };
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      current = parent;
+    }
+  }
+}
+
+async function canonicalPotentialPath(target) {
+  const existing = await nearestExistingPath(target);
+  const canonical = await fs.realpath(existing.path);
+  return path.join(canonical, path.relative(existing.path, path.resolve(target)));
+}
+
+async function assertSafeRuntimeLayout(runtimeRoot, options) {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const home = path.resolve(machineHome({ ...options, env, platform }));
+  const canonicalRuntime = await canonicalPotentialPath(runtimeRoot);
+  for (const root of protectedRuntimeRoots(env, platform, home)) {
+    if (pathWithin(root, runtimeRoot) || pathWithin(runtimeRoot, root)) {
+      throw new Error("Office runtime must stay outside Neha's hidden and user-data directories");
+    }
+    const canonicalRoot = await canonicalPotentialPath(root);
+    if (pathWithin(canonicalRoot, canonicalRuntime) || pathWithin(canonicalRuntime, canonicalRoot)) {
+      throw new Error("Office runtime must stay outside Neha's hidden and user-data directories");
+    }
+  }
+  if (pathWithin(home, runtimeRoot)) {
+    let current = home;
+    for (const part of path.relative(home, runtimeRoot).split(path.sep).filter(Boolean)) {
+      current = path.join(current, part);
+      await requireRealDirectory(current, "path component");
+    }
+  } else {
+    const existing = await nearestExistingPath(runtimeRoot);
+    if (existing.stat.isSymbolicLink() || !existing.stat.isDirectory()) {
+      throw new Error("Office runtime path must use real directories, not links");
+    }
+    await requireRealDirectory(runtimeRoot, "root");
+  }
+  for (const relative of ["bin", "python", "cache", "cache/uv", "office"]) {
+    let current = runtimeRoot;
+    for (const part of relative.split("/")) {
+      current = path.join(current, part);
+      await requireRealDirectory(current, relative);
+    }
+  }
+}
+
 function uvBinaryName(platform) {
   return platform === "win32" ? "uv.exe" : "uv";
 }
@@ -963,6 +1077,7 @@ async function ensureOfficeRuntime(options = {}) {
   if (!supportsOfficeRuntime(platform, arch)) return { changed: false, skipped: true };
   if (options.signal?.aborted) throw new Error("office runtime install was cancelled");
   const runtimeRoot = resolveRuntimeRoot({ ...options, env, platform });
+  await assertSafeRuntimeLayout(runtimeRoot, { ...options, env, platform });
   const manifestPath = options.manifestPath ?? path.join(__dirname, "..", "..", "..", "eng", "office-runtime", MANIFEST);
   const manifestBytes = await fs.readFile(manifestPath);
   const manifest = parseManifest(manifestBytes);
@@ -1006,8 +1121,16 @@ async function ensureOfficeRuntime(options = {}) {
   let preserveStaging = false;
   try {
     await fs.mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
-    await fs.mkdir(path.join(runtimeRoot, "python"), { recursive: true, mode: 0o700 });
-    await fs.mkdir(path.join(runtimeRoot, "cache", "uv"), { recursive: true, mode: 0o700 });
+    if (!(await requireRealDirectory(runtimeRoot, "runtime"))) {
+      throw new Error("Office runtime root was not created");
+    }
+    for (const relative of ["python", "cache", "cache/uv"]) {
+      const directory = path.join(runtimeRoot, ...relative.split("/"));
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      if (!(await requireRealDirectory(directory, relative))) {
+        throw new Error(`Office runtime ${relative} was not created`);
+      }
+    }
     await fs.mkdir(stagingRoot, { mode: 0o700 });
 
     // Download and verify the pinned uv archive, trying the preferred source
@@ -1036,7 +1159,7 @@ async function ensureOfficeRuntime(options = {}) {
         if (error instanceof IntegrityError) throw error;
         if (options.signal?.aborted) throw error;
         lastDownloadError = error;
-        if (index === 0) {
+        if (index === 0 && pairs.length > 1) {
           const fallback = pairs[1];
           log(
             `office runtime: the ${candidate.source} uv download failed (${cleanError(error)}); retrying with the ${fallback.source} source`,
