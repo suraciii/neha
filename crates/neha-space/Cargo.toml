@@ -36,6 +36,7 @@ axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+image.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-blob = { path = "../neha-blob" }
 neha-bot = { path = "../neha-bot" }

@@ -1,0 +1,101 @@
+@layer primitives {
+  /* A Message's audio player: one compact surface with the transport, the
+     seek line, the speed control, and the File's own download actions. */
+  .audio-player {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: min(100%, 460px);
+    max-width: 100%;
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-lg);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  .audio-player__track {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 140px;
+  }
+
+  .audio-player__meta {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .audio-player__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .audio-player__size {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .audio-player__seek {
+    width: 100%;
+    height: var(--h-ctl-sm);
+    margin: 0;
+    accent-color: var(--ink);
+    cursor: pointer;
+  }
+
+  .audio-player__times {
+    display: flex;
+    justify-content: space-between;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .audio-player__speed {
+    flex: none;
+  }
+
+  .audio-player__actions {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+
+  .audio-player__revealed {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .audio-player__download-label {
+    white-space: nowrap;
+  }
+
+  .audio-player__element {
+    display: none;
+  }
+
+  @media (max-width: 560px) {
+    .audio-player__track {
+      order: 2;
+      flex-basis: 100%;
+    }
+
+    .audio-player__speed {
+      flex: 1;
+    }
+  }
+}

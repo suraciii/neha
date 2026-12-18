@@ -478,7 +478,7 @@ describe("App Groups", () => {
     fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
     await waitFor(() => expect(space.sent).toHaveLength(1));
     expect(upload).toHaveBeenCalledWith("g1", picked, "brief.txt", "text/plain");
-    expect(space.sent[0]).toEqual({ chat: "g1", text: "", file: "f-group" });
+    expect(space.sent[0]).toEqual({ chat: "g1", text: "", file: "f-group", files: ["f-group"] });
   });
 
   it("confirms before the Group Owner deletes the Group", async () => {

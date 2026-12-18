@@ -57,9 +57,9 @@ pub(super) enum ChatCommand {
         reply_to: Option<Id>,
         /// The Message text; leave it out when --file carries the Message.
         text: Option<String>,
-        /// A file to upload and send with the Message.
+        /// A file to upload and send with the Message; repeat for up to 10.
         #[arg(long)]
-        file: Option<std::path::PathBuf>,
+        file: Vec<std::path::PathBuf>,
         /// The directory this run works in; defaults to the Bot's Workspace.
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
@@ -289,6 +289,7 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             mentions,
             all_bots: false,
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             in_flight_mode: None,
@@ -532,9 +533,10 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
         if follow {
             bail!("a Bot's shell has no run to follow");
         }
-        let Some(file) = &file else {
-            bail!("a Bot's shell sends a File with `neha chat send --file`");
-        };
+        if file.len() != 1 {
+            bail!("a Bot's shell sends one File with `neha chat send --file`");
+        }
+        let file = &file[0];
         let chat = bot.chat(chat)?;
         let uploaded = Some(bot.upload(file).await?);
         let post = bot
@@ -596,10 +598,16 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             } else {
                 Vec::new()
             };
-            let uploaded = match &file {
-                Some(path) => Some(client::upload_file(&credential, conversation, path).await?),
-                None => None,
-            };
+            if file.len() > neha::record::MAX_MESSAGE_FILES {
+                bail!(
+                    "a Message carries at most {} files",
+                    neha::record::MAX_MESSAGE_FILES
+                );
+            }
+            let mut uploaded = Vec::with_capacity(file.len());
+            for path in &file {
+                uploaded.push(client::upload_file(&credential, conversation, path).await?);
+            }
             // Validate locally, but send the User's raw spelling. The Space
             // owns the target style and must normalize the path exactly once.
             let cwd = cwd.map(|path| checked_cwd(&path)).transpose()?.flatten();
@@ -608,7 +616,8 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 cwd_writable: cwd.is_some().then_some(true),
                 cwd,
                 text: text.unwrap_or_default(),
-                file: uploaded.as_ref().map(|file| file.id),
+                file: uploaded.first().map(|file| file.id),
+                files: uploaded.iter().map(|file| file.id).collect(),
                 mentions,
                 all_bots,
                 reply_to,
@@ -623,17 +632,13 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                     // its Run ends. That result is terminal, so print it rather
                     // than waiting again.
                     println!("{}", legacy_send_line(run, &status));
-                    if let Some(uploaded) = uploaded {
-                        println!("  file {} ({})", uploaded.id, uploaded.name);
-                    }
+                    print_uploaded_files(&uploaded);
                     return Ok(());
                 }
             };
             if no_wait {
                 report_send_targets(&result);
-                if let Some(uploaded) = uploaded {
-                    println!("  file {} ({})", uploaded.id, uploaded.name);
-                }
+                print_uploaded_files(&uploaded);
                 return Ok(());
             }
             let conversation = if let Some(group) = group {
@@ -643,18 +648,14 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             };
             if group.is_some() {
                 follow_group_send(&credential, conversation, result, follow, true).await?;
-                if let Some(uploaded) = uploaded {
-                    println!("  file {} ({})", uploaded.id, uploaded.name);
-                }
+                print_uploaded_files(&uploaded);
                 return Ok(());
             }
             // A send may resume several waiting Runs; follow all of them. A
             // single target keeps the Chat presentation below.
             if result.targets.len() > 1 {
                 follow_group_send(&credential, conversation, result, follow, false).await?;
-                if let Some(uploaded) = uploaded {
-                    println!("  file {} ({})", uploaded.id, uploaded.name);
-                }
+                print_uploaded_files(&uploaded);
                 return Ok(());
             }
             let target = result
@@ -681,9 +682,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 );
             }
             println!("  run {run} ({})", status.as_str());
-            if let Some(uploaded) = uploaded {
-                println!("  file {} ({})", uploaded.id, uploaded.name);
-            }
+            print_uploaded_files(&uploaded);
             if status == neha::record::RunStatus::Cancelled {
                 println!("The run was stopped before it finished.");
             } else if status != neha::record::RunStatus::Succeeded {
@@ -854,6 +853,13 @@ fn write_send_targets(
         }
     }
     Ok(())
+}
+
+/// Prints every File a send uploaded, in order.
+fn print_uploaded_files(uploaded: &[neha::surface::FileSummary]) {
+    for file in uploaded {
+        println!("  file {} ({})", file.id, file.name);
+    }
 }
 
 /// Follows every Run in a confirmed Group send, reporting all script waits.
@@ -1549,7 +1555,7 @@ fn read_rows(messages: &[MessageView], escape: bool) -> Vec<String> {
         } else {
             format!("[{seq}] {author}: {text}")
         });
-        if let Some(file) = message.file {
+        for file in message.file_ids() {
             let file = file.to_string();
             let file = if escape { escape_text(&file) } else { file };
             rows.push(format!("  file {file}"));

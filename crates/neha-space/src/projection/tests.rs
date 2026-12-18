@@ -142,6 +142,7 @@ fn state_message(id: Id, chat: Id) -> MessageView {
         acting: None,
         text: "history".to_owned(),
         file: None,
+        files: Vec::new(),
         card: None,
         at: Timestamp::UNIX_EPOCH,
         seq: Seq::ZERO,
@@ -4603,6 +4604,7 @@ fn message_row(id: Id, chat: Id, text: &str) -> MessageRow {
         compacted_summary: None,
         automation_json: None,
         bot_id: None,
+        files_json: None,
     }
 }
 

@@ -4173,7 +4173,11 @@ async fn upgrades_a_version_fifty_two_database_to_schema_fifty_three_and_drops_s
 
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        52,
+        "a v52 database is now N-3: it upgrades, but keeps its older reader gate"
+    );
     assert!(
         !table_exists(&mut connection, "space_entities").await,
         "upgrading from v52 to v53 must drop space_entities"
@@ -4365,4 +4369,49 @@ async fn upgrades_a_version_fifty_three_database_to_schema_fifty_four_matching_f
         .await
         .unwrap();
     assert_eq!(run_status, "succeeded");
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_four_database_to_schema_fifty_five_and_adds_message_files() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    async fn message_columns(connection: &mut sqlx::SqliteConnection) -> Vec<String> {
+        sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info('messages')")
+            .fetch_all(connection)
+            .await
+            .unwrap()
+    }
+    assert!(
+        message_columns(&mut connection)
+            .await
+            .iter()
+            .any(|name| name == "files_json"),
+        "a fresh schema must carry messages.files_json"
+    );
+
+    // Simulate a schema 54 database that predates the ordered File list.
+    sqlx::query("ALTER TABLE messages DROP COLUMN files_json")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 54")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '54' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert!(
+        message_columns(&mut connection)
+            .await
+            .iter()
+            .any(|name| name == "files_json"),
+        "upgrading from v54 must add messages.files_json"
+    );
+    migrate(&mut connection).await.unwrap();
 }

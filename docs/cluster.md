@@ -1273,11 +1273,12 @@ consent, preference, and active-run entity tables (`space_settings`,
 `questions.call_index`, `questions.answer_app_context_seq`,
 `questions.answer_app_context_json`, and the concurrent
 `questions_run` index (`questions(space_id, run_id)`), schema 53
-retires the legacy `space_entities` KV table, and schema 54 physically renames
+retires the legacy `space_entities` KV table, schema 54 physically renames
 all 14 remaining `proj_*` tables to their clean canonical names and drops the
-legacy `runs.actions_json` column.
+legacy `runs.actions_json` column, and schema 55 adds the nullable
+`messages.files_json` column for a Message's ordered File list.
 
-When expanding from Space schema 52 or 53, `migrate-schema --expand` runs a
+When expanding from Space schema 53 or 54, `migrate-schema --expand` runs a
 4-phase zero-downtime rename protocol under the schema advisory lock: (1) creates
 the 14 clean tables (PK-only, with forced RLS and runtime grants) plus forward
 mirror triggers (`proj_* -> clean`) and an owner-only `_neha_v54_delete_log`
@@ -1300,25 +1301,26 @@ and `neha_prune_space_events` `SECURITY DEFINER` guards and keeps the
 runtime role's direct `UPDATE` and `DELETE` on `events` so a live N-1 binary
 can still purge an expired Space by direct `DELETE`.
 
-After the expand Job, roll out the schema 54 Pods, wait for every N-1 Space Pod
+After the expand Job, roll out the schema 55 Pods, wait for every N-1 Space Pod
 to exit, and run the contract Job to finish any remaining `messages.bot_id`
 backfill, drop the schema 54 reverse mirror triggers on clean tables first, drop
 all retired Space tables (the 7 Space-local identity tables,
 `proj_message_cursors`, `space_entities`, all 14 legacy `proj_*` tables, and
 any lingering `space_snapshots` table), drop all mirror trigger functions and
 the retired `proj_runs_standing_seq` index, and advance
-the physical and minimum reader versions to Space 54 / Host 16.
+the physical and minimum reader versions to Space 55 / Host 16.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
 | Schema 52 | 52 | 52 |
 | Schema 53 | 53 | 53 |
 | Schema 54 | 54 | 54 |
-| Fresh database | 54 | 54 |
+| Schema 55 | 55 | 55 |
+| Fresh database | 55 | 55 |
 
-Run the schema 54 expand Job before you start schema 54 Pods. A Pod that starts without
+Run the schema 55 expand Job before you start schema 55 Pods. A Pod that starts without
 the owner URL refuses admission when required schema 37, 38, 40, 42, 44, 45, 46,
-48, 49, 50, 51, 52, or 54 objects (including bidirectional mirror triggers while
+48, 49, 50, 51, 52, 54, or 55 objects (including bidirectional mirror triggers while
 any `proj_*` table remains) or the three event-delete guard functions are
 missing and names `migrate-schema --expand` as the repair.
 
@@ -1346,21 +1348,21 @@ an older SQLite source lacks them.
 | Existing Host schema 15 baseline | 15 | 15 |
 | Existing Host schema 14 baseline with schema 15 and 16 objects | 14 | 14 |
 
-Expand accepts Space versions 52 through 54 and Host versions 14 through 16. An
+Expand accepts Space versions 53 through 55 and Host versions 14 through 16. An
 existing Host schema 14 baseline must already carry the Host schema 15 objects;
 a schema 14 baseline missing them is refused and must first pass through a Host
 15 release. Expand changes no physical version, global minimum reader version,
 or per-Space `meta.min_reader_version`.
 
-A schema 54 Pod accepts only Space versions 52 through 54 with schema 37,
+A schema 55 Pod accepts only Space versions 53 through 55 with schema 37,
 schema 38, schema 40, schema 42, schema 44, schema 45, schema 46, schema 48,
-schema 49, schema 50, schema 51, schema 52, and schema 54 objects plus the
+schema 49, schema 50, schema 51, schema 52, schema 54, and schema 55 objects plus the
 event-delete guard functions present.
 Missing objects cause a refusal that names `migrate-schema --expand`.
-Older baselines are refused without an implicit rebaseline to 54.
+Older baselines are refused without an implicit rebaseline to 55.
 
-A schema 53 Pod can restart on 53/53 after expand (and a schema 52 Pod on
-52/52). Both refuse 54/54 as too new.
+A schema 54 Pod can restart on 54/54 after expand (and a schema 53 Pod on
+53/53). Both refuse 55/55 as too new.
 
 Run the contract Job only after every N-1 Space and Host Pod has exited.
 `neha migrate-schema --contract` verifies all expanded objects, valid clean
@@ -1369,8 +1371,8 @@ Pod heartbeats, finishes any remaining `messages.bot_id` backfill, drops reverse
 mirror triggers on clean tables first, drops the 7 retired Space-local identity
 tables, `proj_message_cursors`, `space_entities`, all 14 legacy `proj_*` tables,
 any lingering `space_snapshots` table, all schema 54 mirror functions, and the
-retired `proj_runs_standing_seq` index, advances `neha_schema` to 54/54,
-`host_schema` to 16/16, and every Space's `meta.min_reader_version` to 54. It
+retired `proj_runs_standing_seq` index, advances `neha_schema` to 55/55,
+`host_schema` to 16/16, and every Space's `meta.min_reader_version` to 55. It
 also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`; from
 then on the guards are the only event-deletion paths. Background `events`
 retention pruning activates once `neha_schema.min_reader_version >= 47`, and
@@ -1862,21 +1864,21 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 53/min53 baseline with Host 16/min16,
-or an expanded Space 52/min52 baseline that already has the schema 37, schema
+The target must be a fresh/current Space 55/min55 baseline with Host 16/min16,
+or an expanded Space 54/min54 baseline that already has the schema 37, schema
 38, schema 40, schema 42, schema 44, schema 45, schema 46, schema 47, schema
-48, schema 49, schema 50, schema 51, and schema 52 objects. An expanded Host
+48, schema 49, schema 50, schema 51, schema 52, schema 54, and schema 55 objects. An expanded Host
 15/min15 baseline, or an expanded Host 14/min14 baseline that already has the
 Host schema 12, 13, 14, 15, and 16 objects, is also accepted.
 Other version matrices are refused before any row moves. The per-Space
-`meta.min_reader_version` follows the target Space matrix. An expanded 52/52
+`meta.min_reader_version` follows the target Space matrix. An expanded 54/54
 target accepts Workspace archiving enabled and source ledger rows in `active`,
-`archiving`, or `restoring` state; a schema 52 reader already preserves archive
-wakeups during the v52 to v53 rolling upgrade. Both the 53/53 and expanded 52/52
+`archiving`, or `restoring` state; a schema 54 reader already preserves archive
+wakeups during the v54 to v55 rolling upgrade. Both the 55/55 and expanded 54/54
 targets write active archive deadlines only while archiving is enabled and keep
 in-flight `archiving`/`restoring` resume deadlines even when it is off; a
 source ledger holding only `archived` rows schedules no wakeup. Only a
-historical target older than schema 52 is refused with
+historical target older than schema 54 is refused with
 `migrate-schema --contract` first. The first Space open refreshes the deadline
 from the ledger.
 
@@ -1885,8 +1887,8 @@ target. Dry-run, migration, and resume refuse expanded Host 14/14 or 15/15
 before any target write; otherwise an older Host binary could serve the copied
 seed with password-only sign-in.
 
-`neha migrate-db` accepts a Space source at schema 53 or 54 and refuses schema
-52 or older. It skips transitional `space_snapshots`, ephemeral `space_leases`,
+`neha migrate-db` accepts a Space source at schema 54 or 55 and refuses schema
+53 or older. It skips transitional `space_snapshots`, ephemeral `space_leases`,
 retired `proj_message_cursors`, retired `space_entities`, and the 7 retired Space-local
 identity tables (`tokens`, `sessions`, `device_logins`, `invitations`,
 `invitation_notices`, `authenticators`, `passkeys`). Fresh Space migrations and large `--resume` runs (> 25,000 source rows)
@@ -1894,10 +1896,8 @@ copy rows in bounded chunked transactions (up to 500 rows per transaction) to
 avoid long locks, WAL spikes, and `statement_timeout` failures on large Spaces,
 and purge any partially committed chunks in bounded 5,000-row batches if a
 copy, rebuild, or checksum verification fails. Small `--resume` runs execute in
-a single atomic transaction so a failed resume preserves prior target rows. A certified schema 53 or 54
-source on a 54/54 or expanded 53/53 target copies its rows (mapping schema 53
-`proj_*` tables directly into schema 54 clean tables and dropping retired
-`proj_runs.actions_json`) and verifies sorted SHA-256 checksums
+a single atomic transaction so a failed resume preserves prior target rows. A certified schema 54 or 55
+source on a 55/55 or expanded 54/54 target copies its rows and verifies sorted SHA-256 checksums
 for every business table (including `file_scopes`),
 the schema 38 auxiliary/billing tables, the schema 40 Hosted Compute ledger,
 the schema 42 external channel tables, the schema 44 `background_processes`
@@ -1912,7 +1912,7 @@ schema 52 Batch 2 canonical entity tables (`space_settings`, `space_users`,
 `screen_generations`, `screen_moves`, `active_runs`, `active_run_entries`). A
 source missing any additive table/column rebuilds projections cleanly
 on target; a pruned source (`meta.floor_seq > 0`) whose tables are not
-certified must be upgraded to schema 54 before migrating. A Host schema 14, 15, or 16
+certified must be upgraded to schema 55 before migrating. A Host schema 14, 15, or 16
 source copies `host_spaces.compute_pool` values after validation; a source
 without the column defaults each Space to `default`. A source without the Host
 schema 16 plugin tables starts them empty. FTS tables are skipped.

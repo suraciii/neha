@@ -12,9 +12,9 @@ use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
     BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES,
-    MAX_MESSAGE_PAGE_LIMIT, MESSAGE_PAGINATION_CAPABILITY, MIN_PROTOCOL_VERSION,
-    PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
-    VAULT_SECURE_FORMS_CAPABILITY, parse_client_frame, protocol_version_supported,
+    MAX_MESSAGE_PAGE_LIMIT, MESSAGE_FILES_CAPABILITY, MESSAGE_PAGINATION_CAPABILITY,
+    MIN_PROTOCOL_VERSION, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY,
+    ServerFrame, VAULT_SECURE_FORMS_CAPABILITY, parse_client_frame, protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -634,6 +634,29 @@ async fn handle_socket(
                             .await;
                             continue;
                         }
+                        // Sending several Files is only safe to a caller that
+                        // declared the capability (and was told the Space
+                        // advertises it). A client that does not would lose
+                        // every File after the first if an older Space
+                        // ignored the additive `files` field.
+                        if let CommandCall::MessageSend(message) = &command
+                            && neha::record::canonical_message_files(message.file, &message.files).len()
+                                > 1
+                            && !capabilities.contains(MESSAGE_FILES_CAPABILITY)
+                        {
+                            let _ = send(
+                                &out,
+                                ServerFrame::Error {
+                                    id: Some(id),
+                                    code: ErrorCode::Forbidden,
+                                    message: format!(
+                                        "sending several Files requires the {MESSAGE_FILES_CAPABILITY} capability"
+                                    ),
+                                },
+                            )
+                            .await;
+                            continue;
+                        }
                         let mut context = server.command_context_for_connection(connection.id());
                         context.browser_origin = browser_origin.clone();
                         let command_span = tracing::info_span!(
@@ -808,7 +831,10 @@ fn negotiate_hello(
         // Space answers in the protocol it sent, so the window stays
         // usable when a later release widens it.
         version: hello,
-        capabilities: vec![SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+        capabilities: vec![
+            SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
+            MESSAGE_FILES_CAPABILITY.to_owned(),
+        ],
         release,
     })
 }
@@ -1218,12 +1244,17 @@ mod tests {
 
         let Ok(ServerFrame::Hello {
             version: current_echo,
+            capabilities,
             ..
         }) = negotiate_hello(current, min, current, release.clone())
         else {
             panic!("the current bound inside min..=current is accepted");
         };
         assert_eq!(current_echo, current);
+        assert!(
+            capabilities.contains(&neha::surface::MESSAGE_FILES_CAPABILITY.to_owned()),
+            "the hello advertises the multi-File capability: {capabilities:?}"
+        );
 
         for rejected in [min - 1, current + 1] {
             let Err(ServerFrame::ProtocolError {

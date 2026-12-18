@@ -26,7 +26,7 @@ An MCP server's tool asks only when it writes. A tool the server declares read-o
 
 A Bot can also send a Control request asking you to take control of its Screen. That request is not an Approval: it shows as a Control request Card in the Chat with its two answers. A terminal answers Not now with `neha chat send`, while Take control needs the browser panel. [Watch and control a Bot's Screen](screen.md#take-control) covers it.
 
-Files move through the Bot's shell (`neha file get` and `neha chat send --file`), so they follow the shell action's policy and approval gate; there is no separate File action.
+Files move through the Bot's shell (`neha file get` and `neha chat send --file`), so those actions follow the shell action's policy and approval gate; there is no separate File action. An image attached to the latest Message reaches a Model that reads images directly, with no shell action and no Approval.
 
 The built-in file tools read and write any path the machine's operating-system user can reach, at any depth, following the symlinks and junctions that user's own tools follow. They refuse Neha's own configuration directories, so a Bot cannot change its pairing or the Space's data by accident. [Computers](computer.md#the-local-computers-workspace) covers those directories.
 

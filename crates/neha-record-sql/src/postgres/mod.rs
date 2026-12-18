@@ -34,7 +34,7 @@ pub use schema::{
     v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
     v45_tables_present, v46_schema_present, v48_schema_present, v49_schema_present,
     v50_schema_present, v51_schema_present, v52_schema_present, v54_clean_indexes_valid,
-    v54_schema_present,
+    v54_schema_present, v55_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -232,9 +232,10 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::v51_schema_present(&mut connection).await?
             || !schema::v52_schema_present(&mut connection).await?
             || !schema::v54_schema_present(&mut connection).await?
+            || !schema::v55_schema_present(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, or 54 objects; run migrate-schema --expand before startup"
+                "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, or 55 objects; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }

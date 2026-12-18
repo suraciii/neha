@@ -12,7 +12,7 @@ import ChatModelValue from "../ChatModelValue";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
-import type { ComposerController } from "./useComposer";
+import { type ComposerController, isImageFile } from "./useComposer";
 
 type ComposerProps = Pick<
   ChatViewProps,
@@ -88,6 +88,17 @@ export default function Composer(props: ComposerProps) {
   // A Group's header names the wait and its Question wording names the Group,
   // not the Bot, so the Chat-only notice stays out of a Group composer.
   const notice = () => (props.group || status.queueLabel() ? null : status.sendNotice());
+  const currentModel = () => {
+    const bot = props.bot;
+    const models = props.models;
+    if (!bot || !models) return undefined;
+    return bot.model === null
+      ? models.find((model) => model.is_default)
+      : models.find((model) => model.id === bot.model);
+  };
+  const imagesMayBeIgnored = () =>
+    currentModel()?.reads_images === false &&
+    composer.attachments().some((attachment) => isImageFile(attachment.file));
 
   return (
     <form
@@ -117,22 +128,55 @@ export default function Composer(props: ComposerProps) {
           </div>
         )}
       </Show>
-      <Show when={composer.attachment()} keyed>
-        {(file) => (
-          <div class="attachment">
-            <Icon name="file" size="sm" />
-            <span class="attachment__name">{file.name}</span>
-            <span class="attachment__size">{formatBytes(file.size)}</span>
-            <button
-              class="attachment__remove"
-              type="button"
-              aria-label={t("chat.attachment.remove", { name: file.name })}
-              onClick={() => composer.setAttachment(null)}
-            >
-              <Icon name="x" size="sm" />
-            </button>
-          </div>
-        )}
+      <Show when={composer.attachments().length > 0}>
+        <ul class="attachment-strip" aria-label={t("chat.attachments.label")}>
+          <For each={composer.attachments()}>
+            {(attachment) => (
+              <li class="attachment" title={attachment.file.name}>
+                <Show
+                  when={attachment.previewUrl}
+                  fallback={
+                    <>
+                      <span class="attachment__icon">
+                        <Icon name="file" size="sm" />
+                      </span>
+                      <span class="attachment__name">{attachment.file.name}</span>
+                      <span class="attachment__size">{formatBytes(attachment.file.size)}</span>
+                    </>
+                  }
+                >
+                  {(url) => (
+                    <img class="attachment__image" src={url()} alt={attachment.file.name} />
+                  )}
+                </Show>
+                <button
+                  class="attachment__remove"
+                  type="button"
+                  aria-label={t("chat.attachment.remove", { name: attachment.file.name })}
+                  onClick={() => composer.removeAttachment(attachment.id)}
+                >
+                  <Icon name="x" size="sm" />
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={composer.attachmentNotice() || imagesMayBeIgnored()}>
+        <div class="composer__status">
+          <Show when={composer.attachmentNotice()}>
+            {(text) => (
+              <p class="composer__pending" role="status">
+                {text()}
+              </p>
+            )}
+          </Show>
+          <Show when={imagesMayBeIgnored()}>
+            <p class="composer__pending" role="status">
+              {t("chat.attachments.imagesIgnored")}
+            </p>
+          </Show>
+        </div>
       </Show>
       <Show when={props.busy && (status.queueLabel() || notice())}>
         <div class="composer__status">
@@ -332,6 +376,7 @@ export default function Composer(props: ComposerProps) {
       <input
         ref={composer.setPicker}
         type="file"
+        multiple
         hidden
         disabled={(!props.bot && !props.group) || props.submitting || !canPost()}
         onChange={composer.pick}

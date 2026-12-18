@@ -457,6 +457,18 @@ impl AnthropicBlock {
     }
 }
 
+/// Encodes one image as the base64 content block Anthropic reads.
+fn anthropic_image_block(image: &super::ChatImage) -> Value {
+    serde_json::json!({
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": image.media_type,
+            "data": STANDARD.encode(&image.bytes),
+        },
+    })
+}
+
 /// Builds the body of one Anthropic Messages call and the budget it sends.
 ///
 /// The returned budget is the one the call really sends, so the continuation
@@ -525,12 +537,19 @@ fn anthropic_body<'a>(
             ChatRole::System => {}
             ChatRole::User => {
                 flush_tool_results(&mut messages, &mut tool_results);
+                let mut content = Vec::with_capacity(message.images.len() + 1);
+                if let Some(text) = message.content.as_deref().filter(|text| !text.is_empty()) {
+                    content.push(serde_json::json!({"type": "text", "text": text}));
+                }
+                content.extend(message.images.iter().map(anthropic_image_block));
+                // Anthropic refuses an empty content array; a User turn with
+                // neither text nor pictures keeps its old empty text block.
+                if content.is_empty() {
+                    content.push(serde_json::json!({"type": "text", "text": ""}));
+                }
                 messages.push(serde_json::json!({
                     "role": "user",
-                    "content": [{
-                        "type": "text",
-                        "text": message.content.as_deref().unwrap_or_default(),
-                    }],
+                    "content": content,
                 }));
             }
             ChatRole::Assistant => {
@@ -547,24 +566,18 @@ fn anthropic_body<'a>(
                 }
             }
             ChatRole::Tool => {
-                let content = match &message.image {
-                    Some(image) => serde_json::json!([
-                        {
-                            "type": "text",
-                            "text": message.content.as_deref().unwrap_or_default(),
-                        },
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": image.media_type,
-                                "data": STANDARD.encode(&image.bytes),
-                            },
-                        },
-                    ]),
-                    None => serde_json::Value::String(
+                let content = if message.images.is_empty() {
+                    serde_json::Value::String(
                         message.content.as_deref().unwrap_or_default().to_owned(),
-                    ),
+                    )
+                } else {
+                    let mut blocks = Vec::with_capacity(message.images.len() + 1);
+                    blocks.push(serde_json::json!({
+                        "type": "text",
+                        "text": message.content.as_deref().unwrap_or_default(),
+                    }));
+                    blocks.extend(message.images.iter().map(anthropic_image_block));
+                    serde_json::Value::Array(blocks)
                 };
                 tool_results.push(serde_json::json!({
                     "type": "tool_result",
@@ -659,7 +672,7 @@ fn attach_message_cache_control(messages: &mut [Value]) {
                         .get("text")
                         .and_then(Value::as_str)
                         .is_some_and(|text| !text.trim().is_empty()),
-                    Some("tool_result") => true,
+                    Some("tool_result" | "image") => true,
                     _ => false,
                 }
             }),

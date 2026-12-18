@@ -277,13 +277,23 @@ fn responses_body<'a>(
                 }
                 Vec::new()
             }
-            ChatRole::User => vec![serde_json::json!({
-                "role": "user",
-                "content": [{
+            ChatRole::User => {
+                let mut content = Vec::with_capacity(message.images.len() + 1);
+                content.push(serde_json::json!({
                     "type": "input_text",
                     "text": message.content.as_deref().unwrap_or_default(),
-                }],
-            })],
+                }));
+                content.extend(message.images.iter().map(|image| {
+                    serde_json::json!({
+                        "type": "input_image",
+                        "image_url": image_data_url(image),
+                    })
+                }));
+                vec![serde_json::json!({
+                    "role": "user",
+                    "content": content,
+                })]
+            }
             ChatRole::Assistant => {
                 let text = message.content.as_deref().unwrap_or_default();
                 let mut items = Vec::new();
@@ -303,24 +313,31 @@ fn responses_body<'a>(
                 }
                 items
             }
-            ChatRole::Tool => vec![match &message.image {
-                Some(image) => serde_json::json!({
+            ChatRole::Tool => {
+                let output = if message.images.is_empty() {
+                    serde_json::Value::String(
+                        message.content.as_deref().unwrap_or_default().to_owned(),
+                    )
+                } else {
+                    let mut content = Vec::with_capacity(message.images.len() + 1);
+                    content.push(serde_json::json!({
+                        "type": "input_text",
+                        "text": message.content.as_deref().unwrap_or_default(),
+                    }));
+                    content.extend(message.images.iter().map(|image| {
+                        serde_json::json!({
+                            "type": "input_image",
+                            "image_url": image_data_url(image),
+                        })
+                    }));
+                    serde_json::Value::Array(content)
+                };
+                vec![serde_json::json!({
                     "type": "function_call_output",
                     "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
-                    "output": [
-                        {
-                            "type": "input_text",
-                            "text": message.content.as_deref().unwrap_or_default(),
-                        },
-                        {"type": "input_image", "image_url": image_data_url(image)},
-                    ],
-                }),
-                None => serde_json::json!({
-                    "type": "function_call_output",
-                    "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
-                    "output": message.content.as_deref().unwrap_or_default(),
-                }),
-            }],
+                    "output": output,
+                })]
+            }
         };
         normalized.push(items);
     }

@@ -339,7 +339,7 @@ Several Users and Bots can also share one stream in a Group. [Chat in a Group](g
 
 ## Send a file
 
-A Message can carry one file of up to 32 MiB. Send one and ask the Bot to work on it. This Space now has two Chats, so name the Bot:
+A Message can carry up to 10 files of up to 32 MiB each. Send one or several with `--file` and ask the Bot to work on them. This Space now has two Chats, so name the Bot:
 
 ```bash
 printf 'remember the milk\n' > notes.txt
@@ -350,7 +350,7 @@ target/debug/neha chat send --file notes.txt --bot "$RUNNER_ID" "Read the attach
 
 ## Open a File in the browser
 
-A Bot delivers a File with a Bot Message. Choose a PNG, JPEG, WebP, or GIF preview to open the original image. On a desktop, hover over the preview or focus it with the keyboard to see the name, size, and download control. Touch screens show them below the picture.
+A Bot delivers a File with a Bot Message. Choose a PNG, JPEG, WebP, or GIF preview to open the original image; several images open in one viewer with arrow-key navigation. Audio plays in the Chat with a progress bar and speed controls, and a PDF opens in a preview without saving a copy first. On a desktop, hover over the preview or focus it with the keyboard to see the name, size, and download control. Touch screens show them below the picture.
 
 Every file type keeps a download control, so a downloaded File opens in the application the machine names for its type. The CLI downloads the same File with `neha file get <file-id>`, from an id that `neha chat files` prints.
 

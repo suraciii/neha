@@ -230,7 +230,7 @@ use chats::{
     chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list, group_delete,
     group_leave, group_list, group_show, group_threads_list,
 };
-pub(crate) use chats::{prepare_file, record_prepared_file};
+pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
     computer_delete, computer_execution_policy_set, computer_permission_request, computer_rename,
@@ -2758,6 +2758,7 @@ mod prompt_tests {
             acting: None,
             text: text.to_owned(),
             file: None,
+            files: Vec::new(),
             card: None,
             at,
             seq,
@@ -2860,6 +2861,7 @@ mod prompt_tests {
             acting: None,
             text: text.to_owned(),
             file: None,
+            files: Vec::new(),
             card: None,
             at,
             seq,
@@ -2949,6 +2951,7 @@ mod prompt_tests {
             acting: Some(acting),
             text: text.to_owned(),
             file: None,
+            files: Vec::new(),
             card: None,
             at: Timestamp::UNIX_EPOCH,
             seq: Seq::from_i64(seq).unwrap(),

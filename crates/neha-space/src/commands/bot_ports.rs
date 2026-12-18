@@ -103,6 +103,13 @@ impl BotBlobPort for CommandPlane {
                 .map_err(|error| error.to_string())
         })
     }
+
+    fn vision_picture<'a>(
+        &'a self,
+        sha256: &'a str,
+    ) -> BoxFuture<'a, Option<neha::computer::Picture>> {
+        Box::pin(async move { crate::vision::vision_picture(&self.blobs, sha256).await })
+    }
 }
 
 impl BotSecrets for Secrets {

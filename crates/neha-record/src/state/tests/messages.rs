@@ -192,6 +192,7 @@ fn a_partial_message_scope_refuses_a_cursor_read_even_with_an_overlay_hit() {
         acting: None,
         text: "hello".to_owned(),
         file: None,
+        files: Vec::new(),
         card: None,
         at: neha::time::Timestamp::UNIX_EPOCH,
         seq: seq(4),

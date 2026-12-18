@@ -1148,9 +1148,13 @@ acting: string | null,
  */
 text: string,
 /**
- * The File it carries.
+ * The first File it carries, when any.
  */
 file: string | null,
+/**
+ * Every File it carries, in order; the first is [`Self::file`].
+ */
+files?: Array<string>,
 /**
  * The Card it shows after its text, when a tool's answer carried one.
  */

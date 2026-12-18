@@ -10,6 +10,7 @@ use std::sync::RwLockReadGuard;
 use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::memory::MemoryKind;
+use neha::model::NON_VISION_PICTURE_NOTE;
 use neha::record::{Author, ComputerSharing, Handoff, PlanState, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -18,7 +19,7 @@ use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use super::execute::UnavailableMcp;
 use crate::error::BotError;
 use crate::memory::memory_applies;
-use crate::ports::BotLinksPort;
+use crate::ports::{BotBlobPort, BotLinksPort};
 use neha_record::state::{ComputerView, State, StateCollections as _};
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::{HistoryRequest, HistorySnapshot, HistoryWindowRequest};
@@ -215,7 +216,7 @@ pub fn memory_prompt_for(
 }
 
 /// The File and CLI skill the system prompt carries.
-const FILE_SKILL_PROMPT: &str = "\n\n         Files and Pages: use the shell (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`); read `neha:doc` reference `collaboration` for the full list. A Message with a File carries a `[File id=<uuid> ...]` line naming its id. A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update it with `--page <id>`, and keep CSS and scripts inline because a Page loads nothing from the network. Deliverables: treat your Workspace (usually a `~/.neha/...` folder) as a private draft area and never tell the User to open a file there. Deliver every requested document, spreadsheet, slide deck, image, archive, or report as a File with `neha chat send --file <path>` or a Page with `neha page save`. Write directly into a directory only when the User explicitly asks for that directory on their machine, then name the path.";
+const FILE_SKILL_PROMPT: &str = "\n\n         Files and Pages: use the shell (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`); read `neha:doc` reference `collaboration` for the full list. A `[File id=<uuid> ...]` line names each File. Images in a Message are directly visible to a vision Model; run `neha file get` only to process the original. A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update it with `--page <id>`, and keep CSS and scripts inline because a Page loads nothing from the network. Treat your Workspace (usually a `~/.neha/...` folder) as a private draft area and never tell the User to open a file there. Deliver every requested document, spreadsheet, slide deck, image, archive, or report as a File with `neha chat send --file <path>` or a Page with `neha page save`. Write directly into a directory only when the User explicitly asks for that directory on their machine, then name the path.";
 
 /// The Group reading guidance the system prompt carries.
 ///
@@ -1551,6 +1552,159 @@ pub fn history_messages_from_snapshot(
     history
 }
 
+/// The most pictures one User turn injects into its Model request.
+pub const MAX_TURN_PICTURES: usize = 6;
+
+/// The most JPEG bytes one User turn injects into its Model request.
+pub const MAX_TURN_PICTURE_BYTES: usize = 3 * 1024 * 1024;
+
+/// Whether a File's declared type is one a vision Model can read.
+///
+/// The bytes are checked again by the vision cache; this keeps SVG and types
+/// no encoder supports out of the injection path.
+fn is_vision_image(media_type: &str) -> bool {
+    let media_type = media_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        media_type.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+}
+
+/// Whether the built history has a User entry carrying a File pointer.
+///
+/// The execute path uses this to avoid loading the full history snapshot for
+/// an ordinary text-only turn while still reaching the current-turn attachments
+/// when the history may name one.
+pub fn history_has_file_pointer(history: &[LoopMessage]) -> bool {
+    history.iter().any(|entry| {
+        entry.role == LoopRole::User
+            && entry
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("[File "))
+    })
+}
+
+/// The history entries the current User turn owns.
+///
+/// The turn is the Run's trigger Message when a person wrote it plus the steer
+/// Messages this Run consumed, oldest first. A Message outside the built
+/// history (for example one a summary already replaced) has no entry.
+fn current_turn_user_indices(snapshot: &HistorySnapshot, run_message: Id) -> Vec<(Id, usize)> {
+    let thread = snapshot
+        .message(run_message)
+        .and_then(|message| message.thread_id);
+    let (summary, messages) = history_parts(snapshot, thread);
+    let offset = usize::from(summary.is_some());
+    let indices: HashMap<Id, usize> = messages
+        .iter()
+        .enumerate()
+        .map(|(position, message)| (message.id, position + offset))
+        .collect();
+
+    let mut messages: Vec<&neha_record::state::MessageView> = Vec::new();
+    if let Some(message) = snapshot.message(run_message)
+        && matches!(message.author, Author::User(_))
+    {
+        messages.push(message);
+    }
+    for id in &snapshot.consumed_messages {
+        if let Some(message) = snapshot.message(*id)
+            && matches!(message.author, Author::User(_))
+        {
+            messages.push(message);
+        }
+    }
+    messages.sort_by_key(|message| message.seq);
+    messages.dedup_by_key(|message| message.id);
+    messages
+        .into_iter()
+        .filter_map(|message| indices.get(&message.id).map(|index| (message.id, *index)))
+        .collect()
+}
+
+/// Attaches the current User turn's image attachments to its history entries.
+///
+/// Only a Model that reads images gets pixels, and only for the latest turn:
+/// earlier turns keep their `[File ...]` text pointers. Pictures are taken in
+/// Message and attachment order, at most [`MAX_TURN_PICTURES`] and
+/// [`MAX_TURN_PICTURE_BYTES`] in total; the rest keep their pointers. A
+/// picture the store cannot produce is skipped and never fails the Run.
+pub async fn attach_current_turn_pictures(
+    history: &mut [LoopMessage],
+    snapshot: &HistorySnapshot,
+    run_message: Id,
+    reads_images: bool,
+    blobs: &dyn BotBlobPort,
+) {
+    let turn = current_turn_user_indices(snapshot, run_message);
+    if !reads_images {
+        // A non-vision Model gets one note for the current turn instead of
+        // pixels. No blob is read and earlier turns keep their pointers only.
+        for (id, index) in &turn {
+            let Some(message) = snapshot.message(*id) else {
+                continue;
+            };
+            let Some(entry) = history.get_mut(*index) else {
+                continue;
+            };
+            if entry.role != LoopRole::User
+                || !snapshot
+                    .file_views(message)
+                    .iter()
+                    .any(|file| is_vision_image(&file.media_type))
+            {
+                continue;
+            }
+            let content = entry.content.get_or_insert_default();
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            content.push_str(NON_VISION_PICTURE_NOTE);
+            break;
+        }
+        return;
+    }
+    let mut total_bytes = 0usize;
+    let mut attached = 0usize;
+    for (id, index) in &turn {
+        if attached >= MAX_TURN_PICTURES {
+            break;
+        }
+        let Some(message) = snapshot.message(*id) else {
+            continue;
+        };
+        let Some(entry) = history.get_mut(*index) else {
+            continue;
+        };
+        if entry.role != LoopRole::User {
+            continue;
+        }
+        for file in snapshot.file_views(message) {
+            if attached >= MAX_TURN_PICTURES {
+                break;
+            }
+            if !is_vision_image(&file.media_type) {
+                continue;
+            }
+            let Some(picture) = blobs.vision_picture(&file.sha256).await else {
+                continue;
+            };
+            if total_bytes.saturating_add(picture.bytes.len()) > MAX_TURN_PICTURE_BYTES {
+                continue;
+            }
+            total_bytes += picture.bytes.len();
+            attached += 1;
+            entry.pictures.push(picture);
+        }
+    }
+}
+
 /// The span a history compaction replaces, when it takes one.
 pub struct CompactionSpan {
     /// The Messages the summary request reads.
@@ -2096,6 +2250,7 @@ pub fn delivery_text(run: &neha_record::state::RunView) -> String {
 
 #[cfg(test)]
 mod tests {
+    use neha::computer::Picture;
     use neha::record::{Event, EventKind, Handoff};
     use neha::seq::Seq;
     use neha::time::Timestamp;
@@ -2103,6 +2258,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::ports::BotBlobPort;
 
     #[test]
     fn the_management_prompt_points_at_the_guide_with_the_approval_boundary() {
@@ -3112,6 +3268,393 @@ mod tests {
             Some(run_message),
             &HashMap::new(),
         )
+    }
+
+    /// A blob store that answers vision reads with fixed pictures and records
+    /// which digests were asked for.
+    struct FakeVisionBlobs {
+        pictures: HashMap<String, Picture>,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeVisionBlobs {
+        fn new(pictures: &[(&str, Picture)]) -> Self {
+            Self {
+                pictures: pictures
+                    .iter()
+                    .map(|(sha, picture)| ((*sha).to_owned(), picture.clone()))
+                    .collect(),
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl BotBlobPort for FakeVisionBlobs {
+        fn get<'a>(
+            &'a self,
+            _digest: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<Vec<u8>, String>> {
+            Box::pin(async { Err("not read".to_owned()) })
+        }
+
+        fn put_slice<'a>(
+            &'a self,
+            _bytes: &'a [u8],
+        ) -> futures_util::future::BoxFuture<'a, Result<String, String>> {
+            Box::pin(async { Err("not written".to_owned()) })
+        }
+
+        fn vision_picture<'a>(
+            &'a self,
+            sha256: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Option<Picture>> {
+            self.calls.lock().unwrap().push(sha256.to_owned());
+            let picture = self.pictures.get(sha256).cloned();
+            Box::pin(async move { picture })
+        }
+    }
+
+    /// A valid lowercase hex SHA-256 for a test File.
+    fn test_sha(tag: &str) -> String {
+        neha::blob::digest(tag.as_bytes())
+    }
+
+    fn picture_of_len(len: usize, tag: u8) -> Picture {
+        Picture {
+            media_type: "image/jpeg",
+            bytes: vec![tag; len],
+            width: 2,
+            height: 2,
+            display_width: 2,
+            display_height: 2,
+        }
+    }
+
+    /// Adds one File row to the fixture and returns its id.
+    fn add_file(fixture: &mut Fixture, name: &str, media_type: &str, sha: &str, seq: i64) -> Id {
+        let file = Id::new();
+        apply(
+            &mut fixture.state,
+            EventKind::FileAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "file": file,
+                "chat": fixture.chat,
+                "name": name,
+                "media_type": media_type,
+                "size": 10,
+                "sha256": sha,
+            }),
+            seq,
+        );
+        file
+    }
+
+    /// Adds one User Message carrying `files` and returns its id.
+    fn add_user_message(fixture: &mut Fixture, text: &str, files: &[Id], seq: i64) -> Id {
+        let message = Id::new();
+        apply(
+            &mut fixture.state,
+            EventKind::MessageAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "message": message,
+                "chat": fixture.chat,
+                "text": text,
+                "file": files.first(),
+                "files": files,
+            }),
+            seq,
+        );
+        message
+    }
+
+    fn snapshot_of(
+        fixture: &Fixture,
+        run_message: Id,
+        cutoff: i64,
+        consumed: Vec<Id>,
+    ) -> HistorySnapshot {
+        let thread = fixture
+            .state
+            .message(run_message, fixture.chat)
+            .and_then(|message| message.thread_id);
+        HistorySnapshot::from_state(
+            HistoryRequest {
+                run: fixture.run,
+                chat: fixture.chat,
+                thread,
+                group: false,
+                bot: fixture.bot,
+                acting: fixture.owner,
+                after: Seq::ZERO,
+                cutoff: Seq::from_i64(cutoff).unwrap(),
+                run_seq: Seq::from_i64(cutoff).unwrap(),
+                subagent: None,
+                message_ids: consumed,
+                run_ids: Vec::new(),
+                include_subagent_catalog: false,
+            },
+            &fixture.state,
+        )
+    }
+
+    #[tokio::test]
+    async fn only_the_current_turn_injects_six_pictures_and_keeps_every_file_pointer() {
+        let mut fixture = fixture(false, false);
+        let sha_old = test_sha("old");
+        let old_file = add_file(&mut fixture, "old.png", "image/png", &sha_old, 8);
+        add_user_message(&mut fixture, "older turn", &[old_file], 9);
+        let mut files = Vec::new();
+        let mut pictures = vec![(sha_old.clone(), picture_of_len(8, 0xff))];
+        for index in 0..8_u8 {
+            let sha = test_sha(&format!("image-{index}"));
+            files.push(add_file(
+                &mut fixture,
+                &format!("image-{index}.png"),
+                "image/png",
+                &sha,
+                10 + i64::from(index),
+            ));
+            pictures.push((sha, picture_of_len(8, index)));
+        }
+        // A file that is not a safe raster is never read for vision, though
+        // it keeps its text pointer like every other attachment.
+        let sha_svg = test_sha("svg");
+        files.push(add_file(
+            &mut fixture,
+            "diagram.svg",
+            "image/svg+xml",
+            &sha_svg,
+            18,
+        ));
+        pictures.push((sha_svg.clone(), picture_of_len(8, 0xee)));
+        let trigger = add_user_message(&mut fixture, "latest turn", &files, 19);
+        fixture.state.runs.get_mut(&fixture.run).unwrap().message = trigger;
+
+        let snapshot = snapshot_of(&fixture, trigger, 20, Vec::new());
+        let mut history = history_messages_from_snapshot(
+            &snapshot,
+            &fixture.state,
+            Some(trigger),
+            &HashMap::new(),
+        );
+        let entries: Vec<(&str, Picture)> = pictures
+            .iter()
+            .map(|(sha, picture)| (sha.as_str(), picture.clone()))
+            .collect();
+        let blobs = FakeVisionBlobs::new(&entries);
+
+        super::attach_current_turn_pictures(&mut history, &snapshot, trigger, true, &blobs).await;
+
+        // The earlier turn keeps only its text pointer.
+        let old_entry = history
+            .iter()
+            .find(|entry| {
+                entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("older turn"))
+            })
+            .expect("the older turn is in history");
+        assert!(
+            old_entry.pictures.is_empty(),
+            "an earlier turn gets no pixels"
+        );
+        assert!(
+            old_entry
+                .content
+                .as_deref()
+                .unwrap()
+                .contains(&format!("[File id={} name=\"old.png\"", old_file))
+        );
+        assert!(
+            !blobs.calls().contains(&sha_old),
+            "an earlier turn's File is not even loaded: {:?}",
+            blobs.calls()
+        );
+
+        let latest = history
+            .iter()
+            .find(|entry| {
+                entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("latest turn"))
+            })
+            .expect("the latest turn is in history");
+        assert_eq!(latest.role, LoopRole::User);
+        assert_eq!(latest.pictures.len(), super::MAX_TURN_PICTURES);
+        for (index, picture) in latest.pictures.iter().enumerate() {
+            assert_eq!(picture.bytes, vec![index as u8; 8]);
+        }
+        let calls = blobs.calls();
+        assert_eq!(
+            calls,
+            (0..6)
+                .map(|index| test_sha(&format!("image-{index}")))
+                .collect::<Vec<_>>(),
+            "only the first six raster images are loaded, in order"
+        );
+        assert!(!calls.contains(&sha_svg));
+        let text = latest.content.as_deref().unwrap();
+        assert_eq!(
+            text.matches("[File id=").count(),
+            files.len(),
+            "every attachment keeps its text pointer: {text}"
+        );
+        for index in 0..8 {
+            assert!(
+                text.contains(&format!("name=\"image-{index}.png\"")),
+                "the pointer for image-{index} stays: {text}"
+            );
+        }
+        assert!(text.contains("name=\"diagram.svg\""), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_steer_shares_the_turn_cap_and_the_three_mib_budget() {
+        let mut fixture = fixture(false, false);
+        let sha_a = test_sha("a");
+        let sha_b = test_sha("b");
+        let sha_c = test_sha("c");
+        let sha_d = test_sha("d");
+        let sha_steer = test_sha("steer");
+        let trigger_files: Vec<Id> = vec![
+            add_file(&mut fixture, "a.png", "image/png", &sha_a, 8),
+            add_file(&mut fixture, "b.png", "image/png", &sha_b, 9),
+            add_file(&mut fixture, "c.png", "image/png", &sha_c, 10),
+            add_file(&mut fixture, "d.png", "image/png", &sha_d, 11),
+        ];
+        let trigger = add_user_message(&mut fixture, "look", &trigger_files, 12);
+        let steer_file = add_file(&mut fixture, "steer.png", "image/png", &sha_steer, 13);
+        let steer = add_user_message(&mut fixture, "and this one", &[steer_file], 14);
+        fixture.state.runs.get_mut(&fixture.run).unwrap().message = trigger;
+
+        let size = 1024 * 1024;
+        let blobs = FakeVisionBlobs::new(&[
+            (&sha_a, picture_of_len(size, 1)),
+            (&sha_b, picture_of_len(size, 2)),
+            (&sha_c, picture_of_len(size * 2, 3)),
+            (&sha_d, picture_of_len(size, 4)),
+            (&sha_steer, picture_of_len(100 * 1024, 5)),
+        ]);
+        let snapshot = snapshot_of(&fixture, trigger, 20, vec![steer]);
+        let mut history = history_messages_from_snapshot(
+            &snapshot,
+            &fixture.state,
+            Some(trigger),
+            &HashMap::new(),
+        );
+
+        super::attach_current_turn_pictures(&mut history, &snapshot, trigger, true, &blobs).await;
+
+        let trigger_entry = history
+            .iter()
+            .find(|entry| {
+                entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("look"))
+            })
+            .expect("the trigger is in history");
+        assert_eq!(
+            trigger_entry.pictures.len(),
+            3,
+            "the 2 MiB picture is skipped and the next 1 MiB picture fits"
+        );
+        assert_eq!(
+            trigger_entry
+                .pictures
+                .iter()
+                .map(|picture| picture.bytes.len())
+                .sum::<usize>(),
+            3 * size
+        );
+        let steer_entry = history
+            .iter()
+            .find(|entry| {
+                entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("and this one"))
+            })
+            .expect("the consumed steer is in history");
+        assert!(
+            steer_entry.pictures.is_empty(),
+            "the turn budget is already spent, so the steer's picture is skipped"
+        );
+        assert_eq!(
+            blobs.calls(),
+            vec![sha_a, sha_b, sha_c, sha_d, sha_steer],
+            "the steer is part of the current turn"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_vision_model_loads_no_pictures() {
+        let mut fixture = fixture(false, false);
+        let sha_one = test_sha("one");
+        let file = add_file(&mut fixture, "one.png", "image/png", &sha_one, 8);
+        let trigger = add_user_message(&mut fixture, "look", &[file], 9);
+        fixture.state.runs.get_mut(&fixture.run).unwrap().message = trigger;
+        let blobs = FakeVisionBlobs::new(&[(&sha_one, picture_of_len(8, 1))]);
+        let snapshot = snapshot_of(&fixture, trigger, 20, Vec::new());
+        let mut history = history_messages_from_snapshot(
+            &snapshot,
+            &fixture.state,
+            Some(trigger),
+            &HashMap::new(),
+        );
+
+        super::attach_current_turn_pictures(&mut history, &snapshot, trigger, false, &blobs).await;
+
+        assert!(history.iter().all(|entry| entry.pictures.is_empty()));
+        assert!(
+            blobs.calls().is_empty(),
+            "no blob is read for a non-vision Model"
+        );
+        assert!(
+            history.iter().any(|entry| entry
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("name=\"one.png\""))),
+            "the text pointer stays"
+        );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|entry| entry
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| { text.contains(neha::model::NON_VISION_PICTURE_NOTE) }))
+                .count(),
+            1,
+            "the current turn carries the non-vision note once"
+        );
+    }
+
+    #[test]
+    fn a_file_pointer_marks_when_the_snapshot_may_carry_an_attachment() {
+        let plain = LoopMessage::user("hello");
+        assert!(!history_has_file_pointer(&[plain]));
+        let attached =
+            LoopMessage::user("[File id=00000000-0000-0000-0000-000000000001 name=\"a.png\"]");
+        assert!(history_has_file_pointer(&[attached]));
+    }
+
+    #[test]
+    fn vision_image_types_ignore_case_and_parameters() {
+        assert!(is_vision_image("Image/PNG; charset=binary"));
+        assert!(is_vision_image("image/jpeg"));
+        assert!(!is_vision_image("image/svg+xml"));
+        assert!(!is_vision_image("text/plain"));
     }
 
     #[test]

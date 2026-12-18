@@ -225,7 +225,7 @@ export interface ChatViewProps {
   // stays where the User left it.
   onSend: (
     text: string,
-    file: File | null,
+    files: File[],
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,

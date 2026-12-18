@@ -435,6 +435,7 @@ mod tests {
             acting: None,
             text: String::new(),
             file: None,
+            files: Vec::new(),
             card: None,
             at,
             seq: Seq::from_i64(seq).expect("a non-negative cursor"),

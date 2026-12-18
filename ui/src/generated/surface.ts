@@ -1912,13 +1912,21 @@ export type MessageSend = {
  */
 chat: string,
 /**
- * The Message text, empty only when the Message carries a File.
+ * The Message text, empty only when the Message carries no File.
  */
 text: string,
 /**
- * The File the Message carries.
+ * The first File the Message carries, for Clients written before `files`.
  */
 file?: string | null,
+/**
+ * Every File the Message carries, in order.
+ *
+ * The Space accepts this list and the legacy `file`; when both are given
+ * they are merged into one canonical list with `file` first. A send that
+ * names only `file` carries that single File.
+ */
+files?: Array<string>,
 /**
  * The directory this run works in; absent means the Bot's Workspace.
  */

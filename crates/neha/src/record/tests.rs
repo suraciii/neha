@@ -4,7 +4,7 @@ use super::{
     EventDataError, EventDraft, EventKind, FileAdded, FileError, GroupCanvasSaved, Handoff,
     MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES,
     MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
-    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
+    MAX_MESSAGE_FILES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
     MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
     MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MessageAdded, PAGE_CARD_KIND, PluginInstalled,
     PluginReported, QUESTION_CARD_KIND, QuestionDecision, QuestionInput, RetiredField, RunAccess,
@@ -16,6 +16,7 @@ use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+use crate::record::canonical_message_files;
 use crate::vault::{VaultBots, VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate};
 
 #[test]
@@ -600,6 +601,7 @@ fn a_handoff_stops_at_the_hard_ceiling() {
         chat: Id::new(),
         text: "continue".to_owned(),
         file: None,
+        files: Vec::new(),
         run: Some(run),
         runs: vec![target],
         mentions: vec![target],
@@ -632,6 +634,7 @@ fn a_handoff_may_return_to_a_bot_on_its_path() {
         chat: Id::new(),
         text: "return".to_owned(),
         file: None,
+        files: Vec::new(),
         run: Some(Id::new()),
         runs: vec![Id::new()],
         mentions: vec![source],
@@ -1720,6 +1723,104 @@ fn a_message_carries_its_automation_under_the_newer_version() {
     assert_eq!(
         added.automation.as_ref().map(|a| a.name.as_str()),
         Some("Stretch break")
+    );
+}
+
+#[test]
+fn a_message_carries_several_files_under_version_five_and_older_messages_stay_valid() {
+    let (first, second) = (Id::new(), Id::new());
+    let data = serde_json::json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "",
+        "file": first,
+        "files": [first, second],
+    });
+    // Version 5 carries the File list; older versions refuse the field.
+    for version in [1, 2, 3, 4] {
+        assert!(
+            matches!(
+                EventKind::MessageAdded.check_version(version, &data),
+                Err(EventDataError::Data(_))
+            ),
+            "version {version} carries no File list"
+        );
+    }
+    assert!(EventKind::MessageAdded.check_version(5, &data).is_ok());
+    let EventData::MessageAdded(added) = EventKind::MessageAdded.decode(&data).unwrap() else {
+        panic!("expected a Message");
+    };
+    assert_eq!(added.file, Some(first));
+    assert_eq!(added.files, vec![first, second]);
+    assert!(added.validate().is_ok());
+
+    // A Message written before `files` existed keeps its single File.
+    let legacy = serde_json::json!({
+        "message": Id::new(),
+        "chat": Id::new(),
+        "text": "one file",
+        "file": first,
+    });
+    assert!(EventKind::MessageAdded.check_version(4, &legacy).is_ok());
+    let EventData::MessageAdded(added) = EventKind::MessageAdded.decode(&legacy).unwrap() else {
+        panic!("expected a Message");
+    };
+    assert_eq!(added.file, Some(first));
+    assert!(added.files.is_empty());
+    assert!(added.validate().is_ok());
+}
+
+#[test]
+fn a_message_file_list_is_bounded_deduplicated_and_names_its_first_file() {
+    let file = Id::new();
+    let other = Id::new();
+    let message = |file, files| MessageAdded {
+        message: Id::new(),
+        chat: Id::new(),
+        text: String::new(),
+        file,
+        files,
+        run: None,
+        runs: Vec::new(),
+        mentions: Vec::new(),
+        all_bots: false,
+        reply_to: None,
+        card: None,
+        app_context: Vec::new(),
+        handoff: None,
+        automation: None,
+    };
+    assert!(message(Some(file), vec![file, other]).validate().is_ok());
+    assert!(message(None, vec![file, other]).validate().is_ok());
+    assert!(
+        message(Some(file), vec![file, file]).validate().is_err(),
+        "a Message lists a File once"
+    );
+    assert!(
+        message(Some(other), vec![file, other]).validate().is_err(),
+        "the legacy file is the first listed File"
+    );
+    assert!(
+        message(None, vec![file; MAX_MESSAGE_FILES + 1])
+            .validate()
+            .is_err(),
+        "more Files than a Message carries"
+    );
+
+    // The canonical list keeps the list's order and puts a legacy `file` that
+    // is missing from it first.
+    assert_eq!(canonical_message_files(Some(file), &[]), vec![file]);
+    assert_eq!(
+        canonical_message_files(Some(file), &[other, other]),
+        vec![file, other]
+    );
+    assert_eq!(
+        canonical_message_files(Some(other), &[file, other]),
+        vec![file, other]
+    );
+    assert_eq!(
+        canonical_message_files(None, &[file, other, file]),
+        vec![file, other]
     );
 }
 

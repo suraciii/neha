@@ -707,6 +707,7 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
                 chat: cluster.chat_id,
                 text: format!("CHAOS_RUN:{marker}"),
                 file: None,
+                files: Vec::new(),
                 cwd: None,
                 cwd_writable: None,
                 mentions: Vec::new(),

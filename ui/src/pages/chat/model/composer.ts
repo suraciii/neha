@@ -3,6 +3,7 @@
 // back; a lost acknowledgement is not a refusal, so the draft stays.
 import type { StoreSetter } from "solid-js";
 import type {
+  CommandArgs,
   Commands,
   Conversation,
   FileSummary,
@@ -50,7 +51,7 @@ export interface ComposerDeps {
 export interface Composer {
   sendMessage(
     text: string,
-    file: File | null,
+    files: File[],
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
@@ -60,7 +61,7 @@ export interface Composer {
 export function createComposer(deps: ComposerDeps): Composer {
   async function sendMessage(
     text: string,
-    file: File | null,
+    files: File[],
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
@@ -68,7 +69,11 @@ export function createComposer(deps: ComposerDeps): Composer {
     const chat = deps.activeConversation();
     if (!chat || deps.chat.submitting) return "failed";
     if (!isGroup(chat) && !deps.chat.activeBot) return "failed";
-    if (!text && !file) return "failed";
+    if (!text && files.length === 0) return "failed";
+    if (files.length > 1 && !(deps.commands.supportsMessageFiles?.() ?? true)) {
+      deps.updateShell({ error: { key: "error.multipleFilesUnsupported" } });
+      return "failed";
+    }
     const generation = deps.epochs.run();
     const replyTo = route?.replyTo ?? null;
     const replied = replyTo ? deps.chat.messages.find((message) => message.id === replyTo) : null;
@@ -85,24 +90,19 @@ export function createComposer(deps: ComposerDeps): Composer {
 
     deps.updateChat({ submitting: true });
     deps.updateShell({ error: null });
-    let uploaded: FileSummary | null = null;
-    if (file) {
-      uploaded = await upload(chat, file, generation);
-      // The reader moved on before the Message left: the File the Space took
-      // belongs to no Message, and nothing was sent, so the composer of the
-      // Chat the reader left takes its text back.
-      if (!deps.isCurrentChat(chat, generation)) return "failed";
-      if (!uploaded) {
-        deps.updateChat({ submitting: false });
-        return "failed";
-      }
-      const saved = uploaded;
-      deps.setChatState((draft) => {
-        draft.files[saved.id] = saved;
-      });
+    const uploaded = await uploadAll(chat, files, generation);
+    if (uploaded === null) {
+      if (deps.isCurrentChat(chat, generation)) deps.updateChat({ submitting: false });
+      return "failed";
     }
+    const ids = uploaded.map((file) => file.id);
+    const first = ids[0] ?? null;
+    // The reader moved on before the Message left: the Files the Space took
+    // belong to no Message, and nothing was sent, so the composer of the
+    // Chat the reader left takes its text back.
+    if (!deps.isCurrentChat(chat, generation)) return "failed";
 
-    const optimistic: Message = {
+    const optimistic = {
       id: `optimistic-${Date.now()}`,
       chat: chat.id,
       author: { kind: "user", id: deps.accountId() ?? "" },
@@ -116,23 +116,25 @@ export function createComposer(deps: ComposerDeps): Composer {
       all_bots: route?.allBots === true,
       reply_to: replyTo,
       ...(threadId ? { thread_id: threadId } : {}),
-      file: uploaded?.id ?? null,
-    };
+      file: first,
+      files: ids,
+    } as Message & { files?: string[] | null };
     deps.setChatState((draft) => {
       draft.messages.push(optimistic);
     });
     setPreview(deps.setChatState, chat.id, previewOf(optimistic));
     try {
-      const result = await deps.commands.command("message_send", {
+      const args: CommandArgs<"message_send"> & { files?: string[] } = {
         chat: chat.id,
         text,
-        ...(uploaded ? { file: uploaded.id } : {}),
+        ...(first !== null ? { file: first, files: ids } : {}),
         ...(route?.mentions && route.mentions.length > 0 ? { mentions: route.mentions } : {}),
         ...(route?.allBots ? { all_bots: true } : {}),
         ...(route?.replyTo ? { reply_to: route.replyTo } : {}),
         ...(inFlightMode ? { in_flight_mode: inFlightMode } : {}),
         ...(appContext.length > 0 ? { app_context: appContext } : {}),
-      });
+      };
+      const result = await deps.commands.command("message_send", args);
       // The Space accepted the Message and named every Run it queued or
       // resumed. A queued target carries its place; a resumed Run continues.
       if (!deps.isCurrentChat(chat, generation)) return "sent";
@@ -178,6 +180,24 @@ export function createComposer(deps: ComposerDeps): Composer {
   // and never answered may have been recorded all the same.
   function lostAcknowledgement(reason: unknown): boolean {
     return reason instanceof ProtocolError && !reason.certain;
+  }
+
+  // Uploads one File, or shows why that failed and resolves null.
+  async function uploadAll(
+    chat: Conversation,
+    files: File[],
+    generation: number,
+  ): Promise<FileSummary[] | null> {
+    const uploaded: FileSummary[] = [];
+    for (const file of files) {
+      const saved = await upload(chat, file, generation);
+      if (saved === null) return null;
+      uploaded.push(saved);
+      deps.setChatState((draft) => {
+        draft.files[saved.id] = saved;
+      });
+    }
+    return uploaded;
   }
 
   // Uploads one File, or shows why that failed and resolves null.

@@ -69,7 +69,7 @@ zeroize.workspace = true
 
 # The screen: pixels and JPEG on every machine the desktop runs on, input only
 # on a machine with an X server to inject into.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+image.workspace = true
 vt100 = "0.18"
 
 [target.'cfg(unix)'.dependencies]

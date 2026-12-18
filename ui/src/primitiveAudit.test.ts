@@ -69,6 +69,8 @@ const GENERAL_PRIMITIVES = new Set(
 const DOMAIN_COMPOSITES: Readonly<Record<string, string>> = {
   AnswerCards:
     "approval, credential, question, and takeover cards model record entities from @/shared/api",
+  AudioPlayer:
+    "the audio player reads FileSummary from @/shared/api and the desktop save/open bridge",
   BackgroundProcesses: "the process panel reads Commands and process records from @/shared/api",
   BotAvatar: "draws and edits Bot pictures from @/shared/api types",
   DesktopUpdateFooter: "the desktop shell updater is bound to the @/shared/desktop bridge",

@@ -6,6 +6,8 @@
 //! ([`encode_picture`]), and the decode helpers below validate the bytes a wire
 //! or record carries, so a picture's scale and its clicks can never disagree.
 
+use image::ImageDecoder as _;
+
 pub use neha::computer::{Picture, map_to_display};
 
 /// The media type every picture has.
@@ -259,6 +261,223 @@ pub fn encode_image(
     })
 }
 
+/// The longest edge a picture sent to a vision Model keeps, in pixels.
+///
+/// A vision Model reads more pixels than a screenshot mapping needs; these
+/// pictures are never used to map coordinates back to a display.
+pub const VISION_MAX_EDGE: u32 = 1568;
+
+/// The largest vision picture this build encodes, in bytes.
+///
+/// A picture is re-encoded or shrunk until it fits; a source that cannot fit
+/// even small is an error rather than an oversized request.
+pub const VISION_MAX_PICTURE_BYTES: usize = 300 * 1024;
+
+/// The longest edge a source image may have when it is decoded for vision.
+///
+/// A phone photo is larger than the picture a Model reads, but a decoder must
+/// still be bounded: a small compressed image can expand without limit.
+const VISION_SOURCE_MAX_EDGE: u32 = 16_384;
+
+/// The largest allocation one bounded vision decode may ask for.
+const VISION_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
+
+/// The JPEG quality a vision picture is first encoded at.
+const VISION_QUALITY: u8 = 82;
+
+/// The lowest JPEG quality a vision picture degrades to before it shrinks.
+const VISION_MIN_QUALITY: u8 = 42;
+
+/// The longest edge a fallback original JPEG may have when it is read.
+///
+/// The standard cache is always within [`VISION_MAX_EDGE`]. When standardization
+/// fails, the plan allows the original JPEG of at most
+/// [`VISION_FALLBACK_MAX_BYTES`] to stand in for it; a larger edge than this is
+/// refused so a decoder never allocates without bound.
+const VISION_FALLBACK_MAX_EDGE: u32 = 4096;
+
+/// The largest original JPEG that may stand in for a standard vision picture.
+pub const VISION_FALLBACK_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// The JPEG orientation stored in an image's EXIF metadata.
+///
+/// The decoder reports the rotation the pixels still need, so the oriented
+/// picture is the one the User sees and the one a vision Model should read.
+fn decode_with_orientation(
+    bytes: &[u8],
+    format: image::ImageFormat,
+    max_edge: u32,
+    max_alloc: u64,
+    max_bytes: usize,
+) -> Result<image::DynamicImage, String> {
+    if bytes.is_empty() {
+        return Err("the image is empty".to_owned());
+    }
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "the image is {} bytes, larger than {max_bytes}",
+            bytes.len()
+        ));
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_edge);
+    limits.max_image_height = Some(max_edge);
+    limits.max_alloc = Some(max_alloc);
+    reader.limits(limits);
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|error| format!("the image could not be decoded: {error}"))?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(decoder)
+        .map_err(|error| format!("the image could not be decoded: {error}"))?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
+/// The size a vision picture keeps once its longest edge is capped.
+fn vision_fit(width: u32, height: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= VISION_MAX_EDGE {
+        return (width, height);
+    }
+    let scale = f64::from(VISION_MAX_EDGE) / f64::from(longest);
+    (
+        ((f64::from(width) * scale).round() as u32).max(1),
+        ((f64::from(height) * scale).round() as u32).max(1),
+    )
+}
+
+/// Encodes the JPEG bytes of one vision picture, degrading quality and then
+/// size until it fits the standard vision budget.
+fn encode_vision_jpeg(
+    source: &image::RgbImage,
+    display_width: u32,
+    display_height: u32,
+) -> Result<Picture, String> {
+    let mut width = source.width();
+    let mut height = source.height();
+    loop {
+        let frame = if (width, height) == (source.width(), source.height()) {
+            source.clone()
+        } else {
+            image::imageops::resize(source, width, height, image::imageops::FilterType::Triangle)
+        };
+        let mut quality = VISION_QUALITY;
+        loop {
+            let mut bytes = Vec::new();
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality);
+            encoder
+                .encode_image(&frame)
+                .map_err(|error| format!("the picture could not be encoded: {error}"))?;
+            if bytes.len() <= VISION_MAX_PICTURE_BYTES {
+                return Ok(Picture {
+                    media_type: MEDIA_TYPE,
+                    bytes,
+                    width,
+                    height,
+                    display_width,
+                    display_height,
+                });
+            }
+            if quality <= VISION_MIN_QUALITY {
+                break;
+            }
+            quality = quality.saturating_sub(10).max(VISION_MIN_QUALITY);
+        }
+        if width <= 256 && height <= 256 {
+            return Err(format!(
+                "the vision picture stays larger than {VISION_MAX_PICTURE_BYTES} bytes"
+            ));
+        }
+        width = (width * 3 / 4).max(1);
+        height = (height * 3 / 4).max(1);
+    }
+}
+
+/// Encodes one recognized raster image as the standard JPEG a vision Model reads.
+///
+/// The source may be a PNG, JPEG, WebP, or GIF; its EXIF orientation is
+/// applied, its longest edge is capped at [`VISION_MAX_EDGE`], and it is
+/// re-encoded at JPEG quality 82 (lower when needed) until it fits within
+/// [`VISION_MAX_PICTURE_BYTES`]. The returned picture's width and height are
+/// the encoded size and its display size is the orientation-corrected source
+/// size.
+pub fn encode_vision(bytes: &[u8]) -> Result<Picture, String> {
+    let format = neha::computer::picture_format(bytes)
+        .ok_or_else(|| "the image is not a PNG, JPEG, WebP, or GIF".to_owned())?;
+    let format = match format {
+        neha::computer::PictureFormat::Png => image::ImageFormat::Png,
+        neha::computer::PictureFormat::Jpeg => image::ImageFormat::Jpeg,
+        neha::computer::PictureFormat::WebP => image::ImageFormat::WebP,
+        neha::computer::PictureFormat::Gif => image::ImageFormat::Gif,
+    };
+    let decoded = decode_with_orientation(
+        bytes,
+        format,
+        VISION_SOURCE_MAX_EDGE,
+        VISION_DECODE_ALLOC,
+        usize::MAX,
+    )?;
+    let display_width = decoded.width();
+    let display_height = decoded.height();
+    if display_width == 0 || display_height == 0 {
+        return Err("the image has no pixels".to_owned());
+    }
+    let (target_width, target_height) = vision_fit(display_width, display_height);
+    let rgb = decoded.to_rgb8();
+    let frame = if (target_width, target_height) == (display_width, display_height) {
+        rgb
+    } else {
+        image::imageops::resize(
+            &rgb,
+            target_width,
+            target_height,
+            image::imageops::FilterType::Triangle,
+        )
+    };
+    encode_vision_jpeg(&frame, display_width, display_height)
+}
+
+/// Reads a standard vision cache or fallback original JPEG into a picture.
+///
+/// The standard cache is a JPEG within [`VISION_MAX_EDGE`] and
+/// [`VISION_MAX_PICTURE_BYTES`]. A fallback original may be larger in both
+/// bounds, up to `VISION_FALLBACK_MAX_EDGE` and
+/// [`VISION_FALLBACK_MAX_BYTES`], and its EXIF orientation is applied so the
+/// Model reads the same orientation a viewer shows. Non-JPEG bytes and bytes
+/// outside those bounds yield `None`.
+#[must_use]
+pub fn vision_from_jpeg(bytes: Vec<u8>) -> Option<Picture> {
+    if neha::computer::picture_format(&bytes) != Some(neha::computer::PictureFormat::Jpeg) {
+        return None;
+    }
+    let decoded = decode_with_orientation(
+        &bytes,
+        image::ImageFormat::Jpeg,
+        VISION_FALLBACK_MAX_EDGE,
+        VISION_DECODE_ALLOC,
+        VISION_FALLBACK_MAX_BYTES,
+    )
+    .ok()?;
+    let width = decoded.width();
+    let height = decoded.height();
+    if width == 0 || height == 0 || width > VISION_FALLBACK_MAX_EDGE.max(VISION_MAX_EDGE) {
+        return None;
+    }
+    Some(Picture {
+        media_type: MEDIA_TYPE,
+        bytes,
+        width,
+        height,
+        display_width: width,
+        display_height: height,
+    })
+}
+
 /// Returns the size a display's picture has once its longest edge is capped.
 #[must_use]
 pub fn fit(width: u32, height: u32) -> (u32, u32) {
@@ -275,9 +494,12 @@ pub fn fit(width: u32, height: u32) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use image::ImageEncoder as _;
+
     use super::{
-        MAX_EDGE, MAX_PICTURE_BYTES, Picture, encode_picture, fit, from_encoded, from_jpeg,
-        is_black, is_blank,
+        MAX_EDGE, MAX_PICTURE_BYTES, Picture, VISION_MAX_EDGE, VISION_MAX_PICTURE_BYTES,
+        encode_picture, encode_vision, fit, from_encoded, from_jpeg, is_black, is_blank,
+        vision_from_jpeg,
     };
 
     /// A display's pixels with one red pixel at `(x, y)` and black elsewhere.
@@ -426,6 +648,148 @@ mod tests {
             )
             .is_some(),
             "a picture at the bounds must decode within the decode limits"
+        );
+    }
+
+    /// A deterministic noisy RGB frame so the encoded JPEG carries real size.
+    fn noisy_rgb(width: u32, height: u32) -> Vec<u8> {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+        for _ in 0..width as usize * height as usize {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            rgb.extend_from_slice(&[(state >> 24) as u8, (state >> 16) as u8, state as u8]);
+        }
+        rgb
+    }
+
+    fn png_bytes(rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
+        let frame = image::RgbImage::from_raw(width, height, rgb.to_vec()).unwrap();
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(
+                frame.as_raw(),
+                width,
+                height,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        bytes
+    }
+
+    /// Prefixes a JPEG with an EXIF orientation entry, as a camera writes it.
+    fn with_exif_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+        assert_eq!(&jpeg[..2], &[0xff, 0xd8], "a JPEG start of image");
+        let mut app1 = vec![0xff, 0xe1, 0x00, 0x22];
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&[b'I', b'I', 42, 0, 8, 0, 0, 0]);
+        app1.extend_from_slice(&[1, 0]);
+        app1.extend_from_slice(&[0x12, 0x01, 3, 0]);
+        app1.extend_from_slice(&[1, 0, 0, 0]);
+        app1.extend_from_slice(&[orientation as u8, 0, 0, 0]);
+        app1.extend_from_slice(&[0, 0, 0, 0]);
+        let mut bytes = Vec::with_capacity(jpeg.len() + app1.len());
+        bytes.extend_from_slice(&jpeg[..2]);
+        bytes.extend_from_slice(&app1);
+        bytes.extend_from_slice(&jpeg[2..]);
+        bytes
+    }
+
+    #[test]
+    fn a_vision_picture_is_capped_and_fits_its_budget() {
+        let (width, height) = (2560, 1600);
+        let png = png_bytes(&noisy_rgb(width, height), width, height);
+        let picture = encode_vision(&png).expect("the PNG becomes a vision picture");
+        assert_eq!(picture.media_type, "image/jpeg");
+        assert_eq!(
+            (picture.display_width, picture.display_height),
+            (width, height)
+        );
+        assert!(picture.width.max(picture.height) <= VISION_MAX_EDGE);
+        assert_eq!(
+            (u64::from(picture.width) * u64::from(height))
+                .abs_diff(u64::from(picture.height) * u64::from(width)),
+            0,
+            "the picture keeps the source's aspect ratio: {}x{}",
+            picture.width,
+            picture.height
+        );
+        assert!(
+            picture.bytes.len() <= VISION_MAX_PICTURE_BYTES,
+            "the noisy picture shrank into the budget: {} bytes",
+            picture.bytes.len()
+        );
+        assert_eq!(&picture.bytes[..2], &[0xff, 0xd8], "JPEG start of image");
+        let frame = decoded(&picture);
+        assert_eq!(frame.dimensions(), (picture.width, picture.height));
+    }
+
+    #[test]
+    fn a_vision_picture_applies_exif_orientation() {
+        // Left red, right blue. Orientation 6 rotates 90 degrees clockwise, so
+        // the red half becomes the top half of a tall picture.
+        let (width, height) = (64, 32);
+        let mut rgb = vec![0u8; width as usize * height as usize * 3];
+        for y in 0..height {
+            for x in 0..width {
+                let index = (y as usize * width as usize + x as usize) * 3;
+                if x < width / 2 {
+                    rgb[index] = 0xff;
+                } else {
+                    rgb[index + 2] = 0xff;
+                }
+            }
+        }
+        let jpeg = with_exif_orientation(
+            &encode_picture(&rgb, width, height).expect("a JPEG").bytes,
+            6,
+        );
+
+        let picture = encode_vision(&jpeg).expect("the rotated JPEG is a vision picture");
+        assert_eq!((picture.width, picture.height), (32, 64));
+        assert_eq!((picture.display_width, picture.display_height), (32, 64));
+        let frame = decoded(&picture);
+        let top = frame.get_pixel(16, 8);
+        let bottom = frame.get_pixel(16, 56);
+        assert!(
+            top[0] > 150 && top[2] < 100,
+            "the red half rose to the top: {top:?}"
+        );
+        assert!(
+            bottom[2] > 150 && bottom[0] < 100,
+            "the blue half fell to the bottom: {bottom:?}"
+        );
+    }
+
+    #[test]
+    fn a_jpeg_fallback_keeps_its_orientation_and_bounds() {
+        let (width, height) = (64, 32);
+        let rgb = noisy_rgb(width, height);
+        let jpeg = with_exif_orientation(
+            &encode_picture(&rgb, width, height).expect("a JPEG").bytes,
+            6,
+        );
+        let picture = vision_from_jpeg(jpeg).expect("the fallback JPEG is read");
+        assert_eq!((picture.width, picture.height), (32, 64));
+        assert_eq!((picture.display_width, picture.display_height), (32, 64));
+        assert_eq!(picture.media_type, "image/jpeg");
+
+        let png = png_bytes(&rgb, width, height);
+        assert!(
+            vision_from_jpeg(png).is_none(),
+            "only a JPEG is a vision cache or fallback"
+        );
+        assert!(vision_from_jpeg(vec![0xff, 0xd8, 0xff, 0xd9]).is_none());
+        let mut oversized = vec![0xff, 0xd8, 0xff];
+        oversized.resize(super::VISION_FALLBACK_MAX_BYTES + 1, 0);
+        assert!(
+            vision_from_jpeg(oversized).is_none(),
+            "a fallback beyond two MiB is refused"
+        );
+        assert!(
+            encode_vision(b"not an image").is_err(),
+            "bytes no format recognizes are refused"
         );
     }
 

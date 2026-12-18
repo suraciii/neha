@@ -88,6 +88,7 @@ pub use neha_mcp::public_directory;
 pub mod remote;
 pub mod screens;
 pub(crate) mod ssh;
+mod vision;
 mod wait_window;
 pub use neha_mcp::skills;
 pub use neha_mcp::stdio;

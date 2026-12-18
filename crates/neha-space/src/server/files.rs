@@ -7,10 +7,12 @@ use axum::body::{Body, Bytes};
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody, QueryRejection};
 use axum::extract::{Path as PathParams, Query, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+    ETAG, IF_NONE_MATCH, RANGE,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt as _;
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::Author;
@@ -81,13 +83,42 @@ pub(super) struct DownloadQuery {
     inline: Option<String>,
 }
 
+/// Turns one request body into the byte stream a File upload consumes.
+fn upload_stream(
+    body: Body,
+) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    body.into_data_stream()
+        .map(|chunk| chunk.map_err(std::io::Error::other))
+}
+
+/// The media types a browser may render inline from a File download.
+///
+/// HTML and SVG are intentionally absent: both can carry active content that
+/// would share the Space's origin. Every other type stays an attachment.
+const INLINE_MEDIA_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/mp4",
+    "audio/m4a",
+    "audio/x-m4a",
+    "audio/wav",
+    "audio/ogg",
+    "audio/webm",
+    "audio/aac",
+    "application/pdf",
+];
+
 /// Stores the request body as a File of a Conversation the account can read.
 pub(super) async fn file_upload(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
     PathParams(chat): PathParams<String>,
     query: Result<Query<UploadQuery>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Result<Response, ApiError> {
     let chat = chat
         .parse()
@@ -98,31 +129,14 @@ pub(super) async fn file_upload(
     commands::admit_write_gate(&context, account.id, true, true).await?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
-    let bytes = match body {
-        Ok(bytes) => bytes,
-        Err(BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_))) => {
-            return Err(ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                ErrorCode::InvalidArgument,
-                "a File must be at most 32 MiB",
-            ));
-        }
-        Err(_) => {
-            return Err(ApiError::invalid_argument(
-                "the request body could not be read",
-            ));
-        }
-    };
-    let prepared = commands::prepare_file(
+    let prepared = commands::prepare_file_stream(
         &server.state,
         &server.blobs,
         account.id,
         chat,
-        commands::FileUpload {
-            name: query.name,
-            media_type: query.media_type,
-            bytes,
-        },
+        query.name,
+        query.media_type,
+        upload_stream(body),
     )
     .await?;
     let (is_group, bot) = {
@@ -194,19 +208,9 @@ pub(super) async fn file_download(
         .inline
         .is_some_and(|value| matches!(value.as_str(), "1" | "true"));
     let disposition = if inline {
-        let media_type = file
-            .media_type
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        if !matches!(
-            media_type.as_str(),
-            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-        ) {
+        if !INLINE_MEDIA_TYPES.contains(&normalized_media_type(&file.media_type).as_str()) {
             return Err(ApiError::invalid_argument(
-                "only safe raster images can be shown inline",
+                "only safe images, audio, and PDF documents can be shown inline",
             ));
         }
         "inline"
@@ -220,6 +224,7 @@ pub(super) async fn file_download(
         &file.sha256,
         &file.media_type,
         Some(&disposition),
+        inline,
     )
     .await
 }
@@ -314,7 +319,7 @@ pub(super) async fn run_action_image(
             return Err(ApiError::not_found("no such picture"));
         }
     }
-    blob_response(&server.blobs, &headers, &digest, "image/jpeg", None).await
+    blob_response(&server.blobs, &headers, &digest, "image/jpeg", None, false).await
 }
 
 fn picture_for_action(run: &RunView, action: Id) -> Option<String> {
@@ -609,7 +614,7 @@ pub(super) async fn bot_file_upload(
     State(server): State<Arc<SpaceServer>>,
     headers: HeaderMap,
     query: Result<Query<UploadQuery>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Result<Json<Value>, ApiError> {
     let (token, _) = bot_bearer(&server, &headers).await?;
     refuse_subagent_write(&token)?;
@@ -618,31 +623,14 @@ pub(super) async fn bot_file_upload(
     commands::admit_write_gate(&context, token.acting, true, false).await?;
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
-    let bytes = match body {
-        Ok(bytes) => bytes,
-        Err(BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_))) => {
-            return Err(ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                ErrorCode::InvalidArgument,
-                "a File must be at most 32 MiB",
-            ));
-        }
-        Err(_) => {
-            return Err(ApiError::invalid_argument(
-                "the request body could not be read",
-            ));
-        }
-    };
-    let prepared = commands::prepare_file(
+    let prepared = commands::prepare_file_stream(
         &server.state,
         &server.blobs,
         token.acting,
         token.chat,
-        commands::FileUpload {
-            name: query.name,
-            media_type: query.media_type,
-            bytes,
-        },
+        query.name,
+        query.media_type,
+        upload_stream(body),
     )
     .await?;
     // A Board upload takes the container lock before the target Bot's admit.
@@ -1243,6 +1231,7 @@ pub(super) async fn bot_file_download(
         &file.sha256,
         &file.media_type,
         Some(&disposition),
+        false,
     )
     .await
 }
@@ -1284,6 +1273,7 @@ pub(super) async fn bot_page_download(
         &page.sha256,
         &page.media_type,
         Some(&disposition),
+        false,
     )
     .await
 }
@@ -1461,14 +1451,133 @@ pub(super) async fn page_content(
 }
 
 const FILE_CACHE_CONTROL: &str = "private, no-cache, no-transform";
+const PDF_INLINE_CSP: &str = "default-src 'none'; sandbox";
+
+/// Applies the headers an inline response needs on every status, including a
+/// `304` revalidation: a cached PDF must keep its sandboxing policy instead of
+/// falling back to the Space-wide document policy.
+fn add_inline_headers(headers: &mut HeaderMap, media_type: &str) {
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    if normalized_media_type(media_type) == "application/pdf" {
+        headers.insert(
+            "content-security-policy",
+            HeaderValue::from_static(PDF_INLINE_CSP),
+        );
+    }
+}
+
+/// Returns the media type without parameters, trimmed and lowercased.
+fn normalized_media_type(media_type: &str) -> String {
+    media_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// A single byte range the server can answer for one representation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResolvedRange {
+    /// Serve the whole representation with `200 OK`.
+    Full,
+    /// Serve one inclusive byte span with `206 Partial Content`.
+    Partial {
+        /// The first byte offset.
+        start: u64,
+        /// The last byte offset, inclusive.
+        end: u64,
+    },
+    /// The request named bytes outside the representation: answer `416`.
+    Unsatisfiable,
+}
+
+/// Parses one byte position of a `Range` header, accepting only ASCII digits.
+fn byte_position(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+
+    text.parse().ok()
+}
+
+/// Resolves the request's `Range` header against one representation length.
+///
+/// Only a single `bytes` range is supported. A multi-range request, another
+/// unit, or malformed syntax is ignored as RFC 9110 permits, so the caller
+/// serves the whole representation with `200 OK`. A well-formed range with no
+/// overlap is [`ResolvedRange::Unsatisfiable`], which the caller answers with
+/// `416 Range Not Satisfiable` and `Content-Range: bytes */total`.
+fn resolve_range(headers: &HeaderMap, total: u64) -> ResolvedRange {
+    let Some(value) = headers.get(RANGE).and_then(|value| value.to_str().ok()) else {
+        return ResolvedRange::Full;
+    };
+    let Some((unit, spec)) = value.trim().split_once('=') else {
+        return ResolvedRange::Full;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return ResolvedRange::Full;
+    }
+    let spec = spec.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return ResolvedRange::Full;
+    }
+    let Some((first, last)) = spec.split_once('-') else {
+        return ResolvedRange::Full;
+    };
+    let first = first.trim();
+    let last = last.trim();
+    if first.is_empty() {
+        // A suffix range asks for the last N bytes.
+        let Some(suffix) = byte_position(last) else {
+            return ResolvedRange::Full;
+        };
+        if suffix == 0 || total == 0 {
+            return ResolvedRange::Unsatisfiable;
+        }
+        return ResolvedRange::Partial {
+            start: total.saturating_sub(suffix),
+            end: total - 1,
+        };
+    }
+    let Some(start) = byte_position(first) else {
+        return ResolvedRange::Full;
+    };
+    if start >= total {
+        return ResolvedRange::Unsatisfiable;
+    }
+    let end = if last.is_empty() {
+        total - 1
+    } else {
+        let Some(end) = byte_position(last) else {
+            return ResolvedRange::Full;
+        };
+        if end < start {
+            return ResolvedRange::Full;
+        }
+        end.min(total - 1)
+    };
+
+    ResolvedRange::Partial { start, end }
+}
 
 /// Applies one cache rule to every immutable File body.
+///
+/// A single satisfiable `Range` answers `206 Partial Content` with the exact
+/// byte span; an unsatisfiable range answers `416` with the representation
+/// length. `If-None-Match` is checked first so a cached validator still wins
+/// over a range. Inline responses carry `X-Content-Type-Options: nosniff` and,
+/// for a PDF, a sandboxing Content-Security-Policy; attachments stay plain.
 async fn blob_response(
     blobs: &Blobs,
     request_headers: &HeaderMap,
     sha256: &str,
     media_type: &str,
     disposition: Option<&str>,
+    inline: bool,
 ) -> Result<Response, ApiError> {
     let etag = HeaderValue::from_str(&format!("\"{sha256}\""))
         .map_err(|_| ApiError::internal("the File has no usable digest"))?;
@@ -1478,30 +1587,81 @@ async fn blob_response(
         let headers = response.headers_mut();
         headers.insert(ETAG, etag);
         headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
+        headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if inline {
+            add_inline_headers(headers, media_type);
+        }
         return Ok(response);
     }
 
-    let media_type = HeaderValue::from_str(media_type)
+    let media_type_header = HeaderValue::from_str(media_type)
         .map_err(|_| ApiError::internal("the File has no usable media type"))?;
-    let disposition = disposition
+    let disposition_header = disposition
         .map(|value| {
             HeaderValue::from_str(value)
                 .map_err(|_| ApiError::internal("the File has no usable name"))
         })
         .transpose()?;
-    let (length, body) = match blobs.get_stream(sha256).await? {
-        BlobStream::Empty => (0, Body::empty()),
-        BlobStream::Read { length, stream } => (length, Body::from_stream(stream)),
+    let total = blobs.size(sha256).await?;
+    let range = resolve_range(request_headers, total);
+    if range == ResolvedRange::Unsatisfiable {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+        let headers = response.headers_mut();
+        headers.insert(
+            CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes */{total}"))
+                .map_err(|_| ApiError::internal("the File range cannot be encoded"))?,
+        );
+        headers.insert(CONTENT_LENGTH, HeaderValue::from(0));
+        headers.insert(ETAG, etag);
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
+        headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if inline {
+            add_inline_headers(headers, media_type);
+        }
+        return Ok(response);
+    }
+    let (status, length, content_range, body) = match range {
+        ResolvedRange::Full => {
+            let (length, body) = match blobs.get_stream(sha256).await? {
+                BlobStream::Empty => (0, Body::empty()),
+                BlobStream::Read { length, stream } => (length, Body::from_stream(stream)),
+            };
+            (StatusCode::OK, length, None, body)
+        }
+        ResolvedRange::Partial { start, end } => {
+            let length = end - start + 1;
+            let opened = blobs.get_range_stream(sha256, start..end + 1).await?;
+            (
+                StatusCode::PARTIAL_CONTENT,
+                length,
+                Some(
+                    HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
+                        .map_err(|_| ApiError::internal("the File range cannot be encoded"))?,
+                ),
+                Body::from_stream(opened.stream),
+            )
+        }
+        ResolvedRange::Unsatisfiable => unreachable!("handled above"),
     };
     let mut response = Response::new(body);
+    *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
-    headers.insert(CONTENT_TYPE, media_type);
-    if let Some(disposition) = disposition {
+    headers.insert(CONTENT_TYPE, media_type_header);
+    if let Some(disposition) = disposition_header {
         headers.insert(CONTENT_DISPOSITION, disposition);
+    }
+    if let Some(content_range) = content_range {
+        headers.insert(CONTENT_RANGE, content_range);
     }
     headers.insert(ETAG, etag);
     headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if inline {
+        add_inline_headers(headers, media_type);
+    }
 
     Ok(response)
 }
@@ -1573,6 +1733,7 @@ mod tests {
             acting: None,
             text,
             file: None,
+            files: Vec::new(),
             card: None,
             app_context: Vec::new(),
             at: Timestamp::UNIX_EPOCH,

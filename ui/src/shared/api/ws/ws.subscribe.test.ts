@@ -34,7 +34,7 @@ class FakeSocket {
   // The client build the Space serves; null answers no release.
   static release: string | null = null;
   // The subscription capabilities the fake Space advertises.
-  static capabilities: string[] = ["subscribe_tail"];
+  static capabilities: string[] = ["subscribe_tail", "message_files_v1"];
   // When set, the Space refuses this page's protocol and names its own build.
   static outdated: string | null = null;
   // When true, the Space opens the socket but never answers hello, so a test
@@ -210,7 +210,7 @@ afterEach(() => {
   FakeSocket.asyncRefuseUpgrade = false;
   FakeSocket.closeAfterHello = false;
   FakeSocket.release = null;
-  FakeSocket.capabilities = ["subscribe_tail"];
+  FakeSocket.capabilities = ["subscribe_tail", "message_files_v1"];
   FakeSocket.outdated = null;
   FakeSocket.holdHello = false;
   FakeSocket.onHelloSent = null;
@@ -239,6 +239,7 @@ describe("record subscription", () => {
     // for the greeting instead of asking a Space that may predate the command.
     expect(commands.supportsBackgroundProcesses()).toBe(false);
     expect(commands.supportsChatSuggestions()).toBe(false);
+    expect(commands.supportsMessageFiles()).toBe(false);
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0];
     if (!socket) throw new Error("no Space socket");
@@ -246,6 +247,7 @@ describe("record subscription", () => {
     expect(commands.supportsStandingWork()).toBe(true);
     expect(commands.supportsBackgroundProcesses()).toBe(true);
     expect(commands.supportsChatSuggestions()).toBe(true);
+    expect(commands.supportsMessageFiles()).toBe(true);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
@@ -289,8 +291,18 @@ describe("record subscription", () => {
         "cursor_expiry",
         "run_working_dir",
         "message_pagination_v1",
+        "message_files_v1",
       ],
     });
+    await commands.close();
+  });
+
+  it("does not claim multi-File support when the Space does not advertise it", async () => {
+    FakeSocket.capabilities = ["subscribe_tail"];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+    await commands.subscribe({ onSnapshot: vi.fn() });
+    expect(commands.supportsMessageFiles()).toBe(false);
     await commands.close();
   });
 
@@ -467,6 +479,7 @@ describe("record subscription", () => {
         "cursor_expiry",
         "run_working_dir",
         "message_pagination_v1",
+        "message_files_v1",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
