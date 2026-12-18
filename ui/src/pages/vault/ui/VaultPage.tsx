@@ -173,9 +173,12 @@ export default function VaultPage(props: VaultPageProps) {
 
   // An entry that another client removed must not leave its page open.
   createEffect(
-    () => openId(),
-    (id) => {
-      if (id !== null && entryOf(id) === null) openList();
+    () => {
+      const id = openId();
+      return id !== null && entryOf(id) === null;
+    },
+    (missing) => {
+      if (missing) openList();
     },
   );
 

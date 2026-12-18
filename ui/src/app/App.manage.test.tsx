@@ -3307,4 +3307,26 @@ describe("App management", () => {
     await waitFor(() => expect(space.ruleAdds).toHaveLength(1));
     expect(space.ruleAdds[0]).toMatchObject({ tool: "read_file", path_prefix: "/data" });
   });
+
+  it("sends the Computer the approval rule form binds with the rule", async () => {
+    space.bot.granted_computers = ["p9"];
+    const view = await openBots();
+    await openBotTab(view, "rules");
+
+    choose(view, "rule_computer", "p9");
+    choose(view, "rule_tool", "write_file");
+    type(view, "rule_path", "/data");
+    await waitFor(() => expect(button(view, "Add rule").disabled).toBe(false));
+    press(view, "Add rule");
+
+    await waitFor(() => expect(space.ruleAdds).toHaveLength(1));
+    expect(space.ruleAdds[0]).toEqual({
+      bot: "b1",
+      effect: "ask",
+      tool: "write_file",
+      command_prefix: null,
+      path_prefix: "/data",
+      computer: "p9",
+    });
+  });
 });

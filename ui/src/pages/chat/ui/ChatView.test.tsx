@@ -1163,9 +1163,14 @@ describe("ChatView", () => {
   });
 
   it("uses only the time for a conversation starting today", () => {
-    const at = new Date().toISOString();
-    const screen = view({ messages: [message("today", "bot", at, "m1")] });
-    expect(texts(screen.container, ".chat__day")).toEqual([timeOfDay(at)]);
+    const at = "2026-06-18T12:00:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(at) });
+    try {
+      const screen = view({ messages: [message("today", "bot", at, "m1")] });
+      expect(texts(screen.container, ".chat__day")).toEqual([timeOfDay(at)]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens a new centred time group after a lull", () => {

@@ -653,7 +653,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     };
     canvas.addEventListener("pointerdown", onFocusPointer);
     pointerMemory = () => canvas.removeEventListener("pointerdown", onFocusPointer);
-    syncCanvasTabIndex();
+    untrack(syncCanvasTabIndex);
     // Observe the canvas from its first empty frame: the frame buffer grows
     // it when the desktop answers, and that growth is the picture's size.
     if (typeof ResizeObserver !== "undefined") {
@@ -675,7 +675,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       controlled: () => controlled() && !readOnly() && state() === "live",
       send: sendEvent,
       capabilities: () => capabilities(),
-      ariaLabel: t("screen.keyboardInput"),
+      ariaLabel: untrack(() => t("screen.keyboardInput")),
       onKeyboardChange: handleKeyboardChange,
       onModifiersChange: (next) => setModifiers(next),
       onError: (code) => {
@@ -1956,13 +1956,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             // A weak-network reconnect can replace the frame buffer's canvas
             // while the state stays live; rebind the input adapter to it.
             reattachCanvas(element);
-            syncCanvasTabIndex();
+            untrack(syncCanvasTabIndex);
           }
           readDisplay(element);
         },
         onViewerReady: () => {
           reattachCanvas(element);
-          syncCanvasTabIndex();
+          untrack(syncCanvasTabIndex);
         },
         onControl: (next) => {
           holdsScreen = next;
@@ -2064,6 +2064,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     () => [controlled(), readOnly()] as const,
     () => {
       untrack(syncCanvasTabIndex);
+    },
+  );
+  createEffect(
+    () => [t("screen.keyboardInput"), bridgeEpoch()] as const,
+    ([label]) => {
+      root?.querySelector<HTMLElement>(".screen__ime-bridge")?.setAttribute("aria-label", label);
     },
   );
 

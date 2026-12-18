@@ -1,3 +1,4 @@
+import { createRoot } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOperatorInvitations } from "./operatorInvitations";
 
@@ -8,18 +9,29 @@ function jsonAnswer(body: unknown, status = 200): Response {
   });
 }
 
+const disposers: (() => void)[] = [];
+
 function controller(setError: (message: string | null) => void = () => {}) {
-  return createOperatorInvitations({
-    busy: () => false,
-    withBusy: async (action) => action(),
-    setError,
-    setNotice: () => {},
-    invitationStatus: () => "pending",
-    refs: {},
+  let invitations!: ReturnType<typeof createOperatorInvitations>;
+  const dispose = createRoot((end) => {
+    invitations = createOperatorInvitations({
+      busy: () => false,
+      withBusy: async (action) => action(),
+      setError,
+      setNotice: () => {},
+      invitationStatus: () => "pending",
+      refs: {},
+    });
+    return end;
   });
+  disposers.push(dispose);
+  return invitations;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
+  vi.restoreAllMocks();
+});
 
 describe("operator invitation loads", () => {
   it("drops an Invitations response and failure that arrive after sign-out", async () => {

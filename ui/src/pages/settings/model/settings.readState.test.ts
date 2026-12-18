@@ -1,19 +1,22 @@
 import { createRoot, createSignal, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRecordFeed } from "@/app/model/record";
-import type {
-  Account,
-  CatalogStatus,
-  CatalogVendor,
-  Commands,
-  Computer,
-  RecordEvent,
-  SpaceInvitation,
-  SubscriptionHandlers,
-  User,
-  VaultEntry,
-  VaultList,
-  VaultRequest,
+import {
+  type Account,
+  ApiError,
+  api,
+  type CatalogStatus,
+  type CatalogVendor,
+  type Commands,
+  type Computer,
+  type RecordEvent,
+  type SpaceInvitation,
+  type SpaceMember,
+  type SubscriptionHandlers,
+  type User,
+  type VaultEntry,
+  type VaultList,
+  type VaultRequest,
 } from "@/shared/api";
 import { createChatRuntime, type VaultRefreshResult } from "../../chat/model/runtime";
 import { emptyChatState } from "../../chat/model/store";
@@ -220,6 +223,21 @@ function harness(
   const [state, setState] = createStore(emptySettingsState());
   const [chatState, setChatState] = createStore(emptyChatState());
   const [computerEvents, setComputerEvents] = createSignal(0);
+  const spaceBootstrap = vi
+    .spyOn(api, "spaceBootstrap")
+    .mockRejectedValue(new ApiError(404, "not_found", "not found"));
+  const deploymentConfig = vi
+    .spyOn(api, "deploymentConfig")
+    .mockRejectedValue(new ApiError(404, "not_found", "not found"));
+  const spaceMembers = vi.spyOn(api, "spaceMembers").mockResolvedValue([
+    {
+      local_user_id: user.id,
+      display_name: user.display_name,
+      role: user.role,
+      has_authenticator: user.authenticator,
+    } as SpaceMember,
+  ]);
+  const spaceInvitations = vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
   const command = vi.fn(async (name: string) => answer(name));
   const subscribe = vi.fn<Commands["subscribe"]>(async () => {});
   const commands = {
@@ -315,6 +333,10 @@ function harness(
     state,
     setState,
     command,
+    spaceBootstrap,
+    deploymentConfig,
+    spaceMembers,
+    spaceInvitations,
     setComputers,
     setProvidersModels,
     setComputerEvents,
@@ -521,11 +543,8 @@ describe("Settings read state", () => {
   });
 
   it("lets one failed Settings list keep the other reads ready", async () => {
-    const { settings, state, command } = harness();
-    command.mockImplementation(async (name: string) => {
-      if (name === "user_list") throw new Error("offline");
-      return answer(name);
-    });
+    const { settings, state, spaceMembers } = harness();
+    spaceMembers.mockRejectedValueOnce(new Error("offline"));
 
     await settings.loadSettings();
 
@@ -537,20 +556,23 @@ describe("Settings read state", () => {
   });
 
   it("never reads invitations for a Member and resets the section to idle", async () => {
-    const { settings, state, setState, command } = harness({ viewer: member });
+    const { settings, state, setState, command, spaceInvitations } = harness({ viewer: member });
     setState((draft) => {
       draft.invitations = [invitation];
       draft.invitationsStatus = "error";
     });
     command.mockClear();
+    spaceInvitations.mockClear();
 
     await settings.refreshInvitations();
     expect(state.invitationsStatus).toBe("idle");
     expect(state.invitations).toEqual([]);
     expect(command).not.toHaveBeenCalled();
+    expect(spaceInvitations).not.toHaveBeenCalled();
 
     await settings.refreshPeople();
     expect(command.mock.calls.map(([name]) => name)).not.toContain("invitation_list");
+    expect(spaceInvitations).not.toHaveBeenCalled();
     expect(state.invitationsStatus).toBe("idle");
     expect(state.invitations).toEqual([]);
   });

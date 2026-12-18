@@ -1,5 +1,5 @@
 import { createRoot, createSignal, createStore, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRecordFeed } from "@/app/model/record";
 import type {
   Account,
@@ -69,10 +69,30 @@ const question = {
 
 const disposers: (() => void)[] = [];
 
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
 afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+// Advances pending microtasks and debounce timers deterministically without
+// waiting on real wall-clock polling intervals.
+async function settle(check: () => void): Promise<void> {
+  for (let step = 0; step < 40; step += 1) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (step === 39) throw error;
+      await vi.advanceTimersByTimeAsync(step < 4 ? 0 : 25);
+      flush();
+    }
+  }
+}
 
 function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "2"): RecordEvent {
   return {
@@ -206,7 +226,7 @@ describe("calibration", () => {
         },
       ],
     });
-    await vi.waitFor(() => {
+    await settle(() => {
       expect(command).toHaveBeenCalledWith(
         "attention_list",
         undefined,
@@ -216,7 +236,7 @@ describe("calibration", () => {
       );
     });
     // Yield past every microtask the deferred read's answer releases.
-    await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(0);
     flush();
     expect(chatState.pending).toEqual({});
     expect(chatState.approvals).toEqual([]);
@@ -273,7 +293,7 @@ describe("calibration", () => {
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
     await reading;
-    await vi.waitFor(() => {
+    await settle(() => {
       expect(value.attentionEntries().map((entry) => entry.kind)).toEqual(["approval", "question"]);
     });
     // No Conversation was read: both entries come from the one list, and the
@@ -301,7 +321,7 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(seen).toBe(1));
+    await settle(() => expect(seen).toBe(1));
     // The owner asks the Bot a Question in the Group. A Post member receives
     // the request, shows the Card, and asks the Space whether they may answer.
     include = true;
@@ -324,14 +344,11 @@ describe("calibration", () => {
         "9",
       ),
     );
-    await vi.waitFor(
-      () => {
-        const entry = value.attentionEntries().find((known) => known.kind === "question");
-        expect(entry?.question.question).toBe("q9");
-        expect(chatState.attention.questions.q9).toBe("g1");
-      },
-      { timeout: 3000 },
-    );
+    await settle(() => {
+      const entry = value.attentionEntries().find((known) => known.kind === "question");
+      expect(entry?.question.question).toBe("q9");
+      expect(chatState.attention.questions.q9).toBe("g1");
+    });
     expect(seen).toBeGreaterThanOrEqual(2);
   });
 
@@ -355,7 +372,7 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(seen).toBe(1));
+    await settle(() => expect(seen).toBe(1));
     // The Space's answer is empty: a Read-only member may not answer.
     value.handleRecordEvent(
       event(
@@ -376,7 +393,7 @@ describe("calibration", () => {
         "9",
       ),
     );
-    await vi.waitFor(() => expect(seen).toBeGreaterThanOrEqual(2));
+    await settle(() => expect(seen).toBeGreaterThanOrEqual(2));
     expect(chatState.attention.questions.q9).toBeUndefined();
     expect(value.attentionEntries().some((entry) => entry.kind === "question")).toBe(false);
   });
@@ -399,7 +416,7 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(3));
+    await settle(() => expect(value.attentionEntries()).toHaveLength(3));
     expect(chatState.questions.q9).toBeDefined();
     expect(chatState.requests.v9).toBeDefined();
     expect(chatState.waits.r9).toBeDefined();
@@ -408,7 +425,7 @@ describe("calibration", () => {
     // a withdrawn request elsewhere settles them without a local guess.
     listed = false;
     handlers().onSnapshot?.([], "5", false);
-    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(0));
+    await settle(() => expect(value.attentionEntries()).toHaveLength(0));
     expect(chatState.questions.q9).toBeUndefined();
     expect(chatState.requests.v9).toBeUndefined();
     expect(chatState.waits.r9).toBeUndefined();
@@ -434,7 +451,7 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(3));
+    await settle(() => expect(value.attentionEntries()).toHaveLength(3));
 
     // The Group is removed (leave, deletion, or the last access grant): its
     // Questions, credential requests, and screen waits stop counting at once,
@@ -443,7 +460,7 @@ describe("calibration", () => {
     value.handleRecordEvent(
       event("neha.group.deleted", { group: "g1", was_public: false, members: ["u1"] }, "11"),
     );
-    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(0));
+    await settle(() => expect(value.attentionEntries()).toHaveLength(0));
     expect(chatState.questions.q9).toBeUndefined();
     expect(chatState.requests.v9).toBeUndefined();
     expect(chatState.waits.r9).toBeUndefined();
@@ -474,7 +491,7 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await settle(() => expect(calls).toBe(1));
     expect(value.attentionEntries()).toHaveLength(1);
     expect(chatState.attention.takeovers.r9).toBe("g1");
 
@@ -486,7 +503,7 @@ describe("calibration", () => {
     // The stale answer names the withdrawn wait; the feed replays the answer
     // over it, so the old snapshot cannot bring the Card back.
     release({ items: [groupTakeoverItem()] });
-    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(0));
+    await settle(() => expect(value.attentionEntries()).toHaveLength(0));
     expect(chatState.waits.r9).toBeUndefined();
   });
 
@@ -517,7 +534,7 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(3));
+    await settle(() => expect(value.attentionEntries()).toHaveLength(3));
 
     handlers().onSnapshot?.([], "3", false);
     await waiting;
@@ -526,7 +543,7 @@ describe("calibration", () => {
       event("neha.group.deleted", { group: "g1", was_public: false, members: ["u1"] }, "4"),
     );
     release({ items });
-    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(0));
+    await settle(() => expect(value.attentionEntries()).toHaveLength(0));
     expect(chatState.questions.q9).toBeUndefined();
     expect(chatState.requests.v9).toBeUndefined();
     expect(chatState.waits.r9).toBeUndefined();
@@ -549,25 +566,16 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await settle(() => expect(calls).toBe(1));
 
     // An authority change queues a debounced read, and the User signs out
     // before it fires: the reset clears the timer, so no command follows.
-    vi.useFakeTimers();
-    try {
-      handlers().onEvent?.(
-        event(
-          "neha.group.grant_revoked",
-          { group: "g1", principal: { kind: "bot", id: "b2" } },
-          "3",
-        ),
-      );
-      value.resetSession();
-      await vi.advanceTimersByTimeAsync(300);
-      expect(calls).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    handlers().onEvent?.(
+      event("neha.group.grant_revoked", { group: "g1", principal: { kind: "bot", id: "b2" } }, "3"),
+    );
+    value.resetSession();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls).toBe(1);
   });
 
   it("zeroes the waiting count when a Bot's access is revoked", async () => {
@@ -586,13 +594,13 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
 
     revoked = true;
     handlers().onEvent?.(
       event("neha.bot.access.changed", { bot: "b1", access: { kind: "owner_only" } }, "4"),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
     expect(value.attentionEntries()).toHaveLength(0);
   });
 
@@ -614,7 +622,7 @@ describe("calibration", () => {
     const { value, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
 
     await value.selectChat(chat);
     expect(value.waitingBots()).toBe(1);
@@ -640,7 +648,7 @@ describe("calibration", () => {
         "8",
       ),
     );
-    await vi.waitFor(() =>
+    await settle(() =>
       expect(value.attentionEntries().filter((entry) => entry.kind === "question")).toHaveLength(2),
     );
 
@@ -652,7 +660,7 @@ describe("calibration", () => {
         "9",
       ),
     );
-    await vi.waitFor(() =>
+    await settle(() =>
       expect(value.attentionEntries().filter((entry) => entry.kind === "question")).toHaveLength(1),
     );
     handlers().onEvent?.(
@@ -662,7 +670,7 @@ describe("calibration", () => {
         "10",
       ),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
   });
 
   it("keeps a calibrated takeover counting while its Chat opens", async () => {
@@ -690,7 +698,7 @@ describe("calibration", () => {
     const { value, chatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
 
     await value.selectChat(chat);
     // The Bot's own read replaced the wait with the same takeover, unmarked:
@@ -699,7 +707,7 @@ describe("calibration", () => {
     expect(value.waitingBots()).toBe(1);
 
     handlers().onEvent?.(event("neha.run.resumed", { run: "r9" }, "9"));
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
   });
 
   it("counts the acting User's Question after its two live frames", async () => {
@@ -719,7 +727,7 @@ describe("calibration", () => {
     const { value, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(attentionCalls).toBe(1));
+    await settle(() => expect(attentionCalls).toBe(1));
     expect(value.waitingBots()).toBe(0);
 
     // The journal writes the Message before the request. The placeholder row
@@ -761,7 +769,7 @@ describe("calibration", () => {
         "3",
       ),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
 
     // A role downgrade makes the Space stop naming it: the next authoritative
     // read takes the identity away.
@@ -773,7 +781,7 @@ describe("calibration", () => {
         "4",
       ),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
   });
 
   it("keeps another Group's bounded Approval while an unrelated Chat opens", async () => {
@@ -797,7 +805,7 @@ describe("calibration", () => {
     const { value, chatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
     expect(chatState.groupApprovals.g1).toBeTruthy();
 
     // Opening a Chat that is not the Group keeps the other Group's Card.
@@ -809,7 +817,7 @@ describe("calibration", () => {
     handlers().onEvent?.(
       event("neha.group.deleted", { group: "g1", was_public: false, members: ["u1"] }, "9"),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
     expect(chatState.groupApprovals.g1).toBeUndefined();
   });
 
@@ -834,7 +842,7 @@ describe("calibration", () => {
     const { value, chatState, setChatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
     expect(chatState.groupApprovals.g1).toBeTruthy();
 
     // A failed Group read is not the Space saying the User left: it must not
@@ -844,7 +852,7 @@ describe("calibration", () => {
     });
     failGroups = true;
     handlers().onSnapshot?.([], "3", false);
-    await vi.waitFor(() => expect(attentionCalls).toBe(2));
+    await settle(() => expect(attentionCalls).toBe(2));
     expect(value.waitingBots()).toBe(1);
     expect(chatState.attention.approvals.a4).toBe("g1");
     expect(chatState.groupApprovals.g1?.some((card) => card.approval === "a4")).toBe(true);
@@ -853,7 +861,7 @@ describe("calibration", () => {
     failGroups = false;
     items = [];
     handlers().onSnapshot?.([], "5", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
     expect(chatState.groupApprovals.g1).toBeUndefined();
   });
 
@@ -873,7 +881,7 @@ describe("calibration", () => {
     const { value, chatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
     expect(chatState.groupApprovals.g1).toBeTruthy();
 
     // The reconnect snapshot reads a Group list that no longer names g1 and an
@@ -881,7 +889,7 @@ describe("calibration", () => {
     // by iterating only the Groups that survived.
     gone = true;
     handlers().onSnapshot?.([], "3", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
     expect(chatState.groupApprovals.g1).toBeUndefined();
     expect(chatState.attention.approvals.a4).toBeUndefined();
   });
@@ -908,7 +916,7 @@ describe("calibration", () => {
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
 
-    await vi.waitFor(() => expect(chatState.runs.c1?.active.r1).toBe("running"));
+    await settle(() => expect(chatState.runs.c1?.active.r1).toBe("running"));
     expect(chatState.runs.g1?.active.gr1).toBe("waiting");
     expect(legacyApprovals).toBe(0);
     expect(value.waitingBots()).toBe(0);
@@ -936,7 +944,7 @@ describe("calibration", () => {
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
 
-    await vi.waitFor(() => expect(chatState.pending.a1).toBeTruthy());
+    await settle(() => expect(chatState.pending.a1).toBeTruthy());
     expect(chatState.attention.approvals.a1).toBe("c1");
     expect(value.waitingBots()).toBe(1);
     expect(legacyReads).toBe(2);
@@ -955,7 +963,7 @@ describe("calibration", () => {
     const { value, chatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
 
     items = [];
     handlers().onEvent?.(
@@ -965,7 +973,7 @@ describe("calibration", () => {
         "9",
       ),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
     expect(chatState.groupApprovals.g1).toBeUndefined();
     expect(chatState.attention.approvals.a4).toBeUndefined();
   });
@@ -1017,7 +1025,7 @@ describe("calibration", () => {
         "2",
       ),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
 
     items = [];
     handlers().onEvent?.(
@@ -1027,7 +1035,7 @@ describe("calibration", () => {
         "9",
       ),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
     expect(chatState.pending["a-sub"]).toBeUndefined();
     expect(chatState.attention.approvals["a-sub"]).toBeUndefined();
   });
@@ -1045,7 +1053,7 @@ describe("calibration", () => {
     const { value, chatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
 
     // A Group Subagent asks with a bounded Card; its end names a child Run, so
     // only the authoritative read can retire the Card it leaves behind.
@@ -1070,7 +1078,7 @@ describe("calibration", () => {
         "9",
       ),
     );
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
     expect(chatState.groupApprovals.g1).toBeUndefined();
   });
 
@@ -1122,7 +1130,7 @@ describe("calibration", () => {
     const { value, chatState, setChatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await settle(() => expect(calls).toBe(1));
 
     // Placement only; r9 has no wait or identity before this read starts.
     handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
@@ -1149,7 +1157,7 @@ describe("calibration", () => {
     expect(chatState.waits.r9?.reason).toBe("takeover");
 
     release({ items: [] });
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
     expect(chatState.waits.r9?.reason).toBe("takeover");
     expect(chatState.attention.takeovers.r9).toBe("c1");
     // The credential projection is not pruned by the older read; the next
@@ -1184,7 +1192,7 @@ describe("calibration", () => {
     const { value, chatState, setChatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await settle(() => expect(calls).toBe(1));
 
     handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
     const second = new Promise<void>((resolve) => waits.push(resolve));
@@ -1207,7 +1215,7 @@ describe("calibration", () => {
     releases[0]?.({
       items: [chatTakeoverItem(), chatQuestionItemFor("q2", "r2", "m2")],
     });
-    await vi.waitFor(() => expect(chatState.attention.questions.q2).toBe("c1"));
+    await settle(() => expect(chatState.attention.questions.q2).toBe("c1"));
     expect(chatState.waits.r9).toBeUndefined();
     expect(chatState.attention.takeovers.r9).toBeUndefined();
     expect(value.waitingBots()).toBe(1);
@@ -1240,7 +1248,7 @@ describe("calibration", () => {
     const { value, chatState, setChatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await settle(() => expect(calls).toBe(1));
     handlers().onEvent?.(event("neha.run.queued", { run: "r9", chat: "c1", bot: "b1" }, "2"));
 
     // Read 2: confirm and withdraw r9 while the answer is in flight.
@@ -1254,7 +1262,7 @@ describe("calibration", () => {
     await value.decideTakeover("r9", false);
     await value.decideTakeover("r9", false);
     releases[0]?.({ items: [chatQuestionItemFor("q2", "r2", "m2")] });
-    await vi.waitFor(() => expect(chatState.attention.questions.q2).toBe("c1"));
+    await settle(() => expect(chatState.attention.questions.q2).toBe("c1"));
     expect(chatState.attention.takeovers.r9).toBeUndefined();
 
     // Read 3: nothing changes during it, and the Space names a new request for
@@ -1272,7 +1280,7 @@ describe("calibration", () => {
         chatQuestionItemFor("q1", "r1", "m1"),
       ],
     });
-    await vi.waitFor(() => expect(chatState.attention.questions.q1).toBe("c1"));
+    await settle(() => expect(chatState.attention.questions.q1).toBe("c1"));
     expect(chatState.attention.takeovers.r9).toBe("c1");
     expect(chatState.waits.r9?.request).toBe("t10");
     expect(value.waitingBots()).toBe(1);
@@ -1315,14 +1323,14 @@ describe("calibration", () => {
     const { value, chatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
     expect(chatState.attention.requests.v9).toBe("g1");
 
     // The Space no longer names it: the access that made it answerable was
     // withdrawn, so the identity and the projection go.
     listed = false;
     handlers().onSnapshot?.([], "3", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
     expect(chatState.attention.requests.v9).toBeUndefined();
 
     // A later whole-Vault read is not an answerability read: it may restore
@@ -1350,7 +1358,7 @@ describe("calibration", () => {
     const { value, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    await settle(() => expect(value.waitingBots()).toBe(0));
 
     // The Group was read before; a later refresh fails while the Space's
     // attention answer still names a takeover in it. The row must keep the
@@ -1358,7 +1366,7 @@ describe("calibration", () => {
     failGroups = true;
     items = [groupTakeoverItem()];
     handlers().onSnapshot?.([], "3", false);
-    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    await settle(() => expect(value.waitingBots()).toBe(1));
     const entry = value.attentionEntries().find((known) => known.kind === "takeover");
     expect(entry?.bot).toBe("b2");
     expect(entry?.conversation?.id).toBe("g1");
@@ -1400,8 +1408,8 @@ describe("calibration", () => {
     const { value, chatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(chatState.pending.a1).toBeTruthy());
-    await vi.waitFor(() => expect(chatState.requests.v1).toBeTruthy());
+    await settle(() => expect(chatState.pending.a1).toBeTruthy());
+    await settle(() => expect(chatState.requests.v1).toBeTruthy());
     expect(value.waitingBots()).toBe(2);
 
     // The approval answer updates while the Vault read fails: the old request
@@ -1410,7 +1418,7 @@ describe("calibration", () => {
     vaultFails = true;
     approvals = [{ ...approval, seq: "2", summary: "the newer approval" }];
     handlers().onSnapshot?.([], "3", false);
-    await vi.waitFor(() => expect(chatState.pending.a1?.summary).toBe("the newer approval"));
+    await settle(() => expect(chatState.pending.a1?.summary).toBe("the newer approval"));
     expect(chatState.requests.v1).toBeTruthy();
     expect(chatState.attention.requests.v1).toBe("c1");
     expect(value.waitingBots()).toBe(2);
@@ -1434,7 +1442,7 @@ describe("calibration", () => {
       },
     ];
     handlers().onSnapshot?.([], "5", false);
-    await vi.waitFor(() => expect(chatState.requests.v2).toBeTruthy());
+    await settle(() => expect(chatState.requests.v2).toBeTruthy());
     expect(chatState.pending.a1?.summary).toBe("the newer approval");
     expect(chatState.attention.approvals.a1).toBe("c1");
     expect(chatState.requests.v1).toBeUndefined();
@@ -1465,13 +1473,13 @@ describe("calibration", () => {
     const { value, chatState, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(chatState.pending.a1).toBeTruthy());
-    await vi.waitFor(() => expect(vaultReads).toBe(1));
+    await settle(() => expect(chatState.pending.a1).toBeTruthy());
+    await settle(() => expect(vaultReads).toBe(1));
 
     // A second calibration uses the legacy reads directly; it does not probe
     // the unsupported command again.
     handlers().onSnapshot?.([], "3", false);
-    await vi.waitFor(() => expect(vaultReads).toBe(2));
+    await settle(() => expect(vaultReads).toBe(2));
     expect(attentionCalls).toBe(1);
 
     // The subscription the page still follows delivers a later approval.
@@ -1492,7 +1500,7 @@ describe("calibration", () => {
         "4",
       ),
     );
-    await vi.waitFor(() => expect(chatState.pending.a2?.summary).toBe("the second approval"));
+    await settle(() => expect(chatState.pending.a2?.summary).toBe("the second approval"));
     expect(chatState.attention.approvals.a2).toBe("c2");
   });
 
@@ -1543,7 +1551,7 @@ describe("calibration", () => {
 
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await vi.waitFor(() => expect(chatState.groupApprovals.board1).toHaveLength(1));
+    await settle(() => expect(chatState.groupApprovals.board1).toHaveLength(1));
     expect(value.attentionEntries()).toHaveLength(1);
     expect(value.attentionEntries()[0]?.conversationId).toBe("board1");
     expect(value.waitingBots()).toBe(1);
@@ -1613,7 +1621,7 @@ describe("calibration", () => {
         "7",
       ),
     );
-    await vi.waitFor(() => expect(attentionCalls).toBeGreaterThan(before), { timeout: 1000 });
+    await settle(() => expect(attentionCalls).toBeGreaterThan(before));
   });
 
   it("reports Board active lease and respects Board mute for desktop notifications", async () => {
@@ -1661,7 +1669,7 @@ describe("calibration", () => {
         setCurrentBoard("board1");
         setCurrentView("board");
       });
-      await vi.waitFor(() =>
+      await settle(() =>
         expect(presenceCalls.some((call) => call.conversation === "board1")).toBe(true),
       );
 

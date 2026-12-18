@@ -1,4 +1,4 @@
-import { createEffect, createSignal, createUniqueId } from "solid-js";
+import { createEffect, createSignal, createUniqueId, untrack } from "solid-js";
 import type { Bot, Message, MessageRoute } from "@/shared/api";
 import { localComputerId, resolveDroppedFolderPath, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -86,7 +86,8 @@ export function createComposer(
   blocked: () => boolean = () => false,
   keep?: ComposerContextKeep,
 ) {
-  const initialSlot = keep?.current?.();
+  // Seed the initial reply parts once; the effect below tracks later slot updates.
+  const initialSlot = untrack(() => keep?.current?.());
   let consumedGeneration = initialSlot?.generation ?? 0;
   let fieldRevisions: ComposerContextRevisions = initialSlot?.revisions ?? {
     attachment: 0,

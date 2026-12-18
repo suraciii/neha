@@ -300,15 +300,19 @@ export default function AppCard(props: AppCardProps) {
   // are there. The bytes are the Card's own: the proxy is what puts the policy
   // in front of them.
   createEffect(
-    () => ({ card: source(), ready: proxyReady() }),
-    ({ card, ready }) => {
+    () => ({
+      card: source(),
+      ready: proxyReady(),
+      clipboardWrite: cardAllowsClipboardWrite(props.card),
+    }),
+    ({ card, ready, clipboardWrite }) => {
       if (!card || !ready || mounted || revoked) return;
       mounted = true;
       tellProxy({
         neha: "mount",
         html: card.html,
         csp: card.csp,
-        ...(cardAllowsClipboardWrite(props.card) ? { clipboardWrite: true } : {}),
+        ...(clipboardWrite ? { clipboardWrite: true } : {}),
       });
     },
   );

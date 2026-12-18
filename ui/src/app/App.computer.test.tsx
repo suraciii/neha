@@ -25,10 +25,23 @@ import {
 } from "@/test/view";
 import { openComputer, openComputers } from "./App.manage.testkit";
 
+const planProgressHook = vi.hoisted(() => ({
+  override: null as ((plan: readonly PlanEntry[]) => { done: number; total: number }) | null,
+}));
+
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
+
+vi.mock("@/pages/chat/model/runs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/pages/chat/model/runs")>();
+  return {
+    ...actual,
+    planProgress: (plan: readonly PlanEntry[]) =>
+      planProgressHook.override ? planProgressHook.override(plan) : actual.planProgress(plan),
+  };
+});
 
 // A Chat that holds a Message, so its Run's activity has a request to follow.
 function workingChat() {
@@ -559,5 +572,41 @@ describe("the Chat's Computer panel", () => {
     expect(view.getByText("详情")).toBeTruthy();
     expect(view.getByRole("tab", { name: "活动" }).getAttribute("aria-selected")).toBe("true");
     expect(fact(view, "Workspace")).toBe("/w");
+  });
+
+  it("derives the Chat plan count from one shared rule across roster, activity, and panel", async () => {
+    planProgressHook.override = (entries) => ({ done: entries.length, total: entries.length });
+    try {
+      workingChat();
+      desktop();
+      const view = await openChat();
+      openComputerPanel(view);
+      record("neha.run.started", {
+        chat: "h1",
+        run: "r1",
+        bot: "b1",
+        command: "c1",
+        message: "m1",
+      });
+      await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+      record("neha.run.planned", {
+        run: "r1",
+        step: 1,
+        call: "call1",
+        entries: [
+          { title: "Read the report", state: "done" },
+          { title: "Write the summary", state: "doing" },
+        ],
+      });
+
+      await waitFor(() => expect(element(view, ".computer__count").textContent).toBe("2 / 2"));
+      expect(element(view, ".activity__title").textContent).toBe("Write the summary · 2/2");
+      const states = Array.from(view.container.querySelectorAll(".roster__state")).map(
+        (state) => state.textContent ?? "",
+      );
+      expect(states).toContain("Working 2/2");
+    } finally {
+      planProgressHook.override = null;
+    }
   });
 });

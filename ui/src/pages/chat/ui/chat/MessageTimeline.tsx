@@ -253,7 +253,6 @@ function actionCount(summary: RunSummary) {
 // scroll bookkeeping shared with the header and composer.
 export default function MessageTimeline(props: MessageTimelineProps) {
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
-  const { identity, status, timeline } = props;
   const unavailable = () => props.chat?.bot_usable === false;
   const canControl = () =>
     computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
@@ -282,14 +281,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   );
 
   function endedApproval(approval: GroupApproval) {
-    const bot = () => identity.botOf(approval.bot);
+    const bot = () => props.identity.botOf(approval.bot);
     if (isAudienceApproval(approval)) {
       return (
         <GroupApprovalCard
           approval={approval}
           botName={bot()?.name ?? t("group.member")}
           botPicture={bot()?.picture ?? undefined}
-          waitingName={identity.userNameOf(approval.waiting_on)}
+          waitingName={props.identity.userNameOf(approval.waiting_on)}
         />
       );
     }
@@ -299,7 +298,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         computer={props.computer}
         computers={props.computers}
         homeComputer={props.bot?.computer ?? null}
-        botName={bot()?.name ?? status.botName()}
+        botName={bot()?.name ?? props.status.botName()}
         botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
         group={!soloGroup() && !!props.group}
         pending={false}
@@ -379,11 +378,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   function credentialCard(request: VaultRequest) {
     // A Group request may come from any member Bot, so the Card names
     // the Bot the request belongs to rather than the Chat's own.
-    const bot = () => identity.botOf(request.bot);
+    const bot = () => props.identity.botOf(request.bot);
     return (
       <CredentialCard
         request={request}
-        botName={bot()?.name ?? identity.botNameOf(request.bot)}
+        botName={bot()?.name ?? props.identity.botNameOf(request.bot)}
         group={!!props.group}
         entries={props.vaultEntries}
         pending={props.answering === request.request}
@@ -417,7 +416,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // object reference (never wrapped) so `<For>` keeps mounted DOM nodes and
   // focus intact across refreshes.
   const cardPlacement = createMemo(() => {
-    const rows = timeline.rows();
+    const rows = props.timeline.rows();
     const before = new Map<number, TimelineCard[]>();
     const trailingApprovals: TimelineCard[] = [];
     const trailingCredentials: TimelineCard[] = [];
@@ -425,7 +424,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
     const approvalSeqOf = (card: GroupApproval) =>
       isAudienceApproval(card) ? undefined : (props.approvalSeqs?.[card.approval] ?? card.seq);
-    for (const card of status.ended()) {
+    for (const card of props.status.ended()) {
       const seq = approvalSeqOf(card);
       if (seq === undefined || seq === "") {
         trailingApprovals.push(card);
@@ -463,7 +462,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const cardsTrailing = () => cardPlacement().trailing;
 
   function currentApproval(approval: Accessor<GroupApproval>) {
-    const bot = () => identity.botOf(approval().bot);
+    const bot = () => props.identity.botOf(approval().bot);
     return (
       <Show
         when={isAudienceApproval(approval()) ? (approval() as ApprovalAudienceView) : null}
@@ -473,7 +472,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             computer={props.computer}
             computers={props.computers}
             homeComputer={props.bot?.computer ?? null}
-            botName={bot()?.name ?? status.botName()}
+            botName={bot()?.name ?? props.status.botName()}
             botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
             canLasting={
               soloGroup() ||
@@ -483,23 +482,23 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             machineOwnerFirstUse={machineOwnerFirstUse(approval() as Approval)}
             allowAllOffered={
               (soloGroup() || !props.group) &&
-              status
+              props.status
                 .waiting()
                 .every((card) => !("reason" in card) || card.reason !== "cross_computer_pivot")
             }
             pending={props.deciding === approval().approval}
             readOnly={unavailable()}
             onOpenApprovalsSettings={props.onOpenApprovalsSettings}
-            stack={status.waiting()}
-            position={timeline.position()}
+            stack={props.status.waiting()}
+            position={props.timeline.position()}
             onDecide={props.onDecide}
-            onNavigate={timeline.show}
+            onNavigate={(step) => props.timeline.show(step)}
             onAllowAll={
               props.group && !soloGroup()
                 ? undefined
                 : () =>
                     props.onAllowAll(
-                      status
+                      props.status
                         .waiting()
                         .filter((card): card is Approval => !isAudienceApproval(card)),
                     )
@@ -512,10 +511,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             approval={card()}
             botName={bot()?.name ?? t("group.member")}
             botPicture={bot()?.picture ?? undefined}
-            waitingName={identity.userNameOf(card().waiting_on)}
-            position={timeline.position()}
-            total={status.waiting().length}
-            onNavigate={timeline.show}
+            waitingName={props.identity.userNameOf(card().waiting_on)}
+            position={props.timeline.position()}
+            total={props.status.waiting().length}
+            onNavigate={(step) => props.timeline.show(step)}
             canAnswer={card().can_answer && canPostGroup(props.group, props.account)}
             pending={props.deciding === card().approval}
             onDecide={(approval, allow) => props.onDecide(approval, allow, false)}
@@ -534,19 +533,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const [heldActivity, setHeldActivity] = createSignal<RunActivity | null>(null);
   let lastExpandedSnapshot: RunActivity | null = null;
   let previousActivityRuns = new Set<string>();
-  let shownConversation = props.conversationId;
+  let shownConversation: string | undefined;
   let seenUserMessageCount: number | undefined;
 
   createEffect(
     () => props.conversationId,
     (conversation) => {
-      if (conversation !== shownConversation) {
-        shownConversation = conversation;
+      if (shownConversation !== undefined && conversation !== shownConversation) {
         lastExpandedSnapshot = null;
         previousActivityRuns = new Set();
         setExpandedActivityRun(null);
         setHeldActivity(null);
       }
+      shownConversation = conversation;
     },
   );
 
@@ -579,13 +578,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     () => ({
       current: activities(),
       expanded: expandedActivityRun(),
-      failed: status.failed(),
+      failed: props.status.failed(),
       waiting:
-        status.waitingForAnswer() ||
-        status.waiting().length > 0 ||
-        status.questionWaiting() ||
-        status.credentialWaiting() ||
-        status.takeover() !== null,
+        props.status.waitingForAnswer() ||
+        props.status.waiting().length > 0 ||
+        props.status.questionWaiting() ||
+        props.status.credentialWaiting() ||
+        props.status.takeover() !== null,
       stoppedRun: props.stopped?.run ?? null,
     }),
     ({ current, expanded, failed, waiting, stoppedRun }) => {
@@ -644,7 +643,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const held = heldActivity();
     if (!held?.completed || expandedActivityRun() !== held.run) return null;
     if (activities().some((entry) => entry.run === held.run)) return null;
-    const rows = timeline.rows();
+    const rows = props.timeline.rows();
     const reply =
       rows.find((row) => row.message.author.kind === "bot" && row.message.run === held.run) ??
       rows.find(
@@ -655,7 +654,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   const anchoredHeld = createMemo(() => {
     const held = heldActivity();
-    if (!held || status.failed() || expandedActivityRun() !== held.run || heldAnchorId() === null) {
+    if (
+      !held ||
+      props.status.failed() ||
+      expandedActivityRun() !== held.run ||
+      heldAnchorId() === null
+    ) {
       return null;
     }
     return held;
@@ -730,7 +734,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   );
 
   function activityRow(activity: Accessor<RunActivity>, stopped = false) {
-    const bot = () => (props.group ? identity.botOf(activity().bot ?? "") : props.bot);
+    const bot = () => (props.group ? props.identity.botOf(activity().bot ?? "") : props.bot);
     const homeId = () => bot()?.computer ?? null;
     const run = () => activity().run;
     return (
@@ -757,10 +761,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         }
         thisComputerOffline={thisComputerOffline()}
         thisComputerId={thisComputerId()}
-        botName={bot()?.name ?? status.botName()}
+        botName={bot()?.name ?? props.status.botName()}
         botPicture={bot()?.picture ?? props.bot?.picture}
         files={props.files}
-        failed={!stopped && status.failed()}
+        failed={!stopped && props.status.failed()}
         stopped={stopped}
         showBot={!!props.group}
         onOpenSettingsModels={props.onOpenModelsSettings}
@@ -786,9 +790,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       class={`chat__stream${props.conversationLoaded ? "" : " chat__stream--loading"}`}
       ref={(element) => {
         streamEl = element;
-        timeline.setStream(element);
+        props.timeline.setStream(element);
       }}
-      onScroll={timeline.onScroll}
+      onScroll={() => props.timeline.onScroll()}
     >
       <Show when={!props.conversationLoaded}>
         <div class="chat__loading" role="status">
@@ -799,12 +803,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         // A retired Card's hidden row is still a row: the stream stays while
         // the app answers the host's teardown request.
         when={
-          timeline.rows().length > 0 ||
+          props.timeline.rows().length > 0 ||
           activities().length > 0 ||
           props.stopped !== null ||
-          status.approvalCards().length > 0 ||
+          props.status.approvalCards().length > 0 ||
           props.credentials.length > 0 ||
-          status.takeover() !== null
+          props.status.takeover() !== null
         }
         fallback={
           <Show
@@ -828,7 +832,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     <Show when={props.bot || unavailable()}>
                       <div class="chat__empty-avatar">
                         <BotAvatar
-                          name={status.title()}
+                          name={props.status.title()}
                           size="lg"
                           picture={props.bot?.picture ?? props.chat?.bot_picture}
                         />
@@ -852,7 +856,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       : props.justConnected
                         ? t("chat.onboarding.ready")
                         : props.bot
-                          ? status.title()
+                          ? props.status.title()
                           : t("chat.opening")}
                   </h2>
                 </Show>
@@ -920,7 +924,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               ariaBusy={props.loadingEarlierMessages === true}
               onClick={async () => {
                 if (!props.onLoadEarlierMessages) return;
-                timeline.pauseFollowFoot();
+                props.timeline.pauseFollowFoot();
                 const el = streamEl;
                 const beforeHeight = el?.scrollHeight ?? 0;
                 const beforeTop = el?.scrollTop ?? 0;
@@ -937,10 +941,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             </Button>
           </div>
         </Show>
-        <For each={timeline.rows()}>
+        <For each={props.timeline.rows()}>
           {(row, index) => {
             const message = row.message;
-            const previous = () => timeline.rows()[index() - 1]?.message;
+            const previous = () => props.timeline.rows()[index() - 1]?.message;
             const newDay = () => {
               const before = previous();
               return !before || startsDay(before, message, locale());
@@ -977,19 +981,21 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             );
             const isOwnUser = () =>
               message.author.kind === "user" && message.author.id === props.account.id;
-            const author = () => identity.authorName(message);
+            const author = () => props.identity.authorName(message);
             const handoffSource = () =>
               message.handoff
-                ? identity.botNameOf(
+                ? props.identity.botNameOf(
                     message.handoff.path[message.handoff.path.length - 2] ?? message.author.id,
                   )
                 : "";
             const handoffTarget = () =>
               message.handoff
-                ? identity.botNameOf(message.handoff.path[message.handoff.path.length - 1] ?? "")
+                ? props.identity.botNameOf(
+                    message.handoff.path[message.handoff.path.length - 1] ?? "",
+                  )
                 : "";
             const handoffPath = () =>
-              message.handoff?.path.map(identity.botNameOf).join(" / ") ?? "";
+              message.handoff?.path.map(props.identity.botNameOf).join(" / ") ?? "";
             // A run of turns by one author keeps one acting mark on the turn
             // that starts it; the day's first turn starts a run too.
             const startsRun = () => {
@@ -1001,7 +1007,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // moved iframe resets the document the app is running in. A view
             // the page is retiring hides and closes every app row the same
             // way: the page keeps the frame alive until the app answers.
-            const hidden = () => props.retiring === true || timeline.retiringRow(row);
+            const hidden = () => props.retiring === true || props.timeline.retiringRow(row);
             // Card rows need more space than consecutive text bubbles.
             const rowClass = () => {
               const parts = [
@@ -1051,7 +1057,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         <Show when={isBot()}>
                           <BotAvatar
                             name={author()}
-                            picture={identity.botOf(message.author.id)?.picture}
+                            picture={props.identity.botOf(message.author.id)?.picture}
                             size="sm"
                           />
                         </Show>
@@ -1146,7 +1152,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       </Show>
                       <For each={createdBots()}>
                         {(result) => (
-                          <Show when={identity.botOf(result.bot)}>
+                          <Show when={props.identity.botOf(result.bot)}>
                             {(bot) => (
                               <CreatedBotCard
                                 bot={bot()}
@@ -1194,7 +1200,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 }
                                 onOpenPlugins={props.onOpenPlugins}
                                 closing={hidden()}
-                                onClosed={() => timeline.removeRow(row)}
+                                onClosed={() => props.timeline.removeRow(row)}
                               />
                             </Match>
                             <Match when={card().kind === "page"}>
@@ -1244,7 +1250,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                               undefined)
                                         : question().acting === props.account.id
                                     }
-                                    actingName={identity.userNameOf(question().acting)}
+                                    actingName={props.identity.userNameOf(question().acting)}
                                     pending={props.decidingQuestion === question().question}
                                     closed={question().closed === true}
                                     readOnly={unavailable()}
@@ -1299,8 +1305,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 <span class="group-thread-root__latest">
                                   <span class="group-thread-root__author">
                                     {latest().author.kind === "bot"
-                                      ? identity.botNameOf(latest().author.id)
-                                      : identity.userNameOf(latest().author.id)}
+                                      ? props.identity.botNameOf(latest().author.id)
+                                      : props.identity.userNameOf(latest().author.id)}
                                   </span>
                                   <span>{plainPreview(latest().preview)}</span>
                                 </span>
@@ -1337,10 +1343,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             finish the stream in order. */}
         <For each={cardsTrailing()}>{renderTimelineCard}</For>
 
-        <Show when={status.takeover()}>
+        <Show when={props.status.takeover()}>
           {(card) => (
             <TakeoverCard
-              botName={status.botName()}
+              botName={props.status.botName()}
               botPicture={props.bot?.picture ?? undefined}
               text={card().text}
               accepted={card().accepted}
@@ -1354,10 +1360,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
         {/* One waiting card at a time: the first that waits, with its place
             among the others and the way to them. */}
-        <Show when={timeline.current()}>{currentApproval}</Show>
+        <Show when={props.timeline.current()}>{currentApproval}</Show>
 
         <Show when={props.stopped}>{(stopped) => activityRow(stopped, true)}</Show>
-        <Show when={status.failed()}>
+        <Show when={props.status.failed()}>
           <CurrentActivity />
         </Show>
 
@@ -1414,11 +1420,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           return (
             <Show when={currentRequest()}>
               {(request) => {
-                const bot = () => identity.botOf(request().bot);
+                const bot = () => props.identity.botOf(request().bot);
                 return (
                   <CredentialDialog
                     request={request()}
-                    botName={bot()?.name ?? identity.botNameOf(request().bot)}
+                    botName={bot()?.name ?? props.identity.botNameOf(request().bot)}
                     entries={props.vaultEntries}
                     pending={props.answering === requestId}
                     readOnly={unavailable() || props.retiring === true}
@@ -1469,7 +1475,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   return (
     <>
       <Stream />
-      <Show when={props.conversationLoaded && !status.failed() && liveActivities().length > 0}>
+      <Show
+        when={props.conversationLoaded && !props.status.failed() && liveActivities().length > 0}
+      >
         <div class="chat__live" ref={(element) => (liveEl = element)}>
           <For each={liveActivities()} keyed={(entry) => entry.run}>
             {(entry) => activityRow(entry)}

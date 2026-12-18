@@ -604,17 +604,20 @@ describe("Plugins Added and Manual add", () => {
       element<HTMLInputElement>(view, 'input[name="server_url"]'),
       "https://mcp.example.com/docs",
     );
-    click(button(view, "Sign in with the server"));
+    vi.useFakeTimers();
+    try {
+      click(button(view, "Sign in with the server"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(element(view, "[data-sign-in-fallback] a").getAttribute("href")).toBe(bindUrl("i1"));
 
-    await waitFor(() =>
-      expect(element(view, "[data-sign-in-fallback] a").getAttribute("href")).toBe(bindUrl("i1")),
-    );
-    space.signInState = "finished";
-    await waitFor(() => expect(space.asked).toContain("mcp_sign_in_status"), { timeout: 4000 });
-    await waitFor(() => expect(space.servers.some((server) => server.name === "Docs")).toBe(true));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-sign-in-fallback]")).toBeNull(),
-    );
+      space.signInState = "finished";
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(space.asked).toContain("mcp_sign_in_status");
+      expect(space.servers.some((server) => server.name === "Docs")).toBe(true);
+      expect(view.baseElement.querySelector("[data-sign-in-fallback]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the Added summary and offers a retry when a detail read fails", async () => {

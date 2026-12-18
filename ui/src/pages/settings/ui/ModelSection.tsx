@@ -125,8 +125,10 @@ export interface ModelSectionProps {
 }
 
 export default function ModelSection(props: ModelSectionProps) {
-  const { armedRemove, setArmedRemove } = props.state;
-  const editProvider = props.onProviderEdit ?? (async () => false);
+  const armedRemove = () => props.state.armedRemove();
+  const setArmedRemove = (next: string | null) => props.state.setArmedRemove(next);
+  const editProvider: NonNullable<ModelSectionProps["onProviderEdit"]> = (provider, changes) =>
+    props.onProviderEdit ? props.onProviderEdit(provider, changes) : Promise.resolve(false);
   // Adding is a deliberate act: the shared form (which owns the catalog search
   // and the custom endpoint) stays closed until the reader asks for it, so the
   // connected list stays the everyday content.

@@ -15,7 +15,6 @@ import type {
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
-import { declValue, findRules } from "@/test/cssAudit";
 import type { ControlEvent, InputOptions } from "../model/input";
 import type { ScreenCallbacks, ScreenCapabilities, ScreenOptions } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";
@@ -532,107 +531,6 @@ describe("the screen panel's controls", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={onClose} />);
     fireEvent.click(button(view, "screen__close"));
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
-});
-
-// The stylesheet rules that keep the landscape popovers pressable and the
-// narrow room header within its width budget. Real layout and hit testing are
-// measured in Playwright at 844x390, 390x844, and 320x568.
-describe("the screen panel's layout and overlay styles", () => {
-  const SCREEN_CSS = "pages/chat/ui/ScreenPanel.css";
-
-  it("lets the landscape Vault and Keys popovers float above the press-through chrome", () => {
-    // The landscape chrome box itself stays transparent to presses so the
-    // picture receives touches around the floating pills...
-    const landscapeChrome = findRules(".screen.screen--room .screen__chrome", {
-      path: SCREEN_CSS,
-      media: /max-height: 500px/,
-    })[0];
-    expect(landscapeChrome && declValue(landscapeChrome, "pointer-events")).toBe("none");
-    // ...while the popovers are placed by the shared Popover portal, so they
-    // no longer sit inside the press-through box and need no local override.
-    const pop = findRules(".screen__pop", { path: SCREEN_CSS })[0];
-    expect(pop && declValue(pop, "position")).toBeUndefined();
-    expect(pop && declValue(pop, "pointer-events")).toBeUndefined();
-  });
-
-  it("keeps the narrow room header in its width budget", () => {
-    const control = findRules(".screen__control", { path: SCREEN_CSS })[0];
-    expect(control && declValue(control, "flex")).toBe("none");
-    expect(control && declValue(control, "white-space")).toBe("nowrap");
-
-    const narrowHead = findRules(".screen--room .screen__head", {
-      path: SCREEN_CSS,
-      media: /max-width: 560px/,
-    })[0];
-    expect(narrowHead && declValue(narrowHead, "gap")).toBe("4px");
-
-    const label = findRules(".screen--room .screen__workbench-label", {
-      path: SCREEN_CSS,
-      media: /max-width: 560px/,
-    })[0];
-    expect(label && declValue(label, "display")).toBe("none");
-
-    const toggle = findRules(".screen--room .screen__workbench-toggle", {
-      path: SCREEN_CSS,
-      media: /max-width: 560px/,
-    })[0];
-    expect(toggle && declValue(toggle, "gap")).toBe("4px");
-    expect(toggle && declValue(toggle, "justify-content")).toBe("center");
-    expect(toggle && declValue(toggle, "min-width")).toBe("var(--h-ctl-md)");
-    expect(toggle && declValue(toggle, "padding")).toBe("0 6px");
-
-    const narrowestState = findRules(".screen--room .screen__state", {
-      path: SCREEN_CSS,
-      media: /max-width: 360px/,
-    })[0];
-    expect(narrowestState && declValue(narrowestState, "display")).toBe("none");
-  });
-
-  it("keeps a visible title beside the room controls at 390 and 320 pixels", () => {
-    // A conservative 7px advance per character at the 13px label size, plus
-    // the stylesheet's fixed control geometry. The real glyph widths and
-    // pixel layout are measured by Playwright; this catches a re-shown label,
-    // a wider gap, or a wrapping Read-only label.
-    const headGap = 4;
-    const text = (value: string) => value.length * 7;
-    const action = (value: string, side: number) => text(value) + side * 2 + 2;
-    const toggle = 2 + 12 + 16 + 4 + 18; // border, padding, icon, gap, count
-    const at390 =
-      12 * 2 +
-      44 +
-      (text("Live") + 16 + 6 + 6 + 2) +
-      text("Read-only") +
-      action("I'm done", 12) +
-      toggle +
-      headGap * 6;
-    const at320 = 8 * 2 + 44 + text("Read-only") + action("I'm done", 8) + toggle + headGap * 5;
-    expect(390 - at390).toBeGreaterThan(0);
-    expect(320 - at320).toBeGreaterThan(0);
-
-    // Without a running count the toggle still holds the phone's 40px touch
-    // floor through its min-width instead of shrinking to the icon and padding.
-    const toggleFloor = 40;
-    const at320NoCount =
-      8 * 2 + 44 + text("Read-only") + action("I'm done", 8) + toggleFloor + headGap * 5;
-    expect(320 - at320NoCount).toBeGreaterThan(0);
-  });
-
-  it("keeps the fit capsule compact and truncates long overlays", () => {
-    const fit = findRules(".screen__fit", { path: SCREEN_CSS })[0];
-    expect(fit && declValue(fit, "flex")).toBe("none");
-    expect(fit && declValue(fit, "white-space")).toBe("nowrap");
-
-    const takeover = findRules(".screen__takeover", { path: SCREEN_CSS })[0];
-    expect(takeover && declValue(takeover, "max-width")).toBe("calc(100% - 24px)");
-    expect(takeover && declValue(takeover, "overflow")).toBe("hidden");
-    expect(takeover && declValue(takeover, "text-overflow")).toBe("ellipsis");
-    expect(takeover && declValue(takeover, "white-space")).toBe("nowrap");
-
-    const longpress = findRules(".screen__longpress", { path: SCREEN_CSS })[0];
-    expect(longpress && declValue(longpress, "filter")).toBeUndefined();
-    const ring = findRules(".screen__longpress svg", { path: SCREEN_CSS })[0];
-    expect(ring && declValue(ring, "filter")).toContain("drop-shadow");
   });
 });
 

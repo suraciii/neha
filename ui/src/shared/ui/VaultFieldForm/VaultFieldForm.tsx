@@ -348,19 +348,19 @@ export default function VaultFieldForm(props: VaultFieldFormProps) {
     <div class="vault-field-form">
       <For each={fields()}>
         {(spec) => {
-          const key = spec.key;
+          const key = () => spec.key;
           return (
             <VaultField
               spec={spec}
-              required={props.schema.required.includes(key)}
-              value={isSecretField(spec) ? props.secrets[key] : props.values[key]}
-              secretValue={props.secrets[key] ?? ""}
-              error={errorFor(key)}
+              required={props.schema.required.includes(key())}
+              value={isSecretField(spec) ? props.secrets[key()] : props.values[key()]}
+              secretValue={props.secrets[key()] ?? ""}
+              error={errorFor(key())}
               disabled={props.disabled === true}
               canReveal={props.canReveal === true}
-              id={`${prefix()}-${key}`}
-              onChange={(value) => changeValue(key, value)}
-              onSecret={(value) => changeSecret(key, value)}
+              id={`${prefix()}-${key()}`}
+              onChange={(value) => changeValue(key(), value)}
+              onSecret={(value) => changeSecret(key(), value)}
             />
           );
         }}

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type {
   Account,
   Approval,
@@ -170,14 +170,18 @@ export default function BoardThread(props: BoardThreadProps) {
       : (props.computers.find((known) => known.id === computer) ?? null);
   };
 
-  async function load(): Promise<void> {
+  async function load(
+    board = props.board.board,
+    thread = props.task.thread,
+    commands = props.commands,
+  ): Promise<void> {
     const current = ++generation;
     if (!settled) setLoading(true);
     setError(null);
     try {
-      const answer = await props.commands.command("conversation_read", {
-        conversation: props.board.board,
-        thread: props.task.thread,
+      const answer = await commands.command("conversation_read", {
+        conversation: board,
+        thread,
         limit: 50,
       });
       if (current !== generation) return;
@@ -254,14 +258,18 @@ export default function BoardThread(props: BoardThreadProps) {
   // The Cards this Thread's Task waits on. The approval and Question reads are
   // granted by the Board; a Run read names a Control request, and a refusal
   // there only means no Card is shown.
-  async function loadCards(): Promise<void> {
+  async function loadCards(
+    board = props.board.board,
+    activeRun = props.task.active_run,
+    commands = props.commands,
+  ): Promise<void> {
     const current = ++cardsGeneration;
     const [approvalRows, questionRows, runRow] = await Promise.all([
-      props.commands.command("approval_list", { chat: props.board.board }).catch(() => []),
-      props.commands.command("question_list", { conversation: props.board.board }).catch(() => []),
-      props.task.active_run === null
+      commands.command("approval_list", { chat: board }).catch(() => []),
+      commands.command("question_list", { conversation: board }).catch(() => []),
+      activeRun === null
         ? Promise.resolve(null)
-        : props.commands.command("run_show", { run: props.task.active_run }).catch(() => null),
+        : commands.command("run_show", { run: activeRun }).catch(() => null),
     ]);
     if (current !== cardsGeneration) return;
     const listed = Array.isArray(approvalRows)
@@ -277,8 +285,15 @@ export default function BoardThread(props: BoardThreadProps) {
   }
 
   createEffect(
-    () => [props.board.board, props.task.thread, props.events()] as const,
-    ([board, thread]) => {
+    () =>
+      [
+        props.board.board,
+        props.task.thread,
+        props.events(),
+        props.task.active_run,
+        props.commands,
+      ] as const,
+    ([board, thread, events, activeRun, commands]) => {
       const key = `${board}\u0000${thread}`;
       if (key !== shownThread) {
         // A different Thread starts its own read; the open draft belongs to
@@ -303,16 +318,16 @@ export default function BoardThread(props: BoardThreadProps) {
         setWait(null);
         setRunBot(null);
         setAnsweredCredentials([]);
-        lastEvent = props.events();
-        void load();
-        void loadCards();
+        lastEvent = events;
+        void load(board, thread, commands);
+        void loadCards(board, activeRun, commands);
         return;
       }
       // A quiet event refresh keeps the reader's draft on screen.
-      if (props.events() !== lastEvent || !settled) {
-        lastEvent = props.events();
-        void load();
-        void loadCards();
+      if (events !== lastEvent || !settled) {
+        lastEvent = events;
+        void load(board, thread, commands);
+        void loadCards(board, activeRun, commands);
       }
     },
   );
@@ -1136,20 +1151,18 @@ export default function BoardThread(props: BoardThreadProps) {
                       </div>
                     </Show>
                     <Show when={message.card}>
-                      {(card) => {
-                        if (card().kind === "task") return null;
-                        if (card().kind === "page") {
-                          return (
+                      {(card) => (
+                        <Switch fallback={<CardPlaceholder kind={card().kind} />}>
+                          <Match when={card().kind === "task"}>{null}</Match>
+                          <Match when={card().kind === "page"}>
                             <PageCard
                               card={card()}
                               commands={props.commands}
                               pageEvents={props.pageEvents}
                               onOpen={(page) => pageOverlay.open(page)}
                             />
-                          );
-                        }
-                        if (card().kind === "question") {
-                          return (
+                          </Match>
+                          <Match when={card().kind === "question"}>
                             <Show when={inlineQuestionFor(message)}>
                               {(question) => (
                                 <QuestionCard
@@ -1165,10 +1178,9 @@ export default function BoardThread(props: BoardThreadProps) {
                                 />
                               )}
                             </Show>
-                          );
-                        }
-                        return <CardPlaceholder kind={card().kind} />;
-                      }}
+                          </Match>
+                        </Switch>
+                      )}
                     </Show>
                     <Show when={message.file}>
                       {(file) => <FileCard id={file()} file={props.files[file()] ?? null} />}

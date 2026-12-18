@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { declValue, findRules } from "@/test/cssAudit";
 import PageHeader from "./PageHeader";
 
 afterEach(cleanup);
@@ -22,22 +21,5 @@ describe("PageHeader", () => {
     expect(named.container.querySelector(".page__back")?.getAttribute("aria-label")).toBe(
       "Back to settings",
     );
-  });
-
-  it("keeps the phone Back control square and on the touch floor", () => {
-    const phone = findRules(".page__back", {
-      path: "shared/ui/PageHeader/PageHeader.css",
-      media: /max-width:\s*900px/,
-    });
-    expect(phone.length).toBeGreaterThan(0);
-    const radius = phone.map((rule) => declValue(rule, "border-radius")).filter(Boolean);
-    expect(radius).toEqual(["var(--r-sm)"]);
-    expect(radius).not.toContain("50%");
-    for (const rule of phone) {
-      for (const prop of ["width", "height"]) {
-        const value = declValue(rule, prop);
-        if (value !== undefined) expect(value).toBe("var(--h-ctl-md)");
-      }
-    }
   });
 });

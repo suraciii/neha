@@ -8,6 +8,7 @@ import {
   clearAppContext,
   setAppContext,
 } from "@/pages/chat/model/appContext";
+import { hostStyles } from "@/pages/chat/model/hostStyles";
 import type { Card, FileSummary, Group, Message, ThreadSummary } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
@@ -180,7 +181,7 @@ let refreshedFiles = 0;
 // File carries no Message: it shows nowhere, so the row under test keeps its
 // place rather than gaining a neighbour. Resolves once the refresh's reads
 // answered.
-async function refreshRecord() {
+async function refreshRecord(keepFake = false) {
   const count = (name: string) => space.asked.filter((asked) => asked === name).length;
   const before = { messages: count("chat_read"), files: count("file_list") };
   // A File the Space records for this Chat. The page re-reads the Chat on any
@@ -198,21 +199,34 @@ async function refreshRecord() {
     seq: String(space.seq + 1),
   };
   space.files = [...space.files, file];
-  record("neha.file.added", {
-    file: file.id,
-    chat: file.chat,
-    name: file.name,
-    media_type: file.media_type,
-    size: file.size,
-    sha256: file.sha256,
-  });
-  await waitFor(() => {
+  vi.useFakeTimers();
+  try {
+    record("neha.file.added", {
+      file: file.id,
+      chat: file.chat,
+      name: file.name,
+      media_type: file.media_type,
+      size: file.size,
+      sha256: file.sha256,
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    flush();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+  } finally {
+    if (!keepFake) vi.useRealTimers();
+  }
+  if (!keepFake) {
+    await waitFor(() => {
+      expect(count("chat_read")).toBeGreaterThan(before.messages);
+      expect(count("file_list")).toBeGreaterThan(before.files);
+    });
+    await drain();
+    flush();
+  } else {
     expect(count("chat_read")).toBeGreaterThan(before.messages);
     expect(count("file_list")).toBeGreaterThan(before.files);
-  });
-  await drain();
-  flush();
-  await drain();
+  }
 }
 
 // Opens the Chat with one app Card already in its record and names the Message
@@ -226,9 +240,9 @@ async function openCardMessage(): Promise<{ view: View; message: Message }> {
 
 // Makes the Chat answer without one of its Messages, as a re-read after the
 // record removed it does.
-async function forgetMessage(message: Message) {
+async function forgetMessage(message: Message, keepFake = false) {
   space.messages = space.messages.filter((known) => known.id !== message.id);
-  await refreshRecord();
+  await refreshRecord(keepFake);
 }
 
 // The one teardown request the host sent a Card, and every one it sent.
@@ -1319,41 +1333,46 @@ describe("App with an app Card", () => {
     const { frame, spy } = await mountedApp(view);
     await handshake(frame, spy);
 
-    await forgetMessage(message);
+    try {
+      await forgetMessage(message, true);
 
-    // The Chat asks the app to tear its resource down, as a JSON-RPC request
-    // with an id that goes through the proxy relay like any other host message.
-    const teardown = await waitFor(() => {
-      const asked = teardownOf(spy);
-      expect(asked).toBeTruthy();
-      return asked!;
-    });
-    expect(teardown.jsonrpc).toBe("2.0");
-    expect(typeof teardown.id).toBe("number");
-    expect(teardown.params).toEqual({});
+      // The Chat asks the app to tear its resource down, as a JSON-RPC request
+      // with an id that goes through the proxy relay like any other host message.
+      const teardown = teardownOf(spy);
+      expect(teardown).toBeTruthy();
+      if (!teardown) throw new Error("expected teardown request");
+      expect(teardown.jsonrpc).toBe("2.0");
+      expect(typeof teardown.id).toBe("number");
+      expect(teardown.params).toEqual({});
 
-    // The Message left the list, but its row and frame are still attached: the
-    // row is hidden and in its place, never moved, because a moved frame could
-    // never answer the request.
-    const row = frame.closest(".chat-row");
-    expect(row).toBeTruthy();
-    expect(row?.classList.contains("chat-row--closing")).toBe(true);
-    expect(row?.getAttribute("aria-hidden")).toBe("true");
-    expect(row?.contains(frame)).toBe(true);
-    expect(frame.isConnected).toBe(true);
-    expect(row?.parentElement?.classList.contains("chat__stream")).toBe(true);
-    // The retired row is the only one, and it is still the stream's row.
-    expect(view.container.querySelectorAll(".chat-row")).toHaveLength(1);
+      // The Message left the list, but its row and frame are still attached: the
+      // row is hidden and in its place, never moved, because a moved frame could
+      // never answer the request.
+      const row = frame.closest(".chat-row");
+      expect(row).toBeTruthy();
+      expect(row?.classList.contains("chat-row--closing")).toBe(true);
+      expect(row?.getAttribute("aria-hidden")).toBe("true");
+      expect(row?.contains(frame)).toBe(true);
+      expect(frame.isConnected).toBe(true);
+      expect(row?.parentElement?.classList.contains("chat__stream")).toBe(true);
+      // The retired row is the only one, and it is still the stream's row.
+      expect(view.container.querySelectorAll(".chat-row")).toHaveLength(1);
 
-    // A delayed acknowledgement takes the row — and only then the frame — away
-    // before the bounded wait is over.
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    fromCard(frame, { jsonrpc: "2.0", id: teardown.id, result: {} });
-    await waitFor(() => expect(frame.isConnected).toBe(false));
-    expect(row?.isConnected).toBe(false);
-    expect(view.container.querySelector(".chat-row--closing")).toBeNull();
-    // One request was sent; the cleanup that followed sent no second one.
-    expect(teardownsTo(spy)).toHaveLength(1);
+      // A delayed acknowledgement takes the row — and only then the frame — away
+      // before the bounded wait is over.
+      await vi.advanceTimersByTimeAsync(25);
+      expect(frame.isConnected).toBe(true);
+      fromCard(frame, { jsonrpc: "2.0", id: teardown.id, result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(frame.isConnected).toBe(false);
+      expect(row?.isConnected).toBe(false);
+      expect(view.container.querySelector(".chat-row--closing")).toBeNull();
+      // One request was sent; the cleanup that followed sent no second one.
+      expect(teardownsTo(spy)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a sibling Card's frame when another Card's row is retired", async () => {
@@ -1403,36 +1422,41 @@ describe("App with an app Card", () => {
     const { frame, spy } = await mountedApp(view);
     await handshake(frame, spy);
 
-    switchToOtherChat(view);
-    await waitFor(() => expect(shownChatTitle(view)).toBe("Quill"));
+    vi.useFakeTimers();
+    try {
+      switchToOtherChat(view);
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(shownChatTitle(view)).toBe("Quill");
 
-    // The Chat the reader left is still mounted, hidden: its app's document must
-    // stay attached to answer the host's teardown request, so the view is not
-    // unmounted with the switch.
-    const pane = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>(".chat-pane--retiring");
-      expect(found).toBeTruthy();
-      return found!;
-    });
-    expect(pane.getAttribute("aria-hidden")).toBe("true");
-    expect(pane.contains(frame)).toBe(true);
-    expect(frame.isConnected).toBe(true);
+      // The Chat the reader left is still mounted, hidden: its app's document must
+      // stay attached to answer the host's teardown request, so the view is not
+      // unmounted with the switch.
+      const pane = view.container.querySelector<HTMLElement>(".chat-pane--retiring");
+      expect(pane).toBeTruthy();
+      if (!pane) throw new Error("expected retiring pane");
+      expect(pane.getAttribute("aria-hidden")).toBe("true");
+      expect(pane.contains(frame)).toBe(true);
+      expect(frame.isConnected).toBe(true);
 
-    const teardown = await waitFor(() => {
-      const asked = teardownOf(spy);
-      expect(asked).toBeTruthy();
-      return asked!;
-    });
-    expect(teardown.jsonrpc).toBe("2.0");
+      const teardown = teardownOf(spy);
+      expect(teardown).toBeTruthy();
+      if (!teardown) throw new Error("expected teardown request");
+      expect(teardown.jsonrpc).toBe("2.0");
 
-    // A delayed acknowledgement keeps the frame alive; the answer is what lets
-    // the outgoing view — and the frame inside it — go.
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(frame.isConnected).toBe(true);
-    fromCard(frame, { jsonrpc: "2.0", id: teardown.id, result: {} });
-    await waitFor(() => expect(frame.isConnected).toBe(false));
-    expect(view.container.querySelector(".chat-pane--retiring")).toBeNull();
-    expect(shownChatTitle(view)).toBe("Quill");
+      // A delayed acknowledgement keeps the frame alive; the answer is what lets
+      // the outgoing view — and the frame inside it — go.
+      await vi.advanceTimersByTimeAsync(25);
+      expect(frame.isConnected).toBe(true);
+      fromCard(frame, { jsonrpc: "2.0", id: teardown.id, result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(frame.isConnected).toBe(false);
+      expect(view.container.querySelector(".chat-pane--retiring")).toBeNull();
+      expect(shownChatTitle(view)).toBe("Quill");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a leaving Chat's frame when the reader goes back to the list", async () => {
@@ -1479,20 +1503,22 @@ describe("App with an app Card", () => {
     const { view, message } = await openCardMessage();
     const { frame, spy } = await mountedApp(view);
     await handshake(frame, spy);
-    await forgetMessage(message);
-    const teardown = await waitFor(() => {
-      const asked = teardownOf(spy);
-      expect(asked).toBeTruthy();
-      return asked!;
-    });
-    expect(frame.isConnected).toBe(true);
+    try {
+      await forgetMessage(message, true);
+      const teardown = teardownOf(spy);
+      expect(teardown).toBeTruthy();
+      expect(frame.isConnected).toBe(true);
 
-    // The document never answers: the row leaves once the host's bounded wait
-    // is over, so a broken app cannot hold its row forever.
-    await new Promise((resolve) => setTimeout(resolve, 550));
-    await waitFor(() => expect(frame.isConnected).toBe(false));
-    expect(teardownOf(spy)?.id).toBe(teardown.id);
-    expect(teardownsTo(spy)).toHaveLength(1);
+      // The document never answers: the row leaves once the host's bounded wait
+      // is over, so a broken app cannot hold its row forever.
+      await vi.advanceTimersByTimeAsync(550);
+      flush();
+      expect(frame.isConnected).toBe(false);
+      expect(teardownOf(spy)?.id).toBe(teardown!.id);
+      expect(teardownsTo(spy)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("drops a placeholder row at once when its Message leaves", async () => {
@@ -1925,5 +1951,91 @@ describe("App with an app Card", () => {
     );
     expect(space.appContextsSent).toHaveLength(1);
     clearAppContext(appContextKey("g1", "t1"), "r1", streamOwner);
+  });
+
+  it("sends the 76 paper-ink style variables on initialize, with no font CSS", async () => {
+    const { view } = await openCardMessage();
+    const { frame, spy } = await mountedApp(view);
+
+    fromCard(frame, { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
+    await waitFor(() => expect(postsToApp(spy).some((message) => message.id === 1)).toBe(true));
+
+    const init = postsToApp(spy).find((message) => message.id === 1);
+    const context = init?.result?.hostContext;
+    expect(context?.theme).toBe("light");
+    const styles = context?.styles;
+    expect(styles).toBeTruthy();
+    if (!styles) throw new Error("initialize carried no host styles");
+    expect(styles).not.toHaveProperty("css");
+    expect(Object.keys(styles.variables ?? {})).toHaveLength(76);
+    expect(styles.variables).toEqual(hostStyles("light").variables);
+
+    // The context names no bundled font or font bytes.
+    const serialized = JSON.stringify(context);
+    expect(serialized).not.toMatch(/\/fonts\//);
+    expect(serialized).not.toMatch(/woff2|@font-face|base64|data:/i);
+    expect(serialized).not.toMatch(/light-dark\(/);
+  });
+
+  it("pushes the new host styles through host-context-changed when the theme switches", async () => {
+    const { view } = await openCardMessage();
+    const { frame, spy } = await mountedApp(view);
+    await handshake(frame, spy);
+
+    const init = postsToApp(spy).find((message) => message.id === 1);
+    expect(init?.result?.hostContext?.styles?.variables).toEqual(hostStyles("light").variables);
+
+    const contextChanged = (theme: string) => {
+      const found = postsToApp(spy)
+        .filter(
+          (message) =>
+            message.method === "ui/notifications/host-context-changed" &&
+            message.params?.theme === theme,
+        )
+        .at(-1);
+      if (!found?.params?.styles?.variables) {
+        throw new Error(`no host-context-changed notification for ${theme}`);
+      }
+      return {
+        jsonrpc: found.jsonrpc,
+        params: { theme: found.params.theme, styles: found.params.styles },
+      };
+    };
+
+    flush(() => setTheme("dark"));
+    await waitFor(() =>
+      expect(
+        postsToApp(spy).some(
+          (message) =>
+            message.method === "ui/notifications/host-context-changed" &&
+            message.params?.theme === "dark",
+        ),
+      ).toBe(true),
+    );
+    const dark = contextChanged("dark");
+    expect(dark.jsonrpc).toBe("2.0");
+    expect(dark.params.styles).not.toHaveProperty("css");
+    expect(Object.keys(dark.params.styles.variables)).toHaveLength(76);
+    expect(dark.params.styles.variables).toEqual(hostStyles("dark").variables);
+    expect(dark.params.theme).toBe("dark");
+    expect(dark.params.styles.variables["--color-background-primary"]).not.toBe(
+      hostStyles("light").variables["--color-background-primary"],
+    );
+    expect(dark.params.styles.variables["--color-text-primary"]).not.toBe(
+      hostStyles("light").variables["--color-text-primary"],
+    );
+
+    flush(() => setTheme("light"));
+    await waitFor(() =>
+      expect(
+        postsToApp(spy).some(
+          (message) =>
+            message.method === "ui/notifications/host-context-changed" &&
+            message.params?.theme === "light",
+        ),
+      ).toBe(true),
+    );
+    const light = contextChanged("light");
+    expect(light.params.styles.variables).toEqual(hostStyles("light").variables);
   });
 });

@@ -2,7 +2,7 @@
 // apart before the write names one, or the User cannot choose which comes.
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Commands, Group } from "@/shared/api";
 import { botUsageOf } from "@/test/fakeSpace";
 import TaskFormSheet from "./TaskFormSheet";
@@ -45,10 +45,6 @@ function botOf(id: string, name: string): Bot {
     mcps: [],
   };
 }
-
-afterEach(() => {
-  document.body.replaceChildren();
-});
 
 describe("TaskFormSheet", () => {
   it("assigns the Bot whose ID the User chose, not one sharing its name", async () => {

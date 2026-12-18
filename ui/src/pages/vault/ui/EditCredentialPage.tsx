@@ -3,7 +3,7 @@
 // changed, so an untouched field keeps its value. A write-only field is never
 // part of this form; it has its own Replace secret page.
 
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { Bot, VaultBots, VaultEntry, VaultUpdate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { sameVaultBots, vaultTemplateLabel } from "@/shared/lib/vault";
@@ -89,7 +89,9 @@ export default function EditCredentialPage(props: {
       setHeld(latest.bots);
       setEveryBot(latest.bots === "all");
       setChosen(
-        latest.bots === "all" ? props.bots.map((bot) => bot.id) : chosenBotIds(latest.bots),
+        latest.bots === "all"
+          ? untrack(() => props.bots).map((bot) => bot.id)
+          : chosenBotIds(latest.bots),
       );
       setFieldErrors({});
       setRecovered(true);

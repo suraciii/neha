@@ -1,7 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
-import type { Group, Message, VaultRequest } from "@/shared/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, type Group, type Message, type VaultRequest } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
   element,
@@ -18,10 +18,24 @@ import {
   useView,
 } from "@/test/view";
 
+const pushEnvOverride = vi.hoisted(() => ({
+  current: null as Record<string, unknown> | null,
+}));
+
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
+
+vi.mock("@/shared/lib/push", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/push")>();
+  return {
+    ...actual,
+    currentPushEnvironment: () =>
+      (pushEnvOverride.current as ReturnType<typeof actual.currentPushEnvironment> | null) ??
+      actual.currentPushEnvironment(),
+  };
+});
 
 useView();
 
@@ -438,5 +452,55 @@ describe("the Active lease in the client", () => {
     await waitFor(() =>
       expect(space.presenceReports).toContainEqual({ active: true, conversation: "h1" }),
     );
+  });
+});
+
+describe("the signed-in page's push lifecycle", () => {
+  afterEach(() => {
+    pushEnvOverride.current = null;
+    vi.unstubAllGlobals();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: undefined });
+  });
+
+  it("re-posts an existing subscription before the User opens Settings", async () => {
+    pushEnvOverride.current = {
+      userAgent: "Mozilla/5.0",
+      platform: "Linux",
+      maxTouchPoints: 0,
+      standalone: false,
+      https: true,
+      desktopShell: false,
+      androidWebView: false,
+      registration: true,
+      notification: true,
+      pushManager: true,
+      serviceWorker: true,
+    };
+    const endpoint = "https://push.example.com/device";
+    const existing = {
+      endpoint,
+      toJSON: () => ({ endpoint, keys: { p256dh: "p256dh", auth: "auth" } }),
+      unsubscribe: vi.fn(async () => true),
+    } as unknown as PushSubscription;
+    const registration = {
+      pushManager: { getSubscription: vi.fn(async () => existing) },
+    } as unknown as ServiceWorkerRegistration;
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { ready: Promise.resolve(registration) },
+    });
+    vi.stubGlobal("Notification", { permission: "granted", requestPermission: vi.fn() });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+
+    const view = renderApp();
+
+    await waitFor(() =>
+      expect(subscribe).toHaveBeenCalledWith({
+        endpoint: existing.endpoint,
+        keys: { p256dh: "p256dh", auth: "auth" },
+      }),
+    );
+    expect(view.container.querySelector(".settings")).toBeNull();
   });
 });

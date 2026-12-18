@@ -6,6 +6,7 @@ import {
   For,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
 import type {
   CatalogPreview,
@@ -298,19 +299,21 @@ function VendorCard(props: {
 // around them.
 export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const connectable = () => props.vendors.filter((entry) => entry.selectable);
-  const initialVendorId = (() => {
+  const initialVendorId = () => {
     const id = props.initialVendor ?? "";
     if (id === "") return "";
     return connectable().some((entry) => entry.id === id) ? id : "";
-  })();
-  const startsCustom = props.initialMode === "custom";
+  };
+  const startsCustom = () => props.initialMode === "custom";
 
   // Until the User chooses, the catalog wins as soon as its read lands. A
   // choice already made is never taken back by a late catalog answer.
   const [chosenMode, setChosenMode] = createSignal<ConnectMode | null>(
-    startsCustom ? "custom" : initialVendorId === "" ? null : "catalog",
+    untrack(() => (startsCustom() ? "custom" : initialVendorId() === "" ? null : "catalog")),
   );
-  const [vendor, setVendor] = createSignal(startsCustom ? "" : initialVendorId);
+  const [vendor, setVendor] = createSignal(
+    untrack(() => (startsCustom() ? "" : initialVendorId())),
+  );
   const [vendorQuery, setVendorQuery] = createSignal("");
   const [browseAll, setBrowseAll] = createSignal(false);
   const [apiKey, setApiKey] = createSignal("");
@@ -324,7 +327,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [customBaseUrl, setCustomBaseUrl] = createSignal("");
   const [customProtocol, setCustomProtocol] = createSignal<ProviderProtocol>("chat_completions");
   const [metadataVendor, setMetadataVendor] = createSignal("");
-  const [manualOpen, setManualOpen] = createSignal(props.onPreviewProvider === undefined);
+  const [manualOpen, setManualOpen] = createSignal(
+    untrack(() => props.onPreviewProvider === undefined),
+  );
   const [model, setModel] = createSignal("");
   const [contextLimit, setContextLimit] = createSignal<number | "">(128_000);
   const [maxOutput, setMaxOutput] = createSignal<number | "">(8_192);

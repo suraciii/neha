@@ -142,11 +142,11 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
   // fit beside All and, when some remain, More.
   createEffect(
     () => {
-      // Reading the labels and the tick keeps a locale or width change here.
+      // Reading the labels, compact breakpoint, and tick keeps a locale or width change here.
       const labels = categories().map((choice) => choice.label);
-      return { labels, tick: measureTick() };
+      return { labels, tick: measureTick(), compact: compact() };
     },
-    () => {
+    ({ compact: isCompact }) => {
       const measure = () => {
         if (categoryWrap === undefined || measureRow === undefined) return;
         const measured = [...measureRow.querySelectorAll<HTMLElement>("[data-measure]")];
@@ -164,7 +164,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         // A layout engine that cannot measure (the test DOM) follows the phone
         // breakpoint; the browser measures at its real width.
         if (typeof ResizeObserver === "undefined" || available === 0) {
-          setVisibleCount(compact() ? 0 : measured.length);
+          setVisibleCount(isCompact ? 0 : measured.length);
           return;
         }
         const gap = 8;

@@ -56,6 +56,9 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   const [readError, setReadError] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal<string | null>(null);
+  const [pendingPause, setPendingPause] = createSignal<{ work: string; paused: boolean } | null>(
+    null,
+  );
   let reads = 0;
 
   async function load(): Promise<void> {
@@ -107,6 +110,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   async function setPaused(work: StandingWorkView, paused: boolean): Promise<void> {
     if (busy() !== null) return;
     setBusy(work.work);
+    setPendingPause({ work: work.work, paused });
     setActionError(null);
     try {
       await props.commands.command("standing_work_update", { work: work.work, paused });
@@ -114,6 +118,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     } catch (reason) {
       setActionError(messageFor(reason));
     } finally {
+      setPendingPause(null);
       setBusy(null);
     }
   }
@@ -208,7 +213,12 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                               <Show when={!work.done && work.can_manage === true}>
                                 <Switch
                                   class="automations-page__switch"
-                                  checked={!work.paused}
+                                  checked={(() => {
+                                    const pending = pendingPause();
+                                    return !(pending?.work === work.work
+                                      ? pending.paused
+                                      : work.paused);
+                                  })()}
                                   disabled={busy() !== null}
                                   ariaLabel={pauseLabel(work)}
                                   onChange={(on) => void setPaused(work, !on)}

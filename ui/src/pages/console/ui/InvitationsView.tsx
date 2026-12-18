@@ -56,7 +56,7 @@ function roleLabel(role: string): string {
 
 export default function InvitationsView(props: InvitationsViewProps) {
   const received = () => props.capabilities.invitations;
-  const ownerAccountId = props.accountId ?? null;
+  const ownerAccountId = () => props.accountId ?? null;
   let disposed = false;
   let loadGeneration = 0;
   let actionGeneration = 0;
@@ -86,8 +86,9 @@ export default function InvitationsView(props: InvitationsViewProps) {
 
   function reportPending(next: ReceivedSpaceInvitation[]): void {
     if (disposed) return;
-    if (ownerAccountId === null) props.onPendingCount?.(next.length);
-    else props.onPendingCount?.(next.length, ownerAccountId);
+    const owner = ownerAccountId();
+    if (owner === null) props.onPendingCount?.(next.length);
+    else props.onPendingCount?.(next.length, owner);
   }
 
   function messageOf(reason: unknown): string {

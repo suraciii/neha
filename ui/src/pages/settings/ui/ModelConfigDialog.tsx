@@ -3,7 +3,7 @@
 // resolves to; a field the Admin has already stated says so. Save compares the
 // form with what the Model held and sends one sparse set of overrides, so an
 // untouched field keeps inheriting.
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type {
   Model,
   ModelOverrideField,
@@ -89,62 +89,62 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     });
   };
 
-  const [context, setContext] = createSignal(String(model().context_limit));
-  const [maxOutput, setMaxOutput] = createSignal(String(model().max_output));
-  const [readsImages, setReadsImages] = createSignal(model().reads_images);
-  const [tools, setTools] = createSignal(model().tools);
-
   const hasThinkingField = () => "thinking" in model();
+  const pricing = () => model().pricing;
   type ThinkingMode = "inherit" | "disabled" | "mapping";
-  const initialMode = (): ThinkingMode => {
-    const override = model().overrides?.thinking;
-    if (override?.mode === "disabled") return "disabled";
-    if (override?.mode === "mapping") return "mapping";
-    return "inherit";
-  };
-  const [thinkingMode, setThinkingMode] = createSignal<ThinkingMode>(initialMode());
-  const statedThinking = model().overrides?.thinking ?? null;
-  const [rows, setRows] = createSignal<ThinkingRows>(
-    statedThinking !== null && statedThinking.mode === "mapping"
-      ? rowsFromThinking(statedThinking)
-      : rowsFromThinking(model().thinking),
-  );
+  const initial = untrack(() => {
+    const current = props.model;
+    const statedThinking = current.overrides?.thinking ?? null;
+    const mode: ThinkingMode =
+      statedThinking?.mode === "disabled"
+        ? "disabled"
+        : statedThinking?.mode === "mapping"
+          ? "mapping"
+          : "inherit";
+    const pricing = current.pricing;
+    return {
+      context: String(current.context_limit),
+      maxOutput: String(current.max_output),
+      readsImages: current.reads_images,
+      tools: current.tools,
+      thinkingMode: mode,
+      rows:
+        statedThinking !== null && statedThinking.mode === "mapping"
+          ? rowsFromThinking(statedThinking)
+          : rowsFromThinking(current.thinking),
+      free: pricingIsFree(pricing),
+      priceInput: pricing ? microUsdToInput(pricing.input) : "",
+      priceOutput: pricing ? microUsdToInput(pricing.output) : "",
+      cacheRead: pricing?.cache_read != null ? microUsdToInput(pricing.cache_read) : "",
+      cacheWrite: pricing?.cache_write != null ? microUsdToInput(pricing.cache_write) : "",
+      showCache: pricing?.cache_read != null || pricing?.cache_write != null,
+    };
+  });
+
+  const [context, setContext] = createSignal(initial.context);
+  const [maxOutput, setMaxOutput] = createSignal(initial.maxOutput);
+  const [readsImages, setReadsImages] = createSignal(initial.readsImages);
+  const [tools, setTools] = createSignal(initial.tools);
+  const [thinkingMode, setThinkingMode] = createSignal<ThinkingMode>(initial.thinkingMode);
+  const [rows, setRows] = createSignal<ThinkingRows>(initial.rows);
   const row = (level: ThinkingLevel) => rows()[level] ?? { offered: false, api: "" };
   const patchRow = (level: ThinkingLevel, patch: Partial<{ offered: boolean; api: string }>) =>
     setRows((current) => ({ ...current, [level]: { ...row(level), ...patch } }));
 
-  const pricing = () => model().pricing;
-  const [free, setFree] = createSignal(pricingIsFree(pricing()));
-  const [priceInput, setPriceInput] = createSignal(
-    pricing() ? microUsdToInput(pricing()?.input) : "",
-  );
-  const [priceOutput, setPriceOutput] = createSignal(
-    pricing() ? microUsdToInput(pricing()?.output) : "",
-  );
-  const [cacheRead, setCacheRead] = createSignal(
-    pricing()?.cache_read != null ? microUsdToInput(pricing()?.cache_read) : "",
-  );
-  const [cacheWrite, setCacheWrite] = createSignal(
-    pricing()?.cache_write != null ? microUsdToInput(pricing()?.cache_write) : "",
-  );
-  const [showCache, setShowCache] = createSignal(
-    pricing()?.cache_read != null || pricing()?.cache_write != null,
-  );
-  const initialFree = pricingIsFree(pricing());
-  const initialPriceInput = pricing() ? microUsdToInput(pricing()?.input) : "";
-  const initialPriceOutput = pricing() ? microUsdToInput(pricing()?.output) : "";
-  const initialCacheRead =
-    pricing()?.cache_read != null ? microUsdToInput(pricing()?.cache_read) : "";
-  const initialCacheWrite =
-    pricing()?.cache_write != null ? microUsdToInput(pricing()?.cache_write) : "";
+  const [free, setFree] = createSignal(initial.free);
+  const [priceInput, setPriceInput] = createSignal(initial.priceInput);
+  const [priceOutput, setPriceOutput] = createSignal(initial.priceOutput);
+  const [cacheRead, setCacheRead] = createSignal(initial.cacheRead);
+  const [cacheWrite, setCacheWrite] = createSignal(initial.cacheWrite);
+  const [showCache, setShowCache] = createSignal(initial.showCache);
   // Pricing is a many-part value: a form the Admin never touched must not
   // rewrite it, while editing any part states the whole schedule it builds.
   const pricingDirty = () =>
-    free() !== initialFree ||
-    priceInput() !== initialPriceInput ||
-    priceOutput() !== initialPriceOutput ||
-    cacheRead() !== initialCacheRead ||
-    cacheWrite() !== initialCacheWrite;
+    free() !== initial.free ||
+    priceInput() !== initial.priceInput ||
+    priceOutput() !== initial.priceOutput ||
+    cacheRead() !== initial.cacheRead ||
+    cacheWrite() !== initial.cacheWrite;
 
   const numberValid = (value: string) => {
     const parsed = Number(value);

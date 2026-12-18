@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
+import { setTheme } from "@/shared/lib/theme";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/timeZone";
 import PreferencesSection from "./PreferencesSection";
 
@@ -43,12 +44,22 @@ function installDesktopBridge(): () => void {
   };
 }
 
+beforeEach(() => {
+  vi.spyOn(Intl, "supportedValuesOf").mockReturnValue([
+    "America/New_York",
+    "Asia/Shanghai",
+    "Europe/London",
+  ]);
+});
+
 afterEach(() => {
   cleanup();
   flush(() => applyDesktopLocale(null, "en-US"));
+  flush(() => setTheme("system"));
   setTimeZonePreference("system");
   localStorage.clear();
   Reflect.deleteProperty(window, "nehaDesktop");
+  vi.restoreAllMocks();
 });
 
 describe("PreferencesSection", () => {
@@ -208,5 +219,28 @@ describe("PreferencesSection", () => {
     );
     expect(timeZonePreference()).toBe("system");
     expect(trigger.textContent).toMatch(/^Follow system \(/);
+  });
+
+  it("offers System, Light, and Dark theme choices and applies them at once", () => {
+    const view = renderSection();
+    const themeChoices = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>('fieldset[aria-label="Theme"] button'),
+    );
+    expect(themeChoices.map((item) => item.textContent?.trim())).toEqual([
+      "System",
+      "Light",
+      "Dark",
+    ]);
+    expect(themeChoices[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    flush(() => fireEvent.click(themeChoices[2] as HTMLButtonElement));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("neha.theme")).toBe("dark");
+    expect(themeChoices[2]?.getAttribute("aria-pressed")).toBe("true");
+
+    flush(() => fireEvent.click(themeChoices[1] as HTMLButtonElement));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem("neha.theme")).toBe("light");
   });
 });

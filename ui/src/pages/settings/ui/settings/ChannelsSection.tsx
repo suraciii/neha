@@ -138,6 +138,7 @@ export default function ChannelsSection(props: {
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [armedDisconnect, setArmedDisconnect] = createSignal(false);
   const [scan, setScan] = createSignal<Scan | null>(null);
+  const [syncModeDraft, setSyncModeDraft] = createSignal<ChannelSyncMode | null>(null);
 
   let mounted = true;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -195,7 +196,7 @@ export default function ChannelsSection(props: {
   }
 
   function closeScan(restoreFocus = true) {
-    const wasOpen = scan() !== null;
+    const wasOpen = restoreFocus && scan() !== null;
     // Closing the dialog invalidates a QR-create request that is still in
     // flight, so its late answer cannot reopen the surface the User dismissed.
     authOperation += 1;
@@ -203,7 +204,7 @@ export default function ChannelsSection(props: {
     setConnecting(false);
     setScan(null);
     setActionError(null);
-    if (wasOpen && restoreFocus) returnScanFocus();
+    if (wasOpen) returnScanFocus();
   }
 
   onCleanup(() => {
@@ -265,7 +266,7 @@ export default function ChannelsSection(props: {
         setArmedDisconnect(false);
         readGeneration += 1;
         authOperation += 1;
-        closeScan();
+        closeScan(false);
       }
     },
   );
@@ -410,7 +411,10 @@ export default function ChannelsSection(props: {
     } catch {
       if (mounted) setActionError(t("settings.channels.error.save"));
     } finally {
-      if (mounted) setBusy(false);
+      if (mounted) {
+        setSyncModeDraft(null);
+        setBusy(false);
+      }
     }
   }
 
@@ -432,7 +436,10 @@ export default function ChannelsSection(props: {
       // again instead of re-arming it one step away.
       if (mounted) setActionError(t("settings.channels.error.disconnect"));
     } finally {
-      if (mounted) setBusy(false);
+      if (mounted) {
+        setSyncModeDraft(null);
+        setBusy(false);
+      }
     }
   }
 
@@ -649,10 +656,11 @@ export default function ChannelsSection(props: {
                                   class="row"
                                   name="channel_sync_mode"
                                   value={mode}
-                                  checked={syncModeOf(current()) === mode}
+                                  checked={(syncModeDraft() ?? syncModeOf(current())) === mode}
                                   disabled={busy() || connecting()}
                                   onChange={() => {
                                     if (mode !== syncModeOf(current())) {
+                                      setSyncModeDraft(mode);
                                       void patchChannel({ sync_mode: mode });
                                     }
                                   }}

@@ -4,18 +4,20 @@
 // names the wrong shape cannot reach its first Chat.
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "@/app/App";
 import {
+  type Account,
   ApiError,
   api,
   type DeploymentConfig,
   type HostAccount,
+  type Message,
   type RecordEvent,
 } from "@/shared/api";
 import { browserLocation } from "@/shared/lib/navigation";
-import { space } from "@/test/fakeSpace";
+import { runListItem, runTraceResult, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -29,10 +31,34 @@ import {
   useView,
 } from "@/test/view";
 
+const fault = vi.hoisted(() => ({ boards: false, runReader: false }));
+
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
+
+vi.mock("@/pages/chat", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/pages/chat")>();
+  return {
+    ...actual,
+    RunDetailsView: (props: Parameters<typeof actual.RunDetailsView>[0]) => {
+      if (fault.runReader) throw new Error("the Run reader failed");
+      return actual.RunDetailsView(props);
+    },
+  };
+});
+
+vi.mock("@/pages/boards", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/pages/boards")>();
+  return {
+    ...actual,
+    BoardsPage: (props: Parameters<typeof actual.BoardsPage>[0]) => {
+      if (fault.boards) throw new Error("the Boards surface failed");
+      return actual.BoardsPage(props);
+    },
+  };
+});
 
 useView();
 
@@ -973,24 +999,23 @@ describe("App startup", () => {
     // A Hosted Deployment owns `/admin` in the Console: the App keeps the page
     // for the lazy ConsoleApp, which rewrites the earlier address to its own.
     history.replaceState({}, "", "/admin");
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      answer({
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/invitations") return answer({ invitations: [] });
+      if (path === "/api/host/spaces") return answer({ spaces: [] });
+      return answer({
         ...config,
         ux_mode: "multi",
         address_mode: "subdomain",
         root_origin: window.location.origin,
         external_providers: [],
         account: hostAccount,
-      }),
-    );
+      });
+    });
     const view = renderApp();
-    try {
-      await waitFor(() => expect(view.container.querySelector(".host")).toBeTruthy());
-      await waitFor(() => expect(window.location.pathname).toBe("/console/admin"));
-      expect(view.baseElement.querySelector("form.composer")).toBeNull();
-    } finally {
-      fetchSpy.mockRestore();
-    }
+    await waitFor(() => expect(view.container.querySelector(".host")).toBeTruthy());
+    await waitFor(() => expect(window.location.pathname).toBe("/console/admin"));
+    expect(view.baseElement.querySelector("form.composer")).toBeNull();
   });
 
   it("returns a Local Space's Console addresses to its root", async () => {
@@ -1005,6 +1030,169 @@ describe("App startup", () => {
       } finally {
         view.unmount();
       }
+    }
+  });
+});
+
+describe("an unreachable Space", () => {
+  it("keeps the shell and offers a retry instead of the sign-in form", async () => {
+    localStorage.clear();
+    vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "standalone",
+      root_origin: location.origin,
+    });
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      initialized: true,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      require_email: false,
+      email_delivery: false,
+      email_otp_enabled: false,
+      registration_mode: "invite_only",
+      default_space_quota: 0,
+      passkey_enabled: false,
+      default_space_id: "s1",
+      root_origin: location.origin,
+      domain: "neha.test",
+      password_login: true,
+      external_providers: [],
+      account: null,
+    });
+    vi.spyOn(api, "me")
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue(space.account as Account);
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(view.container.querySelector(".offline")).toBeTruthy());
+    expect(view.container.querySelector(".auth")).toBeNull();
+
+    fireEvent.click(element(view, ".offline button"));
+    await waitFor(() => expect(view.container.querySelector(".app")).toBeTruthy());
+    expect(view.container.querySelector(".offline")).toBeNull();
+  });
+
+  it("names the computer a Local Space runs on", async () => {
+    history.replaceState({}, "", "/");
+    localStorage.clear();
+    vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "local",
+      root_origin: location.origin,
+    });
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      initialized: true,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      require_email: false,
+      email_delivery: false,
+      email_otp_enabled: false,
+      registration_mode: "invite_only",
+      default_space_quota: 0,
+      passkey_enabled: false,
+      default_space_id: "s1",
+      root_origin: location.origin,
+      domain: "neha.test",
+      password_login: true,
+      external_providers: [],
+      deployment_mode: "local",
+      account: null,
+    });
+    vi.spyOn(api, "me").mockRejectedValue(new TypeError("Failed to fetch"));
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(view.container.querySelector(".offline")).toBeTruthy());
+    expect(view.container.textContent).toContain("may be offline or asleep");
+    expect(view.container.textContent).toContain("Wake it");
+    localStorage.clear();
+  });
+
+  it("remembers a Local Space across a cold start that only has localStorage", async () => {
+    history.replaceState({}, "", "/");
+    localStorage.clear();
+    sessionStorage.clear();
+    localStorage.setItem("neha.deploymentMode", "local");
+    vi.spyOn(api, "spaceBootstrap").mockRejectedValue(new TypeError("Failed to fetch"));
+    vi.spyOn(api, "deploymentConfig").mockRejectedValue(new TypeError("Failed to fetch"));
+    vi.spyOn(api, "me").mockRejectedValue(new TypeError("Failed to fetch"));
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(view.container.querySelector(".offline")).toBeTruthy());
+    expect(sessionStorage.getItem("neha.deploymentMode")).toBeNull();
+    expect(view.container.textContent).toContain("may be offline or asleep");
+    expect(view.container.textContent).toContain("Wake it");
+    localStorage.clear();
+  });
+});
+
+describe("App fault isolation", () => {
+  function runReply(): Message {
+    return {
+      id: "m2",
+      chat: space.chat.id,
+      author: { kind: "bot", id: space.bot.id },
+      acting: space.account.id,
+      text: "Done.",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: "2",
+      run: "r1",
+      file: null,
+      run_summary: { run: "r1", action_count: 1, has_reasoning: false, has_details: true },
+    };
+  }
+
+  afterEach(() => {
+    fault.boards = false;
+    fault.runReader = false;
+  });
+
+  it("keeps the shell mounted when a surface throws and Retry brings it back", async () => {
+    fault.boards = true;
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(element(view, ".select-chat")).toBeTruthy());
+
+      expect(view.container.querySelector(".roster")).toBeTruthy();
+      expect(view.container.querySelector(".roster__account")).toBeTruthy();
+      expect(element(view, ".select-chat").textContent).toContain("This part could not be shown");
+      expect(view.container.querySelector("form.composer")).toBeNull();
+      expect(button(view, "Retry")).toBeTruthy();
+      expect(button(view, "Close")).toBeTruthy();
+
+      fault.boards = false;
+      flush(() => fireEvent.click(button(view, "Retry")));
+      await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+      expect(view.container.querySelector(".select-chat")).toBeNull();
+      expect(view.container.querySelector(".roster")).toBeTruthy();
+      await drain();
+    } finally {
+      fault.boards = false;
+    }
+  });
+
+  it("closes a persistently failing Run reader instead of reopening it", async () => {
+    fault.runReader = true;
+    space.messages = [runReply()];
+    space.runTraces.r1 = runTraceResult(runListItem());
+    const view = await openChat();
+    try {
+      flush(() => fireEvent.click(element(view, ".chat__run-action")));
+      await waitFor(() =>
+        expect(view.container.textContent).toContain("This part could not be shown"),
+      );
+
+      flush(() => fireEvent.click(button(view, "Close")));
+      await waitFor(() =>
+        expect(view.container.textContent).not.toContain("This part could not be shown"),
+      );
+      expect(view.container.querySelector(".run-details")).toBeNull();
+      expect(element(view, ".select-chat").textContent).toContain("Select a Chat");
+      await drain();
+      expect(view.container.textContent).not.toContain("This part could not be shown");
+    } finally {
+      fault.runReader = false;
     }
   });
 });

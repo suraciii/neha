@@ -1016,6 +1016,16 @@ export default function ComputersSection(
       <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
     </Button>
   );
+  const addStageTitle = (): string => {
+    if (addStage() === "pair") return t("settings.computers.add.pair.title");
+    if (addStage() === "hosted") return t("settings.computers.add.hosted");
+    if (addStage() === "ssh") {
+      return addOrigin() === "edit"
+        ? t("settings.computers.ssh.edit.title")
+        : t("settings.computers.ssh.title");
+    }
+    return t("settings.computers.add.title");
+  };
   const headBusy = () => props.busy || savingRename() || sshBusy();
   const head = createMemo<SettingsSectionHead | null>(() => {
     if (!props.shown) return null;
@@ -1598,17 +1608,6 @@ export default function ComputersSection(
       </div>
     );
   }
-
-  const addStageTitle = (): string => {
-    if (addStage() === "pair") return t("settings.computers.add.pair.title");
-    if (addStage() === "hosted") return t("settings.computers.add.hosted");
-    if (addStage() === "ssh") {
-      return addOrigin() === "edit"
-        ? t("settings.computers.ssh.edit.title")
-        : t("settings.computers.ssh.title");
-    }
-    return t("settings.computers.add.title");
-  };
 
   // The Space this page shows, when the Space reports a name. The Add card and
   // the Remove action name it so a User with several Spaces never guesses.

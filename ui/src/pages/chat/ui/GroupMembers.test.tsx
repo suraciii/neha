@@ -1,6 +1,6 @@
 // The Group members sheet takes the keyboard when it opens, holds a stray
 // focus, and gives the keyboard back to the control that opened it.
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Computer, Group, User } from "@/shared/api";
@@ -75,6 +75,7 @@ function botOf(id: string, name: string): Bot {
 }
 
 afterEach(() => {
+  cleanup();
   document.body.replaceChildren();
 });
 
