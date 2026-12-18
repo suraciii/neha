@@ -9065,12 +9065,12 @@ async fn computer_mcp_auto_review_allows_a_tainted_local_call_after_calling_the_
         fixture
             .space
             .plane
-            .state
-            .read()
+            .store
+            .reader()
+            .approval_for_action(fixture.run, action)
+            .await
             .unwrap()
-            .approvals
-            .iter()
-            .all(|approval| approval.action != action),
+            .is_none(),
         "an allowed review records no human card"
     );
     provider_task.abort();
@@ -9100,13 +9100,11 @@ async fn computer_mcp_auto_review_ask_and_provider_failure_keep_the_human_card()
     let card = fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(fixture.run, action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == action)
-        .cloned()
         .expect("the reviewer's ask records a card");
     assert_eq!(card.reason, neha::record::ApprovalReason::Review);
     assert_eq!(
@@ -9140,13 +9138,11 @@ async fn computer_mcp_auto_review_ask_and_provider_failure_keep_the_human_card()
     let card = failed
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(failed.run, action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == action)
-        .cloned()
         .expect("a failed provider still records a human card");
     assert_eq!(card.reason, neha::record::ApprovalReason::Review);
     assert!(card.review_reason.is_none());
@@ -9189,13 +9185,11 @@ async fn computer_mcp_auto_review_timeout_falls_back_to_the_human_card() {
     let card = fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(fixture.run, action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == action)
-        .cloned()
         .expect("a timed-out review records a human card");
     assert_eq!(card.reason, neha::record::ApprovalReason::Review);
     assert!(card.review_reason.is_none());
@@ -9237,13 +9231,11 @@ async fn computer_mcp_auto_review_stale_mode_and_ask_rule_keep_the_card() {
     let card = fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(fixture.run, action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == action)
-        .cloned()
         .expect("a stale mode review keeps the card");
     assert_eq!(card.reason, neha::record::ApprovalReason::Review);
     assert!(card.review_reason.is_none());
@@ -9297,13 +9289,11 @@ async fn computer_mcp_auto_review_stale_mode_and_ask_rule_keep_the_card() {
     let card = with_rule
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(with_rule.run, action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == action)
-        .cloned()
         .expect("a stale Ask rule keeps the card");
     assert_eq!(card.reason, neha::record::ApprovalReason::Rule);
     assert_eq!(card.rule, Some(rule));
@@ -9351,12 +9341,12 @@ async fn computer_mcp_auto_review_stale_refusal_refuses_the_call() {
         fixture
             .space
             .plane
-            .state
-            .read()
+            .store
+            .reader()
+            .approval_for_action(fixture.run, action)
+            .await
             .unwrap()
-            .approvals
-            .iter()
-            .all(|approval| approval.action != action),
+            .is_none(),
         "a refused stale review records no human card"
     );
     provider_task.abort();
