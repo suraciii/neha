@@ -1023,7 +1023,20 @@ async fn a_full_queue_that_drops_a_coalesced_pointer_move_keeps_the_session() {
     );
 
     release_writer.notify_one();
-    let _ = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+    // Drain the queued Action frame now that the writer is unblocked, then
+    // abort the waiting `link.act(...)` task (the fake device does not send a
+    // `DeviceFrame::Result`, so awaiting it would burn a 5-second timeout).
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(next_host_frame(&mut device).await, HostFrame::Action { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the unblocked writer delivers the queued Action frame");
+    waiting.abort();
+    let _ = waiting.await;
     viewer.close(None).await.ok();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }

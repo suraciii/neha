@@ -1473,6 +1473,14 @@ impl RecordBackend for SqliteStore {
         Box::pin(async { Ok(true) })
     }
 
+    fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.workspace_archive_idle_days
             .store(u64::from(policy.idle_days), Ordering::Release);
@@ -3176,7 +3184,6 @@ fn corrupt(reason: impl Into<String>) -> SqlError {
 #[cfg(test)]
 mod push_tests {
     use neha::id::Id;
-    use serde_json::json;
 
     use super::{ReadRequest, StoreError, read_projection};
     use crate::schema;
@@ -3194,14 +3201,19 @@ mod push_tests {
         pool
     }
 
-    async fn insert_bot(pool: &sqlx::SqlitePool, bot: Id, version: i64, data: String) {
+    async fn insert_bot(pool: &sqlx::SqlitePool, bot_id: &str, bot_name: &str) {
         sqlx::query(
-            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ('bot', ?, ?, ?, 0)",
+            "INSERT INTO bots (\
+                 bot_id, owner_id, access_json, manage_bots, name, computer_id, chat_id, \
+                 created, full_access, grants_json, read_grants_json, computer_access_json, \
+                 skills_json, mcps_json, response_mode\
+             ) VALUES (?, ?, '{\"kind\":\"owner_only\"}', 0, ?, ?, ?, 0, 0, '[]', '[]', '{}', '[]', '[]', 'mentions')",
         )
-        .bind(bot.to_string())
-        .bind(version)
-        .bind(data)
+        .bind(bot_id)
+        .bind(Id::new().to_string())
+        .bind(bot_name)
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
         .execute(pool)
         .await
         .unwrap();
@@ -3227,54 +3239,19 @@ mod push_tests {
     async fn push_reads_valid_bot_names_and_fails_closed_on_bad_rows() {
         let pool = pool().await;
         let bot = Id::new();
-        insert_bot(
-            &pool,
-            bot,
-            1,
-            json!({
-                "entity": "bot",
-                "id": bot,
-                "name": "Scout",
-                "instructions": "must not be needed for the name read",
-            })
-            .to_string(),
-        )
-        .await;
+        insert_bot(&pool, &bot.to_string(), "Scout").await;
         assert_eq!(name(&pool, bot).await.unwrap(), "Scout");
 
-        let corrupt = Id::new();
-        insert_bot(&pool, corrupt, 1, "{not json".to_owned()).await;
-        assert!(name(&pool, corrupt).await.is_err());
+        // Confirm `space_entities` has no `'bot'` rows and push still resolves from `bots`.
+        let legacy_bots: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'bot'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(legacy_bots, 0);
 
-        let missing = Id::new();
-        insert_bot(
-            &pool,
-            missing,
-            1,
-            json!({"entity": "bot", "id": missing}).to_string(),
-        )
-        .await;
-        assert!(name(&pool, missing).await.is_err());
-
-        let future = Id::new();
-        insert_bot(
-            &pool,
-            future,
-            2,
-            json!({"entity": "bot", "id": future, "name": "Future"}).to_string(),
-        )
-        .await;
-        assert!(name(&pool, future).await.is_err());
-
-        let mismatched = Id::new();
-        insert_bot(
-            &pool,
-            mismatched,
-            1,
-            json!({"entity": "bot", "id": Id::new(), "name": "Wrong"}).to_string(),
-        )
-        .await;
-        assert!(name(&pool, mismatched).await.is_err());
+        let absent = Id::new();
+        assert!(name(&pool, absent).await.is_err());
         pool.close().await;
     }
 }
@@ -4401,7 +4378,7 @@ mod runtime_read_tests {
         .unwrap();
     }
 
-    /// Inserts a Run whose anchor Message has a cursor in `proj_message_cursors`.
+    /// Inserts a Run whose anchor Message lives in `proj_messages`.
     async fn insert_anchored_run(
         pool: &sqlx::SqlitePool,
         thread: Option<Id>,

@@ -408,6 +408,16 @@ pub(super) fn spawn_forwarder(
                         continue;
                     }
                     let seq = event.seq;
+                    let fresh_page_routing = match refresh_live_page_routing(
+                        &server,
+                        event.as_ref(),
+                        routing.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(updated) => updated,
+                        Err(_) => return ForwarderEnd::StoreFailed,
+                    };
                     // A client sees its own events and the Space-wide ones,
                     // and a later kind only when it named the capability that
                     // admits it. A skipped event still advances the cursor, so
@@ -416,7 +426,7 @@ pub(super) fn spawn_forwarder(
                         Ok(state) => Visibility::for_events(
                             &AudienceContext::Live {
                                 state: &state,
-                                routing: routing.as_deref(),
+                                routing: fresh_page_routing.as_ref().or(routing.as_deref()),
                             },
                             account,
                             std::slice::from_ref(event.as_ref()),
@@ -445,6 +455,51 @@ pub(super) fn spawn_forwarder(
             }
         }
     })
+}
+
+/// Re-reads the live SQL Page ACL for queued Page content events so a
+/// `PageAccessChanged` or `PageDeleted` committed between live enqueue and
+/// dequeue takes effect immediately even with Hot `state.page_acls` evicted.
+async fn refresh_live_page_routing(
+    server: &SpaceServer,
+    event: &neha::record::Event,
+    routing: Option<&neha_record::commit::CommitRoutingMeta>,
+) -> Result<Option<neha_record::commit::CommitRoutingMeta>, StreamError> {
+    if !matches!(
+        event.kind,
+        neha::record::EventKind::PageCreated
+            | neha::record::EventKind::PageSaved
+            | neha::record::EventKind::PageRenamed
+            | neha::record::EventKind::PageArchived
+    ) {
+        return Ok(None);
+    }
+    let mut meta = routing.cloned().unwrap_or_default();
+    if let Some(page_id) = event
+        .data
+        .get("page")
+        .and_then(|value| value.as_str())
+        .and_then(|text| text.parse::<Id>().ok())
+    {
+        match server.store.reader().page_by_id(page_id).await {
+            Ok(Some(row)) => {
+                meta.pages.insert(
+                    page_id,
+                    neha_record::commit::PageRoutingMeta {
+                        owner: row.owner,
+                        access: row.access,
+                        source_chat: row.chat,
+                        read_only: row.read_only,
+                    },
+                );
+            }
+            Ok(None) => {
+                meta.pages.remove(&page_id);
+            }
+            Err(_) => return Err(StreamError::Store),
+        }
+    }
+    Ok(Some(meta))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -997,8 +1052,11 @@ impl VisibilitySource<'_> {
             Self::Hook(visibility) => Ok((None, visibility())),
             Self::Hot(state) => {
                 let ids = audience::routing_ids(events);
-                let has_routing =
-                    !ids.runs.is_empty() || !ids.approvals.is_empty() || !ids.tasks.is_empty();
+                let has_routing = !ids.runs.is_empty()
+                    || !ids.approvals.is_empty()
+                    || !ids.tasks.is_empty()
+                    || !ids.pages.is_empty()
+                    || !ids.vault_requests.is_empty();
                 let before = if has_routing {
                     let state = match state.read() {
                         Ok(state) => state,
@@ -2364,7 +2422,11 @@ mod tests {
         hot.pages.clear();
         hot.page_acls.clear();
         let state = SharedState::from_state(hot);
-        let (reader, backend) = routed_reader(events, fixture_routing(&fixture), false);
+        let mut routing = fixture_routing(&fixture);
+        // SQL `proj_pages` is the authoritative live Page table: a deleted
+        // Page has no row in `routing.pages`.
+        routing.pages.remove(&page);
+        let (reader, backend) = routed_reader(events, routing, false);
         let (cursor, actual) =
             captured_events(&state, &reader, fixture.admin, &all_capabilities()).await;
         assert_eq!(cursor, last);
@@ -2508,7 +2570,8 @@ mod tests {
         })
         .collect::<Vec<_>>();
         let last = events.last().unwrap().seq;
-        let routing = fixture_routing(&fixture);
+        let mut routing = fixture_routing(&fixture);
+        routing.pages.remove(&page);
         fixture.state.bots.remove(&bot);
         fixture.state.users.remove(&admin);
         fixture
@@ -2645,18 +2708,18 @@ mod tests {
             event
         })
         .collect::<Vec<_>>();
-        let stale_routing = fixture_routing(&fixture);
+        let base_routing = fixture_routing(&fixture);
         for revoked in [false, true] {
             let mut state = fixture.state.clone();
+            state.pages.clear();
+            state.page_acls.clear();
+            let mut routing = base_routing.clone();
             if revoked {
-                state.pages.get_mut(&fixture.page).unwrap().view.access =
-                    neha::record::PageAccess::OwnerOnly;
-                state.page_acls.get_mut(&fixture.page).unwrap().access =
+                routing.pages.get_mut(&fixture.page).unwrap().access =
                     neha::record::PageAccess::OwnerOnly;
             }
             let state = SharedState::from_state(state);
-            let (reader, backend) =
-                routed_reader(page_events.clone(), stale_routing.clone(), false);
+            let (reader, backend) = routed_reader(page_events.clone(), routing, false);
             let (_, actual) =
                 captured_events(&state, &reader, fixture.member, &all_capabilities()).await;
             let kinds = actual.iter().map(|event| event.kind).collect::<Vec<_>>();
@@ -2672,8 +2735,8 @@ mod tests {
                 backend
                     .routing_calls
                     .load(std::sync::atomic::Ordering::SeqCst),
-                0,
-                "Page-only catch-up authorizes from Hot ACLs without a SQL route"
+                1,
+                "Page-only catch-up reads authoritative ACLs from SQL proj_pages"
             );
         }
     }
@@ -3474,6 +3537,242 @@ mod tests {
             "{frame:?}"
         );
 
+        running.shutdown().await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn live_dequeue_rechecks_sql_page_acl_after_revocation_or_deletion() {
+        use crate::store::AppendRequest;
+        use neha::record::{Author, EventDraft, EventKind, PageAccess};
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let owner = Id::new();
+        let member = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let page = Id::new();
+        running
+            .server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "live-page-recheck:setup".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member),
+                        json!({"display_name": "Member", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::PageCreated,
+                        Author::Bot(bot),
+                        json!({
+                            "page": page,
+                            "owner": owner,
+                            "bot": bot,
+                            "source_chat": chat,
+                            "title": "Shared Report",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::PageAccessChanged,
+                        Author::User(owner),
+                        json!({
+                            "page": page,
+                            "previous": PageAccess::OwnerOnly,
+                            "access": PageAccess::People { users: vec![member] },
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            running.server.state.read().unwrap().page_acls.is_empty(),
+            "Hot state.page_acls must stay evicted under schema 50"
+        );
+
+        let saved_committed = running
+            .server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "live-page-recheck:save".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::PageSaved,
+                        Author::Bot(bot),
+                        json!({
+                            "page": page,
+                            "version": 1,
+                            "sha256": "a".repeat(64),
+                            "size": 10,
+                            "media_type": "text/html",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        let saved_event = saved_committed.events[0].clone();
+        let stale_routing = Arc::new(neha_record::commit::CommitRoutingMeta {
+            pages: std::collections::HashMap::from([(
+                page,
+                neha_record::commit::PageRoutingMeta {
+                    owner,
+                    access: PageAccess::People {
+                        users: vec![member],
+                    },
+                    source_chat: chat,
+                    read_only: false,
+                },
+            )]),
+            ..Default::default()
+        });
+
+        // Before revocation, member can read the queued live PageSaved event.
+        let before_revoke =
+            refresh_live_page_routing(&running.server, &saved_event, Some(stale_routing.as_ref()))
+                .await
+                .unwrap();
+        {
+            let state = running.server.state.read().unwrap();
+            let view = Visibility::for_events(
+                &crate::audience::AudienceContext::Live {
+                    state: &state,
+                    routing: before_revoke.as_ref(),
+                },
+                member,
+                std::slice::from_ref(&saved_event),
+            );
+            assert!(
+                project_for_viewer(member, saved_event.clone(), &view, &all_capabilities())
+                    .is_some(),
+                "member sees PageSaved while People ACL includes them"
+            );
+        }
+
+        // Revoke access in SQL BEFORE the queued live event is dequeued.
+        running
+            .server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "live-page-recheck:revoke".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::PageAccessChanged,
+                    Author::User(owner),
+                    json!({
+                        "page": page,
+                        "previous": PageAccess::People { users: vec![member] },
+                        "access": PageAccess::OwnerOnly,
+                    }),
+                )],
+            ))
+            .await
+            .unwrap();
+
+        let after_revoke =
+            refresh_live_page_routing(&running.server, &saved_event, Some(stale_routing.as_ref()))
+                .await
+                .unwrap();
+        {
+            let state = running.server.state.read().unwrap();
+            let view = Visibility::for_events(
+                &crate::audience::AudienceContext::Live {
+                    state: &state,
+                    routing: after_revoke.as_ref(),
+                },
+                member,
+                std::slice::from_ref(&saved_event),
+            );
+            assert!(
+                project_for_viewer(member, saved_event.clone(), &view, &all_capabilities())
+                    .is_none(),
+                "revoked PageSaved must be dropped at live dequeue by re-checking SQL proj_pages"
+            );
+        }
+
+        // Deleting the Page also drops the queued live PageSaved event.
+        running
+            .server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "live-page-recheck:delete".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::PageDeleted,
+                    Author::User(owner),
+                    json!({
+                        "page": page,
+                        "access": PageAccess::OwnerOnly,
+                    }),
+                )],
+            ))
+            .await
+            .unwrap();
+
+        let after_delete =
+            refresh_live_page_routing(&running.server, &saved_event, Some(stale_routing.as_ref()))
+                .await
+                .unwrap();
+        assert!(
+            !after_delete.as_ref().unwrap().pages.contains_key(&page),
+            "deleted Page must be removed from live dequeue routing"
+        );
+        {
+            let state = running.server.state.read().unwrap();
+            let view = Visibility::for_events(
+                &crate::audience::AudienceContext::Live {
+                    state: &state,
+                    routing: after_delete.as_ref(),
+                },
+                owner,
+                std::slice::from_ref(&saved_event),
+            );
+            assert!(
+                project_for_viewer(owner, saved_event.clone(), &view, &all_capabilities())
+                    .is_none(),
+                "deleted PageSaved must be dropped even for owner once removed from proj_pages"
+            );
+        }
         running.shutdown().await;
     }
 }

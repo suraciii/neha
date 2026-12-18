@@ -679,7 +679,8 @@ pub(crate) fn check_http_server(
 /// credential into the record (an endpoint configured as
 /// `?access_token=…`), and a report must never preserve it.
 pub(crate) fn valid_server_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|address| source::addressable(&address))
+    neha::record::McpServerAdded::valid_url(url)
+        && reqwest::Url::parse(url).is_ok_and(|address| source::addressable(&address))
 }
 
 /// Whether the header name is an HTTP token: RFC 9110.

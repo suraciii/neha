@@ -12,19 +12,26 @@ use serde_json::{Value, json};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::{BotView, State};
-use neha_bot::memory::{MemorySaveRefusal, MemorySaveWrite, plan_memory_save};
+use neha_bot::memory::{
+    MemorySaveRefusal, MemorySaveWrite, memory_used_json_for_entries, plan_memory_save_with_entries,
+};
 
 use crate::commands::{
-    CommandContext, Outcome, append, memory_entry_json, memory_limits_json, memory_used_json,
-    recorded_outcome, replay_owned, store_error,
+    CommandContext, Outcome, append, memory_entry_json, memory_limits_json, recorded_outcome,
+    replay_owned, store_error,
 };
 
 /// Lists the memory entries of a Bot its owner reads, and the room each kind
-/// has left.
-pub(crate) fn memory_list(state: &State, bot: &BotView, viewer: Id) -> Result<Value, ApiError> {
-    let entries: Vec<Value> = state
-        .active_memories_of(bot.id)
-        .into_iter()
+/// has left, from SQL-loaded active memory rows.
+pub(crate) fn memory_list_with(
+    state: &State,
+    bot: &BotView,
+    viewer: Id,
+    active_entries: &[crate::state::MemoryView],
+) -> Result<Value, ApiError> {
+    let entries: Vec<Value> = active_entries
+        .iter()
+        .filter(|entry| entry.bot == bot.id && !entry.superseded && !state.memory_orphaned(entry))
         .filter(|entry| viewer == bot.owner || state.reads_memory(entry, viewer))
         .map(|entry| memory_entry_json(state, entry, viewer, false))
         .collect();
@@ -39,7 +46,7 @@ pub(crate) fn memory_list(state: &State, bot: &BotView, viewer: Id) -> Result<Va
 
     Ok(json!({
         "entries": entries,
-        "used": memory_used_json(state, bot.id, scope, scope_id),
+        "used": memory_used_json_for_entries(state, active_entries, bot.id, scope, scope_id),
         "limits": memory_limits_json(),
     }))
 }
@@ -139,13 +146,20 @@ pub(crate) async fn memory_save(
             }
         }
     };
+    let entries = context
+        .store
+        .reader()
+        .bot_memories(bot, false)
+        .await
+        .map_err(store_error)?;
     let write = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        plan_memory_save(
+        plan_memory_save_with_entries(
             &state,
+            &entries,
             bot,
             bot_view.owner,
             account.id,
@@ -223,19 +237,22 @@ pub(crate) async fn memory_remove(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let loaded = context
+        .store
+        .reader()
+        .memory(memory)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such memory entry"))?;
     let entry = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let entry = state
-            .memories
-            .iter()
-            .find(|entry| {
-                entry.memory == memory && !entry.superseded && !state.memory_orphaned(entry)
-            })
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such memory entry"))?;
+        if loaded.superseded || state.memory_orphaned(&loaded) {
+            return Err(ApiError::not_found("no such memory entry"));
+        }
+        let entry = loaded;
         // The request names the Bot the entry belongs to, so a client cannot
         // clear an entry by hiding which Bot it reads it from. An entry of
         // another Bot answers as if it did not exist, so the answer never

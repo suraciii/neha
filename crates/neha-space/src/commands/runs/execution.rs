@@ -23,7 +23,7 @@ use crate::commands::runs::{
     McpCredentialFuture, RunMcpCapabilities, RunRuntime, StdioSpecFuture, discover_tools,
     ssh_runtime,
 };
-use crate::commands::{selected_mcp_credential, stdio_spec};
+use crate::commands::{selected_mcp_credential, stdio_spec, store_error};
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
@@ -113,15 +113,18 @@ pub(crate) async fn finish_quiet_run(
         .standing_command
         .clone()
         .ok_or_else(|| ApiError::internal("the quiet check has no recorded command"))?;
-    let (approval, existing_action) = {
+    let approval = store
+        .reader()
+        .latest_approvals_for_runs(&[pending.run])
+        .await
+        .map_err(store_error)?
+        .remove(&pending.run);
+    let existing_action = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        (
-            state.latest_approval(pending.run).cloned(),
-            state
-                .runs
-                .get(&pending.run)
-                .and_then(|run| run.actions.first().cloned()),
-        )
+        state
+            .runs
+            .get(&pending.run)
+            .and_then(|run| run.actions.first().cloned())
     };
     if let Some(action) = existing_action {
         if !action.finished {
@@ -579,12 +582,22 @@ async fn finish_quiet_terminal(
         Some(taint.external),
         false,
     );
+    let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
+        &store.reader(),
+        state,
+        &[pending.run],
+    )
+    .await
+    .map_err(store_error)?
+    .remove(&pending.run);
     let mut drafts = Vec::new();
-    if let Some(expired) = state
-        .read()
-        .ok()
-        .and_then(|state| neha_bot::run::drafts::close_pending_approval_draft(&state, pending.run))
-    {
+    if let Some(expired) = state.read().ok().and_then(|state| {
+        neha_bot::run::drafts::close_pending_approval_draft_with(
+            &state,
+            pending.run,
+            pending_approval.as_ref(),
+        )
+    }) {
         drafts.push(expired);
     }
     drafts.push(draft);
@@ -626,12 +639,22 @@ async fn finish_quiet_cancelled(
         Some(taint.external),
         false,
     );
+    let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
+        &store.reader(),
+        state,
+        &[pending.run],
+    )
+    .await
+    .map_err(store_error)?
+    .remove(&pending.run);
     let mut drafts = Vec::new();
-    if let Some(expired) = state
-        .read()
-        .ok()
-        .and_then(|state| neha_bot::run::drafts::close_pending_approval_draft(&state, pending.run))
-    {
+    if let Some(expired) = state.read().ok().and_then(|state| {
+        neha_bot::run::drafts::close_pending_approval_draft_with(
+            &state,
+            pending.run,
+            pending_approval.as_ref(),
+        )
+    }) {
         drafts.push(expired);
     }
     drafts.push(draft);
@@ -716,7 +739,8 @@ pub(crate) async fn finish_run(
     };
     let history_cursors =
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
-    let deployment = plane.deployment_plugins().await?;
+    let deployment_oauth_clients =
+        deployment_oauth_clients_for_run(plane, pending.bot.id, pending.acting).await?;
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
     let mut offered = offered_tools(
@@ -725,7 +749,7 @@ pub(crate) async fn finish_run(
         blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
-        &deployment.oauth_clients,
+        &deployment_oauth_clients,
         secrets,
         pending.bot.id,
         pending.acting,
@@ -1151,6 +1175,30 @@ pub(crate) async fn finish_run_with(
     }))
     .await
     .map_err(ApiError::from)
+}
+
+/// Reads the Deployment's preconfigured OAuth clients only when the Bot has
+/// at least one Streamable HTTP MCP server enabled for this acting User.
+///
+/// Bots with no HTTP MCP servers avoid an unnecessary Control Plane read and
+/// cannot fail a Run when the Deployment plugin store is transiently
+/// unavailable.
+pub(super) async fn deployment_oauth_clients_for_run(
+    plane: &CommandPlane,
+    bot: Id,
+    acting: Id,
+) -> Result<Vec<crate::config::OAuthClientConfig>, ApiError> {
+    let needs_http_mcp = plane
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .mcps_of(bot, acting)
+        .into_iter()
+        .any(|server| server.transport() == neha::record::McpTransport::StreamableHttp);
+    if !needs_http_mcp {
+        return Ok(Vec::new());
+    }
+    Ok(plane.deployment_plugins().await?.oauth_clients)
 }
 
 /// Builds the tools one run offers through the command surface's MCP capabilities.

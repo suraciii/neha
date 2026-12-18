@@ -25,7 +25,7 @@ import StatePill from "@/shared/ui/StatePill";
 import { addedMatches, browseEntryFor, matchesAdded } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
 import type { SkillDetailRead, SkillUpdateRead } from "../model/capabilities";
-import type { ServerOAuthInfo } from "../model/library";
+import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
 import {
   botsUsingPackage,
   ownedBots,
@@ -64,6 +64,8 @@ export interface AddedViewProps {
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
+    authMethod: OAuthAuthMethod,
+    sendResource: boolean,
   ) => Promise<boolean>;
   onServerOAuthClientClear: (server: string) => Promise<boolean>;
   onBotServer: (bot: string, server: string, enabled: boolean) => Promise<boolean>;

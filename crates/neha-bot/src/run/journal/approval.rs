@@ -55,8 +55,9 @@ pub struct ApprovalCard {
     /// Set for a tainted mutation and for a boundary card that is not a hard
     /// red line: the review Model may allow the action under its own mode, and
     /// a refusal still leaves the User the card. A hard line (an explicit Ask
-    /// rule, a blind secret fill, app control, a transfer, or a cross-computer
-    /// pivot) never sets it.
+    /// rule, a blind secret fill, a transfer, or a cross-computer pivot) never
+    /// sets it. Application control follows the machine's ordinary Local
+    /// mutation boundary rather than a separate hard line.
     pub auto_review: bool,
     pub dispatched: Dispatched,
 }
@@ -147,6 +148,15 @@ pub async fn plan_approval_async(
     // the state lock; the planner below turns it into a first-use card when the
     // Group's answer covered only the starting Run.
     let cross_run_background = writes_another_runs_background_process(log, call).await;
+    let run_vault_requests = if screen_secret_fills(call).is_empty() {
+        Vec::new()
+    } else {
+        log.store()
+            .reader()
+            .vault_requests_for_run(log.run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+    };
     // A Pod drain that began during the query must not write a card.
     if log.pod_draining() {
         return Err(LoopError::Draining);
@@ -163,6 +173,7 @@ pub async fn plan_approval_async(
             None,
             outside.as_ref(),
             cross_run_background,
+            Some(&run_vault_requests),
         )?
     };
     // Verify every Vault secret referenced by a blind-typing action opens and
@@ -208,7 +219,7 @@ pub fn plan_approval_bound(
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
-    plan_approval_bound_with_taint(state, log, call, bound, None, false)
+    plan_approval_bound_with_taint(state, log, call, bound, None, false, None)
 }
 
 /// Asynchronous counterpart to [`plan_approval_bound`] that resolves cold
@@ -220,11 +231,28 @@ pub async fn plan_approval_bound_async(
     bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
     let outside = resolve_run_outside_taint(log).await?;
+    let run_vault_requests = if screen_secret_fills(call).is_empty() {
+        Vec::new()
+    } else {
+        log.store()
+            .reader()
+            .vault_requests_for_run(log.run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+    };
     let state = log
         .state()
         .read()
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-    plan_approval_bound_with_taint(&state, log, call, bound, outside.as_ref(), false)
+    plan_approval_bound_with_taint(
+        &state,
+        log,
+        call,
+        bound,
+        outside.as_ref(),
+        false,
+        Some(&run_vault_requests),
+    )
 }
 
 /// Whether a `process_write` targets a background session another Run started.
@@ -347,6 +375,7 @@ fn plan_approval_bound_with_taint(
     bound: Option<(&SshComputerConfig, &str)>,
     outside_external: Option<&crate::computer_access::ResolvedOutsideTaint>,
     cross_run_background: bool,
+    run_vault_requests: Option<&[neha_record::state::VaultRequestView]>,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
     // outright, so a Model cannot turn one denial into a loop of cards.
@@ -514,6 +543,16 @@ fn plan_approval_bound_with_taint(
         {
             return Ok(ApprovalPlan::Refuse(reason));
         }
+    }
+    // A Worker older than the Hosted browser tools would close its channel on
+    // the command or ignore the scroll axis. Refusing here keeps a first-use
+    // card (and the Vault audit behind a `fill_secret`) from asking for work
+    // the machine will never accept; the dispatch gate stays as the last word.
+    if neha_loop::tools::is_browser(&call.tool)
+        && let Some(version) = log.links().channel_version(computer)
+        && let Some(reason) = neha::computer::browser_cdp_version_refusal(version)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
     }
     let style = log.links().path_style(computer);
     // First-use answers belong to a Local Computer's file fence. An SSH host
@@ -902,11 +941,18 @@ fn plan_approval_bound_with_taint(
             return Ok(ApprovalPlan::Refuse(reason));
         }
         let authorized_in_run = entry.ephemeral_run == Some(log.run)
-            || state.vault_requests.values().any(|request| {
-                request.run == log.run
-                    && ((request.saved && request.request == entry.entry)
-                        || request.granted_entry == Some(entry.entry))
-            });
+            || match run_vault_requests {
+                Some(requests) => requests.iter().any(|request| {
+                    request.run == log.run
+                        && ((request.saved && request.request == entry.entry)
+                            || request.granted_entry == Some(entry.entry))
+                }),
+                None => state.vault_requests.values().any(|request| {
+                    request.run == log.run
+                        && ((request.saved && request.request == entry.entry)
+                            || request.granted_entry == Some(entry.entry))
+                }),
+            };
         if !authorized_in_run {
             forced_secret_fill = true;
         }

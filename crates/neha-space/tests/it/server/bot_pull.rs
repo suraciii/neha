@@ -630,22 +630,16 @@ async fn a_bot_task_list_skips_a_task_without_its_hot_row() {
         .unwrap();
     assert_eq!(listed["total"], json!(2));
 
-    // The projected Task stays in the store while its Hot row is gone; the
-    // list shows the remaining Task instead of refusing every Task.
-    running
-        .test_fields()
-        .state
-        .write()
-        .unwrap()
-        .tasks
-        .remove(&tasks[0]);
+    // Under schema 50, Hot `state.tasks` is always empty and `/api/bot/tasks`
+    // serves directly from authoritative SQL `proj_tasks`.
+    assert!(running.test_fields().state.read().unwrap().tasks.is_empty());
     let listed: Value = pull(&running, &bot_token, "/api/bot/tasks")
         .await
         .json()
         .await
         .unwrap();
-    assert_eq!(listed["total"], json!(1));
-    assert_eq!(listed["tasks"][0]["task"], json!(tasks[1]));
+    assert_eq!(listed["total"], json!(2));
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 2);
 
     running.finish_run_for_test(run);
     socket.close(None).await.unwrap();

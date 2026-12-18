@@ -21,7 +21,7 @@ use super::{
     CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
 };
 
-/// Checks that `account` owns `page` on Hot ACL and returns its projected view.
+/// Checks that `account` owns `page` and returns its projected view.
 async fn owned_page(
     context: &CommandContext<'_>,
     page: Id,
@@ -32,15 +32,12 @@ async fn owned_page(
         .reader()
         .page_by_id(page)
         .await
-        .map_err(store_error)?;
-    let state = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    if state.page_acl(page).is_none_or(|acl| acl.owner != account) {
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such Page"))?;
+    if projected.owner != account {
         return Err(ApiError::not_found("no such Page"));
     }
-    projected.ok_or_else(|| ApiError::not_found("no such Page"))
+    Ok(projected)
 }
 
 /// Checks that a new Page access names only other Users of the Space.
@@ -151,11 +148,7 @@ pub(super) async fn page_sharing(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let (owner, previous) = state
-            .page_acl(page)
-            .filter(|acl| acl.owner == account.id)
-            .map(|acl| (acl.owner, acl.access.clone()))
-            .ok_or_else(|| ApiError::not_found("no such Page"))?;
+        let (owner, previous) = (view.owner, view.access.clone());
         if previous == PageAccess::Group || access == PageAccess::Group {
             return Err(ApiError::invalid_argument(
                 "a Group Page is shared with its Group",
@@ -232,17 +225,8 @@ pub(super) async fn page_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let (access, source_chat) = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let acl = state
-            .page_acl(page)
-            .filter(|acl| acl.owner == account.id)
-            .ok_or_else(|| ApiError::not_found("no such Page"))?;
-        (acl.access.clone(), Some(acl.source_chat))
-    };
+    let view = owned_page(context, page, account.id).await?;
+    let (access, source_chat) = (view.access, Some(view.chat));
     let result = json!({"page": page, "user": account.id});
     let data = PageDeleted {
         page,
@@ -291,7 +275,7 @@ pub(super) async fn page_show(
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    if !state.page_readable(page.id, account.id) {
+    if !state.can_read_page(&page.access, page.owner, page.chat, account.id) {
         return Err(ApiError::not_found("no such Page"));
     }
     Ok(Outcome {
@@ -302,14 +286,14 @@ pub(super) async fn page_show(
     })
 }
 
-/// The Hot ACL selects Pages by Board. SQL supplies their current summaries
-/// and Files, and the final read fences revocation while those reads ran.
+/// SQL supplies the Board's Pages and Files, and the final read fences
+/// membership and access rules while those reads ran.
 pub(crate) async fn board_library(
     context: &CommandContext<'_>,
     account: &Account,
     board: Id,
 ) -> Result<Outcome, ApiError> {
-    let ids = {
+    {
         let state = context
             .state
             .read()
@@ -317,22 +301,12 @@ pub(crate) async fn board_library(
         state
             .reads_board(board, account.id)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        state
-            .page_acls
-            .iter()
-            .filter_map(|(id, acl)| {
-                (acl.source_chat == board && state.page_readable(*id, account.id)).then_some(*id)
-            })
-            .collect::<Vec<_>>()
-    };
+    }
     let reader = context.store.reader();
-    let mut pages = reader
-        .pages_by_ids(&ids, Some(neha::surface::MAX_LIBRARY_ITEMS))
+    let raw_pages = reader
+        .pages_by_chat(board, None)
         .await
-        .map_err(store_error)?
-        .into_iter()
-        .map(|page| crate::store::read::page_summary(page, account.id))
-        .collect::<Vec<_>>();
+        .map_err(store_error)?;
     let files = reader
         .files_page(board, None, neha::surface::MAX_LIBRARY_ITEMS)
         .await
@@ -341,7 +315,12 @@ pub(crate) async fn board_library(
         state
             .reads_board(board, account.id)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        pages.retain(|page| state.page_readable(page.id, account.id));
+        let pages = raw_pages
+            .into_iter()
+            .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, account.id))
+            .take(neha::surface::MAX_LIBRARY_ITEMS)
+            .map(|page| crate::store::read::page_summary(page, account.id))
+            .collect::<Vec<_>>();
         Ok(json!(super::responses::BoardLibraryResult { pages, files }))
     })
 }
@@ -381,7 +360,7 @@ pub(super) async fn page_library(
     let pages = library
         .pages
         .into_iter()
-        .filter(|page| state.page_readable(page.id, account.id))
+        .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, account.id))
         .map(|page| crate::store::read::page_summary(page, account.id))
         .collect::<Vec<_>>();
     let files = library

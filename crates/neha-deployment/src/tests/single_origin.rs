@@ -1600,7 +1600,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         .await
         .unwrap();
     let space_id = first.hosting.cp.default_space_id().await.unwrap().unwrap();
-    let server = first.space_server_for_test(space_id).unwrap();
+    let server = first.space_server_for_test(space_id).await.unwrap();
     let member = first
         .hosting
         .cp
@@ -1814,7 +1814,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
         .await
         .unwrap()
         .unwrap();
-    let server = running.space_server_for_test(space_id).unwrap();
+    let server = running.space_server_for_test(space_id).await.unwrap();
     let member = running
         .hosting
         .cp
@@ -1967,7 +1967,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
         "active"
     );
     assert!(
-        space.space_server_for_test(space_id).is_none(),
+        space.space_server_for_test(space_id).await.is_none(),
         "Host recovery must not open a Space runtime"
     );
     release.notify_one();
@@ -2150,7 +2150,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
             .status,
         "active"
     );
-    assert!(space.space_server_for_test(space_id).is_none());
+    assert!(space.space_server_for_test(space_id).await.is_none());
     second.shutdown().await;
     space.shutdown().await;
     first.shutdown().await;

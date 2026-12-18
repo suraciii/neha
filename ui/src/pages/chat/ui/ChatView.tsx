@@ -779,6 +779,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     return botModelReadiness(props.bot, props.models, props.providers ?? []);
   });
+  const modelsLoaded = createMemo(() => props.models !== undefined);
 
   const privateOwnBot = () => {
     const bot = props.bot;
@@ -989,6 +990,7 @@ export default function ChatView(props: ChatViewProps) {
         status={status}
         timeline={timeline}
         modelReadiness={modelReadiness()}
+        modelsLoaded={modelsLoaded()}
         justConnected={justConnected()}
         activeThread={threadId()}
         privateOwnBot={privateOwnBot()}

@@ -203,23 +203,18 @@ export default function InvitationsSection(
   // pending, so the answer folds back to the list instead of staying as a dead
   // link. A direct invitation folds back the same way once it leaves pending.
   createEffect(
-    () => ({
-      answer: created(),
-      status: props.status,
-      invitations: props.invitations,
-      armed: armedRevoke(),
-    }),
-    (current) => {
-      if (current.answer === null || current.status !== "ready") return;
-      if (
-        current.invitations.some(
-          (known) => known.id === current.answer?.invitation.id && known.status === "pending",
-        )
-      ) {
-        return;
-      }
+    () => {
+      const answer = created();
+      if (answer === null || props.status !== "ready") return null;
+      const stillPending = props.invitations.some(
+        (known) => known.id === answer.invitation.id && known.status === "pending",
+      );
+      return stillPending ? null : answer.invitation.id;
+    },
+    (staleId) => {
+      if (staleId === null) return;
       setCreated(null);
-      if (current.armed === current.answer.invitation.id) setArmedRevoke(null);
+      setArmedRevoke((current) => (current === staleId ? null : current));
     },
   );
 

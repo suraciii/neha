@@ -1889,5 +1889,32 @@ async fn slow_icons_are_skipped_without_failing_the_index() {
         elapsed < Duration::from_secs(3),
         "the icon stage is bounded: {elapsed:?}"
     );
+
+    // When the remaining stage budget is shorter than icon_timeout on the last
+    // chunk, fast icons in that chunk are still retained even when a sibling
+    // hits the deadline (no racing outer timeout around join_all).
+    let mut final_chunk = parse_v2(vec![
+        entry("fast0"),
+        entry("fast1"),
+        entry("fast2"),
+        entry("slow0"),
+    ])
+    .unwrap();
+    resolve_icons_within(
+        &base,
+        &mut final_chunk,
+        crate::SecurityPolicy::default(),
+        Duration::from_secs(4),
+        Duration::from_millis(250),
+    )
+    .await;
+    let retained: Vec<&str> = final_chunk
+        .packages
+        .iter()
+        .filter(|package| package.icon.is_some())
+        .map(|package| package.name.as_str())
+        .collect();
+    assert_eq!(retained, vec!["fast0", "fast1", "fast2"]);
+
     task.abort();
 }

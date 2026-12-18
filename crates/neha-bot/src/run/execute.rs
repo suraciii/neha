@@ -36,7 +36,7 @@ use super::journal::{
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
     compaction_span_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
-    prompt_for_with_previews,
+    prompt_for_with_previews_and_memories,
 };
 
 /// The action capabilities the execution loop needs from its Computer adapter.
@@ -142,7 +142,12 @@ pub async fn compact_history(
     else {
         return (history, history_cursors);
     };
-    let system = LoopMessage::system(prompt_for_with_previews(
+    let bot_memories = store
+        .reader()
+        .bot_memories(pending.bot.id, true)
+        .await
+        .unwrap_or_default();
+    let system = LoopMessage::system(prompt_for_with_previews_and_memories(
         state,
         &pending.bot.name,
         pending.bot.id,
@@ -153,6 +158,7 @@ pub async fn compact_history(
         &offered.mcp.prompt_catalog(),
         &offered.unavailable_mcps,
         Some(log.links()),
+        &bot_memories,
     ));
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
@@ -1075,9 +1081,14 @@ pub enum AppToolsOffer {
 ///
 /// The semantic browser tools return text, so a Model that cannot read images
 /// may use them whenever the Hosted Worker desktop is available. A
-/// process-local Hosted Computer has no desktop and offers neither.
+/// process-local Hosted Computer has no desktop and offers neither. A live
+/// Worker older than [`neha::computer::BROWSER_CDP_VERSION`] cannot speak the
+/// tools, so the Run does not advertise them to it.
 pub fn browsers_offered_in(computer: &ComputerView, links: &dyn BotLinksPort) -> bool {
     links.offers_screen(computer.id, &computer.kind)
+        && links
+            .channel_version(computer.id)
+            .is_none_or(|version| version >= neha::computer::BROWSER_CDP_VERSION)
 }
 
 /// The model tool family permitted on the run's Computer.
@@ -1665,7 +1676,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         // The instruction was frozen when the Run started; the steps of one
         // Run share it byte for byte until a compaction replaces it.
         let mut request = RunRequest::new(
-            recorder.start_instruction(),
+            recorder.start_instruction().await,
             std::mem::take(&mut history),
             pending.model.max_output,
         )

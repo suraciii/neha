@@ -1869,3 +1869,88 @@ async fn an_archive_fetch_obeys_the_deployment_outbound_policy() {
         "answered {error}"
     );
 }
+
+#[test]
+fn directory_authorization_does_not_probe_filesystem_when_no_directory_sources_are_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("exists");
+    std::fs::create_dir_all(&existing).unwrap();
+    let absent = dir.path().join("does-not-exist");
+
+    for allowed in [
+        Vec::<String>::new(),
+        vec!["https://github.com/acme/".to_owned()],
+        vec![dir.path().join("missing-root").display().to_string()],
+    ] {
+        for path in [&existing, &absent] {
+            let source = Source::Directory {
+                path: path.to_path_buf(),
+            };
+            assert!(
+                matches!(
+                    authorize_source(&source, &allowed),
+                    Err(PluginError::NotAllowed(_))
+                ),
+                "authorize_source must return NotAllowed without probing {}",
+                path.display()
+            );
+            let mut skipped = Vec::new();
+            assert!(
+                matches!(
+                    read_authorized_directory(path, &allowed, &mut skipped),
+                    Err(PluginError::NotAllowed(_))
+                ),
+                "read_authorized_directory must return NotAllowed without probing {}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tarball_with_a_pax_size_past_the_file_limit_is_refused() {
+    let oversized = super::MAX_PACKAGE_FILE_BYTES + 1;
+    let pax_record = format!("size={oversized}\n");
+    let pax_len = pax_record.len();
+    // Compute total PAX record length `len key=value\n` including the length digits and space.
+    let mut total = pax_len + 2;
+    loop {
+        let candidate = format!("{total} {pax_record}");
+        if candidate.len() == total {
+            break;
+        }
+        total = candidate.len();
+    }
+    let pax_payload = format!("{total} {pax_record}");
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        let mut pax_header = tar::Header::new_ustar();
+        pax_header.set_entry_type(tar::EntryType::XHeader);
+        pax_header.set_size(pax_payload.len() as u64);
+        pax_header.set_mode(0o644);
+        pax_header.set_path("PaxHeaders/huge.txt").unwrap();
+        pax_header.set_cksum();
+        builder.append(&pax_header, pax_payload.as_bytes()).unwrap();
+
+        // Raw tar header declares size 0 while PAX declares > MAX_PACKAGE_FILE_BYTES.
+        let mut file_header = tar::Header::new_ustar();
+        file_header.set_entry_type(tar::EntryType::Regular);
+        file_header.set_size(0);
+        file_header.set_mode(0o644);
+        file_header.set_path("pkg/huge.txt").unwrap();
+        file_header.set_cksum();
+        builder.append(&file_header, &[][..]).unwrap();
+        builder.finish().unwrap();
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, &tar_bytes).unwrap();
+    let gz = encoder.finish().unwrap();
+
+    let mut skipped = Vec::new();
+    let error = extract_archive(&gz, &mut skipped).unwrap_err();
+    assert!(
+        matches!(error, PluginError::TooLarge(_)),
+        "PAX size override past MAX_PACKAGE_FILE_BYTES must be rejected as TooLarge, got {error}"
+    );
+}

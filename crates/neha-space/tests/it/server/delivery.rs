@@ -17,11 +17,17 @@ async fn seed_push_projection(
         .await
         .unwrap();
     sqlx::query(
-        "INSERT OR IGNORE INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-         VALUES ('bot', ?, 1, ?, 0)",
+        "INSERT OR IGNORE INTO bots (\
+             bot_id, owner_id, access_json, manage_bots, name, computer_id, chat_id, created, \
+             full_access, grants_json, read_grants_json, computer_access_json, skills_json, \
+             mcps_json, response_mode\
+         ) VALUES (?, ?, '{\"kind\":\"owner_only\"}', 0, 'Scout', ?, ?, 0, 0, \
+                   '[]', '[]', '{}', '[]', '[]', 'mentions')",
     )
     .bind(bot.to_string())
-    .bind(serde_json::json!({"entity": "bot", "id": bot, "name": "Scout"}).to_string())
+    .bind(account.to_string())
+    .bind(Id::new().to_string())
+    .bind(chat.to_string())
     .execute(&pool)
     .await
     .unwrap();

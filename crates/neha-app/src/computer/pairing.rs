@@ -298,8 +298,11 @@ impl Pairings {
         Self::update_at(&config_path()?, mutate)
     }
 
-    /// Applies one update at a known path, for the unit tests.
-    fn update_at<R>(path: &Path, mutate: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+    /// Applies one update at a known path, for tests and path-explicit callers.
+    pub(super) fn update_at<R>(
+        path: &Path,
+        mutate: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
         let _lock = PairingLock::acquire(path)?;
         let mut saved = Self::load_optional_from(path)?.unwrap_or_default();
         let before = saved.clone();
@@ -381,9 +384,7 @@ pub async fn pair(
     // A session credential left in the working directory by the old resolver
     // is a secret a Bot could read; refuse to pair when it cannot be cleaned.
     migrate_legacy_credential()?;
-    if pairing_code && ticket_file.is_some() {
-        bail!("--pairing-code pairs with a code; leave out --ticket-file");
-    }
+    let pair_mode = validate_pair_mode(space.as_deref(), pairing_code, ticket_file.is_some())?;
 
     // A Workspace in a protected directory is refused before anything reaches
     // a Space.
@@ -397,28 +398,12 @@ pub async fn pair(
     // The explicit Space decides the flow before any ticket is read or any
     // request is made: a Space on another machine pairs through a code, and so
     // does any Space when `--pairing-code` asks for one.
-    let explicit_space = space
-        .as_deref()
-        .map(normalized_any_space_url)
-        .transpose()
-        .context("--space is not a usable Space URL")?;
-    if pairing_code {
-        let space_url = explicit_space
-            .context("--pairing-code needs --space <url> to name the Space it pairs with")?;
-        return pair_with_code(space_url, workspace, &config_directory, &pairings, yes).await;
-    }
-    let remote_space = explicit_space
-        .clone()
-        .filter(|origin| !is_loopback_space_url(origin));
-    if let Some(remote_space) = remote_space {
-        if ticket_file.is_some() {
-            bail!(
-                "--ticket-file pairs with a Space on this machine; leave it out when \
-                 --space names another machine"
-            );
+    let explicit_space = match pair_mode {
+        PairMode::Code(space_url) => {
+            return pair_with_code(space_url, workspace, &config_directory, &pairings, yes).await;
         }
-        return pair_with_code(remote_space, workspace, &config_directory, &pairings, yes).await;
-    }
+        PairMode::Local(explicit_space) => explicit_space,
+    };
 
     // Everything up to the confirmation only reads local files. The User must
     // see the pairing target before any request leaves this machine, and a
@@ -572,6 +557,49 @@ pub async fn pair(
     }
 
     Ok(())
+}
+
+/// Which pairing protocol `neha computer pair` uses for its CLI flags.
+#[derive(Debug, PartialEq, Eq)]
+enum PairMode {
+    /// Pair through a pairing code against this normalized Space URL.
+    Code(String),
+    /// Pair locally against an optional normalized loopback Space URL.
+    Local(Option<String>),
+}
+
+/// Validates `--space`, `--pairing-code`, and `--ticket-file` before any
+/// ticket file is touched or any Space is contacted.
+fn validate_pair_mode(
+    space: Option<&str>,
+    pairing_code: bool,
+    has_ticket_file: bool,
+) -> Result<PairMode> {
+    if pairing_code && has_ticket_file {
+        bail!("--pairing-code pairs with a code; leave out --ticket-file");
+    }
+    let explicit_space = space
+        .map(normalized_any_space_url)
+        .transpose()
+        .context("--space is not a usable Space URL")?;
+    if pairing_code {
+        let space_url = explicit_space
+            .context("--pairing-code needs --space <url> to name the Space it pairs with")?;
+        return Ok(PairMode::Code(space_url));
+    }
+    if let Some(remote_space) = explicit_space
+        .clone()
+        .filter(|origin| !is_loopback_space_url(origin))
+    {
+        if has_ticket_file {
+            bail!(
+                "--ticket-file pairs with a Space on this machine; leave it out when \
+                 --space names another machine"
+            );
+        }
+        return Ok(PairMode::Code(remote_space));
+    }
+    Ok(PairMode::Local(explicit_space))
 }
 
 /// Pairs this machine with a Space through a pairing code.
@@ -1494,7 +1522,7 @@ pub(super) fn legacy_relative_credential_path(
 }
 
 /// Returns the path of the saved pairing.
-fn config_path() -> Result<PathBuf> {
+pub(super) fn config_path() -> Result<PathBuf> {
     Ok(config_path_in(&config_directory()?))
 }
 
@@ -3821,6 +3849,46 @@ mod pairings_tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("configuration directory"), "{error}");
+    }
+
+    #[test]
+    fn pairing_code_names_its_space_and_takes_no_ticket() {
+        let error = super::validate_pair_mode(None, true, false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--pairing-code needs --space <url>"),
+            "{error}"
+        );
+
+        let error = super::validate_pair_mode(Some("https://localhost"), true, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--pairing-code pairs with a code; leave out --ticket-file"),
+            "{error}"
+        );
+
+        let error = super::validate_pair_mode(Some("https://neha.example.com"), false, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--ticket-file pairs with a Space on this machine"),
+            "{error}"
+        );
+
+        assert_eq!(
+            super::validate_pair_mode(Some("http://127.0.0.1:7337"), true, false).unwrap(),
+            super::PairMode::Code("http://127.0.0.1:7337".to_owned())
+        );
+        assert_eq!(
+            super::validate_pair_mode(Some("https://neha.example.com"), false, false).unwrap(),
+            super::PairMode::Code("https://neha.example.com".to_owned())
+        );
+        assert_eq!(
+            super::validate_pair_mode(Some("http://127.0.0.1:7337"), false, true).unwrap(),
+            super::PairMode::Local(Some("http://127.0.0.1:7337".to_owned()))
+        );
     }
 }
 

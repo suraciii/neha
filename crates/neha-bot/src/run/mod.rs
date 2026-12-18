@@ -86,6 +86,8 @@ pub use prompt::PrerequisiteEvidence;
 pub use prompt::delivery_text;
 pub use prompt::guide_visible;
 pub use prompt::load_prerequisite_evidence;
+pub use prompt::memory_prompt_for_entries;
+pub use prompt::prompt_for_with_previews_and_memories;
 pub use prompt::run_tools_and_skills;
 pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;
@@ -106,4 +108,7 @@ pub use recovery::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay, is_memory_call,
     is_plan_call, recorded_model_name,
 };
-pub use recovery::{RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume};
+pub use recovery::{
+    RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume,
+    prepare_resume_with as plan_resume_with,
+};

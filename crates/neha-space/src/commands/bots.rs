@@ -1310,7 +1310,7 @@ pub(crate) async fn bot_delete_inner(
         .bot_affected_groups(bot)
         .await
         .map_err(store_error)?;
-    let (member_groups, tombstone_groups, archived_pages) = {
+    let (member_groups, tombstone_groups) = {
         let state = context
             .state
             .read()
@@ -1348,14 +1348,28 @@ pub(crate) async fn bot_delete_inner(
         affected.retain(|container| {
             crate::state::StateAccess::is_threaded_container(&*state, *container)
         });
-        let archived_pages = state
-            .page_acls
-            .iter()
-            .filter_map(|(id, acl)| (acl.bot == bot && acl.owner != account.id).then_some(*id))
-            .collect::<Vec<_>>();
-        (member_groups, affected, archived_pages)
+        (member_groups, affected)
     };
-    let (runs, bound_tasks) = {
+    let bot_pages = context
+        .store
+        .reader()
+        .pages_by_bot(bot)
+        .await
+        .map_err(store_error)?;
+    let archived_pages = bot_pages
+        .into_iter()
+        .filter_map(|page| (page.owner != account.id).then_some(page.id))
+        .collect::<Vec<_>>();
+    let bound_tasks: Vec<(Id, Id, Id, Id)> = context
+        .store
+        .reader()
+        .bound_tasks(None, Some(bot))
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|task| (task.task, task.group, task.thread, task.owner))
+        .collect();
+    let runs = {
         let state = context
             .state
             .read()
@@ -1367,23 +1381,17 @@ pub(crate) async fn bot_delete_inner(
             .cloned()
             .collect::<Vec<_>>();
         runs.sort_by_key(|run| run.seq);
-        // A Task this Bot claimed loses the Run that could settle it when the
-        // Bot is deleted. Release it to the Board and end the child lanes of
-        // its Thread in the same transaction, so no claim outlives its Bot.
-        let bound_tasks = state
-            .tasks
-            .values()
-            .filter(|task| {
-                task.claimed_by == Some(bot)
-                    && matches!(
-                        task.state,
-                        neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
-                    )
-            })
-            .map(|task| (task.task, task.group, task.thread, task.owner))
-            .collect::<Vec<_>>();
-        (runs, bound_tasks)
+        runs
     };
+    let assigned_tasks: Vec<(Id, Id)> = context
+        .store
+        .reader()
+        .tasks_by_assignee(bot)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|task| (task.task, task.group))
+        .collect();
     // A deleted Bot leaves no standalone Board Grant, claimant entry, or Task
     // assignee behind. The cleanup commits with the deletion, so no scheduler
     // or reader observes the Bot gone while a Board still names it.
@@ -1417,12 +1425,6 @@ pub(crate) async fn bot_delete_inner(
                 scheduled_boards.insert(board.board);
             }
         }
-        let assigned_tasks = state
-            .tasks
-            .values()
-            .filter(|task| task.assignee == Some(bot))
-            .map(|task| (task.task, task.group))
-            .collect::<Vec<_>>();
         for (_, group) in &assigned_tasks {
             if state
                 .boards
@@ -1494,7 +1496,7 @@ pub(crate) async fn bot_delete_inner(
         ));
     }
     for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run)?;
+        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(
             run.settles_command,
             run.command,

@@ -1795,13 +1795,17 @@ async fn board_readers_contract(fixture: &Fixture) {
             .is_err()
     );
 
-    // SQL supplies the Task row; Hot remains the presence and ACL fence.
-    {
-        let mut state = fixture.running().test_fields().state.write().unwrap();
-        let task = state.tasks.get_mut(&promoted).unwrap();
-        task.tags = vec!["hot-only".to_owned()];
-        task.state = neha::record::TaskState::Blocked;
-    }
+    // SQL supplies the Task row directly; Hot `state.tasks` stays evicted.
+    assert!(
+        fixture
+            .running()
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .tasks
+            .is_empty()
+    );
     let listed = fixture
         .command_ok(
             &base.owner,
@@ -1848,36 +1852,17 @@ async fn board_readers_contract(fixture: &Fixture) {
         .await
         .unwrap()
         .unwrap();
-    {
-        let mut state = fixture.running().test_fields().state.write().unwrap();
-        state.tasks.remove(&promoted);
-    }
+    assert_eq!(projected_task.tags, vec!["ops".to_owned()]);
     assert!(
         fixture
-            .command_ok(
-                &base.owner,
-                CommandCall::TaskList {
-                    group: Some(base.group),
-                    board: None,
-                    after_task: None,
-                    limit: None,
-                },
-            )
-            .await
-            .as_array()
+            .running()
+            .test_fields()
+            .state
+            .read()
             .unwrap()
+            .tasks
             .is_empty()
     );
-    assert!(
-        fixture
-            .command(&base.owner, CommandCall::TaskShow { task: promoted },)
-            .await
-            .is_err()
-    );
-    {
-        let mut state = fixture.running().test_fields().state.write().unwrap();
-        state.tasks.insert(promoted, projected_task);
-    }
 
     let ready = create_task(fixture, &base, "ready", vec!["ops".to_owned()], Vec::new()).await;
     let waiting = create_task(

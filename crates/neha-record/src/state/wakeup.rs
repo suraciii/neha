@@ -11,15 +11,15 @@
 //!   Work appeared, kept only until the Work is added or the Run's Bot/Chat is
 //!   cascaded away.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{Event, EventData, EventKind, StandingTrigger};
 use neha::time::Timestamp;
 
 use crate::state::schedule as standing;
-use crate::state::waits::ExpirableWait;
-use crate::state::{StandingWorkView, State, StateCollections};
+use crate::state::waits::{ActiveWait, ExpirableWait, WaitSlots};
+use crate::state::{RunStatus, StandingWorkView, State, StateCollections};
 
 const MAX_OCCURRENCE_INTERVALS: usize = 256;
 const MAX_ORPHAN_QUIET_OCCURRENCES: usize = 256;
@@ -35,20 +35,39 @@ pub struct WakeupQuietRun {
     pub scheduled_at: Timestamp,
 }
 
+/// One pending Approval or Credential expiry entry hydrated from SQL and
+/// maintained incrementally in [`WakeupState`] now that `State::approvals` and
+/// `State::vault_requests` are evicted from Hot state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingWaitExpiry {
+    pub wait: ExpirableWait,
+    pub run: Id,
+    pub bot: Id,
+    pub chat: Id,
+    pub expires_at: Timestamp,
+}
+
 /// Bounded projection rows used by [`WakeupState::from_hot_and_projections`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WakeupHydration {
     pub standing_firings: HashMap<Id, Vec<Timestamp>>,
     pub quiet_runs: Vec<WakeupQuietRun>,
+    pub pending_expiries: Vec<PendingWaitExpiry>,
+    pub denied_waiting_runs: Vec<Id>,
 }
 
-/// Non-Hot Standing Work scheduling history paired with Hot [`State`].
+/// Non-Hot Standing Work scheduling history and pending wait expiries paired
+/// with Hot [`State`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WakeupState {
     occurrences: HashMap<Id, OccurrenceLog>,
     /// Quiet Runs may be recorded before their Standing Work in legacy logs.
     /// Keep only the small identity needed to backfill or cascade them.
     orphan_quiet: HashMap<Id, BTreeSet<OrphanQuiet>>,
+    /// Pending Approval and Credential waits carrying an unattended `expires_at`.
+    pending_expiries: HashMap<ExpirableWait, PendingWaitExpiry>,
+    /// Legacy half-state Waiting Runs whose active Approval was denied (`decided == Some(false)`).
+    denied_waiting_runs: HashSet<Id>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -230,18 +249,79 @@ impl WakeupState {
                 }
             }
         }
+        if let Some(hydration) = hydration {
+            for expiry in &hydration.pending_expiries {
+                wakeup.pending_expiries.insert(expiry.wait, *expiry);
+            }
+            for &run_id in &hydration.denied_waiting_runs {
+                if state
+                    .runs
+                    .get(&run_id)
+                    .is_some_and(|run| run.status == RunStatus::Waiting)
+                {
+                    wakeup.denied_waiting_runs.insert(run_id);
+                }
+            }
+        } else {
+            for approval in &state.approvals {
+                if approval.decided.is_none()
+                    && !approval.expired
+                    && let Some(expires_at) = approval.expires_at
+                {
+                    let wait = ExpirableWait::Approval(approval.approval);
+                    wakeup.pending_expiries.insert(
+                        wait,
+                        PendingWaitExpiry {
+                            wait,
+                            run: approval.run,
+                            bot: approval.bot,
+                            chat: approval.chat,
+                            expires_at,
+                        },
+                    );
+                }
+            }
+            for request in state.vault_requests.values() {
+                if request.pending()
+                    && let Some(expires_at) = request.expires_at
+                {
+                    let wait = ExpirableWait::Credential(request.request);
+                    wakeup.pending_expiries.insert(
+                        wait,
+                        PendingWaitExpiry {
+                            wait,
+                            run: request.run,
+                            bot: request.bot,
+                            chat: request.chat,
+                            expires_at,
+                        },
+                    );
+                }
+            }
+            for run in state.runs.values() {
+                if run.status == RunStatus::Waiting
+                    && let Some(waiting) = run.approval
+                    && state.latest_approval(run.id).is_some_and(|approval| {
+                        approval.approval == waiting && approval.decided == Some(false)
+                    })
+                {
+                    wakeup.denied_waiting_runs.insert(run.id);
+                }
+            }
+        }
         for id in wakeup.occurrences.keys().copied().collect::<Vec<_>>() {
             wakeup.prune_occurrences(state, id);
         }
         Ok(wakeup)
     }
 
-    /// Reports whether `kind` can mutate this cache's `occurrences` or
-    /// `orphan_quiet` maps.
+    /// Reports whether `kind` can mutate this cache's `occurrences`,
+    /// `orphan_quiet`, `pending_expiries`, or `denied_waiting_runs` maps.
     ///
     /// Callers skip cloning `WakeupState` for batches where no event satisfies
-    /// this predicate; [`Self::next_wakeup_at`] still reads live waits, Runs,
-    /// and Standing Works directly from the post-event `State` / `OverlayState`.
+    /// this predicate; [`Self::next_wakeup_at`] still reads live Questions,
+    /// Runs, and Standing Works directly from the post-event `State` /
+    /// `OverlayState`.
     #[must_use]
     pub fn affects_event(kind: EventKind) -> bool {
         matches!(
@@ -252,9 +332,21 @@ impl WakeupState {
                 | EventKind::StandingWorkRemoved
                 | EventKind::StandingWorkFired
                 | EventKind::RunQueued
+                | EventKind::RunWaiting
+                | EventKind::RunResumed
                 | EventKind::RunFinished
                 | EventKind::BotDeleted
+                | EventKind::BoardDeleted
                 | EventKind::UserRemoved
+                | EventKind::ApprovalRequested
+                | EventKind::ApprovalDecided
+                | EventKind::ApprovalExpired
+                | EventKind::VaultRequested
+                | EventKind::VaultSaved
+                | EventKind::VaultRequestGranted
+                | EventKind::VaultAnswered
+                | EventKind::VaultDeclined
+                | EventKind::CredentialExpired
         )
     }
 
@@ -342,6 +434,9 @@ impl WakeupState {
                     }
                 }
             }
+            EventData::RunWaiting(_) | EventData::RunResumed(_) => {
+                self.prune_denied_waiting_runs(state);
+            }
             EventData::RunFinished(data) => {
                 if let Some(work_id) = state
                     .resident_run(&data.run)
@@ -355,6 +450,89 @@ impl WakeupState {
                             .is_some_and(|work| !work.done)
                     });
                 }
+                self.pending_expiries
+                    .retain(|_, entry| entry.run != data.run);
+                self.denied_waiting_runs.remove(&data.run);
+                self.prune_denied_waiting_runs(state);
+            }
+            EventData::ApprovalRequested(data) => {
+                if let Some(expires_at) = data.expires_at {
+                    let wait = ExpirableWait::Approval(data.approval);
+                    self.pending_expiries.insert(
+                        wait,
+                        PendingWaitExpiry {
+                            wait,
+                            run: data.run,
+                            bot: data.bot,
+                            chat: data.chat,
+                            expires_at,
+                        },
+                    );
+                }
+            }
+            EventData::ApprovalDecided(data) => {
+                self.pending_expiries
+                    .remove(&ExpirableWait::Approval(data.approval));
+                if !data.allow
+                    && state.resident_run(&data.run).is_some_and(|run| {
+                        run.status == RunStatus::Waiting && run.approval == Some(data.approval)
+                    })
+                {
+                    self.denied_waiting_runs.insert(data.run);
+                } else {
+                    self.denied_waiting_runs.remove(&data.run);
+                }
+            }
+            EventData::ApprovalExpired(data) => {
+                self.pending_expiries
+                    .remove(&ExpirableWait::Approval(data.approval));
+            }
+            EventData::VaultRequested(data) => {
+                if let Some(expires_at) = data.expires_at {
+                    let wait = ExpirableWait::Credential(data.request);
+                    self.pending_expiries.insert(
+                        wait,
+                        PendingWaitExpiry {
+                            wait,
+                            run: data.run,
+                            bot: data.bot,
+                            chat: data.chat,
+                            expires_at,
+                        },
+                    );
+                }
+            }
+            EventData::VaultSaved(data) => {
+                if let Some(request) = data.request {
+                    self.pending_expiries
+                        .remove(&ExpirableWait::Credential(request));
+                }
+            }
+            EventData::VaultRequestGranted(data) => {
+                self.pending_expiries
+                    .remove(&ExpirableWait::Credential(data.request));
+            }
+            EventData::VaultDeclined(data) => {
+                self.pending_expiries
+                    .remove(&ExpirableWait::Credential(data.request));
+            }
+            EventData::CredentialExpired(data) => {
+                self.pending_expiries
+                    .remove(&ExpirableWait::Credential(data.request));
+            }
+            EventData::VaultAnswered(data) => {
+                if let Some(request) = state
+                    .vault_requests()
+                    .find(|request| {
+                        request.run == data.run
+                            && request.step == data.step
+                            && request.call == data.call
+                    })
+                    .map(|request| request.request)
+                {
+                    self.pending_expiries
+                        .remove(&ExpirableWait::Credential(request));
+                }
             }
             EventData::BotDeleted(data) => {
                 self.occurrences
@@ -364,12 +542,23 @@ impl WakeupState {
                         .retain(|quiet| quiet.bot != data.bot && quiet.chat_bot != Some(data.bot));
                     !entries.is_empty()
                 });
+                self.pending_expiries
+                    .retain(|_, entry| entry.bot != data.bot);
+                self.prune_denied_waiting_runs(state);
+            }
+            EventData::BoardDeleted(data) => {
+                self.pending_expiries
+                    .retain(|_, entry| entry.chat != data.board);
+                self.prune_denied_waiting_runs(state);
             }
             EventData::UserRemoved(data) => {
                 self.orphan_quiet.retain(|_, entries| {
                     entries.retain(|quiet| quiet.chat_owner != Some(data.user));
                     !entries.is_empty()
                 });
+                self.pending_expiries
+                    .retain(|_, entry| state.resident_run(&entry.run).is_some());
+                self.prune_denied_waiting_runs(state);
             }
             _ => {}
         }
@@ -408,10 +597,99 @@ impl WakeupState {
         now: Timestamp,
     ) -> Option<Timestamp> {
         let mut next = self.next_standing_wake(state, now);
-        for (at, _) in ExpirableWait::all_pending(state) {
-            next = Some(next.map_or(at, |current| current.min(at)));
+        for entry in self.pending_expiries.values() {
+            if let Some(run) = state.resident_run(&entry.run)
+                && run.status == RunStatus::Waiting
+                && entry.wait.matches_active_wait(run.active_wait().as_ref())
+            {
+                next = Some(next.map_or(entry.expires_at, |current| current.min(entry.expires_at)));
+            }
+        }
+        for question in state.questions() {
+            if question.pending()
+                && let Some(at) = question.expires_at
+                && let Some(run) = state.resident_run(&question.run)
+                && run.status == RunStatus::Waiting
+                && ExpirableWait::Question(question.question)
+                    .matches_active_wait(run.active_wait().as_ref())
+            {
+                next = Some(next.map_or(at, |current| current.min(at)));
+            }
         }
         next
+    }
+
+    /// Reports whether `state` + this cache holds Run work an owner must resume
+    /// or settle right away, without reading evicted `State::approvals` /
+    /// `State::vault_requests`.
+    #[must_use]
+    pub fn has_unfinished_work(&self, state: &State) -> bool {
+        state
+            .runs
+            .values()
+            .any(|run| self.run_has_unfinished_work(run))
+    }
+
+    /// Reports whether `state` + this cache holds any Run that must block
+    /// Space passivation at `now`, without reading evicted `State::approvals` /
+    /// `State::vault_requests`.
+    #[must_use]
+    pub fn has_passivation_blocking_runs(&self, state: &State, now: Timestamp) -> bool {
+        state.runs.values().any(|run| {
+            self.run_has_unfinished_work(run)
+                || (run.status == RunStatus::Waiting && self.run_has_due_expiry(state, run, now))
+        })
+    }
+
+    /// Reports the Run IDs currently sitting in the denied-Approval half-state.
+    #[must_use]
+    pub fn denied_waiting_runs(&self) -> &std::collections::HashSet<Id> {
+        &self.denied_waiting_runs
+    }
+
+    fn run_has_unfinished_work(&self, run: &crate::state::RunView) -> bool {
+        match run.status {
+            RunStatus::Queued | RunStatus::Running => true,
+            RunStatus::Waiting => {
+                crate::state::waits::startup_screen_resume(run).is_some()
+                    || self.denied_waiting_runs.contains(&run.id)
+            }
+            RunStatus::Succeeded | RunStatus::Failed => run.subagent.is_some() && !run.delivered,
+            RunStatus::Cancelled => false,
+        }
+    }
+
+    fn run_has_due_expiry(
+        &self,
+        state: &State,
+        run: &crate::state::RunView,
+        now: Timestamp,
+    ) -> bool {
+        let Some(active) = run.active_wait() else {
+            return false;
+        };
+        match active {
+            ActiveWait::Approval(id) => self
+                .pending_expiries
+                .get(&ExpirableWait::Approval(id))
+                .is_some_and(|entry| entry.run == run.id && entry.expires_at <= now),
+            ActiveWait::VaultRequest(id) => self
+                .pending_expiries
+                .get(&ExpirableWait::Credential(id))
+                .is_some_and(|entry| entry.run == run.id && entry.expires_at <= now),
+            ActiveWait::Question(id) => ExpirableWait::Question(id)
+                .pending_deadline(state)
+                .is_some_and(|(at, meta)| meta.run == run.id && at <= now),
+            ActiveWait::Screen(_) => false,
+        }
+    }
+
+    fn prune_denied_waiting_runs<S: StateCollections>(&mut self, state: &S) {
+        self.denied_waiting_runs.retain(|run_id| {
+            state
+                .resident_run(run_id)
+                .is_some_and(|run| run.status == RunStatus::Waiting)
+        });
     }
 
     /// Returns the earliest durable wakeup for a Space being handed off.
@@ -422,7 +700,7 @@ impl WakeupState {
     /// record's own schedule, so passivation does not force a wakeup.
     pub fn next_wakeup_at_for_drain(&self, state: &State, now: Timestamp) -> Option<Timestamp> {
         let next = self.next_wakeup_at(state, now);
-        if has_unfinished_work(state) {
+        if self.has_unfinished_work(state) {
             Some(next.map_or(now, |at| at.min(now)))
         } else {
             next
@@ -618,6 +896,7 @@ pub fn event_affects_wakeup(kind: EventKind) -> bool {
             | EventKind::StandingWorkAutoPaused
             | EventKind::StandingWorkStopped
             | EventKind::BotDeleted
+            | EventKind::BoardDeleted
             | EventKind::GroupDeleted
             | EventKind::GroupMemberRemoved
             | EventKind::GroupGrantRevoked
@@ -839,9 +1118,11 @@ mod tests {
             handoff: false,
             seq: neha::seq::Seq::ZERO,
         });
+        let denied_wakeup = WakeupState::from_state(&denied_state).unwrap();
         assert!(has_unfinished_work(&denied_state));
+        assert!(denied_wakeup.has_unfinished_work(&denied_state));
         assert_eq!(
-            wakeup.next_wakeup_at_for_drain(&denied_state, now),
+            denied_wakeup.next_wakeup_at_for_drain(&denied_state, now),
             Some(now)
         );
     }

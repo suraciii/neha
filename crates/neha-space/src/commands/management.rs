@@ -999,26 +999,29 @@ async fn run_add_computer(
 
 /// Reads the pinned host key and planned-settings digest from the decided
 /// `space_add_ssh_computer` approval for one action.
-fn ssh_approval_pin(
+async fn ssh_approval_pin(
     plane: &CommandPlane,
     run: Id,
     action: Id,
 ) -> Result<(String, String), ApiError> {
-    let state = plane
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    let Some(approval) = state.approvals.iter().find(|view| {
-        view.run == run
-            && view.action == action
-            && view.tool == SPACE_ADD_SSH_COMPUTER
-            && view.reason == ApprovalReason::SpaceManagement
-            && view.decided == Some(true)
-    }) else {
-        return Err(ApiError::forbidden(
-            "space_add_ssh_computer needs an approved card with a pinned host key",
-        ));
-    };
+    let approval = plane
+        .store
+        .reader()
+        .approval_for_action(run, action)
+        .await
+        .map_err(crate::commands::store_error)?
+        .filter(|view| {
+            view.run == run
+                && view.action == action
+                && view.tool == SPACE_ADD_SSH_COMPUTER
+                && view.reason == ApprovalReason::SpaceManagement
+                && view.decided == Some(true)
+        })
+        .ok_or_else(|| {
+            ApiError::forbidden(
+                "space_add_ssh_computer needs an approved card with a pinned host key",
+            )
+        })?;
     let pin = approval.ssh_host_key_fingerprint.clone().ok_or_else(|| {
         ApiError::forbidden(
             "the approved card pinned no host key fingerprint for this SSH Computer",
@@ -1049,7 +1052,7 @@ async fn serve_add_ssh_computer(
     let call = SpaceManagementCall::AddSshComputer(arguments.clone());
     let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
     let fingerprint = tool_fingerprint(&call);
-    let (pin, settings_digest) = ssh_approval_pin(plane, log.run, action)?;
+    let (pin, settings_digest) = ssh_approval_pin(plane, log.run, action).await?;
     let account = plane.acting_account(log.acting)?;
 
     // Resolve the Vault metadata and decrypt the credential without holding a
@@ -1130,7 +1133,7 @@ async fn serve_add_ssh_computer(
     crate::commands::admit_write_gate(&context, log.acting, true, false).await?;
     let _approvals = plane.locks.approvals().await;
 
-    let (pin_now, digest_now) = ssh_approval_pin(plane, log.run, action)?;
+    let (pin_now, digest_now) = ssh_approval_pin(plane, log.run, action).await?;
     if pin_now != pin || digest_now != settings_digest {
         return Err(ApiError::invalid_argument(
             "the approved SSH card changed while its execution was prepared; nothing was created",
@@ -1561,12 +1564,33 @@ async fn read(
             }))
         }
         SpaceManagementCall::ListBoards => {
+            let board_ids: Vec<Id> = {
+                let state = plane
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                check_authority_state(&state, log)?;
+                let mut boards = state
+                    .boards
+                    .values()
+                    .filter(|board| state.reads_board(board.board, log.acting).is_some())
+                    .collect::<Vec<_>>();
+                boards.sort_by_key(|board| (board.archived, board.created, board.board));
+                boards.truncate(MAX_LISTED_BOARDS);
+                boards.into_iter().map(|board| board.board).collect()
+            };
+            let task_counts = plane
+                .store
+                .reader()
+                .task_state_counts_for_groups(&board_ids)
+                .await
+                .map_err(crate::commands::store_error)?;
             let state = plane
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             check_authority_state(&state, log)?;
-            Ok(list_boards(&state, log.acting))
+            Ok(list_boards(&state, log.acting, &task_counts))
         }
         SpaceManagementCall::ReadBoard(arguments) => {
             read_board(plane, log, action, arguments).await
@@ -1648,7 +1672,14 @@ impl BoardTaskCounts {
     }
 }
 
-fn list_boards(state: &State, acting: Id) -> Value {
+fn list_boards(
+    state: &State,
+    acting: Id,
+    task_counts: &std::collections::HashMap<
+        Id,
+        std::collections::HashMap<neha::record::TaskState, usize>,
+    >,
+) -> Value {
     let mut boards = state
         .boards
         .values()
@@ -1658,8 +1689,13 @@ fn list_boards(state: &State, acting: Id) -> Value {
     let truncated = boards.len() > MAX_LISTED_BOARDS;
     boards.truncate(MAX_LISTED_BOARDS);
     let mut counts = std::collections::HashMap::<Id, BoardTaskCounts>::new();
-    for task in state.tasks.values() {
-        counts.entry(task.group).or_default().add(task.state);
+    for (group, states) in task_counts {
+        let entry = counts.entry(*group).or_default();
+        for (task_state, count) in states {
+            for _ in 0..*count {
+                entry.add(*task_state);
+            }
+        }
     }
     let rows = boards
         .into_iter()
@@ -1995,19 +2031,6 @@ async fn read_library_page(
     board: Id,
     page: Id,
 ) -> Result<Value, ApiError> {
-    {
-        let state = plane
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let in_scope = state
-            .page_acls
-            .get(&page)
-            .is_some_and(|acl| acl.source_chat == board);
-        if !in_scope || !state.page_readable(page, acting) {
-            return Err(ApiError::not_found("no such Page"));
-        }
-    }
     let view = plane
         .store
         .reader()
@@ -2015,6 +2038,15 @@ async fn read_library_page(
         .await
         .map_err(crate::commands::store_error)?
         .ok_or_else(|| ApiError::not_found("no such Page"))?;
+    {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if view.chat != board || !state.can_read_page(&view.access, view.owner, view.chat, acting) {
+            return Err(ApiError::not_found("no such Page"));
+        }
+    }
     let body = plane
         .blobs
         .get(&view.sha256)
@@ -2023,16 +2055,21 @@ async fn read_library_page(
     let (content, truncated) = bounded_page_content(&body);
     // A share change while the body was read fences the answer, exactly as
     // the Library read does after it collects its summaries.
+    let fresh = plane
+        .store
+        .reader()
+        .page_by_id(page)
+        .await
+        .map_err(crate::commands::store_error)?
+        .ok_or_else(|| ApiError::not_found("no such Page"))?;
     {
         let state = plane
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let in_scope = state
-            .page_acls
-            .get(&page)
-            .is_some_and(|acl| acl.source_chat == board);
-        if !in_scope || !state.page_readable(page, acting) {
+        if fresh.chat != board
+            || !state.can_read_page(&fresh.access, fresh.owner, fresh.chat, acting)
+        {
             return Err(ApiError::not_found("no such Page"));
         }
     }

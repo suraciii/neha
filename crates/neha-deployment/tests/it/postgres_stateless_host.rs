@@ -569,39 +569,6 @@ async fn exchange_handoff(node: &Node, address: &str, url: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_hosting_replicas_share_auth_and_cross_pod_control() {
-    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-    child
-        .args([
-            "--exact",
-            "postgres_stateless_host::two_hosting_replicas_share_auth_and_cross_pod_control_child",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env("NEHA_T42_CHILD", "1")
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(120), child.output())
-        .await
-        .expect("the replica acceptance child finishes")
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "replica acceptance child failed:\n{stdout}\n{stderr}"
-    );
-    assert!(
-        format!("{stdout}{stderr}").contains("1 passed"),
-        "the exact child test must run once:\n{stdout}\n{stderr}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "run by the isolated replica acceptance parent"]
-async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
-    if std::env::var_os("NEHA_T42_CHILD").is_none() {
-        return;
-    }
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL stateless Host test: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -819,6 +786,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
     let server = first
         .running
         .space_server_for_test(space_id.parse().unwrap())
+        .await
         .unwrap();
     let local = server_test::identity(&server)
         .test_account_by_name("Member")
@@ -881,6 +849,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
         second
             .running
             .space_server_for_test(space_id.parse().unwrap())
+            .await
             .is_none()
     );
     let remote_lease = pg_test::lease_for_test(&pool, space_id.parse().unwrap())
@@ -1001,6 +970,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
         first
             .running
             .space_server_for_test(space_id.parse().unwrap())
+            .await
             .is_none()
     );
     let path = format!("/internal/spaces/{space_id}/freeze");
@@ -1022,6 +992,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
         first
             .running
             .space_server_for_test(space_id.parse().unwrap())
+            .await
             .is_none()
     );
 
@@ -1152,7 +1123,11 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         .parse::<Id>()
         .unwrap();
     assert!(
-        owner.running.space_server_for_test(space_id).is_none(),
+        owner
+            .running
+            .space_server_for_test(space_id)
+            .await
+            .is_none(),
         "the stateless Host only provisions the cold default Space"
     );
     assert_eq!(
@@ -1169,7 +1144,7 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         .await
         .unwrap();
     assert_eq!(me.status(), HttpStatus::OK, "{me:?}");
-    let server = owner.running.space_server_for_test(space_id).unwrap();
+    let server = owner.running.space_server_for_test(space_id).await.unwrap();
     let misdirected = other_owner
         .client
         .get(format!("{}/api/me", other_owner.base))
@@ -2784,7 +2759,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .parse::<Id>()
         .unwrap();
     let address = created["space"]["address"].as_str().unwrap().to_owned();
-    assert!(host.running.space_server_for_test(space_id).is_none());
+    assert!(host.running.space_server_for_test(space_id).await.is_none());
 
     let invitation = host
         .root_post(
@@ -2883,10 +2858,16 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .await;
     assert_eq!(registered.status(), HttpStatus::OK, "{registered:?}");
     let registered = registered.json::<Value>().await.unwrap();
-    assert!(host.running.space_server_for_test(space_id).is_none());
+    assert!(host.running.space_server_for_test(space_id).await.is_none());
     let new_member_space_cookie =
         exchange_handoff(&space, &address, registered["url"].as_str().unwrap()).await;
-    assert!(space.running.space_server_for_test(space_id).is_some());
+    assert!(
+        space
+            .running
+            .space_server_for_test(space_id)
+            .await
+            .is_some()
+    );
     let new_member_logout = space
         .client
         .post(format!("{}/api/logout/space", space.base))
@@ -2908,11 +2889,17 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .await
         .unwrap();
     assert_eq!(cold_impact.status(), HttpStatus::OK, "{cold_impact:?}");
-    assert!(host.running.space_server_for_test(space_id).is_none());
+    assert!(host.running.space_server_for_test(space_id).await.is_none());
 
     let _member_space_cookie =
         exchange_handoff(&space, &address, handoff["url"].as_str().unwrap()).await;
-    assert!(space.running.space_server_for_test(space_id).is_some());
+    assert!(
+        space
+            .running
+            .space_server_for_test(space_id)
+            .await
+            .is_some()
+    );
     let hot_impact = host
         .client
         .get(format!("{}{impact_path}", host.base))
@@ -2922,7 +2909,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         .await
         .unwrap();
     assert_eq!(hot_impact.status(), HttpStatus::OK, "{hot_impact:?}");
-    assert!(host.running.space_server_for_test(space_id).is_none());
+    assert!(host.running.space_server_for_test(space_id).await.is_none());
 
     let cold_created = host
         .root_post(
@@ -2948,7 +2935,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         )
         .await;
     assert_eq!(frozen_cold.status(), HttpStatus::OK, "{frozen_cold:?}");
-    assert!(space.running.space_server_for_test(cold_id).is_none());
+    assert!(space.running.space_server_for_test(cold_id).await.is_none());
     calls += 1;
     supervisor.wait_for_calls(calls).await;
     assert_eq!(
@@ -2981,7 +2968,13 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     assert_eq!(frozen_hot.status(), HttpStatus::OK, "{frozen_hot:?}");
     calls += 1;
     supervisor.wait_for_calls(calls).await;
-    assert!(space.running.space_server_for_test(space_id).is_none());
+    assert!(
+        space
+            .running
+            .space_server_for_test(space_id)
+            .await
+            .is_none()
+    );
 
     supervisor.state.fail_next.store(true, Ordering::SeqCst);
     let failed_retry = host
@@ -3037,8 +3030,14 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
         let body = unfrozen.text().await.unwrap_or_default();
         panic!("unfreeze returned {status}: {body}");
     }
-    assert!(host.running.space_server_for_test(space_id).is_none());
-    assert!(space.running.space_server_for_test(space_id).is_some());
+    assert!(host.running.space_server_for_test(space_id).await.is_none());
+    assert!(
+        space
+            .running
+            .space_server_for_test(space_id)
+            .await
+            .is_some()
+    );
     let cleaned: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM space_members \
          WHERE space_id = $1 AND cleanup_completed_at IS NOT NULL",
@@ -3171,8 +3170,14 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     .await
     .unwrap();
     assert_eq!(worker_secrets, 0);
-    assert!(host.running.space_server_for_test(space_id).is_none());
-    assert!(space.running.space_server_for_test(space_id).is_none());
+    assert!(host.running.space_server_for_test(space_id).await.is_none());
+    assert!(
+        space
+            .running
+            .space_server_for_test(space_id)
+            .await
+            .is_none()
+    );
 
     let deleted_again = host
         .root_post(
@@ -3248,7 +3253,7 @@ async fn cluster_startup_refuses_missing_required_configuration() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_shared_host(&database_url).await.unwrap();
     let mut runtime_url = reqwest::Url::parse(&database_url).unwrap();
     runtime_url.set_username("neha_runtime").unwrap();
     runtime_url.set_password(Some("neha_runtime")).unwrap();
@@ -3297,7 +3302,6 @@ async fn cluster_startup_refuses_missing_required_configuration() {
         );
     }
     pool.close().await;
-    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3655,7 +3659,13 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
         .await
         .unwrap();
     assert_eq!(status, "disabled");
-    assert!(space.running.space_server_for_test(space_id).is_none());
+    assert!(
+        space
+            .running
+            .space_server_for_test(space_id)
+            .await
+            .is_none()
+    );
     assert_eq!(
         supervisor.state.keep_data.lock().unwrap().last(),
         Some(&true)

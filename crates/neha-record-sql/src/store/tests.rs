@@ -1870,6 +1870,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
             approvals: ids[..1_000].to_vec(),
             tasks: ids[..1_000].to_vec(),
             pages: ids[..1_000].to_vec(),
+            vault_requests: Vec::new(),
         })
         .await
         .unwrap();
@@ -1902,6 +1903,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
             approvals: vec![missing_id],
             tasks: vec![missing_id],
             pages: vec![missing_id],
+            vault_requests: Vec::new(),
         })
         .await
         .unwrap();

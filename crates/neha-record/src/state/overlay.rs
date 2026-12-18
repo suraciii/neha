@@ -632,6 +632,7 @@ impl GroupThreadsDelta {
 pub struct OverlayMap<'a, K, V, H: EntityKind> {
     base: &'a HashMap<K, V>,
     preloaded: Option<&'a HashMap<K, V>>,
+    iter_preloaded: bool,
     changes: HashMap<K, Change<V>>,
     kind: std::marker::PhantomData<H>,
 }
@@ -645,6 +646,7 @@ where
         Self {
             base,
             preloaded: None,
+            iter_preloaded: false,
             changes: HashMap::new(),
             kind: std::marker::PhantomData,
         }
@@ -652,6 +654,14 @@ where
 
     pub fn use_preloaded(&mut self, preloaded: &'a HashMap<K, V>) {
         self.preloaded = Some(preloaded);
+    }
+
+    /// Makes preloaded entries visible to [`Self::iter`] and [`Self::values`]
+    /// in addition to point lookups (used for `page_acls` and `vault_requests`,
+    /// while keeping `runs` isolated from preloaded terminal Runs).
+    pub fn use_preloaded_iterable(&mut self, preloaded: &'a HashMap<K, V>) {
+        self.preloaded = Some(preloaded);
+        self.iter_preloaded = true;
     }
 
     fn source_get(&self, key: &K) -> Option<&'a V> {
@@ -819,6 +829,19 @@ where
                 )
             })
             .chain(
+                self.preloaded
+                    .filter(|_| self.iter_preloaded)
+                    .into_iter()
+                    .flat_map(|map| map.iter())
+                    .filter(move |(key, _)| {
+                        !self.base.contains_key(*key)
+                            && !matches!(
+                                self.changes.get(*key),
+                                Some(Change::Delete { .. } | Change::Upsert(_))
+                            )
+                    }),
+            )
+            .chain(
                 self.changes
                     .iter()
                     .filter_map(|(key, change)| match change {
@@ -896,6 +919,7 @@ where
 #[derive(Clone)]
 pub struct OverlayBTreeMap<'a, K, V, H: EntityKind> {
     base: &'a std::collections::BTreeMap<K, V>,
+    preloaded: Option<&'a std::collections::BTreeMap<K, V>>,
     changes: HashMap<K, Change<V>>,
     kind: std::marker::PhantomData<H>,
 }
@@ -908,22 +932,37 @@ where
     pub fn new(base: &'a std::collections::BTreeMap<K, V>) -> Self {
         Self {
             base,
+            preloaded: None,
             changes: HashMap::new(),
             kind: std::marker::PhantomData,
         }
+    }
+
+    pub fn use_preloaded(&mut self, preloaded: &'a std::collections::BTreeMap<K, V>) {
+        self.preloaded = Some(preloaded);
+    }
+
+    fn source_get(&self, key: &K) -> Option<&'a V> {
+        self.base
+            .get(key)
+            .or_else(|| self.preloaded.and_then(|map| map.get(key)))
+    }
+
+    fn source_contains(&self, key: &K) -> bool {
+        self.base.contains_key(key) || self.preloaded.is_some_and(|map| map.contains_key(key))
     }
 
     pub fn get(&self, key: &K, _read_set: &ReadSet) -> Option<&V> {
         match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(&touch.value),
             Some(Change::Delete { .. }) => None,
-            None => self.base.get(key),
+            None => self.source_get(key),
         }
     }
 
     pub fn get_mut(&mut self, key: &K, _read_set: &ReadSet, seq: Seq) -> Option<&mut V> {
         if !self.changes.contains_key(key)
-            && let Some(value) = self.base.get(key)
+            && let Some(value) = self.source_get(key)
         {
             self.changes
                 .insert(key.clone(), Change::upsert(value.clone(), seq));
@@ -941,7 +980,7 @@ where
         let previous = match self.changes.get(&key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
             Some(Change::Delete { .. }) => None,
-            None => self.base.get(&key).cloned(),
+            None => self.source_get(&key).cloned(),
         };
         self.changes.insert(key, Change::upsert(value, seq));
         previous
@@ -951,9 +990,9 @@ where
         let previous = match self.changes.get(key) {
             Some(Change::Upsert(touch)) => Some(touch.value.clone()),
             Some(Change::Delete { .. }) => None,
-            None => self.base.get(key).cloned(),
+            None => self.source_get(key).cloned(),
         };
-        if self.base.contains_key(key) {
+        if self.source_contains(key) {
             self.changes.insert(key.clone(), Change::delete(seq));
         } else {
             self.changes.remove(key);
@@ -970,7 +1009,7 @@ where
                 .insert(key.clone(), Change::upsert(V::default(), seq));
         }
         if !self.changes.contains_key(&key) {
-            let value = self.base.get(&key).cloned().unwrap_or_default();
+            let value = self.source_get(&key).cloned().unwrap_or_default();
             self.changes.insert(key.clone(), Change::upsert(value, seq));
         } else if let Some(Change::Upsert(touch)) = self.changes.get_mut(&key) {
             touch.seq = seq;
@@ -989,6 +1028,15 @@ where
                 Some(Change::Delete { .. } | Change::Upsert(_))
             )
         }));
+        if let Some(preloaded) = self.preloaded {
+            entries.extend(preloaded.iter().filter(|(key, _)| {
+                !self.base.contains_key(*key)
+                    && !matches!(
+                        self.changes.get(*key),
+                        Some(Change::Delete { .. } | Change::Upsert(_))
+                    )
+            }));
+        }
         entries.extend(
             self.changes
                 .iter()
@@ -1083,6 +1131,8 @@ enum VecSlot {
 #[derive(Clone)]
 pub struct OverlayVec<'a, T, H: EntityKind> {
     base: &'a [T],
+    preloaded: Option<&'a HashMap<Id, T>>,
+    shadowed_preloaded: HashSet<Id>,
     slots: HashMap<usize, VecSlot>,
     replacements: HashMap<usize, T>,
     appended: Vec<VecAppend<T>>,
@@ -1098,6 +1148,8 @@ where
     pub fn new(base: &'a [T], id: fn(&T) -> Id) -> Self {
         Self {
             base,
+            preloaded: None,
+            shadowed_preloaded: HashSet::new(),
             slots: HashMap::new(),
             replacements: HashMap::new(),
             appended: Vec::new(),
@@ -1105,6 +1157,10 @@ where
             id,
             kind: std::marker::PhantomData,
         }
+    }
+
+    pub fn use_preloaded(&mut self, preloaded: &'a HashMap<Id, T>) {
+        self.preloaded = Some(preloaded);
     }
 
     fn base_value(&self, index: usize) -> &T {
@@ -1169,6 +1225,14 @@ where
         {
             return Lookup::Loaded(&append.touch.value);
         }
+        if !self.shadowed_preloaded.contains(key)
+            && let Some(value) = self.preloaded.and_then(|map| map.get(key))
+        {
+            if !read_set.contains::<H>(key) {
+                return Lookup::NotLoaded(super::access::EntityKey { key: *key });
+            }
+            return Lookup::Loaded(value);
+        }
         if !read_set.contains::<H>(key) {
             Lookup::NotLoaded(super::access::EntityKey { key: *key })
         } else {
@@ -1186,13 +1250,34 @@ where
             }
             return Lookup::Loaded(self.replace(index, seq));
         }
-        if let Some(append) = self
+        if let Some(position) = self
             .appended
-            .iter_mut()
-            .find(|append| (self.id)(&append.touch.value) == *key)
+            .iter()
+            .position(|append| (self.id)(&append.touch.value) == *key)
         {
+            let append = &mut self.appended[position];
             append.touch.seq = seq;
             return Lookup::Loaded(&mut append.touch.value);
+        }
+        if !self.shadowed_preloaded.contains(key)
+            && let Some(value) = self.preloaded.and_then(|map| map.get(key)).cloned()
+        {
+            if !read_set.contains::<H>(key) {
+                return Lookup::NotLoaded(super::access::EntityKey { key: *key });
+            }
+            self.shadowed_preloaded.insert(*key);
+            self.appended.push(VecAppend {
+                touch: Touch::new(value, seq),
+                replaces_base: None,
+            });
+            return Lookup::Loaded(
+                &mut self
+                    .appended
+                    .last_mut()
+                    .expect("just pushed preloaded entry")
+                    .touch
+                    .value,
+            );
         }
         if !read_set.contains::<H>(key) {
             Lookup::NotLoaded(super::access::EntityKey { key: *key })
@@ -1224,6 +1309,20 @@ where
                 Some(VecSlot::Replace(_)) => Some(&self.replacements[&index]),
                 Some(VecSlot::Removed(_)) => None,
             })
+            .chain(
+                self.preloaded
+                    .into_iter()
+                    .flat_map(|map| map.iter())
+                    .filter(move |(key, _)| {
+                        !self.shadowed_preloaded.contains(*key)
+                            && !(0..self.base.len()).any(|index| self.matches(index, **key))
+                            && !self
+                                .appended
+                                .iter()
+                                .any(|append| (self.id)(&append.touch.value) == **key)
+                    })
+                    .map(|(_, value)| value),
+            )
             .chain(self.appended.iter().map(|append| &append.touch.value))
     }
 
@@ -1251,15 +1350,24 @@ where
             self.slots.insert(index, VecSlot::Removed(seq));
             return Some(value);
         }
-        let position = self
+        if let Some(position) = self
             .appended
             .iter()
-            .position(|append| (self.id)(&append.touch.value) == *key)?;
-        let append = self.appended.remove(position);
-        if let Some(index) = append.replaces_base {
-            self.slots.insert(index, VecSlot::Removed(seq));
+            .position(|append| (self.id)(&append.touch.value) == *key)
+        {
+            let append = self.appended.remove(position);
+            if let Some(index) = append.replaces_base {
+                self.slots.insert(index, VecSlot::Removed(seq));
+            }
+            return Some(append.touch.value);
         }
-        Some(append.touch.value)
+        if !self.shadowed_preloaded.contains(key)
+            && let Some(value) = self.preloaded.and_then(|map| map.get(key)).cloned()
+        {
+            self.shadowed_preloaded.insert(*key);
+            return Some(value);
+        }
+        None
     }
 
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool, seq: Seq) {
@@ -1276,6 +1384,14 @@ where
             }
             self.removed_ids.entry(id).or_default().insert(index);
             self.slots.insert(index, VecSlot::Removed(seq));
+        }
+        if let Some(preloaded) = self.preloaded {
+            let shadowed: Vec<Id> = preloaded
+                .iter()
+                .filter(|(key, value)| !self.shadowed_preloaded.contains(*key) && !keep(value))
+                .map(|(key, _)| *key)
+                .collect();
+            self.shadowed_preloaded.extend(shadowed);
         }
         let removed = self
             .appended
@@ -1857,12 +1973,6 @@ impl IdOf<super::access::Mcps> for super::McpServerView {
 impl IdOf<super::access::Plugins> for super::PluginView {
     fn id(&self) -> Id {
         self.plugin
-    }
-}
-
-impl IdOf<super::access::Memories> for super::MemoryView {
-    fn id(&self) -> Id {
-        self.memory
     }
 }
 

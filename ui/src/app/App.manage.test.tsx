@@ -226,6 +226,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, "[data-bot-instructions-saved]").textContent).toBe("Saved"),
     );
+    await waitFor(() => expect(instructions.disabled).toBe(false));
 
     type(view, "bot_instructions", "");
     saveInstructions(view);
@@ -235,7 +236,10 @@ describe("App management", () => {
         args: { bot: "b1", clear_instructions: true },
       }),
     );
-    await waitFor(() => expect(instructions.value).toBe(""));
+    await waitFor(() => {
+      expect(instructions.value).toBe("");
+      expect(instructions.disabled).toBe(false);
+    });
     // Whitespace-only input on an already empty instructions field saves nothing.
     type(view, "bot_instructions", "   ");
     saveInstructions(view);

@@ -218,8 +218,15 @@ fn is_absolute_address(address: &reqwest::Url) -> bool {
 pub fn authorize_source(source: &Source, allowed: &[String]) -> Result<(), PluginError> {
     match source {
         Source::Directory { path } => {
+            let prefixes = allowed_directory_prefixes(allowed);
+            if prefixes.is_empty() {
+                return Err(PluginError::NotAllowed(
+                    "a directory source must be an allowed directory or a path below one"
+                        .to_owned(),
+                ));
+            }
             let resolved = resolve_directory(path)?;
-            authorize_resolved_directory(&resolved, allowed)
+            authorize_resolved_directory(&resolved, &prefixes)
         }
         Source::Repository { url, .. } => {
             let address = parse_repository_url(url).ok_or_else(|| {
@@ -250,13 +257,25 @@ fn resolve_directory(path: &Path) -> Result<PathBuf, PluginError> {
         .map_err(|error| PluginError::Read(format!("{}: {error}", path.display())))
 }
 
-/// Returns whether an already resolved directory is allowed by `allowed`.
-fn authorize_resolved_directory(resolved: &Path, allowed: &[String]) -> Result<(), PluginError> {
-    let matched = allowed
+/// Returns the canonicalized directory prefixes from `allowed`.
+///
+/// Resolving the configured prefixes before touching a caller's `path` ensures
+/// that when no local directory sources are configured (for example on a
+/// Hosted or Cluster deployment), an untrusted caller cannot distinguish
+/// existing container paths from nonexistent ones via `canonicalize` errors.
+fn allowed_directory_prefixes(allowed: &[String]) -> Vec<PathBuf> {
+    allowed
         .iter()
         .filter(|entry| !entry.contains("://"))
         .filter_map(|entry| Path::new(entry).canonicalize().ok())
-        .any(|prefix| resolved == prefix || resolved.starts_with(&prefix));
+        .collect()
+}
+
+/// Returns whether an already resolved directory is allowed by `prefixes`.
+fn authorize_resolved_directory(resolved: &Path, prefixes: &[PathBuf]) -> Result<(), PluginError> {
+    let matched = prefixes
+        .iter()
+        .any(|prefix| resolved == prefix || resolved.starts_with(prefix));
     if matched {
         Ok(())
     } else {
@@ -506,8 +525,14 @@ pub fn read_authorized_directory(
     allowed: &[String],
     skipped: &mut Vec<String>,
 ) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
+    let prefixes = allowed_directory_prefixes(allowed);
+    if prefixes.is_empty() {
+        return Err(PluginError::NotAllowed(
+            "a directory source must be an allowed directory or a path below one".to_owned(),
+        ));
+    }
     let root = resolve_directory(path)?;
-    authorize_resolved_directory(&root, allowed)?;
+    authorize_resolved_directory(&root, &prefixes)?;
 
     read_resolved_root(&root, skipped)
 }
@@ -1110,8 +1135,9 @@ fn extract_tar_gz(
         // The key is owned here, so the entry is free to be read from.
         let key = normalize(name)?;
         // A declared size past the limit is refused before any byte of it is
-        // read, so an oversized entry is never held whole in memory.
-        let size = entry.header().size().map_err(archive_error)?;
+        // read, so an oversized entry is never held whole in memory. `entry.size()`
+        // honors PAX `size` extensions as well as the tar header field.
+        let size = entry.size();
         if size > MAX_PACKAGE_FILE_BYTES {
             return Err(PluginError::TooLarge(format!(
                 "the package file `{key}` is more than {MAX_PACKAGE_FILE_BYTES} bytes"
@@ -1276,7 +1302,7 @@ fn extract_monorepo_subdir(
         }
         count_entry(&mut package_entries)?;
         count_regular_file(&mut regular_files)?;
-        let size = entry.header().size().map_err(archive_error)?;
+        let size = entry.size();
         if size > MAX_PACKAGE_FILE_BYTES {
             return Err(PluginError::TooLarge(format!(
                 "the package file `{relative}` is more than {MAX_PACKAGE_FILE_BYTES} bytes"

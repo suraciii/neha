@@ -29,8 +29,9 @@ use super::{
 pub(crate) fn claim_cascade_drafts(
     state: &crate::state::State,
     chain: &crate::state::TaskChain,
+    pending_approvals: &std::collections::HashMap<Id, crate::state::ApprovalView>,
 ) -> Vec<EventDraft> {
-    crate::board::cascade_drafts(state, chain)
+    crate::board::cascade_drafts(state, chain, pending_approvals)
 }
 
 /// Builds the cascade drafts while leaving `skip` Runs running.
@@ -38,8 +39,9 @@ pub(crate) fn claim_cascade_drafts_except(
     state: &crate::state::State,
     chain: &crate::state::TaskChain,
     skip: &std::collections::HashSet<Id>,
+    pending_approvals: &std::collections::HashMap<Id, crate::state::ApprovalView>,
 ) -> Vec<EventDraft> {
-    crate::board::cascade_drafts_except(state, chain, skip)
+    crate::board::cascade_drafts_except(state, chain, skip, pending_approvals)
 }
 
 /// The retryable refusal of a write that needs a Task's whole claim.
@@ -138,11 +140,15 @@ fn group_assignee(
         .ok_or_else(|| ApiError::invalid_argument("the User cannot use the assignee"))
 }
 
-fn task(state: &crate::state::State, task: Id) -> Result<crate::state::TaskView, ApiError> {
-    state
-        .tasks
-        .get(&task)
-        .cloned()
+async fn load_task(
+    store: &crate::store::ProjectedStore,
+    task: Id,
+) -> Result<crate::state::TaskView, ApiError> {
+    store
+        .reader()
+        .task_by_id(task)
+        .await
+        .map_err(store_error)?
         .ok_or_else(|| ApiError::not_found("no such Task"))
 }
 
@@ -153,20 +159,22 @@ fn can_manage(state: &crate::state::State, task: &crate::state::TaskView, accoun
             .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
 }
 
-/// Reads one Task and checks the Account may change it.
+/// Reads one Task from SQL and checks the Account may change it.
 ///
 /// The lookup runs first so a missing Task reads as "no such Task" even for an
 /// Account that could not manage it.
-fn managed_task(
-    state: &crate::state::State,
+async fn load_managed_task(
+    store: &crate::store::ProjectedStore,
+    state: crate::state::StateRef<'_>,
     task_id: Id,
     account: &Account,
 ) -> Result<TaskView, ApiError> {
-    let view = task(state, task_id)?;
+    let view = load_task(store, task_id).await?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     if state.boards.contains_key(&view.group) || !state.groups.contains_key(&view.group) {
-        group_post(state, view.group, account.id)?;
+        group_post(&state, view.group, account.id)?;
     }
-    if !can_manage(state, &view, account.id) {
+    if !can_manage(&state, &view, account.id) {
         return Err(ApiError::forbidden(
             "only the Task owner or a Group manager changes it",
         ));
@@ -204,9 +212,7 @@ async fn tasks_for_groups_page(
         .await
         .map_err(store_error)?;
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    tasks.retain(|task| {
-        state.tasks.contains_key(&task.task) && state.reads_container(task.group, account)
-    });
+    tasks.retain(|task| state.reads_container(task.group, account));
     Ok(tasks)
 }
 
@@ -290,6 +296,12 @@ async fn create_task(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let need_views = context
+        .store
+        .reader()
+        .tasks_by_ids(&needs)
+        .await
+        .map_err(store_error)?;
     let (message, task, state) = {
         let state = context
             .state
@@ -308,8 +320,7 @@ async fn create_task(
             group_assignee(&state, group, account.id, assignee)?;
         }
         for need in &needs {
-            let need = state
-                .tasks
+            let need = need_views
                 .get(need)
                 .filter(|task| task.group == group)
                 .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
@@ -322,8 +333,7 @@ async fn create_task(
         let task = Id::new();
         let message = Id::new();
         let state = if needs.iter().all(|need| {
-            state
-                .tasks
+            need_views
                 .get(need)
                 .is_some_and(|task| task.state == TaskState::Completed)
         }) {
@@ -498,10 +508,6 @@ pub(super) async fn task_promote(
         if !thread_exists {
             return Err(ApiError::not_found("no such Message"));
         }
-        let projected_tasks = projected_tasks
-            .into_iter()
-            .filter(|task| state.tasks.contains_key(&task.task))
-            .collect::<Vec<_>>();
         if let Some(assignee) = assignee {
             group_assignee(&state, group, account.id, assignee)?;
         }
@@ -619,94 +625,108 @@ pub(super) async fn task_update(
             "a Task can name or clear its assignee, not both",
         ));
     }
-    let (group, root_message) = {
+    let initial_view = load_managed_task(context.store, context.state, task_id, account).await?;
+    let (group, root_message) = (initial_view.group, initial_view.root_message);
+    if let Some(assignee) = assignee {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = managed_task(&state, task_id, account)?;
-        if let Some(assignee) = assignee {
-            group_assignee(&state, view.group, account.id, assignee)?;
-        }
-        if let Some(needs) = &needs {
-            for need in needs {
-                if *need == task_id {
-                    return Err(ApiError::invalid_argument("a Task cannot need itself"));
-                }
-                state
-                    .tasks
-                    .get(need)
-                    .filter(|task| task.group == view.group)
-                    .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
-            }
-            if crate::state::forms_cycle(&state, task_id, needs) {
-                return Err(ApiError::invalid_argument(
-                    "a Task's dependencies cannot form a cycle",
-                ));
+        group_assignee(&state, group, account.id, assignee)?;
+    }
+    if let Some(needs) = &needs {
+        for need in needs {
+            if *need == task_id {
+                return Err(ApiError::invalid_argument("a Task cannot need itself"));
             }
         }
-        (view.group, view.root_message)
-    };
+        let group_tasks: std::collections::HashMap<Id, TaskView> = context
+            .store
+            .reader()
+            .tasks_for_groups(&[group], false)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .map(|task| (task.task, task))
+            .collect();
+        for need in needs {
+            group_tasks
+                .get(need)
+                .filter(|task| task.group == group)
+                .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
+        }
+        if crate::state::board::forms_cycle_in_map(&group_tasks, task_id, needs) {
+            return Err(ApiError::invalid_argument(
+                "a Task's dependencies cannot form a cycle",
+            ));
+        }
+    }
     let _group_lock = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    let view = load_managed_task(context.store, context.state, task_id, account).await?;
     {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = managed_task(&state, task_id, account)?;
         if !state.is_threaded_container(view.group) {
             return Err(ApiError::not_found("no such Group"));
         }
         if let Some(assignee) = assignee {
             group_assignee(&state, view.group, account.id, assignee)?;
         }
-        if let Some(needs) = &needs {
-            for need in needs {
-                state
-                    .tasks
-                    .get(need)
-                    .filter(|task| task.group == view.group)
-                    .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
-            }
-        }
     }
-    if let Some(needs) = &needs {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        if crate::state::forms_cycle(&state, task_id, needs) {
+    let group_tasks: Option<std::collections::HashMap<Id, TaskView>> = if let Some(needs) = &needs {
+        let tasks: std::collections::HashMap<Id, TaskView> = context
+            .store
+            .reader()
+            .tasks_for_groups(&[view.group], false)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .map(|task| (task.task, task))
+            .collect();
+        for need in needs {
+            tasks
+                .get(need)
+                .filter(|task| task.group == view.group)
+                .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
+        }
+        if crate::state::board::forms_cycle_in_map(&tasks, task_id, needs) {
             return Err(ApiError::invalid_argument(
                 "a Task's dependencies cannot form a cycle",
             ));
         }
-    }
-    let transition = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let view = task(&state, task_id)?;
-        if !matches!(view.state, TaskState::Waiting | TaskState::Ready) {
-            None
+        Some(tasks)
+    } else {
+        None
+    };
+    let transition = if !matches!(view.state, TaskState::Waiting | TaskState::Ready) {
+        None
+    } else {
+        let effective_needs = needs.as_ref().unwrap_or(&view.needs);
+        let need_views = match group_tasks {
+            Some(tasks) => tasks,
+            None => context
+                .store
+                .reader()
+                .tasks_by_ids(effective_needs)
+                .await
+                .map_err(store_error)?,
+        };
+        let complete = effective_needs.iter().all(|need| {
+            need_views
+                .get(need)
+                .is_some_and(|need| need.state == TaskState::Completed)
+        });
+        let target = if complete {
+            TaskState::Ready
         } else {
-            let needs = needs.as_ref().unwrap_or(&view.needs);
-            let complete = needs.iter().all(|need| {
-                state
-                    .tasks
-                    .get(need)
-                    .is_some_and(|need| need.state == TaskState::Completed)
-            });
-            let target = if complete {
-                TaskState::Ready
-            } else {
-                TaskState::Waiting
-            };
-            (target != view.state).then_some((view.owner, target))
-        }
+            TaskState::Waiting
+        };
+        (target != view.state).then_some((view.owner, target))
     };
     let data = TaskUpdated {
         task: task_id,
@@ -879,9 +899,6 @@ pub(super) async fn task_show(
         .map_err(store_error)?
         .ok_or_else(|| ApiError::not_found("no such Task"))?;
     read(context.state, |state| {
-        if !state.tasks.contains_key(&task_id) {
-            return Err(ApiError::not_found("no such Task"));
-        }
         group_read(state, view.group, account.id)?;
         Ok(task_result(&view))
     })
@@ -899,11 +916,7 @@ async fn task_state(
         return Ok(outcome);
     }
     {
-        let current = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let view = managed_task(&current, task_id, account)?;
+        let view = load_managed_task(context.store, context.state, task_id, account).await?;
         if state == TaskState::Canceled
             && matches!(view.state, TaskState::Completed | TaskState::Canceled)
         {
@@ -962,25 +975,20 @@ pub(super) async fn task_cancel(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let group = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let view = managed_task(&state, task_id, account)?;
-        view.group
-    };
+    let group = load_managed_task(context.store, context.state, task_id, account)
+        .await?
+        .group;
     let _group_lock = context.locks.groups().lock_many(&[group]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     loop {
+        let view = load_managed_task(context.store, context.state, task_id, account).await?;
         let (run_id, bot) = {
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let view = managed_task(&state, task_id, account)?;
             // The Bot comes from the Task's own claim: the bound Run may have
             // ended and left Hot while its Subagents still work, and canceling
             // the Task must still reach them.
@@ -1005,12 +1013,13 @@ pub(super) async fn task_cancel(
         // The Run writer holds the same gate, so this second read is the one
         // the append settles. A completion that won the race leaves nothing
         // to cancel and must not leave a canceled Task with a live Run.
-        let (owner, still_bound, active, binding_task) = {
+        let binding_task =
+            load_managed_task(context.store, context.state, task_id, account).await?;
+        let (owner, still_bound, active) = {
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let view = managed_task(&state, task_id, account)?;
             // A bound Run that already ended writes nothing more; its Task is
             // canceled all the same, and the Subagents it spawned still stop.
             let active = state
@@ -1019,10 +1028,9 @@ pub(super) async fn task_cancel(
                 .filter(|run| run.status.is_active())
                 .cloned();
             (
-                view.owner,
-                view.active_run == Some(run_id),
+                binding_task.owner,
+                binding_task.active_run == Some(run_id),
                 active,
-                view.clone(),
             )
         };
         if !still_bound {
@@ -1034,7 +1042,8 @@ pub(super) async fn task_cancel(
         let chain = resolve_claim(context.store, context.state, &binding_task).await?;
         let result = json!({"task": task_id, "state": TaskState::Canceled});
         let (mut drafts, confirmation) = if let Some(run) = &active {
-            let (drafts, confirmation) = crate::commands::runs::stop_end_events(context, run)?;
+            let (drafts, confirmation) =
+                crate::commands::runs::stop_end_events(context, run).await?;
             (
                 drafts,
                 Some((run.settles_command, run.command, confirmation)),
@@ -1047,16 +1056,39 @@ pub(super) async fn task_cancel(
         // Runs that continue it stop in this transaction. A binding that was
         // still active was ended above, with the Actions it left unfinished,
         // so the cascade leaves it to that one end.
+        let ended = active
+            .iter()
+            .map(|run| run.id)
+            .collect::<std::collections::HashSet<_>>();
+        let cascade_ids: Vec<Id> = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            chain
+                .ending_runs(&state)
+                .into_iter()
+                .filter(|id| !ended.contains(id))
+                .collect()
+        };
+        let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+            &context.store.reader(),
+            context.state,
+            &cascade_ids,
+        )
+        .await
+        .map_err(store_error)?;
         {
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            let ended = active
-                .iter()
-                .map(|run| run.id)
-                .collect::<std::collections::HashSet<_>>();
-            drafts.extend(claim_cascade_drafts_except(&state, &chain, &ended));
+            drafts.extend(claim_cascade_drafts_except(
+                &state,
+                &chain,
+                &ended,
+                &pending_approvals,
+            ));
         };
         drafts.insert(
             0,
@@ -1110,17 +1142,11 @@ pub(super) async fn task_reopen(
     fingerprint: String,
     task_id: Id,
 ) -> Result<Outcome, ApiError> {
-    let group = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let view = task(&state, task_id)?;
-        if view.owner != account.id {
-            return Err(ApiError::forbidden("only the Task owner reopens it"));
-        }
-        view.group
-    };
+    let view = load_task(context.store, task_id).await?;
+    if view.owner != account.id {
+        return Err(ApiError::forbidden("only the Task owner reopens it"));
+    }
+    let group = view.group;
     let mut outcome = task_state(
         context,
         account,
@@ -1537,6 +1563,12 @@ async fn stop_board_and_append(
         .map(|run| run.bot)
         .collect::<Vec<_>>();
     let bots = {
+        let initial_bound = context
+            .store
+            .reader()
+            .bound_tasks(Some(board), None)
+            .await
+            .map_err(store_error)?;
         let state = context
             .state
             .read()
@@ -1554,11 +1586,7 @@ async fn stop_board_and_append(
                 .filter(|run| run.chat == board && run.subagent.is_some() && !run.delivered)
                 .map(|run| run.bot),
         );
-        for task in state
-            .tasks
-            .values()
-            .filter(|task| task.group == board && crate::board::is_bound(task.state))
-        {
+        for task in &initial_bound {
             if let Some(bot) = task.claimed_by {
                 bots.insert(bot);
             }
@@ -1587,7 +1615,17 @@ async fn stop_board_and_append(
     for bot in bots {
         gates.push(context.runs.gate(bot).await);
     }
-    let (runs, bound_tasks) = {
+    let mut bound_tasks: Vec<Id> = context
+        .store
+        .reader()
+        .bound_tasks(Some(board), None)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|task| task.task)
+        .collect();
+    bound_tasks.sort_unstable();
+    let runs = {
         let state = context
             .state
             .read()
@@ -1598,14 +1636,7 @@ async fn stop_board_and_append(
             .cloned()
             .collect::<Vec<_>>();
         runs.sort_by_key(|run| run.seq);
-        let mut bound_tasks = state
-            .tasks
-            .values()
-            .filter(|task| task.group == board && crate::board::is_bound(task.state))
-            .map(|task| task.task)
-            .collect::<Vec<_>>();
-        bound_tasks.sort_unstable();
-        (runs, bound_tasks)
+        runs
     };
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
@@ -1628,7 +1659,7 @@ async fn stop_board_and_append(
         ));
     }
     for run in &runs {
-        let (ended, confirmation) = super::stop_end_events(context, run)?;
+        let (ended, confirmation) = super::stop_end_events(context, run).await?;
         drafts.extend(ended);
         confirmations.extend(super::maybe_settle_legacy_command(
             run.settles_command,
@@ -2279,11 +2310,15 @@ async fn schedule_container_locked(
             .active_run_count(bot)
             .await
             .map_err(store_error)?;
+        let current_task = store
+            .reader()
+            .task_by_id(task_id)
+            .await
+            .map_err(store_error)?;
         {
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            if !state
-                .tasks
-                .get(&task_id)
+            if !current_task
+                .as_ref()
                 .is_some_and(|task| task.state == TaskState::Ready && task.active_run.is_none())
                 // Admission can wait. Recheck the archive bit before committing the Run.
                 || state.container_archived(group)
@@ -2384,6 +2419,11 @@ pub(crate) async fn create_from_bot(
     // Space-wide write freeze before the Task and its Message are recorded.
     let context = plane.context(Id::new());
     super::admit_write_gate(&context, acting, true, false).await?;
+    let need_views = store
+        .reader()
+        .tasks_by_ids(&needs)
+        .await
+        .map_err(store_error)?;
     let (message, task, initial) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         // A Bot-created Task stays in its Run's threaded container.
@@ -2397,15 +2437,13 @@ pub(crate) async fn create_from_bot(
             return Err(ApiError::forbidden("the User cannot post in the Group"));
         }
         for need in &needs {
-            state
-                .tasks
+            need_views
                 .get(need)
                 .filter(|task| task.group == group)
                 .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
         }
         let initial = if needs.iter().all(|need| {
-            state
-                .tasks
+            need_views
                 .get(need)
                 .is_some_and(|task| task.state == TaskState::Completed)
         }) {
@@ -2489,7 +2527,7 @@ pub(crate) async fn settle_from_bot(
     } = write;
     let BoardRun { bot, run, acting } = run;
     let _gate = runs.gate(bot).await;
-    let owner = {
+    {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let live = state
             .runs
@@ -2498,15 +2536,15 @@ pub(crate) async fn settle_from_bot(
         if !live {
             return Err(ApiError::conflict("the Run already ended"));
         }
-        let task = task(&state, task_id)?;
-        if task.active_run != Some(run) || task.claimed_by != Some(bot) {
-            return Err(ApiError::forbidden("this Run does not own the Task"));
-        }
-        if task.owner != acting {
-            return Err(ApiError::forbidden("the Task belongs to another User"));
-        }
-        task.owner
-    };
+    }
+    let view = load_task(store, task_id).await?;
+    if view.active_run != Some(run) || view.claimed_by != Some(bot) {
+        return Err(ApiError::forbidden("this Run does not own the Task"));
+    }
+    if view.owner != acting {
+        return Err(ApiError::forbidden("the Task belongs to another User"));
+    }
+    let owner = view.owner;
     // The dispatched action already checked the acting Member; this adds the
     // Space-wide write freeze before the Task's state is recorded.
     let context = plane.context(Id::new());
@@ -2533,22 +2571,36 @@ pub(crate) async fn settle_from_bot(
         .acting(acting),
     ];
     {
-        let view = state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?
-            .tasks
-            .get(&task_id)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Task"))?;
+        let view = load_task(store, task_id).await?;
         // The Run gives up a claim whose participants all end with it: the
         // record has to name them, or the Task keeps its claim until a retry
         // can.
         let chain = resolve_claim(store, state, &view).await?;
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         // The Run that released or failed the Task keeps its own turn: it
         // loses the binding but is not one of the lanes the settlement ends.
         let caller = std::collections::HashSet::from([run]);
-        drafts.extend(claim_cascade_drafts_except(&state, &chain, &caller));
+        let cascade_ids: Vec<Id> = {
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            chain
+                .ending_runs(&state)
+                .into_iter()
+                .filter(|id| !caller.contains(id))
+                .collect()
+        };
+        let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+            &store.reader(),
+            state,
+            &cascade_ids,
+        )
+        .await
+        .map_err(store_error)?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        drafts.extend(claim_cascade_drafts_except(
+            &state,
+            &chain,
+            &caller,
+            &pending_approvals,
+        ));
     }
     append(
         store,
@@ -2602,7 +2654,7 @@ pub(crate) async fn delivery_decision_locked(
     bot: Id,
     child: &crate::state::RunView,
 ) -> Result<DeliveryDecision, ApiError> {
-    let task = {
+    let thread = {
         let state = plane
             .state
             .read()
@@ -2612,10 +2664,14 @@ pub(crate) async fn delivery_decision_locked(
         {
             return Ok(DeliveryDecision::Wait);
         }
-        state
-            .task_for_thread(child.chat, state.run_thread(child))
-            .cloned()
+        state.run_thread(child)
     };
+    let task = plane
+        .store
+        .reader()
+        .task_for_thread(child.chat, thread)
+        .await
+        .map_err(store_error)?;
     let Some(task) = task else {
         return Ok(DeliveryDecision::Ordinary);
     };
@@ -2744,11 +2800,29 @@ pub(crate) async fn delivery_decision_locked(
                 }
             )
         }) {
+            let ending_ids: Vec<Id> = {
+                let state = plane
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                snapshot.chain.ending_runs(&state)
+            };
+            let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+                &plane.store.reader(),
+                &plane.state,
+                &ending_ids,
+            )
+            .await
+            .map_err(store_error)?;
             let state = plane
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            drafts.extend(claim_cascade_drafts(&state, &snapshot.chain));
+            drafts.extend(claim_cascade_drafts(
+                &state,
+                &snapshot.chain,
+                &pending_approvals,
+            ));
         }
         plane
             .store

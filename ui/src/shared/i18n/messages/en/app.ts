@@ -18,7 +18,7 @@ const app = {
   "approval.outcome.allowed": "Action approved",
   "approval.outcome.denied": "Action denied",
   "approval.outcome.expired": "Approval expired",
-  "approval.outcome.firstUseAllBots": "Allowed · all your Bots can run on this computer",
+  "approval.outcome.firstUseAllBots": "Allowed · all your Bots can use this computer",
   "approval.outcome.firstUseOnce": "Allowed once",
   "approval.outcome.firstUseThisBot": "Allowed · {name} can use this computer",
   "approval.scope": "Always allow covers: {scope}",
@@ -671,9 +671,9 @@ const app = {
   "chat.approval.alwaysAllowRead": "Always allow reading",
   "chat.approval.deny": "Deny",
   "chat.approval.firstUse.sharedScope":
-    "Allowing all your Bots applies only to your own Chats and personal Groups; shared spaces still ask.",
+    "“Allow all my Bots” applies only to your own Chats and personal Groups on this computer; shared spaces still ask.",
+  "chat.approval.firstUseAllow": "Allow",
   "chat.approval.firstUseAllowOnce": "Allow once",
-  "chat.approval.onlyThisBot": "Only this Bot",
   "chat.approval.reason.ambiguous": "This action has a form no rule can judge.",
   "chat.approval.reason.firstAppControl":
     "This asks to use app control on this Local Computer (Accessibility/AT-SPI).",
@@ -682,7 +682,7 @@ const app = {
     "Allow {name} to use screen tools on its Hosted Computer for this run?",
   "chat.approval.reason.firstScript": "This is the first time this skill's script runs.",
   "chat.approval.reason.firstUse":
-    "{name} will read and write files and run commands directly on your computer.",
+    "{name} will read and write files and run commands directly on this computer.",
   "chat.approval.reason.firstUseOnce":
     "{name} will read and write files and run commands directly on this computer. This applies once.",
   "chat.approval.reason.grant": "This action writes outside the folders you granted.",
@@ -880,10 +880,9 @@ const app = {
   "chat.subagent.stopFailed": "This Subagent could not be stopped.",
   "chat.subagent.stopping": "Stopping…",
   "chat.subagent.title": "Subagents",
-  "chat.suggestion.delegate": "Create a research assistant that cites its sources.",
-  "chat.suggestion.hello": "What can you help me with?",
-  "chat.suggestion.plan": "Help me break a task into steps.",
-  "chat.suggestion.work": "What do you need from me to get started?",
+  "chat.suggestion.capability": "Tell me what you can do best for me now.",
+  "chat.suggestion.focus": "Help me pick the one thing to finish today.",
+  "chat.suggestion.followUp": "Break this week into steps and follow up.",
   "chat.takeover.accepted":
     "You accepted; choose Take control to claim the screen, or Not now to withdraw and continue without you.",
   "chat.takeover.heading": "asks you to take over",

@@ -680,7 +680,7 @@ impl ProjectedStore {
             } else {
                 cache.wakeup.next_wakeup_at(&*state, now)
             };
-            let unfinished = drain && crate::state::wakeup::has_unfinished_work(&state);
+            let unfinished = drain && cache.wakeup.has_unfinished_work(&state);
             let bots_to_check = if drain && !unfinished {
                 state.bots.keys().copied().collect::<Vec<_>>()
             } else {
@@ -782,6 +782,63 @@ impl ProjectedStore {
             cache.wakeup_dirty = false;
         }
         Ok(cache.wakeup.next_standing_wake(&*state, now))
+    }
+
+    /// Reports whether this Space holds any Run that must block passivation at
+    /// `now`, using the incremental `WakeupState` cache instead of scanning
+    /// evicted `State::approvals` / `State::vault_requests`.
+    pub fn has_passivation_blocking_runs(&self, now: Timestamp) -> Result<bool, StoreError> {
+        let state = self
+            .inner
+            .state
+            .read()
+            .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
+        let mut cache = self.inner.cache.lock().map_err(|_| {
+            StoreError::FatalProjection("the projection cache is locked".to_owned())
+        })?;
+        if !cache.valid {
+            return Err(StoreError::FatalProjection(
+                "the live projection is invalid".to_owned(),
+            ));
+        }
+        if cache.wakeup_dirty {
+            cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
+                StoreError::FatalProjection(format!(
+                    "the wakeup cache could not follow synthetic record events: {error}"
+                ))
+            })?;
+            cache.wakeup_dirty = false;
+        }
+        Ok(cache.wakeup.has_passivation_blocking_runs(&state, now))
+    }
+
+    /// Returns the Run IDs currently sitting in the denied-Approval half-state
+    /// awaiting failure, from the incremental `WakeupState` cache.
+    pub fn denied_waiting_runs(
+        &self,
+    ) -> Result<std::collections::HashSet<neha::id::Id>, StoreError> {
+        let state = self
+            .inner
+            .state
+            .read()
+            .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
+        let mut cache = self.inner.cache.lock().map_err(|_| {
+            StoreError::FatalProjection("the projection cache is locked".to_owned())
+        })?;
+        if !cache.valid {
+            return Err(StoreError::FatalProjection(
+                "the live projection is invalid".to_owned(),
+            ));
+        }
+        if cache.wakeup_dirty {
+            cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
+                StoreError::FatalProjection(format!(
+                    "the wakeup cache could not follow synthetic record events: {error}"
+                ))
+            })?;
+            cache.wakeup_dirty = false;
+        }
+        Ok(cache.wakeup.denied_waiting_runs().clone())
     }
 
     /// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
@@ -991,6 +1048,10 @@ impl ProjectedStoreInner {
             ))
         };
         let omit_run_actions_json = self.record.run_actions_sot_ready().await?;
+        let dual_write = crate::entities::DualWriteOptions {
+            large_collections: !self.record.large_collections_sot_ready().await?,
+            core_entities: !self.record.core_entities_sot_ready().await?,
+        };
         let state = self.state.clone();
         let cache = Arc::clone(&self.cache);
         let appended = self
@@ -1031,6 +1092,7 @@ impl ProjectedStoreInner {
                         now,
                         preload_batch.clone(),
                         omit_run_actions_json,
+                        dual_write,
                     )
                     .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
                 }),
@@ -1546,6 +1608,15 @@ impl RecordBackend for ProjectedStore {
     }
     fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.inner.record.workspace_archives_ready()
+    }
+    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.inner.record.run_actions_sot_ready()
+    }
+    fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.inner.record.large_collections_sot_ready()
+    }
+    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.inner.record.core_entities_sot_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.inner.record.set_workspace_archive_policy(policy)

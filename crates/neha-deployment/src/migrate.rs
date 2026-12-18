@@ -19,6 +19,7 @@ use neha_host::store::schema::HOST_SHARED_TABLES;
 use neha_host::store::{
     DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION, valid_compute_pool,
 };
+use neha_space::config::WorkspaceArchivePolicy;
 use neha_space::kek::{EnvKek, FileKek, KekProvider};
 pub use neha_space::migration::{MigrationError, MigrationReport};
 use neha_space::migration::{
@@ -119,7 +120,7 @@ async fn migrate_locked(
     })?;
     let initialized = target_initialized(&mut owner_connection).await?;
     let existing_target = if initialized {
-        Some(verify_target_versions(&mut owner_connection).await?)
+        Some(verify_target_versions(&mut owner_connection, config.archive_policy).await?)
     } else {
         None
     };
@@ -147,10 +148,15 @@ async fn migrate_locked(
             validate_resume_target(&mut preflight, &source, &catalog).await?;
         }
     } else if initialized {
-        let versions = verify_target_versions(&mut preflight).await?;
+        let versions = verify_target_versions(&mut preflight, config.archive_policy).await?;
         postgres::verify_runtime_role(&runtime).await?;
         for space in &source.spaces {
-            verify_archive_source_target_gate(space, versions.space_min_reader_version).await?;
+            verify_archive_source_target_gate(
+                space,
+                versions.space_min_reader_version,
+                config.archive_policy,
+            )
+            .await?;
         }
     }
     preflight.commit().await?;
@@ -158,7 +164,7 @@ async fn migrate_locked(
     let target_versions = if !dry_run {
         crate::postgres::initialize(&owner).await?;
         postgres::verify_runtime_role(&runtime).await?;
-        let versions = verify_target_versions(&mut owner_connection).await?;
+        let versions = verify_target_versions(&mut owner_connection, config.archive_policy).await?;
         require_authenticator_target(&source, Some(versions))?;
         if existing_target.is_some_and(|existing| existing != versions) {
             return Err(invalid(
@@ -172,7 +178,12 @@ async fn migrate_locked(
     };
     if let Some(versions) = &target_versions {
         for space in &source.spaces {
-            verify_archive_source_target_gate(space, versions.space_min_reader_version).await?;
+            verify_archive_source_target_gate(
+                space,
+                versions.space_min_reader_version,
+                config.archive_policy,
+            )
+            .await?;
         }
     }
 
@@ -226,7 +237,7 @@ async fn migrate_locked(
             )
             .ok();
         } else {
-            verify_target_versions(&mut transaction).await?;
+            verify_target_versions(&mut transaction, config.archive_policy).await?;
             let host_plans = if let Some(host) = &source.host {
                 build_host_plans(&mut transaction, &host.columns).await?
             } else {
@@ -251,6 +262,7 @@ async fn migrate_locked(
                         &space_plans,
                         &space_keys,
                         source.host.is_none(),
+                        config.archive_policy,
                         &mut transaction,
                         &mut report,
                     )
@@ -309,6 +321,7 @@ async fn migrate_locked(
                 SpaceMigrationOptions {
                     resume,
                     persist_space_id: source.host.is_none(),
+                    archive_policy: config.archive_policy,
                 },
                 &mut report,
             )
@@ -358,6 +371,7 @@ struct MigrationConfig {
     runtime_role: String,
     source_kek_bytes: Option<[u8; 32]>,
     target_kek_bytes: Option<[u8; 32]>,
+    archive_policy: WorkspaceArchivePolicy,
 }
 
 impl MigrationConfig {
@@ -377,6 +391,8 @@ impl MigrationConfig {
             .as_ref()
             .map(|provider| provider.load())
             .transpose()?;
+        let archive_policy = neha_space::config::workspace_archive_policy_from_env()
+            .map_err(|error| invalid(error.to_string()))?;
         Ok(Self {
             owner_url,
             runtime_url,
@@ -384,6 +400,7 @@ impl MigrationConfig {
             runtime_role,
             source_kek_bytes,
             target_kek_bytes,
+            archive_policy,
         })
     }
 }
@@ -674,9 +691,10 @@ async fn target_initialized(connection: &mut PgConnection) -> Result<bool, Migra
 
 async fn verify_target_versions(
     connection: &mut PgConnection,
+    archive_policy: WorkspaceArchivePolicy,
 ) -> Result<TargetVersions, MigrationError> {
     let (space_version, space_minimum, space_supported) =
-        verify_target_space_version(connection).await?;
+        verify_target_space_version(connection, archive_policy).await?;
     let (host_version, host_minimum) = read_target_version(connection, "host_schema").await?;
     let host_previous_ready = host_version == HOST_SCHEMA_VERSION
         || crate::postgres::host_v12_schema_present(connection).await?;
@@ -1543,20 +1561,47 @@ mod tests {
         READY
             .get_or_init(|| async {
                 let mut connection = PgConnection::connect(url).await.unwrap();
-                sqlx::raw_sql(
-                    "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_004); \
-                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
-                     CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
-                     END IF; \
-                     ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
-                     END $$",
+                let reader_ready: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM pg_roles \
+                     WHERE rolname = 'neha_migrate_reader' \
+                       AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls \
+                       AND NOT rolcreatedb AND NOT rolcreaterole)",
                 )
-                .execute(&mut connection)
+                .fetch_one(&mut connection)
                 .await
                 .unwrap();
+                if !reader_ready {
+                    sqlx::raw_sql(
+                        "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_004); \
+                         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
+                         CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+                         END IF; \
+                         ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+                         END $$",
+                    )
+                    .execute(&mut connection)
+                    .await
+                    .unwrap();
+                }
+                let runtime_ready: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'neha_runtime')",
+                )
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+                if !runtime_ready {
+                    sqlx::raw_sql(
+                        "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_003); \
+                         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_runtime') THEN \
+                         CREATE ROLE neha_runtime LOGIN PASSWORD 'neha_runtime'; \
+                         END IF; \
+                         END $$",
+                    )
+                    .execute(&mut connection)
+                    .await
+                    .unwrap();
+                }
                 connection.close().await.unwrap();
-                let (shared, _) = crate::postgres::test_pool_shared_host(url).await.unwrap();
-                shared.close().await;
             })
             .await;
     }
@@ -1648,6 +1693,51 @@ mod tests {
             .unwrap()
         }
 
+        async fn reset(&self) {
+            let mut tx = self.admin.begin().await.unwrap();
+            let tables: Vec<String> = sqlx::query_scalar(
+                "SELECT tablename FROM pg_catalog.pg_tables \
+                 WHERE schemaname = current_schema() \
+                   AND tablename NOT IN ('neha_schema', 'host_schema') \
+                 ORDER BY tablename",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            if !tables.is_empty() {
+                let list = tables
+                    .iter()
+                    .map(|name| quote_ident(name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "TRUNCATE TABLE {list} RESTART IDENTITY CASCADE"
+                )))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            sqlx::query("DELETE FROM neha_schema")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO neha_schema (version, min_reader_version) VALUES ($1, $1)")
+                .bind(SCHEMA_VERSION)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM host_schema")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO host_schema (version, min_reader_version) VALUES ($1, $1)")
+                .bind(HOST_SCHEMA_VERSION)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+
         async fn cleanup(self) {
             self.admin.close().await;
             self.runtime.close().await;
@@ -1674,6 +1764,37 @@ mod tests {
         source_kek_bytes: Option<[u8; 32]>,
         target_kek_bytes: Option<[u8; 32]>,
     ) -> Result<MigrationReport, MigrationError> {
+        run_migration_with_options(
+            root,
+            target,
+            dry_run,
+            resume,
+            source_kek_bytes,
+            target_kek_bytes,
+            WorkspaceArchivePolicy::default(),
+        )
+        .await
+    }
+
+    async fn run_migration_with_archive_policy(
+        root: &Path,
+        target: &TestTarget,
+        dry_run: bool,
+        resume: bool,
+        archive_policy: WorkspaceArchivePolicy,
+    ) -> Result<MigrationReport, MigrationError> {
+        run_migration_with_options(root, target, dry_run, resume, None, None, archive_policy).await
+    }
+
+    async fn run_migration_with_options(
+        root: &Path,
+        target: &TestTarget,
+        dry_run: bool,
+        resume: bool,
+        source_kek_bytes: Option<[u8; 32]>,
+        target_kek_bytes: Option<[u8; 32]>,
+        archive_policy: WorkspaceArchivePolicy,
+    ) -> Result<MigrationReport, MigrationError> {
         let roots = source_roots(root)?;
         let _locks = lock_space_roots(&roots)?;
         let source = SourceLayout::load(root).await?;
@@ -1686,6 +1807,7 @@ mod tests {
                 runtime_role: "neha_runtime".to_owned(),
                 source_kek_bytes,
                 target_kek_bytes,
+                archive_policy,
             },
             dry_run,
             resume,
@@ -1715,6 +1837,7 @@ mod tests {
             "missing-v46",
             "missing-v48",
             "missing-v49",
+            "missing-v50",
             "missing-v14",
             "missing-v15",
             "missing-v16",
@@ -1741,7 +1864,8 @@ mod tests {
                         .await
                         .unwrap();
                 }
-                "missing-v37" | "missing-v38" | "missing-v40" | "missing-v44" | "missing-v45" => {
+                "missing-v37" | "missing-v38" | "missing-v40" | "missing-v44" | "missing-v45"
+                | "missing-v50" | "missing-v51" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
                         .execute(&mut *transaction)
@@ -1753,6 +1877,8 @@ mod tests {
                         "missing-v40" => &V40_TABLES,
                         "missing-v44" => &V44_TABLES,
                         "missing-v45" => &V45_TABLES,
+                        "missing-v50" => &neha_space::schema::V50_TABLES,
+                        "missing-v51" => &neha_space::schema::V51_TABLES,
                         _ => unreachable!(),
                     };
                     for table in tables {
@@ -1847,7 +1973,7 @@ mod tests {
                 }
                 other => panic!("unknown target matrix case {other}"),
             }
-            let error = verify_target_versions(&mut transaction)
+            let error = verify_target_versions(&mut transaction, WorkspaceArchivePolicy::default())
                 .await
                 .expect_err("an invalid target matrix must be refused");
             assert!(
@@ -2358,13 +2484,15 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn expanded_targets_keep_baselines_and_confirmed_authenticators_need_a_fresh_host() {
+    async fn expanded_host_targets_keep_baselines() {
         let Some(url) = neha_space::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL expanded target test: NEHA_TEST_DATABASE_URL is not set"
             );
             return;
         };
+
+        let target = TestTarget::initialized(&url).await;
 
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("deployment");
@@ -2387,7 +2515,6 @@ mod tests {
             source.close().await.unwrap();
         }
         set_source_space_version(&root, seed.space, SCHEMA_VERSION - 1).await;
-        let target = TestTarget::initialized(&url).await;
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
             .bind(HOST_SCHEMA_VERSION - 1)
             .execute(&target.admin)
@@ -2425,7 +2552,8 @@ mod tests {
             .await
             .unwrap();
         assert!(events > 0, "the expanded target received the Space record");
-        target.cleanup().await;
+
+        target.reset().await;
 
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("deployment");
@@ -2451,7 +2579,6 @@ mod tests {
             .unwrap();
             source.close().await.unwrap();
         }
-        let target = TestTarget::initialized(&url).await;
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
             .bind(HOST_SCHEMA_VERSION - 2)
             .execute(&target.admin)
@@ -2488,11 +2615,22 @@ mod tests {
             "the expanded Host target received the Space record"
         );
         target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expanded_space_target_and_confirmed_authenticator_gate() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL expanded target test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+
+        let target = TestTarget::initialized(&url).await;
 
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("home");
         let seed = seed_space(&root, Id::new()).await;
-        let target = TestTarget::initialized(&url).await;
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(SCHEMA_VERSION - 1)
             .execute(&target.admin)
@@ -2524,7 +2662,8 @@ mod tests {
         run_migration(&seed.root, &target, true, false)
             .await
             .unwrap();
-        target.cleanup().await;
+
+        target.reset().await;
 
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("deployment");
@@ -2553,7 +2692,6 @@ mod tests {
         .await
         .unwrap();
         source.close().await.unwrap();
-        let target = TestTarget::initialized(&url).await;
         for version in [HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 2] {
             sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
                 .bind(version)
@@ -2882,7 +3020,11 @@ mod tests {
             eprintln!("skipping PostgreSQL untrusted v38 test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        for case in ["missing", "stale", "ahead", "bad_dto"] {
+        let target = TestTarget::fresh(&url).await;
+        for (index, case) in ["missing", "stale", "ahead", "bad_dto"].iter().enumerate() {
+            if index > 0 {
+                target.reset().await;
+            }
             let directory = tempfile::tempdir().unwrap();
             let seed = seed_space(&directory.path().join("home"), Id::new()).await;
             let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
@@ -2906,7 +3048,7 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
-            let payload = if case == "bad_dto" {
+            let payload = if *case == "bad_dto" {
                 "{".to_owned()
             } else {
                 json!({"entity":"user","id":sentinel}).to_string()
@@ -2920,7 +3062,7 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
-            let marker = match case {
+            let marker = match *case {
                 "missing" => None,
                 "stale" => Some("0"),
                 "ahead" => Some("99"),
@@ -2947,7 +3089,6 @@ mod tests {
             .unwrap();
             source.close().await.unwrap();
 
-            let target = TestTarget::fresh(&url).await;
             run_migration(&seed.root, &target, false, false)
                 .await
                 .unwrap();
@@ -2996,8 +3137,8 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(marker, "1", "{case}");
-            target.cleanup().await;
         }
+        target.cleanup().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3015,10 +3156,6 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("DROP TABLE proj_message_cursors")
-            .execute(&mut source)
-            .await
-            .unwrap();
         sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
             .execute(&mut source)
             .await
@@ -3031,10 +3168,6 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(migrated.contains("proj_file_scopes: 0 -> 1"), "{migrated}");
-        assert!(
-            migrated.contains("proj_message_cursors: 0 -> "),
-            "{migrated}"
-        );
         assert!(migrated.contains("proj_files: 0 -> 1"), "{migrated}");
 
         let scoped: (String, String) =
@@ -3050,13 +3183,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(files, 1, "the rebuilt download projection lost its File");
-        let cursors: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM proj_message_cursors WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert!(cursors > 0, "the rebuilt cursor log lost its Messages");
         let marker: String = sqlx::query_scalar(
             "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
         )
@@ -3076,7 +3202,7 @@ mod tests {
         run_migration(&seed.root, &target, true, false)
             .await
             .unwrap();
-        target.cleanup().await;
+        target.reset().await;
 
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("home");
@@ -3105,7 +3231,6 @@ mod tests {
         assert_eq!(markers, 0, "a seq0 fixture has no trust marker");
         checkpoint.close().await.unwrap();
 
-        let target = TestTarget::fresh(&url).await;
         let dry = run_migration(&root, &target, true, false)
             .await
             .unwrap()
@@ -3243,11 +3368,10 @@ mod tests {
         run_migration(&seed.root, &target, true, false)
             .await
             .unwrap();
-        target.cleanup().await;
+        target.reset().await;
 
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-        let target = TestTarget::fresh(&url).await;
         let pg_now: i64 =
             sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
                 .fetch_one(&target.admin)
@@ -3288,7 +3412,7 @@ mod tests {
         let due = due_wakeups_in(&mut scanner, &[seed.space]).await.unwrap();
         assert_eq!(due, vec![seed.space]);
         drop(scanner);
-        target.cleanup().await;
+        target.reset().await;
 
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
@@ -3310,7 +3434,6 @@ mod tests {
         .await
         .unwrap();
         source.close().await.unwrap();
-        let target = TestTarget::fresh(&url).await;
         let before_pg: i64 =
             sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
                 .fetch_one(&target.admin)
@@ -3419,10 +3542,10 @@ mod tests {
         }
         fs::remove_file(seed.root.join("secrets").join("master.key")).unwrap();
 
-        let copy = TestTarget::fresh(&url).await;
+        let target = TestTarget::fresh(&url).await;
         run_migration_with_keys(
             &seed.root,
-            &copy,
+            &target,
             false,
             false,
             Some(source_kek),
@@ -3431,17 +3554,16 @@ mod tests {
         .await
         .unwrap();
         let copied: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM space_master_keys")
-            .fetch_one(&copy.admin)
+            .fetch_one(&target.admin)
             .await
             .unwrap();
         assert_eq!(copied, source_ciphertext);
-        assert_target_secrets_open(&seed, &copy, Some(source_kek)).await;
-        copy.cleanup().await;
+        assert_target_secrets_open(&seed, &target, Some(source_kek)).await;
 
-        let rotated = TestTarget::fresh(&url).await;
+        target.reset().await;
         run_migration_with_keys(
             &seed.root,
-            &rotated,
+            &target,
             false,
             false,
             Some(source_kek),
@@ -3450,19 +3572,18 @@ mod tests {
         .await
         .unwrap();
         let resealed: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM space_master_keys")
-            .fetch_one(&rotated.admin)
+            .fetch_one(&target.admin)
             .await
             .unwrap();
         assert_ne!(resealed, source_ciphertext);
-        assert_target_secrets_open(&seed, &rotated, Some(target_kek)).await;
-        rotated.cleanup().await;
+        assert_target_secrets_open(&seed, &target, Some(target_kek)).await;
 
-        let file = TestTarget::fresh(&url).await;
-        run_migration_with_keys(&seed.root, &file, false, false, Some(source_kek), None)
+        target.reset().await;
+        run_migration_with_keys(&seed.root, &target, false, false, Some(source_kek), None)
             .await
             .unwrap();
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_master_keys")
-            .fetch_one(&file.admin)
+            .fetch_one(&target.admin)
             .await
             .unwrap();
         assert_eq!(rows, 0);
@@ -3476,9 +3597,9 @@ mod tests {
                 0o600
             );
         }
-        assert_target_secrets_open(&seed, &file, None).await;
-        file.cleanup().await;
+        assert_target_secrets_open(&seed, &target, None).await;
 
+        target.reset().await;
         let sealed_directory = tempfile::tempdir().unwrap();
         let sealed_seed = seed_space(&sealed_directory.path().join("sealed"), Id::new()).await;
         let key_path = sealed_seed.root.join("secrets").join("master.key");
@@ -3488,10 +3609,9 @@ mod tests {
             fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
         }
         let sealed_kek = [0x33_u8; 32];
-        let sealed = TestTarget::fresh(&url).await;
         run_migration_with_keys(
             &sealed_seed.root,
-            &sealed,
+            &target,
             false,
             false,
             None,
@@ -3500,7 +3620,7 @@ mod tests {
         .await
         .unwrap();
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_master_keys")
-            .fetch_one(&sealed.admin)
+            .fetch_one(&target.admin)
             .await
             .unwrap();
         assert_eq!(rows, 1);
@@ -3512,42 +3632,22 @@ mod tests {
                 0o600
             );
         }
-        assert_target_secrets_open(&sealed_seed, &sealed, Some(sealed_kek)).await;
-        sealed.cleanup().await;
+        assert_target_secrets_open(&sealed_seed, &target, Some(sealed_kek)).await;
+        target.cleanup().await;
     }
 
-    const ARCHIVE_CHILD_ENV: &str = "NEHA_TEST_ARCHIVE_MIGRATION_CHILD";
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn archive_enabled_migration_preserves_deadlines_and_expanded_versions() {
+    async fn archive_enabled_migration_preserves_deadlines_and_archived_only_expanded_target() {
         let Some(url) = neha_space::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
             );
             return;
         };
-        if std::env::var_os(ARCHIVE_CHILD_ENV).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "archive_enabled_migration_preserves_deadlines_and_expanded_versions",
-                    "--nocapture",
-                ])
-                .env(ARCHIVE_CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS", "7")
-                .env_remove("NEHA_WORKER_ALWAYS_ON")
-                .env_remove("NEHA_PG_RUNTIME_ROLE")
-                .env_remove("NEHA_PG_GATEWAY_ROLE")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "archive migration child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
+        let policy = WorkspaceArchivePolicy {
+            idle_days: 7,
+            enabled: true,
+        };
         let day = 86_400_000_000_i64;
 
         let directory = tempfile::tempdir().unwrap();
@@ -3574,7 +3674,7 @@ mod tests {
             source.close().await.unwrap();
         }
         let target = TestTarget::fresh(&url).await;
-        let migrated = run_migration(&seed.root, &target, false, false)
+        let migrated = run_migration_with_archive_policy(&seed.root, &target, false, false, policy)
             .await
             .unwrap()
             .to_string();
@@ -3605,7 +3705,8 @@ mod tests {
             copied,
             ("active".to_owned(), archive_due - 7 * day, None, 0)
         );
-        target.cleanup().await;
+
+        target.reset().await;
 
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
@@ -3631,16 +3732,15 @@ mod tests {
             source.close().await.unwrap();
         }
         let expanded_space = SCHEMA_VERSION - 1;
-        let target = TestTarget::initialized(&url).await;
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(expanded_space)
             .execute(&target.admin)
             .await
             .unwrap();
-        run_migration(&seed.root, &target, true, false)
+        run_migration_with_archive_policy(&seed.root, &target, true, false, policy)
             .await
             .unwrap();
-        run_migration(&seed.root, &target, false, false)
+        run_migration_with_archive_policy(&seed.root, &target, false, false, policy)
             .await
             .unwrap();
         let version: (i64, i64) =
@@ -3686,8 +3786,28 @@ mod tests {
                 .unwrap();
         assert_eq!(wakeups, 0, "an archived-only source schedules no wakeup");
         target.cleanup().await;
+    }
 
-        for state in ["active", "archiving", "restoring"] {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn archive_enabled_migration_preserves_inflight_deadlines_on_expanded_target() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let policy = WorkspaceArchivePolicy {
+            idle_days: 7,
+            enabled: true,
+        };
+        let day = 86_400_000_000_i64;
+        let expanded_space = SCHEMA_VERSION - 1;
+        let target = TestTarget::initialized(&url).await;
+
+        for (index, state) in ["active", "archiving", "restoring"].iter().enumerate() {
+            if index > 0 {
+                target.reset().await;
+            }
             let directory = tempfile::tempdir().unwrap();
             let seed = seed_space(&directory.path().join("home"), Id::new()).await;
             let computer = Id::new();
@@ -3704,7 +3824,7 @@ mod tests {
                      VALUES (?, ?, ?, NULL, 1, ?, NULL, NULL, ?)",
                 )
                 .bind(computer.to_string())
-                .bind(state)
+                .bind(*state)
                 .bind(last_awake_at)
                 .bind("spaces/s/workspaces/c/gen-1-nonce.tar.gz")
                 .bind(now)
@@ -3713,13 +3833,12 @@ mod tests {
                 .unwrap();
                 source.close().await.unwrap();
             }
-            let target = TestTarget::initialized(&url).await;
             sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                 .bind(expanded_space)
                 .execute(&target.admin)
                 .await
                 .unwrap();
-            run_migration(&seed.root, &target, true, false)
+            run_migration_with_archive_policy(&seed.root, &target, true, false, policy)
                 .await
                 .unwrap();
             let before_pg: i64 =
@@ -3727,7 +3846,7 @@ mod tests {
                     .fetch_one(&target.admin)
                     .await
                     .unwrap();
-            run_migration(&seed.root, &target, false, false)
+            run_migration_with_archive_policy(&seed.root, &target, false, false, policy)
                 .await
                 .unwrap();
             let after_pg: i64 =
@@ -3748,7 +3867,7 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-            if state == "active" {
+            if *state == "active" {
                 assert_eq!(
                     next_due,
                     last_awake_at + 7 * day,
@@ -3770,8 +3889,8 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-            assert_eq!(copied, (state.to_owned(), last_awake_at));
-            target.cleanup().await;
+            assert_eq!(copied, ((*state).to_owned(), last_awake_at));
         }
+        target.cleanup().await;
     }
 }

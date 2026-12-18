@@ -622,10 +622,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                     // A command recorded before the receipt still settles when
                     // its Run ends. That result is terminal, so print it rather
                     // than waiting again.
-                    match run {
-                        Some(run) => println!("  run {run} ({status})"),
-                        None => println!("{status}"),
-                    }
+                    println!("{}", legacy_send_line(run, &status));
                     if let Some(uploaded) = uploaded {
                         println!("  file {} ({})", uploaded.id, uploaded.name);
                     }
@@ -811,10 +808,27 @@ fn in_flight_override(mode: Option<&str>, steer: bool, queue: bool) -> Option<In
         .or_else(|| steer.then_some(InFlightMode::Steer))
 }
 
+/// Formats the terminal output of a pre-receipt legacy `message_send` replay.
+fn legacy_send_line(run: Option<Id>, status: &str) -> String {
+    match run {
+        Some(run) => format!("  run {run} ({status})"),
+        None => status.to_owned(),
+    }
+}
+
 /// Reports the targets of a `--no-wait` send.
 fn report_send_targets(result: &MessageSendResult) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = write_send_targets(&mut stdout, result);
+}
+
+/// Writes the targets of a `--no-wait` send.
+fn write_send_targets(
+    out: &mut impl std::io::Write,
+    result: &MessageSendResult,
+) -> std::io::Result<()> {
     if result.targets.is_empty() {
-        println!("Sent {}.", result.message);
+        writeln!(out, "Sent {}.", result.message)?;
     }
     for target in &result.targets {
         match target {
@@ -824,21 +838,22 @@ fn report_send_targets(result: &MessageSendResult) {
                 position,
                 cwd,
             } => {
-                print!("queued (position {position}) run {run} bot {bot}");
+                write!(out, "queued (position {position}) run {run} bot {bot}")?;
                 if let Some(cwd) = cwd {
-                    print!(" cwd {cwd}");
+                    write!(out, " cwd {cwd}")?;
                 }
-                println!();
+                writeln!(out)?;
             }
-            DispatchTarget::Steered { bot, run } => println!("steered run {run} bot {bot}"),
+            DispatchTarget::Steered { bot, run } => writeln!(out, "steered run {run} bot {bot}")?,
             DispatchTarget::Answered { bot, run, question } => {
-                println!("answered Question {question} run {run} bot {bot}")
+                writeln!(out, "answered Question {question} run {run} bot {bot}")?
             }
             DispatchTarget::Expired { bot, run, question } => {
-                println!("expired Question {question} run {run} bot {bot}")
+                writeln!(out, "expired Question {question} run {run} bot {bot}")?
             }
         }
     }
+    Ok(())
 }
 
 /// Follows every Run in a confirmed Group send, reporting all script waits.
@@ -1935,5 +1950,106 @@ mod tests {
             home.path()
         );
         assert!(bot_workspace_dir_from(None, None).is_err());
+    }
+
+    #[test]
+    fn no_wait_targets_and_legacy_replay_format_as_expected() {
+        use clap::Parser as _;
+        use neha::id::Id;
+        use neha::surface::{DispatchTarget, MessageSendResult};
+
+        let chat = Id::new();
+        let parsed = crate::cli::Cli::try_parse_from([
+            "neha",
+            "chat",
+            "send",
+            "--no-wait",
+            "--chat",
+            &chat.to_string(),
+            "hello",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            crate::cli::Top::Chat {
+                command: super::ChatCommand::Send {
+                    chat: Some(shown),
+                    no_wait: true,
+                    text: Some(text),
+                    ..
+                },
+            } if shown == chat && text == "hello"
+        ));
+
+        let message = Id::new();
+        let sender = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        let question = Id::new();
+
+        let mut out = Vec::new();
+        super::write_send_targets(
+            &mut out,
+            &MessageSendResult {
+                message,
+                sender,
+                targets: vec![
+                    DispatchTarget::Queued {
+                        bot,
+                        run,
+                        position: 2,
+                        cwd: Some("/work".to_owned()),
+                    },
+                    DispatchTarget::Steered { bot, run },
+                    DispatchTarget::Answered { bot, run, question },
+                    DispatchTarget::Expired { bot, run, question },
+                ],
+            },
+        )
+        .unwrap();
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(
+            rendered.contains(&format!(
+                "queued (position 2) run {run} bot {bot} cwd /work\n"
+            )),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("steered run {run} bot {bot}\n")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "answered Question {question} run {run} bot {bot}\n"
+            )),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "expired Question {question} run {run} bot {bot}\n"
+            )),
+            "{rendered}"
+        );
+
+        let mut empty = Vec::new();
+        super::write_send_targets(
+            &mut empty,
+            &MessageSendResult {
+                message,
+                sender,
+                targets: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(empty).unwrap(),
+            format!("Sent {message}.\n")
+        );
+
+        assert_eq!(
+            super::legacy_send_line(Some(run), "succeeded"),
+            format!("  run {run} (succeeded)")
+        );
+        assert_eq!(super::legacy_send_line(None, "sent"), "sent");
     }
 }

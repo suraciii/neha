@@ -893,7 +893,7 @@ fn a_memory_entry_says_whether_the_viewer_may_remove_it() {
     let entry = |text: &str| {
         state
             .memories
-            .iter()
+            .values()
             .find(|entry| entry.text == text)
             .unwrap()
     };
@@ -1041,14 +1041,14 @@ fn a_replacement_never_lands_in_part() {
     assert!(
         state
             .memories
-            .iter()
+            .values()
             .any(|entry| entry.memory == active && !entry.superseded),
         "the active target still applies"
     );
     assert!(
         !state
             .memories
-            .iter()
+            .values()
             .any(|entry| entry.text == "third note"),
         "the refused write added nothing"
     );
@@ -1073,7 +1073,7 @@ fn a_replacement_never_lands_in_part() {
     assert!(
         state
             .memories
-            .iter()
+            .values()
             .any(|entry| entry.memory == active && !entry.superseded)
     );
 }
@@ -1272,7 +1272,7 @@ fn a_forget_by_text_matches_only_what_the_caller_reads_and_may_forget() {
     assert!(
         state
             .memories
-            .iter()
+            .values()
             .any(|entry| entry.memory == other_note)
     );
     assert!(
@@ -1358,7 +1358,7 @@ fn a_group_member_consolidates_a_group_note_another_member_triggered() {
     };
     assert_eq!(drafts.len(), 1);
     apply_draft(&mut state, drafts.into_iter().next().unwrap(), 12);
-    assert!(!state.memories.iter().any(|entry| entry.memory == stale));
+    assert!(!state.memories.values().any(|entry| entry.memory == stale));
 
     // Alice clears the note the Bot wrote while acting for her.
     let alices = push_memory(
@@ -2135,7 +2135,8 @@ fn the_owner_audits_another_users_entry_without_reading_it() {
     );
 
     let bot_view = state.bots[&bot].clone();
-    let listed = memory_list(&state, &bot_view, owner).unwrap();
+    let entries_snapshot: Vec<_> = state.active_memories_of(bot).into_iter().cloned().collect();
+    let listed = memory_list_with(&state, &bot_view, owner, &entries_snapshot).unwrap();
     let entries = listed["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["memory"], json!(rule));
@@ -2167,136 +2168,122 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
     let run = Id::new();
     let replaced = Id::new();
     let rule = Id::new();
-    {
-        let mut state = space.plane.state.write().unwrap();
-        for (id, admin, seq) in [(owner, true, 1), (member, false, 2)] {
-            state
-                .apply(&event(
-                    EventKind::UserJoined,
-                    Author::User(id),
-                    None,
-                    json!({"display_name": "User", "is_admin": admin}),
-                    seq,
-                ))
-                .unwrap();
-        }
-        state
-            .apply(&event(
-                EventKind::ComputerCreated,
-                Author::User(owner),
-                None,
-                json!({
-                    "computer": computer,
-                    "owner": owner,
-                    "kind": "hosted",
-                    "workspace": "/tmp/workspace",
-                }),
-                3,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::BotCreated,
-                Author::User(owner),
-                None,
-                json!({
-                    "bot": bot,
-                    "owner": owner,
-                    "name": "Scout",
-                    "computer": computer,
-                    "chat": chat,
-                }),
-                4,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::GroupCreated,
-                Author::User(owner),
-                None,
-                json!({"group": group, "owner": owner, "name": "Team"}),
-                5,
-            ))
-            .unwrap();
-        for (member, seq) in [
-            (json!({"kind": "user", "id": member}), 6),
-            (json!({"kind": "bot", "id": bot}), 7),
-        ] {
-            state
-                .apply(&event(
-                    EventKind::GroupMemberAdded,
-                    Author::User(owner),
-                    None,
-                    json!({"group": group, "member": member, "added_by": owner}),
-                    seq,
-                ))
-                .unwrap();
-        }
-        state
-            .apply(&event(
-                EventKind::MemoryAdded,
-                Author::Bot(bot),
-                Some(member),
-                json!({
-                    "memory": replaced,
-                    "bot": bot,
-                    "kind": "note",
-                    "scope": "group",
-                    "scope_id": group,
-                    "author": bot,
-                    "author_bot": true,
-                    "acting": member,
-                    "source": Id::new(),
-                    "source_kind": "run",
-                    "text": "old group fact",
-                    "replaces": [],
-                }),
-                8,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::MemoryAdded,
-                Author::Bot(bot),
-                Some(member),
-                json!({
-                    "memory": rule,
-                    "bot": bot,
-                    "kind": "rule",
-                    "scope": "group",
-                    "scope_id": group,
-                    "author": member,
-                    "author_bot": false,
-                    "acting": member,
-                    "source": Id::new(),
-                    "source_kind": "message",
-                    "text": "never drop this rule",
-                    "replaces": [],
-                }),
-                9,
-            ))
-            .unwrap();
-        for (kind, seq) in [(EventKind::RunQueued, 10), (EventKind::RunStarted, 11)] {
-            state
-                .apply(&event(
-                    kind,
-                    Author::Bot(bot),
-                    Some(member),
-                    json!({
-                        "run": run,
-                        "chat": group,
-                        "bot": bot,
-                        "command": Id::new(),
-                        "message": Id::new(),
-                    }),
-                    seq,
-                ))
-                .unwrap();
-        }
-        state
-            .resume_notes
-            .insert(run, "one-time resume hint".to_owned());
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "User", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(member),
+            json!({"display_name": "User", "is_admin": false}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group": group, "owner": owner, "name": "Team"}),
+        ),
+    ];
+    for member_ref in [
+        json!({"kind": "user", "id": member}),
+        json!({"kind": "bot", "id": bot}),
+    ] {
+        drafts.push(EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            json!({"group": group, "member": member_ref, "added_by": owner}),
+        ));
     }
+    drafts.push(
+        EventDraft::new(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            json!({
+                "memory": replaced,
+                "bot": bot,
+                "kind": "note",
+                "scope": "group",
+                "scope_id": group,
+                "author": bot,
+                "author_bot": true,
+                "acting": member,
+                "source": Id::new(),
+                "source_kind": "run",
+                "text": "old group fact",
+                "replaces": [],
+            }),
+        )
+        .acting(member),
+    );
+    drafts.push(
+        EventDraft::new(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            json!({
+                "memory": rule,
+                "bot": bot,
+                "kind": "rule",
+                "scope": "group",
+                "scope_id": group,
+                "author": member,
+                "author_bot": false,
+                "acting": member,
+                "source": Id::new(),
+                "source_kind": "message",
+                "text": "never drop this rule",
+                "replaces": [],
+            }),
+        )
+        .acting(member),
+    );
+    for kind in [EventKind::RunQueued, EventKind::RunStarted] {
+        drafts.push(
+            EventDraft::new(
+                kind,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+            )
+            .acting(member),
+        );
+    }
+    space
+        .record(Id::new(), "flush-setup", drafts, json!({}))
+        .await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .resume_notes
+        .insert(run, "one-time resume hint".to_owned());
     let log = neha_bot::run::RunLog {
         plane: space.deps().plane.as_ref(),
         deps: space.deps(),
@@ -2327,7 +2314,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         },
         history_cursors: Vec::new(),
     };
-    let messages = log.flushed_conversation(&[], "");
+    let messages = log.flushed_conversation(&[], "").await;
     let system = messages[0].content.as_deref().expect("the flush prompt");
     assert!(system.contains("Memory: `remember` writes"), "{system}");
     assert!(
@@ -2352,8 +2339,14 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
     .await;
 
     {
-        let state = space.plane.state.read().unwrap();
-        let active = state.active_memories_of(bot);
+        let all = space
+            .plane
+            .store
+            .reader()
+            .bot_memories(bot, false)
+            .await
+            .unwrap();
+        let active: Vec<_> = all.iter().filter(|entry| !entry.superseded).collect();
         assert_eq!(
             active.len(),
             2,
@@ -2369,14 +2362,11 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         assert_eq!(entry.source, run);
         assert_eq!(entry.source_kind, MemorySourceKind::Run);
         assert!(
-            state
-                .memories
-                .iter()
+            all.iter()
                 .any(|entry| entry.memory == replaced && entry.superseded)
         );
         assert!(
-            state
-                .active_memories_of(bot)
+            active
                 .iter()
                 .any(|entry| entry.memory == rule && !entry.superseded),
             "silent compaction flush must never supersede a User rule"
@@ -2401,10 +2391,11 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
     assert_eq!(
         space
             .plane
-            .state
-            .read()
+            .store
+            .reader()
+            .bot_memories(bot, true)
+            .await
             .unwrap()
-            .active_memories_of(bot)
             .len(),
         2,
         "a silent note that carries a credential writes nothing"

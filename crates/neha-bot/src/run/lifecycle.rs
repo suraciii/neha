@@ -401,12 +401,19 @@ pub async fn fail_queued_run(
     )
     .acting(run.acting);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
+    let pending_approval =
+        crate::run::drafts::load_pending_approvals_for_runs(&store.reader(), state, &[run.id])
+            .await
+            .map_err(BotError::from_store_error)?
+            .remove(&run.id);
     let mut drafts = Vec::new();
-    if let Some(expired) = state
-        .read()
-        .ok()
-        .and_then(|state| crate::run::drafts::close_pending_approval_draft(&state, run.id))
-    {
+    if let Some(expired) = state.read().ok().and_then(|state| {
+        crate::run::drafts::close_pending_approval_draft_with(
+            &state,
+            run.id,
+            pending_approval.as_ref(),
+        )
+    }) {
         drafts.push(expired);
     }
     if let (Some(reply), Some(text)) = (&reply, &text) {
@@ -563,12 +570,19 @@ pub async fn fail_run_locked(
         "usage": usage,
         "error": error,
     });
+    let pending_approval =
+        crate::run::drafts::load_pending_approvals_for_runs(&store.reader(), state, &[run.id])
+            .await
+            .map_err(BotError::from_store_error)?
+            .remove(&run.id);
     let mut drafts = Vec::new();
-    if let Some(expired) = state
-        .read()
-        .ok()
-        .and_then(|state| crate::run::drafts::close_pending_approval_draft(&state, run.id))
-    {
+    if let Some(expired) = state.read().ok().and_then(|state| {
+        crate::run::drafts::close_pending_approval_draft_with(
+            &state,
+            run.id,
+            pending_approval.as_ref(),
+        )
+    }) {
         drafts.push(expired);
     }
     if let Some(reply) = reply {

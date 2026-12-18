@@ -12,6 +12,13 @@ import { PROTOCOL_VERSION } from "../wire";
 // answers with a protocol error.
 const BACKGROUND_PROCESSES_VERSION = 35;
 
+// The protocol that first carried the empty-Chat suggestions command. A Space
+// that speaks an earlier version does not know the command, and a Space that
+// refused this build's hello never receives one, so the client asks for
+// suggestions only after a hello at this version. The Space refuses the
+// handshake first, which keeps the static copy in place.
+const CHAT_SUGGESTIONS_VERSION = 40;
+
 export class ProtocolError extends Error {
   readonly code: string;
   /**
@@ -169,6 +176,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_move",
   "bot_show",
   "chat_open",
+  "chat_suggestions",
   "group_create",
   "group_update",
   "group_show",
@@ -486,6 +494,21 @@ export class Commands {
       this.connected &&
       this.serverVersion !== null &&
       this.serverVersion >= BACKGROUND_PROCESSES_VERSION
+    );
+  }
+
+  /**
+   * Whether this Space can answer `chat_suggestions`.
+   *
+   * The command arrived with protocol 40. Before the greeting the answer is
+   * false, so a surface waits for the hello; a Space that refused it never
+   * receives the request and keeps its own static suggestions.
+   */
+  supportsChatSuggestions(): boolean {
+    return (
+      this.connected &&
+      this.serverVersion !== null &&
+      this.serverVersion >= CHAT_SUGGESTIONS_VERSION
     );
   }
 

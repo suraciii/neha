@@ -1027,127 +1027,37 @@ async fn the_current_manifest_marker_cannot_certify_a_missing_file_scope_table()
 }
 
 #[tokio::test]
-async fn the_message_cursor_projection_is_fresh_expanded_and_marker_resetting() {
+async fn the_retired_message_cursor_table_is_absent_fresh_and_dropped_on_upgrade() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    assert!(table_exists(&mut connection, "proj_message_cursors").await);
-    let columns: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT name, pk FROM pragma_table_info('proj_message_cursors') ORDER BY cid",
-    )
-    .fetch_all(&mut connection)
-    .await
-    .unwrap();
-    assert_eq!(
-        columns
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "chat_id",
-            "message_id",
-            "seq",
-            "at",
-            "thread_id",
-            "bot_id",
-            "author",
-            "reply_to_id",
-            "handoff_json",
-            "text",
-            "file_id",
-            "card_json"
-        ]
-    );
-    assert_eq!(
-        columns
-            .iter()
-            .filter(|(_, pk)| *pk > 0)
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>(),
-        ["chat_id", "message_id", "seq"]
-    );
-    let index: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM pragma_index_info('proj_message_cursors_chat_seq') ORDER BY seqno",
-    )
-    .fetch_all(&mut connection)
-    .await
-    .unwrap();
-    assert_eq!(index, ["chat_id", "seq"]);
-    let thread_index: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM pragma_index_info('proj_message_cursors_chat_thread_seq') ORDER BY seqno",
-    )
-    .fetch_all(&mut connection)
-    .await
-    .unwrap();
-    assert_eq!(thread_index, ["chat_id", "thread_id", "seq"]);
+    assert!(!table_exists(&mut connection, "proj_message_cursors").await);
 
-    // A schema 38 database written before this table existed carries a marker
-    // that cannot certify it. The expansion creates the table and drops the
-    // marker in one transaction so the next open rebuilds from seq0.
+    // Simulate a schema 50 database that still carries `proj_message_cursors`.
     sqlx::query(
-        "INSERT INTO meta (key, value) VALUES \
-         ('projection_seq', '1'), ('hot_state_manifest_version', '8'), \
-         ('max_authority_kind_version', '36') \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        "CREATE TABLE proj_message_cursors (\
+             chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, \
+             at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, \
+             reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, \
+             file_id TEXT, card_json TEXT, \
+             PRIMARY KEY (chat_id, message_id, seq))",
     )
     .execute(&mut connection)
     .await
     .unwrap();
-    sqlx::query("DROP TABLE proj_message_cursors")
+    sqlx::query("PRAGMA user_version = 50")
         .execute(&mut connection)
         .await
         .unwrap();
-    migrate(&mut connection).await.unwrap();
+    sqlx::query("UPDATE meta SET value = '50' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     assert!(table_exists(&mut connection, "proj_message_cursors").await);
-    let markers: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM meta WHERE key IN \
-         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
-    )
-    .fetch_one(&mut connection)
-    .await
-    .unwrap();
-    assert_eq!(markers, 0, "the missing table must invalidate trust");
 
-    // A version 3 marker belongs to an older writer that may still be serving.
-    // Creating the table must leave that triple intact so its append gate keeps
-    // accepting writes; the new writer rebuilds on its own.
-    sqlx::query(
-        "INSERT INTO meta (key, value) VALUES \
-         ('projection_seq', '1'), ('hot_state_manifest_version', '3'), \
-         ('max_authority_kind_version', '36') \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query("DROP TABLE proj_message_cursors")
-        .execute(&mut connection)
-        .await
-        .unwrap();
     migrate(&mut connection).await.unwrap();
-    assert!(table_exists(&mut connection, "proj_message_cursors").await);
-    let marker: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(
-        marker.as_deref(),
-        Some("1"),
-        "the older writer keeps writing"
-    );
-
-    // An existing table is left alone; a later open must not reset trust.
-    sqlx::query("UPDATE meta SET value = '8' WHERE key = 'hot_state_manifest_version'")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    migrate(&mut connection).await.unwrap();
-    let marker: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'projection_seq'")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(marker.as_deref(), Some("1"));
+    assert!(!table_exists(&mut connection, "proj_message_cursors").await);
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
 }
 
 #[tokio::test]
@@ -3002,8 +2912,8 @@ async fn upgrades_a_version_forty_seven_database_with_commands_created_at() {
     assert_eq!(version, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        SCHEMA_VERSION,
-        "crossing the v47 boundary advances the reader gate"
+        47,
+        "a v47 database is now N-3: it upgrades, but keeps its older reader gate"
     );
     let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('commands')")
         .fetch_all(&mut connection)
@@ -3068,7 +2978,14 @@ async fn upgrades_a_version_forty_eight_database_to_schema_forty_nine() {
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        if 48 >= SCHEMA_VERSION - 2 {
+            SCHEMA_VERSION
+        } else {
+            48
+        }
+    );
     let action_cols: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
             .fetch_all(&mut connection)
@@ -3112,4 +3029,537 @@ async fn upgrades_a_version_forty_eight_database_to_schema_forty_nine() {
     // Repeated migrate is idempotent.
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn upgrades_a_version_forty_nine_database_to_schema_fifty_and_backfills_v50_tables() {
+    use neha::id::Id;
+    use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use neha::vault::VaultKind;
+    use neha_record::entities::dto::{EntityPayload, MemoryDto, VaultRequestDto, VaultUseDto};
+
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // Roll back to a schema 49 shape: drop v50 tables and the 3 new proj_tasks
+    // indexes, then seed retired `memory`, `vault_request`, and `vault_use`
+    // rows in `space_entities`.
+    for index in [
+        "proj_tasks_group_thread",
+        "proj_tasks_bound",
+        "proj_tasks_assignee",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    for table in crate::schema::V50_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let memory_id = Id::new();
+    let request_id = Id::new();
+    let entry_id = Id::new();
+
+    let memory_view = neha_record::state::MemoryView {
+        memory: memory_id,
+        bot,
+        kind: MemoryKind::Note,
+        scope: MemoryScope::Owner,
+        scope_id: None,
+        author: bot,
+        author_bot: true,
+        acting: owner,
+        source: run,
+        source_kind: MemorySourceKind::Run,
+        text: "remembered in v49".to_owned(),
+        at: Timestamp::from_microseconds(1_000_000).unwrap(),
+        seq: Seq::from_i64(5).unwrap(),
+        superseded: false,
+        superseded_by: None,
+    };
+    let memory_json =
+        serde_json::to_string(&EntityPayload::Memory(MemoryDto::from(&memory_view))).unwrap();
+    let vault_request_view = neha_record::state::VaultRequestView {
+        request: request_id,
+        run,
+        chat,
+        bot,
+        acting: owner,
+        step: 1,
+        index: 0,
+        call: "call-1".to_owned(),
+        kind: VaultKind::Secret,
+        name: "api-key".to_owned(),
+        label: "API Key".to_owned(),
+        purpose: "Deploy".to_owned(),
+        replace: None,
+        template: None,
+        schema: None,
+        defaults: None,
+        ephemeral_only: false,
+        granted_entry: None,
+        granted_persistent: false,
+        saved: false,
+        declined: false,
+        expired: false,
+        answered: false,
+        expires_at: Some(Timestamp::from_microseconds(2_000_000).unwrap()),
+        seq: Seq::from_i64(6).unwrap(),
+    };
+    let vault_request_json = serde_json::to_string(&EntityPayload::VaultRequest(
+        VaultRequestDto::from(&vault_request_view),
+    ))
+    .unwrap();
+    let vault_use_json = serde_json::to_string(&EntityPayload::VaultUse(VaultUseDto {
+        entry: entry_id,
+        computer,
+    }))
+    .unwrap();
+
+    for (kind, entity_id, data_json, seq) in [
+        ("memory", memory_id.to_string(), memory_json, 5_i64),
+        (
+            "vault_request",
+            request_id.to_string(),
+            vault_request_json,
+            6_i64,
+        ),
+        (
+            "vault_use",
+            format!("{entry_id}:{computer}"),
+            vault_use_json,
+            7_i64,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES (?, ?, 1, ?, ?)",
+        )
+        .bind(kind)
+        .bind(entity_id)
+        .bind(data_json)
+        .bind(seq)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 49")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '49' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+
+    // Retired entity rows are migrated and cleaned out of `space_entities`.
+    let retired_left: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities WHERE kind IN ('memory', 'vault_request', 'vault_use')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(retired_left, 0);
+
+    let mem_text: String = sqlx::query_scalar("SELECT text FROM memories WHERE memory_id = ?")
+        .bind(memory_id.to_string())
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(mem_text, "remembered in v49");
+    let req_name: String =
+        sqlx::query_scalar("SELECT name FROM vault_requests WHERE request_id = ?")
+            .bind(request_id.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(req_name, "api-key");
+    let use_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM vault_uses WHERE entry_id = ? AND computer_id = ?",
+    )
+    .bind(entry_id.to_string())
+    .bind(computer.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(use_count, 1);
+
+    // Verify all 3 new `proj_tasks` indexes and v50 table indexes are used by
+    // SQLite's query planner.
+    for (label, query, expected_index) in [
+        (
+            "proj_tasks_group_thread",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_group_thread \
+             WHERE group_id = 'g' AND thread_id = 't'",
+            "proj_tasks_group_thread",
+        ),
+        (
+            "proj_tasks_bound",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_bound \
+             WHERE state IN ('claimed', 'blocked') AND claimed_by_id = 'b'",
+            "proj_tasks_bound",
+        ),
+        (
+            "proj_tasks_assignee",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_assignee \
+             WHERE assignee_id = 'b'",
+            "proj_tasks_assignee",
+        ),
+        (
+            "memories_bot_active_seq",
+            "EXPLAIN QUERY PLAN SELECT memory_id FROM memories INDEXED BY memories_bot_active_seq \
+             WHERE bot_id = 'b' AND superseded = 0 ORDER BY seq ASC",
+            "memories_bot_active_seq",
+        ),
+        (
+            "vault_requests_pending",
+            "EXPLAIN QUERY PLAN SELECT request_id FROM vault_requests INDEXED BY vault_requests_pending \
+             WHERE saved = 0 AND declined = 0 AND expired = 0 AND answered = 0 AND granted_entry_id IS NULL \
+             ORDER BY seq ASC",
+            "vault_requests_pending",
+        ),
+        (
+            "vault_uses_computer",
+            "EXPLAIN QUERY PLAN SELECT entry_id FROM vault_uses INDEXED BY vault_uses_computer \
+             WHERE computer_id = 'c'",
+            "vault_uses_computer",
+        ),
+    ] {
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+        let combined = rows
+            .into_iter()
+            .map(|(_, _, _, detail)| detail)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            combined.contains(expected_index),
+            "{label} plan must use {expected_index}: {combined}"
+        );
+    }
+
+    // Repeated migrate is idempotent.
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_database_to_schema_fifty_one_and_backfills_v51_tables() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // Roll back to a schema 50 state: drop all 9 v51 tables, recreate
+    // `proj_message_cursors`, and populate all 7 Batch 1 kinds in `space_entities`
+    // alongside an unrelated `user` row that must be preserved.
+    for table in [
+        "board_grants",
+        "group_members",
+        "boards",
+        "groups",
+        "chats",
+        "computer_grants",
+        "computers",
+        "bots",
+        "standing_works",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "CREATE TABLE proj_message_cursors (\
+             chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, \
+             at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, \
+             reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, \
+             file_id TEXT, card_json TEXT, PRIMARY KEY (chat_id, message_id, seq))",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+
+    let (owner, member, bot, computer, chat, group, board, work) = (
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+    );
+    let rows: Vec<(&str, String, serde_json::Value)> = vec![
+        (
+            "user",
+            owner.to_string(),
+            serde_json::json!({
+                "entity": "user",
+                "id": owner,
+                "display_name": "Ada",
+                "role": "owner",
+                "authenticator": false,
+            }),
+        ),
+        (
+            "bot",
+            bot.to_string(),
+            serde_json::json!({
+                "entity": "bot",
+                "id": bot,
+                "owner": owner,
+                "access": {"kind": "everyone"},
+                "manage_bots": true,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+                "created": neha::time::Timestamp::from_microseconds(1_000_000).unwrap(),
+                "full_access": false,
+                "grants": ["/work"],
+                "read_grants": ["/docs"],
+                "computer_access": {},
+                "skills": [],
+                "mcps": [],
+                "response_mode": "mentions",
+            }),
+        ),
+        (
+            "computer",
+            computer.to_string(),
+            serde_json::json!({
+                "entity": "computer",
+                "id": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/home/ada/Neha",
+                "name": "Laptop",
+                "sharing": "shared",
+                "space": false,
+                "execution_policy": "ask_every",
+            }),
+        ),
+        (
+            "computer_grant",
+            serde_json::json!([computer, bot]).to_string(),
+            serde_json::json!({
+                "entity": "computer_grant",
+                "computer": computer,
+                "bot": bot,
+            }),
+        ),
+        (
+            "chat",
+            chat.to_string(),
+            serde_json::json!({
+                "entity": "chat",
+                "id": chat,
+                "owner": owner,
+                "bot": bot,
+                "status": "idle",
+                "failed": true,
+            }),
+        ),
+        (
+            "group",
+            group.to_string(),
+            serde_json::json!({
+                "entity": "group",
+                "id": group,
+                "owner": owner,
+                "name": "Core",
+                "created": neha::time::Timestamp::from_microseconds(2_000_000).unwrap(),
+                "members": [
+                    {"member": {"kind": "user", "id": owner}, "role": "manage"},
+                    {"member": {"kind": "bot", "id": bot}, "role": "post", "added_by": owner},
+                ],
+                "everyone": "read",
+                "status": "idle",
+                "active_runs": [],
+                "deleted_bots": [],
+                "failed": true,
+            }),
+        ),
+        (
+            "board",
+            board.to_string(),
+            serde_json::json!({
+                "entity": "board",
+                "board": board,
+                "owner": owner,
+                "name": "Launch",
+                "claimants": [bot],
+                "tags": ["p0"],
+                "created": neha::time::Timestamp::from_microseconds(3_000_000).unwrap(),
+                "standalone": true,
+                "members": [
+                    {"member": {"kind": "user", "id": owner}, "role": "manage"},
+                    {"member": {"kind": "user", "id": member}, "role": "post", "added_by": owner},
+                ],
+                "everyone": null,
+                "archived": false,
+                "deleted_bots": [],
+                "failed": true,
+            }),
+        ),
+        (
+            "standing_work",
+            work.to_string(),
+            serde_json::json!({
+                "entity": "standing_work",
+                "work": work,
+                "bot": bot,
+                "conversation": chat,
+                "creator": owner,
+                "name": "Hourly check",
+                "trigger": {"kind": "schedule", "every_seconds": 3600},
+                "prompt": "Check status",
+                "time_zone": "UTC",
+                "paused": false,
+                "done": false,
+                "next_due": neha::time::Timestamp::from_microseconds(4_000_000).unwrap(),
+                "failures": 2,
+                "seq": neha::seq::Seq::from_i64(9).unwrap(),
+                "trigger_generation": 3,
+            }),
+        ),
+    ];
+    for (index, (kind, entity_id, data)) in rows.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES (?, ?, 1, ?, ?)",
+        )
+        .bind(*kind)
+        .bind(entity_id)
+        .bind(data.to_string())
+        .bind((index + 1) as i64)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 50")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '50' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert!(!table_exists(&mut connection, "proj_message_cursors").await);
+    for table in super::V51_TABLES {
+        assert!(
+            table_exists(&mut connection, table).await,
+            "missing {table}"
+        );
+    }
+    let retired_left: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM space_entities \
+         WHERE kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(retired_left, 0);
+    let user_kept: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'user'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(user_kept, 1);
+
+    let bot_name: String = sqlx::query_scalar("SELECT name FROM bots WHERE bot_id = ?")
+        .bind(bot.to_string())
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(bot_name, "Scout");
+    let chat_failed: i64 = sqlx::query_scalar("SELECT failed FROM chats WHERE chat_id = ?")
+        .bind(chat.to_string())
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(chat_failed, 1);
+    let board_failed: i64 = sqlx::query_scalar("SELECT failed FROM boards WHERE board_id = ?")
+        .bind(board.to_string())
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(board_failed, 1);
+    let group_members: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT member_kind, member_id, added_by, ordinal FROM group_members \
+         WHERE group_id = ? ORDER BY ordinal ASC",
+    )
+    .bind(group.to_string())
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        group_members,
+        vec![
+            ("user".to_owned(), owner.to_string(), None, 0),
+            (
+                "bot".to_owned(),
+                bot.to_string(),
+                Some(owner.to_string()),
+                1
+            ),
+        ]
+    );
+    let board_grants: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT principal_kind, principal_id, added_by, ordinal FROM board_grants \
+         WHERE board_id = ? ORDER BY ordinal ASC",
+    )
+    .bind(board.to_string())
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        board_grants,
+        vec![
+            ("user".to_owned(), owner.to_string(), None, 0),
+            (
+                "user".to_owned(),
+                member.to_string(),
+                Some(owner.to_string()),
+                1
+            ),
+        ]
+    );
+    let work_next_due: Option<i64> =
+        sqlx::query_scalar("SELECT next_due FROM standing_works WHERE work_id = ?")
+            .bind(work.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(work_next_due, Some(4_000_000));
+
+    // Repeated migrate is idempotent and preserves every canonical row.
+    migrate(&mut connection).await.unwrap();
+    let bot_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bots")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(bot_count, 1);
 }

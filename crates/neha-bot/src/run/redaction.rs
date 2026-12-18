@@ -274,9 +274,10 @@ pub async fn redaction_values(
     let Some(secrets) = secrets else {
         return Some(selection.values.clone());
     };
+    let exposed_entries = store.reader().vault_uses_on_computer(computer).await.ok()?;
     let previous = {
         let state = state.read().ok()?;
-        previously_exposed(&state, computer, acting, selection)
+        previously_exposed(&state, &exposed_entries, acting, selection)
     };
     let mut values = selection.values.clone();
     values.extend(historical_values(state, store, secrets, acting, previous).await?);
@@ -289,22 +290,20 @@ pub async fn redaction_values(
 /// The entries of this run's User this Computer was exposed to before.
 fn previously_exposed(
     state: &State,
-    computer: Id,
+    exposed_entries: &[Id],
     acting: Id,
     selection: &VaultSelection,
 ) -> Vec<VaultValueRef> {
-    state
-        .vault_uses_on(computer)
-        .into_iter()
+    exposed_entries
+        .iter()
+        .copied()
         .filter(|entry| !selection.entries.contains(entry))
         .filter_map(|entry| {
             let view = state.vault_entry(entry)?;
             let strict = selection
                 .unreadable
                 .iter()
-                .find(|secret| {
-                    secret.entry == entry && state.vault_use_seen(secret.entry, computer)
-                })
+                .find(|secret| secret.entry == entry)
                 .map(|secret| secret.sealed);
             (view.owner == acting).then_some(VaultValueRef {
                 entry,

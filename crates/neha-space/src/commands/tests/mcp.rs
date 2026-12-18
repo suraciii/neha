@@ -7300,7 +7300,6 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     };
 
     let (space, owner, computer, bot, chat, run) = computer_mcp_fixture("local").await;
-    let _ = chat;
     space.plane.state.write().unwrap().attended_runs.insert(run);
     let (frames, mut incoming) = tokio::sync::mpsc::channel(8);
     let links = ComputerLinks::new();
@@ -7424,6 +7423,38 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     .await;
     assert!(unattended.is_empty());
     space.plane.state.write().unwrap().attended_runs.insert(run);
+    // A shared container sees none of its owner's Computer MCP tools, even
+    // while the owner attends the Run.
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .chat = Id::new();
+    let (shared, _) = crate::commands::runs::discover_computer_mcp(
+        &space.plane.state,
+        Some(&links),
+        bot,
+        owner,
+        Some(run),
+    )
+    .await;
+    assert!(
+        shared.is_empty(),
+        "a shared container is offered no Computer MCP"
+    );
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .chat = chat;
     // An SSH Computer runs no local daemon and offers no Computer MCP.
     space
         .plane
@@ -7874,11 +7905,13 @@ async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
         "the first Local Computer use asks its existing first-use card"
     );
     {
-        let state = space.plane.state.read().unwrap();
-        let approval = state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == run)
+        let approval = space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(run, action)
+            .await
+            .unwrap()
             .expect("a card was recorded");
         assert_eq!(approval.reason, neha::record::ApprovalReason::FirstUseLocal);
         assert_eq!(approval.computer, computer);
@@ -8080,19 +8113,56 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
     let review = fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(run, review_action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == review_action)
-        .cloned()
         .expect("a review card was recorded");
     assert_eq!(review.reason, ApprovalReason::Review);
     assert_eq!(review.computer, computer);
     assert!(review.server.is_none());
     assert!(review.rule.is_none());
     assert!(review.lasting_scope.is_none());
+
+    // A Hosted Computer is an isolated container: external taint adds no
+    // human card for a non-read-only Computer MCP call.
+    let hosted_fixture = computer_mcp_approval_fixture().await;
+    let hosted_model = computer_mcp_model();
+    hosted_fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&hosted_fixture.computer)
+        .unwrap()
+        .kind = "hosted".to_owned();
+    let mut hosted = vault_recorder(
+        &hosted_fixture.space,
+        &hosted_model,
+        (
+            hosted_fixture.owner,
+            hosted_fixture.bot,
+            hosted_fixture.chat,
+            hosted_fixture.run,
+        ),
+        vec![hosted_fixture.call.clone()],
+    );
+    hosted.mcp = hosted_fixture.catalog.clone();
+    hosted.tainted = true;
+    hosted.external_taint = true;
+    match hosted
+        .approve(1, &hosted_fixture.call, Id::new(), &[], false)
+        .await
+        .unwrap()
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(dispatched.computer, Some(hosted_fixture.computer));
+        }
+        _ => panic!("external taint does not block a Hosted Computer MCP call"),
+    }
 
     // A read-only Computer MCP call stays allowed under taint.
     let mut read_only = vault_recorder(
@@ -8111,6 +8181,42 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
             .unwrap(),
         neha_loop::Authorization::Allow(_)
     ));
+}
+
+#[tokio::test]
+async fn computer_mcp_is_refused_in_a_shared_container_even_after_first_use() {
+    use neha_loop::Recorder as _;
+
+    // The fixture records first use as allowed, so `first_use` is false and
+    // the old code fell through to Allow. In a shared container the call must
+    // still be refused instead of silently inheriting the owner's consent.
+    let fixture = computer_mcp_approval_fixture().await;
+    let model = computer_mcp_model();
+    let shared = Id::new();
+    {
+        let mut state = fixture.space.plane.state.write().unwrap();
+        state.runs.get_mut(&fixture.run).unwrap().chat = shared;
+    }
+    let mut recorder = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![fixture.call.clone()],
+    );
+    recorder.mcp = fixture.catalog.clone();
+    match recorder
+        .approve(1, &fixture.call, Id::new(), &[], false)
+        .await
+        .unwrap()
+    {
+        neha_loop::Authorization::Refuse(reason) => {
+            assert!(
+                reason.contains("private conversation"),
+                "a shared container refuses Computer MCP: {reason}"
+            );
+        }
+        _ => panic!("a shared container never runs Computer MCP"),
+    }
 }
 
 #[tokio::test]
@@ -8175,13 +8281,11 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     let ask_card = fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(run, ask_action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == ask_action)
-        .cloned()
         .expect("a rule card was recorded");
     assert_eq!(ask_card.reason, ApprovalReason::Rule);
     assert_eq!(ask_card.rule, Some(ask.rule));
@@ -8231,13 +8335,11 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     let tainted_allow_card = tainted_fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(tainted_fixture.run, tainted_allow_action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == tainted_allow_action)
-        .cloned()
         .expect("a review card was recorded");
     assert_eq!(tainted_allow_card.reason, ApprovalReason::Review);
     assert!(tainted_allow_card.rule.is_none());
@@ -8335,16 +8437,54 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     let strict_card = strict_fixture
         .space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_for_action(strict_fixture.run, strict_action)
+        .await
         .unwrap()
-        .approvals
-        .iter()
-        .find(|approval| approval.action == strict_action)
-        .cloned()
         .expect("an Ask every card was recorded");
     assert_eq!(strict_card.reason, ApprovalReason::Rule);
     assert!(strict_card.rule.is_none());
+    assert_eq!(
+        strict_card.lasting_scope,
+        Some(neha::record::ApprovalScope::Tool {
+            tool: "echo".to_owned()
+        }),
+        "an Ask every write card offers the tool scope its Always allow writes"
+    );
+
+    // Under Ask every a read-only Computer MCP call runs without a card.
+    let readonly_fixture = computer_mcp_approval_fixture().await;
+    let readonly_model = computer_mcp_model();
+    readonly_fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&readonly_fixture.computer)
+        .unwrap()
+        .execution_policy = Some(LocalExecutionPolicy::AskEvery);
+    let mut readonly = vault_recorder(
+        &readonly_fixture.space,
+        &readonly_model,
+        (
+            readonly_fixture.owner,
+            readonly_fixture.bot,
+            readonly_fixture.chat,
+            readonly_fixture.run,
+        ),
+        vec![readonly_fixture.call.clone()],
+    );
+    readonly.mcp = readonly_fixture.read_only_catalog.clone();
+    assert!(matches!(
+        readonly
+            .approve(1, &readonly_fixture.call, Id::new(), &[], false)
+            .await
+            .unwrap(),
+        neha_loop::Authorization::Allow(_)
+    ));
 
     // A denied exact call stays refused for the rest of the Run. The next call
     // with different arguments is not the same denied call.
@@ -8676,4 +8816,538 @@ async fn a_serverless_rule_can_name_a_computer_mcp_tool_without_a_space_server()
     assert_eq!(rule.computer, Some(computer));
     assert_eq!(rule.effect, neha::record::RuleEffect::Ask);
     responder.abort();
+}
+
+/// A loopback review Provider for Auto review tests.
+///
+/// `status` other than 0/200 makes the Provider fail; `delay` delays a normal
+/// SSE reply so a test can change state or exercise the review timeout.
+async fn review_provider(
+    reply: &'static str,
+    delay: std::time::Duration,
+    status: u16,
+) -> (
+    String,
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+    use axum::{Json, Router};
+
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(_body): Json<serde_json::Value>| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                if status != 0 && status != 200 {
+                    let code = axum::http::StatusCode::from_u16(status)
+                        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    return Response::builder()
+                        .status(code)
+                        .body(Body::from("review provider failed"))
+                        .expect("a failed response");
+                }
+                let body = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"content": reply}}]})
+                );
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(body))
+                    .expect("a review response")
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a review listener");
+    let addr = listener.local_addr().expect("a review address");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/v1"), requests, task)
+}
+
+/// Copies the fixture Space's Run handles with an optional short review
+/// timeout, keeping every other port on the same Space.
+fn computer_mcp_review_deps(
+    space: &TestSpace,
+    review_timeout: Option<std::time::Duration>,
+) -> neha_bot::run::RunDeps {
+    let base = space.deps();
+    let plane = Arc::new(neha_bot::ports::PlaneHolder {
+        store: Arc::clone(&base.plane.store),
+        state: base.plane.state.clone(),
+        events: base.plane.events.clone(),
+        runs: Arc::clone(&base.plane.runs),
+        locks: Arc::clone(&base.plane.locks),
+        blobs: Arc::clone(&base.plane.blobs),
+        secrets: Arc::clone(&base.plane.secrets),
+        expiry: base.plane.expiry.clone(),
+        standing: Arc::clone(&base.plane.standing),
+        closed: Arc::clone(&base.plane.closed),
+        runtime: base.plane.runtime.clone(),
+        review_timeout: review_timeout.unwrap_or(base.plane.review_timeout),
+        in_process_hosted: base.plane.in_process_hosted,
+        links: Arc::clone(&base.plane.links),
+        computer: Arc::clone(&base.plane.computer),
+        host: Arc::clone(&base.plane.host),
+        quota: Arc::clone(&base.plane.quota),
+        executor: Arc::clone(&base.plane.executor),
+    });
+    neha_bot::run::RunDeps {
+        plane,
+        _home_lock: Arc::clone(&base._home_lock),
+        model: Arc::clone(&base.model),
+        tool_timeout: base.tool_timeout,
+    }
+}
+
+/// Configures a real review Model, the owner's Chat request, and the approval
+/// mode for an Auto review Computer MCP test.
+async fn prepare_computer_mcp_review(
+    fixture: &ComputerMcpApproval,
+    base_url: &str,
+    mode: neha::record::ApprovalMode,
+    review_timeout: Option<std::time::Duration>,
+) -> neha_bot::run::RunDeps {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha::usage::ProviderScope;
+    use neha_record::state::{ModelView, ProviderView};
+
+    let message = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "computer-mcp-review",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(fixture.owner),
+                json!({
+                    "message": message,
+                    "chat": fixture.chat,
+                    "text": "Run the computer echo tool for this request.",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let provider_id = Id::new();
+    let model_id = Id::new();
+    let provider: ProviderView = serde_json::from_value(json!({
+        "id": provider_id,
+        "protocol": "chat_completions",
+        "base_url": base_url,
+        "enabled": true,
+        "owner": null,
+        "scope": ProviderScope::Space,
+    }))
+    .expect("a review Provider view");
+    let model: ModelView = serde_json::from_value(json!({
+        "id": model_id,
+        "provider": provider_id,
+        "name": "review-model",
+        "context_limit": 1_000,
+        "max_output": 100,
+        "reads_images": false,
+        "thinks": false,
+        "tools": true,
+        "scope": ProviderScope::Space,
+        "is_default": false,
+    }))
+    .expect("a review Model view");
+    fixture
+        .space
+        .plane
+        .secrets
+        .store_provider_key(provider_id, "sk-review")
+        .await
+        .expect("the review Provider key");
+    {
+        let mut state = fixture.space.plane.state.write().unwrap();
+        state.providers.insert(provider_id, provider);
+        state.models.insert(model_id, model);
+        state.review_model = Some(model_id);
+        state.approval_modes.insert(fixture.owner, mode);
+        state.runs.get_mut(&fixture.run).unwrap().message = message;
+    }
+    computer_mcp_review_deps(&fixture.space, review_timeout)
+}
+
+/// Builds the Vault-aware scrubber Auto review requires.
+fn computer_mcp_review_redactor(
+    fixture: &ComputerMcpApproval,
+) -> crate::commands::runs::VaultReasoningRedactor<'_> {
+    crate::commands::runs::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &fixture.space.plane.state,
+        fixture.space.plane.store.as_ref(),
+        Some(&fixture.space.plane.secrets),
+        fixture.computer,
+        fixture.bot,
+        fixture.owner,
+        fixture.run,
+    )
+}
+
+/// Builds the real approval recorder for a Computer MCP Auto review test.
+fn computer_mcp_review_recorder<'a>(
+    fixture: &'a ComputerMcpApproval,
+    deps: &'a neha_bot::run::RunDeps,
+    redactor: &'a crate::commands::runs::VaultReasoningRedactor<'a>,
+    model: &'a crate::commands::bot_ports::BareModelClient,
+    tainted: bool,
+) -> super::super::RunRecorder<'a> {
+    let mut recorder = review_recorder(
+        &fixture.space,
+        model,
+        deps,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![fixture.call.clone()],
+        redactor,
+    );
+    recorder.mcp = fixture.catalog.clone();
+    recorder.tainted = tainted;
+    recorder.external_taint = tainted;
+    recorder
+}
+
+const REVIEW_ALLOW: &str = r#"{"decision":"allow","reason":"the request asks for this tool"}"#;
+const REVIEW_ASK: &str = r#"{"decision":"ask","reason":"needs the owner's decision"}"#;
+
+#[tokio::test]
+async fn computer_mcp_auto_review_allows_a_tainted_local_call_after_calling_the_reviewer() {
+    let fixture = computer_mcp_approval_fixture().await;
+    let (base_url, requests, provider_task) =
+        review_provider(REVIEW_ALLOW, std::time::Duration::ZERO, 0).await;
+    let deps =
+        prepare_computer_mcp_review(&fixture, &base_url, neha::record::ApprovalMode::Auto, None)
+            .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+    let action = Id::new();
+    match recorder
+        .approve(1, &fixture.call, action, &[], false)
+        .await
+        .expect("the approval settles")
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(dispatched.computer, Some(fixture.computer));
+            assert_eq!(
+                dispatched.mcp,
+                Some(neha_loop::McpIdentity {
+                    server: fixture.server,
+                    tool: "echo".to_owned(),
+                })
+            );
+        }
+        _ => panic!("Auto review must allow a routine Computer MCP call"),
+    }
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the review Model was actually called"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(fixture.run, action)
+            .await
+            .unwrap()
+            .is_none(),
+        "an allowed review records no human card"
+    );
+    provider_task.abort();
+}
+
+#[tokio::test]
+async fn computer_mcp_auto_review_ask_and_provider_failure_keep_the_human_card() {
+    // Reviewer asks: the card carries the reviewer's sentence.
+    let fixture = computer_mcp_approval_fixture().await;
+    let (base_url, requests, provider_task) =
+        review_provider(REVIEW_ASK, std::time::Duration::ZERO, 0).await;
+    let deps =
+        prepare_computer_mcp_review(&fixture, &base_url, neha::record::ApprovalMode::Auto, None)
+            .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+    let action = Id::new();
+    assert!(matches!(
+        recorder
+            .approve(1, &fixture.call, action, &[], false)
+            .await
+            .expect("the approval settles"),
+        neha_loop::Authorization::Wait(_)
+    ));
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let card = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(fixture.run, action)
+        .await
+        .unwrap()
+        .expect("the reviewer's ask records a card");
+    assert_eq!(card.reason, neha::record::ApprovalReason::Review);
+    assert_eq!(
+        card.review_reason.as_deref(),
+        Some("needs the owner's decision")
+    );
+    provider_task.abort();
+
+    // Provider failure: the call falls back to a human card with no reason.
+    let failed = computer_mcp_approval_fixture().await;
+    let (base_url, requests, provider_task) =
+        review_provider(REVIEW_ALLOW, std::time::Duration::ZERO, 400).await;
+    let deps =
+        prepare_computer_mcp_review(&failed, &base_url, neha::record::ApprovalMode::Auto, None)
+            .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&failed);
+    let mut recorder = computer_mcp_review_recorder(&failed, &deps, &redactor, &model, true);
+    let action = Id::new();
+    assert!(matches!(
+        recorder
+            .approve(1, &failed.call, action, &[], false)
+            .await
+            .expect("the approval settles"),
+        neha_loop::Authorization::Wait(_)
+    ));
+    assert!(
+        requests.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "the failing review Provider was called"
+    );
+    let card = failed
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(failed.run, action)
+        .await
+        .unwrap()
+        .expect("a failed provider still records a human card");
+    assert_eq!(card.reason, neha::record::ApprovalReason::Review);
+    assert!(card.review_reason.is_none());
+    provider_task.abort();
+}
+
+#[tokio::test]
+async fn computer_mcp_auto_review_timeout_falls_back_to_the_human_card() {
+    let fixture = computer_mcp_approval_fixture().await;
+    let (base_url, requests, provider_task) =
+        review_provider(REVIEW_ALLOW, std::time::Duration::from_secs(3), 0).await;
+    let deps = prepare_computer_mcp_review(
+        &fixture,
+        &base_url,
+        neha::record::ApprovalMode::Auto,
+        Some(std::time::Duration::from_millis(300)),
+    )
+    .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+    let action = Id::new();
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        recorder
+            .approve(1, &fixture.call, action, &[], false)
+            .await
+            .expect("the approval settles"),
+        neha_loop::Authorization::Wait(_)
+    ));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "the shortened review timeout returns promptly"
+    );
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the review request reached the Provider before timing out"
+    );
+    let card = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(fixture.run, action)
+        .await
+        .unwrap()
+        .expect("a timed-out review records a human card");
+    assert_eq!(card.reason, neha::record::ApprovalReason::Review);
+    assert!(card.review_reason.is_none());
+    provider_task.abort();
+}
+
+#[tokio::test]
+async fn computer_mcp_auto_review_stale_mode_and_ask_rule_keep_the_card() {
+    // Mode changes while the reviewer is running: its allow must not win.
+    let fixture = computer_mcp_approval_fixture().await;
+    let (base_url, requests, provider_task) =
+        review_provider(REVIEW_ALLOW, std::time::Duration::from_millis(400), 0).await;
+    let deps =
+        prepare_computer_mcp_review(&fixture, &base_url, neha::record::ApprovalMode::Auto, None)
+            .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+    let action = Id::new();
+    let call = fixture.call.clone();
+    let owner = fixture.owner;
+    let (authorization, ()) = tokio::join!(recorder.approve(1, &call, action, &[], false), async {
+        while requests.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        fixture
+            .space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .approval_modes
+            .insert(owner, neha::record::ApprovalMode::Standard);
+    });
+    assert!(matches!(
+        authorization.expect("the approval settles"),
+        neha_loop::Authorization::Wait(_)
+    ));
+    let card = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(fixture.run, action)
+        .await
+        .unwrap()
+        .expect("a stale mode review keeps the card");
+    assert_eq!(card.reason, neha::record::ApprovalReason::Review);
+    assert!(card.review_reason.is_none());
+    provider_task.abort();
+
+    // A new Ask rule while the reviewer runs is named on the card instead.
+    let with_rule = computer_mcp_approval_fixture().await;
+    let (base_url, requests, provider_task) =
+        review_provider(REVIEW_ALLOW, std::time::Duration::from_millis(400), 0).await;
+    let deps = prepare_computer_mcp_review(
+        &with_rule,
+        &base_url,
+        neha::record::ApprovalMode::Auto,
+        None,
+    )
+    .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&with_rule);
+    let mut recorder = computer_mcp_review_recorder(&with_rule, &deps, &redactor, &model, true);
+    let action = Id::new();
+    let call = with_rule.call.clone();
+    let rule = Id::new();
+    let (authorization, ()) = tokio::join!(recorder.approve(1, &call, action, &[], false), async {
+        while requests.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let mut state = with_rule.space.plane.state.write().unwrap();
+        let bot = with_rule.bot;
+        let owner = with_rule.owner;
+        state.rules.push(crate::state::RuleView {
+            rule,
+            bot,
+            user: owner,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "echo".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            server: None,
+            skill: None,
+            script: None,
+            screen: false,
+            app_computer: None,
+            computer: None,
+            seq: neha::seq::Seq::ZERO,
+        });
+    });
+    assert!(matches!(
+        authorization.expect("the approval settles"),
+        neha_loop::Authorization::Wait(_)
+    ));
+    let card = with_rule
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(with_rule.run, action)
+        .await
+        .unwrap()
+        .expect("a stale Ask rule keeps the card");
+    assert_eq!(card.reason, neha::record::ApprovalReason::Rule);
+    assert_eq!(card.rule, Some(rule));
+    assert!(card.review_reason.is_none());
+    provider_task.abort();
+}
+
+#[tokio::test]
+async fn computer_mcp_auto_review_stale_refusal_refuses_the_call() {
+    let fixture = computer_mcp_approval_fixture().await;
+    let (base_url, requests, provider_task) =
+        review_provider(REVIEW_ALLOW, std::time::Duration::from_millis(400), 0).await;
+    let deps =
+        prepare_computer_mcp_review(&fixture, &base_url, neha::record::ApprovalMode::Auto, None)
+            .await;
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+    let action = Id::new();
+    let call = fixture.call.clone();
+    let run = fixture.run;
+    let (authorization, ()) = tokio::join!(recorder.approve(1, &call, action, &[], false), async {
+        while requests.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        fixture
+            .space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .attended_runs
+            .remove(&run);
+    });
+    match authorization.expect("the approval settles") {
+        neha_loop::Authorization::Refuse(reason) => {
+            assert!(
+                reason.contains("watching this Run"),
+                "the new refusal reason is returned: {reason}"
+            );
+        }
+        _ => panic!("a Run whose owner stopped watching must be refused"),
+    }
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(fixture.run, action)
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused stale review records no human card"
+    );
+    provider_task.abort();
 }

@@ -25,7 +25,7 @@ use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use zeroize::Zeroize;
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 39;
+pub const PROTOCOL_VERSION: u16 = 40;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -42,7 +42,10 @@ pub const PROTOCOL_VERSION: u16 = 39;
 /// `neha.space.review_model`; version 38 adds the Local Computer
 /// permission-guide command; version 39 adds paginated message reads behind
 /// [`MESSAGE_PAGINATION_CAPABILITY`] while keeping older callers on bounded
-/// array responses. This build serves `33..=39`.
+/// array responses; version 40 adds the read-only `chat_suggestions` command
+/// for an empty Bot Chat. A client gates that command on this version: an
+/// older Space refuses the hello before the request leaves, so it never sees
+/// an unknown command. This build serves `33..=40`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
@@ -1106,6 +1109,22 @@ pub enum CommandCall {
     /// request, or screen takeover request leaves the list as soon as the
     /// record settles it.
     AttentionList,
+    /// Suggests three starting prompts for an empty Chat with one Bot.
+    ///
+    /// The answer is read-only: it records no Event, and when no Model can
+    /// answer it returns the static fallback suggestions. The command arrived
+    /// with protocol version 40, and a client sends it only after a hello at
+    /// that version: a Space from before it refuses the handshake, so no
+    /// unknown command reaches it and the client keeps its own static copy.
+    /// A refusal for any other reason is read as no dynamic suggestions too.
+    ChatSuggestions {
+        /// The Bot whose empty Chat asks for suggestions.
+        bot: Id,
+        /// The reader's language, `zh` or `en`; absent reads as `en`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        locale: Option<String>,
+    },
     /// Lists the approvals the caller can answer.
     ApprovalList {
         /// Only this Chat's approvals, when named.
@@ -4854,6 +4873,15 @@ pub struct SpaceQuotaMemberSet {
 #[cfg(test)]
 mod protocol_version_tests {
     use super::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, protocol_version_supported};
+
+    #[test]
+    fn this_build_speaks_protocol_forty_and_still_serves_thirty_three() {
+        // Bumping the window is a deliberate release step: pin both ends so a
+        // new command or closed-enum value cannot ship without the handshake
+        // gate that protects older Spaces and older clients.
+        assert_eq!(PROTOCOL_VERSION, 40);
+        assert_eq!(MIN_PROTOCOL_VERSION, 33);
+    }
 
     #[test]
     fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {

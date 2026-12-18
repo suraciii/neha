@@ -28,14 +28,16 @@ use uuid::Uuid;
 
 use crate::commit::CommitPlan;
 use crate::config::WorkspaceArchivePolicy;
+use crate::entities::DualWriteOptions;
 use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
 use crate::kek;
 use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
-    RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
-    V42_TABLES, V44_TABLES, V45_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    CORE_ENTITIES_SOT_SCHEMA_VERSION, LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RETIRED_V39_TABLES,
+    SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
+    V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -58,7 +60,7 @@ const SPACE_SOURCE_TABLES: [&str; 13] = [
 ];
 
 const SPACE_TARGET_ONLY_TABLES: [&str; 2] = ["space_cursors", "space_next_wakeups"];
-const SPACE_SKIPPED_TABLES: [&str; 9] = [
+const SPACE_SKIPPED_TABLES: [&str; 10] = [
     "space_snapshots",
     "space_leases",
     RETIRED_V39_TABLES[0],
@@ -68,6 +70,7 @@ const SPACE_SKIPPED_TABLES: [&str; 9] = [
     RETIRED_V39_TABLES[4],
     RETIRED_V39_TABLES[5],
     RETIRED_V39_TABLES[6],
+    "proj_message_cursors",
 ];
 
 /// Tables every supported source Space carries, in copy and report order.
@@ -84,6 +87,8 @@ fn optional_source_tables() -> impl Iterator<Item = &'static str> {
         .chain(V42_TABLES)
         .chain(V44_TABLES)
         .chain(V45_TABLES)
+        .chain(V50_TABLES)
+        .chain(V51_TABLES)
 }
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -176,6 +181,7 @@ pub struct SpaceKeyConfig {
 pub struct SpaceMigrationOptions {
     pub resume: bool,
     pub persist_space_id: bool,
+    pub archive_policy: WorkspaceArchivePolicy,
 }
 
 /// A validated source Space snapshot ready for dry-run verification or migration.
@@ -197,7 +203,7 @@ impl SourceSpace {
     }
 
     fn should_rebuild_projections(&self, target_minimum: i64) -> bool {
-        self.rebuild_projections || target_minimum < crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION
+        self.rebuild_projections || target_minimum < CORE_ENTITIES_SOT_SCHEMA_VERSION
     }
 
     fn can_copy_projections(&self, target_minimum: i64) -> bool {
@@ -259,6 +265,8 @@ impl SourceSpace {
         let file_scopes_present = V38_PROJECTION_TABLES
             .iter()
             .all(|table| tables.contains(*table));
+        let has_v50_tables = V50_TABLES.iter().all(|table| tables.contains(*table));
+        let has_v51_tables = V51_TABLES.iter().all(|table| tables.contains(*table));
         for table in &tables {
             require(
                 SPACE_SOURCE_TABLES.contains(&table.as_str())
@@ -270,6 +278,8 @@ impl SourceSpace {
                     || V42_TABLES.contains(&table.as_str())
                     || V44_TABLES.contains(&table.as_str())
                     || V45_TABLES.contains(&table.as_str())
+                    || V50_TABLES.contains(&table.as_str())
+                    || V51_TABLES.contains(&table.as_str())
                     || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
@@ -372,7 +382,7 @@ impl SourceSpace {
             && columns
                 .get("proj_messages")
                 .is_some_and(|cols| cols.contains("bot_id"));
-        if !has_v49_projection_columns {
+        if !has_v49_projection_columns || !has_v50_tables || !has_v51_tables {
             let floor_seq: i64 = sqlx::query_scalar(
                 "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'floor_seq'",
             )
@@ -381,7 +391,7 @@ impl SourceSpace {
             .unwrap_or(0);
             if floor_seq > 0 {
                 return Err(invalid(format!(
-                    "source has pruned events (floor_seq = {floor_seq}) and lacks schema 49 projection columns; open with this build first"
+                    "source has pruned events (floor_seq = {floor_seq}) and lacks schema 49/50/51 projection tables; open with this build first"
                 )));
             }
         }
@@ -395,35 +405,38 @@ impl SourceSpace {
                 max_seq.as_i64()
             )
         })?;
-        let trust_requires_rebuild = if has_v49_projection_columns {
-            let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
-                .await
-                .map_err(|error| {
-                    invalid(format!(
-                        "cannot read source projection trust metadata: {error}"
-                    ))
-                })?;
-            // Accepted schema 48 and 49 sources: rebuild when the source
-            // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
-            // older source predates any additive projection table/column. Fail
-            // closed on `Corrupt` (including a pruned source whose markers
-            // cannot be trusted).
-            match metadata.trust(crate::schema::build_schema_version()) {
-                ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
-                ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
-                ProjectionTrust::Corrupt(reason) => {
-                    return Err(invalid(format!(
-                        "source projection metadata is corrupt: {reason}"
-                    )));
+        let trust_requires_rebuild =
+            if has_v49_projection_columns && has_v50_tables && has_v51_tables {
+                let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
+                    .await
+                    .map_err(|error| {
+                        invalid(format!(
+                            "cannot read source projection trust metadata: {error}"
+                        ))
+                    })?;
+                // Accepted schema 50 and 51 sources: rebuild when the source
+                // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
+                // older source predates any additive projection table/column. Fail
+                // closed on `Corrupt` (including a pruned source whose markers
+                // cannot be trusted).
+                match metadata.trust(crate::schema::build_schema_version()) {
+                    ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
+                    ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
+                    ProjectionTrust::Corrupt(reason) => {
+                        return Err(invalid(format!(
+                            "source projection metadata is corrupt: {reason}"
+                        )));
+                    }
                 }
-            }
-        } else {
-            true
-        };
+            } else {
+                true
+            };
         let rebuild_projections = schema_version < 38
             || trust_requires_rebuild
             || !file_scopes_present
-            || !has_v49_projection_columns;
+            || !has_v49_projection_columns
+            || !has_v50_tables
+            || !has_v51_tables;
         Ok(Self {
             root: root.to_path_buf(),
             id,
@@ -676,6 +689,7 @@ async fn projection_oracle(
     source: &mut SqliteConnection,
     last: Seq,
     omit_run_actions_json: bool,
+    dual_write: DualWriteOptions,
 ) -> Result<SqliteConnection, MigrationError> {
     let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
     crate::schema::migrate(&mut oracle).await?;
@@ -703,6 +717,7 @@ async fn projection_oracle(
             Timestamp::now(),
             None,
             omit_run_actions_json,
+            dual_write,
         )
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut transaction = oracle.begin().await?;
@@ -1159,6 +1174,8 @@ async fn build_space_plans(
         .chain(V42_TABLES)
         .chain(V44_TABLES)
         .chain(V45_TABLES)
+        .chain(V50_TABLES)
+        .chain(V51_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -1205,7 +1222,9 @@ async fn build_space_plans(
                 || (!include_v40 && V40_TABLES.contains(&table))
                 || (!include_v42 && V42_TABLES.contains(&table))
                 || (!include_v44 && V44_TABLES.contains(&table))
-                || (!include_v45 && V45_TABLES.contains(&table)),
+                || (!include_v45 && V45_TABLES.contains(&table))
+                || (!include_projections && V50_TABLES.contains(&table))
+                || (!include_projections && V51_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1334,13 +1353,13 @@ pub fn version_label(minimum: Option<i64>) -> String {
 /// tables and v46 Cluster placement column.
 pub async fn verify_target_space_version(
     connection: &mut PgConnection,
+    archive_policy: WorkspaceArchivePolicy,
 ) -> Result<(i64, Option<i64>, bool), MigrationError> {
     let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
     // Archive wakeups are gated on the fixed schema 45 baseline: an expanded
     // 45/45 target already preserves them, and only a target below schema 45 is
     // refused in every migration path (dry-run, preflight, and the real copy)
     // when archiving is enabled.
-    let archive_policy = migration_archive_policy()?;
     if let Some(minimum) = space_minimum {
         verify_archive_target_gate(archive_policy, minimum)?;
     }
@@ -1366,9 +1385,11 @@ pub async fn verify_target_space_objects(
         || !postgres::v46_schema_present(connection).await?
         || !postgres::v48_schema_present(connection).await?
         || !postgres::v49_schema_present(connection).await?
+        || !postgres::v50_schema_present(connection).await?
+        || !postgres::v51_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, or 49 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, or 51 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1470,6 +1491,8 @@ pub async fn target_spaces_have_data(
             .chain(V42_TABLES)
             .chain(V44_TABLES)
             .chain(V45_TABLES)
+            .chain(V50_TABLES)
+            .chain(V51_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -1617,10 +1640,6 @@ async fn migrated_archive_due(
     Ok(crate::store::archive::earliest_archive_due(&mut exec, policy, now).await?)
 }
 
-fn migration_archive_policy() -> Result<WorkspaceArchivePolicy, MigrationError> {
-    crate::config::workspace_archive_policy_from_env().map_err(|error| invalid(error.to_string()))
-}
-
 async fn source_archive_wakeup_states(source: &SourceSpace) -> Result<Vec<String>, MigrationError> {
     if !source.columns.contains_key("computer_workspace_archives") {
         return Ok(Vec::new());
@@ -1651,14 +1670,14 @@ async fn source_archive_wakeup_states(source: &SourceSpace) -> Result<Vec<String
 pub async fn verify_archive_source_target_gate(
     source: &SourceSpace,
     target_minimum: i64,
+    archive_policy: WorkspaceArchivePolicy,
 ) -> Result<(), MigrationError> {
     if target_minimum >= WORKSPACE_ARCHIVES_SCHEMA_VERSION {
         return Ok(());
     }
-    let policy = migration_archive_policy()?;
     let states = source_archive_wakeup_states(source).await?;
-    if policy.is_active() || !states.is_empty() {
-        let reason = if policy.is_active() {
+    if archive_policy.is_active() || !states.is_empty() {
+        let reason = if archive_policy.is_active() {
             "Workspace archiving is enabled".to_owned()
         } else {
             format!(
@@ -1865,9 +1884,9 @@ pub async fn migrate_space(
     options: SpaceMigrationOptions,
     report: &mut String,
 ) -> Result<(), MigrationError> {
-    let archive_policy = migration_archive_policy()?;
+    let archive_policy = options.archive_policy;
     verify_archive_target_gate(archive_policy, space_min_reader_version)?;
-    verify_archive_source_target_gate(source, space_min_reader_version).await?;
+    verify_archive_source_target_gate(source, space_min_reader_version, archive_policy).await?;
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
@@ -1916,14 +1935,20 @@ pub async fn migrate_space(
         .execute(&mut *transaction)
         .await?;
     if source.should_rebuild_projections(space_min_reader_version) {
-        // Rebuild projections when the source lacks certified v49 projections or
-        // when targeting an expanded N-1 PG cluster that still reads `actions_json`.
+        // Rebuild projections when the source lacks certified v50/v51 tables or
+        // when targeting an expanded N-1/N-2 PG cluster that still reads
+        // retired `space_entities` rows.
         let omit_run_actions_json =
             space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
+        let dual_write = DualWriteOptions {
+            large_collections: space_min_reader_version < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
+            core_entities: space_min_reader_version < CORE_ENTITIES_SOT_SCHEMA_VERSION,
+        };
         postgres_store::rebuild_projections_in_transaction(
             &mut transaction,
             source.id,
             omit_run_actions_json,
+            dual_write,
         )
         .await?;
     }
@@ -1954,14 +1979,14 @@ pub async fn verify_space_read_only(
     plans: &[TablePlan],
     keys: &SpaceKeyConfig,
     persist_space_id: bool,
+    archive_policy: WorkspaceArchivePolicy,
     connection: &mut PgConnection,
     report: &mut String,
 ) -> Result<(), MigrationError> {
     let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
-    let archive_policy = migration_archive_policy()?;
     let target_minimum = space_minimum.unwrap_or(space_version);
     verify_archive_target_gate(archive_policy, target_minimum)?;
-    verify_archive_source_target_gate(source, target_minimum).await?;
+    verify_archive_source_target_gate(source, target_minimum, archive_policy).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
     }
@@ -2026,6 +2051,10 @@ async fn verify_space_in_transaction(
     })?;
     let rebuild_projections = source.should_rebuild_projections(target_minimum);
     let omit_run_actions_json = target_minimum >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
+    let dual_write = DualWriteOptions {
+        large_collections: target_minimum < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
+        core_entities: target_minimum < CORE_ENTITIES_SOT_SCHEMA_VERSION,
+    };
     if rebuild_projections {
         let expected_marker = source.max_seq.as_i64().to_string();
         let marker: Option<String> = sqlx::query_scalar(
@@ -2097,6 +2126,7 @@ async fn verify_space_in_transaction(
                 &mut source_connection,
                 source.max_seq,
                 omit_run_actions_json,
+                dual_write,
             )
             .await?,
         )
@@ -2112,7 +2142,9 @@ async fn verify_space_in_transaction(
         };
         let target = count_target_space(connection, &plan.target, source.id).await?;
         let is_rebuilt_projection = V37_TABLES.contains(&plan.target.as_str())
-            || V38_PROJECTION_TABLES.contains(&plan.target.as_str());
+            || V38_PROJECTION_TABLES.contains(&plan.target.as_str())
+            || V50_TABLES.contains(&plan.target.as_str())
+            || V51_TABLES.contains(&plan.target.as_str());
         let rebuilt_projections = rebuild_projections && is_rebuilt_projection;
         let expected = if plan.target == "space_master_keys" {
             match &key_plan.transfer {
@@ -2139,6 +2171,8 @@ async fn verify_space_in_transaction(
             || V42_TABLES.contains(&plan.target.as_str())
             || V44_TABLES.contains(&plan.target.as_str())
             || V45_TABLES.contains(&plan.target.as_str())
+            || V50_TABLES.contains(&plan.target.as_str())
+            || V51_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
@@ -2631,10 +2665,13 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let source = archive_source(directory.path(), "active").await;
-        let refused =
-            verify_archive_source_target_gate(&source, WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
-                .await
-                .expect_err("a target older than schema 45 cannot keep the source wakeup");
+        let refused = verify_archive_source_target_gate(
+            &source,
+            WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1,
+            disabled,
+        )
+        .await
+        .expect_err("a target older than schema 45 cannot keep the source wakeup");
         let message = refused.to_string();
         assert!(message.contains("migrate-schema --contract"), "{message}");
         assert!(
@@ -2642,9 +2679,13 @@ mod tests {
             "{message}"
         );
         assert!(
-            verify_archive_source_target_gate(&source, WORKSPACE_ARCHIVES_SCHEMA_VERSION)
-                .await
-                .is_ok(),
+            verify_archive_source_target_gate(
+                &source,
+                WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+                disabled,
+            )
+            .await
+            .is_ok(),
             "a schema 45 target carries the source archive wakeup"
         );
     }
@@ -2857,7 +2898,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pruned_schema_forty_eight_source_is_refused_with_upgrade_message() {
+    async fn pruned_schema_fifty_source_is_refused_with_upgrade_message() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = crate::store::Store::open(&home).await.unwrap();
@@ -2867,7 +2908,7 @@ mod tests {
             store
                 .append(crate::store::AppendRequest::new(
                     Id::new(),
-                    format!("pruned-v48:{i}"),
+                    format!("pruned-v50:{i}"),
                     vec![neha::record::EventDraft::new(
                         neha::record::EventKind::UserJoined,
                         neha::record::Author::User(user),
@@ -2886,11 +2927,17 @@ mod tests {
         for sql in [
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
-            "DROP INDEX IF EXISTS proj_standing_firings_admitted",
-            "ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation",
-            "ALTER TABLE proj_messages DROP COLUMN bot_id",
-            "PRAGMA user_version = 48",
-            "UPDATE meta SET value = '48' WHERE key = 'min_reader_version'",
+            "DROP TABLE IF EXISTS board_grants",
+            "DROP TABLE IF EXISTS group_members",
+            "DROP TABLE IF EXISTS boards",
+            "DROP TABLE IF EXISTS groups",
+            "DROP TABLE IF EXISTS chats",
+            "DROP TABLE IF EXISTS computer_grants",
+            "DROP TABLE IF EXISTS computers",
+            "DROP TABLE IF EXISTS bots",
+            "DROP TABLE IF EXISTS standing_works",
+            "PRAGMA user_version = 50",
+            "UPDATE meta SET value = '50' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -2899,12 +2946,12 @@ mod tests {
         let error = SourceSpace::load(dir.path(), None)
             .await
             .err()
-            .expect("pruned schema 48 source must be refused");
+            .expect("pruned schema 50 source must be refused");
         let message = error.to_string();
         assert!(
             message.contains("pruned events (floor_seq = 1)")
                 && message.contains("open with this build first"),
-            "pruned schema 48 source must fail with actionable upgrade message before replay: {message}"
+            "pruned schema 50 source must fail with actionable upgrade message before replay: {message}"
         );
     }
 }

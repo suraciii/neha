@@ -2015,6 +2015,39 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         !browsers_offered_in(&computer("local"), &workers),
         "a Local Computer has no Hosted browser"
     );
+    // A live Worker older than the Hosted browser channel is not offered the
+    // tools, so the Run never advertises tools the channel will refuse.
+    let hosted = computer("hosted");
+    let (frames, _old_incoming) = tokio::sync::mpsc::channel(1);
+    workers.connect_with_version(
+        hosted.id,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha::computer::BROWSER_CDP_VERSION - 1,
+        None,
+    );
+    assert!(
+        !browsers_offered_in(&hosted, &workers),
+        "a channel version 23 Worker is not offered Hosted browser tools"
+    );
+    let (frames, _new_incoming) = tokio::sync::mpsc::channel(1);
+    workers.connect_with_version(
+        hosted.id,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha::computer::BROWSER_CDP_VERSION,
+        None,
+    );
+    assert!(
+        browsers_offered_in(&hosted, &workers),
+        "a channel version 24 Worker is offered Hosted browser tools"
+    );
 }
 
 #[tokio::test]
@@ -2088,12 +2121,12 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         .unwrap();
     let card = space
         .plane
-        .state
-        .read()
+        .store
+        .reader()
+        .approval_by_id(approval)
+        .await
         .unwrap()
-        .approval(approval)
-        .unwrap()
-        .clone();
+        .unwrap();
     // First use of the Local Computer keeps the unified FirstUseLocal card,
     // which now also covers application control; no separate app-control
     // wall is stacked on an already consented machine.
@@ -5147,8 +5180,17 @@ async fn group_approval_cards_include_thread_for_acting_user_subagent_card() {
     .await
     .unwrap();
 
+    let pending_approvals = space
+        .plane
+        .store
+        .reader()
+        .pending_approvals(Some(group), false)
+        .await
+        .unwrap();
     let state = space.plane.state.read().unwrap();
-    let cards = crate::commands::approvals::approval_cards_in(&state, group, owner).unwrap();
+    let cards =
+        crate::commands::approvals::approval_cards_in(&state, group, owner, &pending_approvals)
+            .unwrap();
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0]["run"], json!(child));
     assert_eq!(cards[0]["thread"], json!(root));
@@ -5858,7 +5900,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .find(|draft| draft.kind == EventKind::TaskStateChanged);
 
     // Verify exact parity against Hot State scans.
-    let hot_task = {
+    {
         let state = space.plane.state.read().unwrap();
         let hot_main_queued = state
             .runs
@@ -5908,11 +5950,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .unwrap();
         assert_eq!(sql_place, hot_place);
 
-        state
-            .tasks
-            .values()
-            .find(|task| task.active_run == Some(binding))
-            .map(|task| task.task)
+        assert!(state.tasks.is_empty());
     };
 
     let mut replayed = State::default();
@@ -5926,6 +5964,11 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     {
         replayed.apply(&event).unwrap();
     }
+    let hot_task = replayed
+        .tasks
+        .values()
+        .find(|task| task.active_run == Some(binding))
+        .map(|task| task.task);
     let hot_last_user = replayed
         .messages
         .iter()
@@ -9062,8 +9105,15 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
         assert!(events[task_idx].data["run"].is_null());
 
         {
-            let state = space.plane.state.read().unwrap();
-            let task = &state.tasks[&task_id];
+            assert!(space.plane.state.read().unwrap().tasks.is_empty());
+            let task = space
+                .plane
+                .store
+                .reader()
+                .task_by_id(task_id)
+                .await
+                .unwrap()
+                .expect("Task stays in proj_tasks");
             assert_eq!(task.state, neha::record::TaskState::Failed);
             assert!(task.active_run.is_none());
             assert_eq!(task.changed_seq, events[task_idx].seq);
@@ -9255,7 +9305,15 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
     .expect("non-owner Acting User must not enter unclaimable taking_control");
     assert_eq!(accepted.code(), ErrorCode::Forbidden);
     assert_eq!(
-        space.plane.state.read().unwrap().tasks[&task_id].state,
+        space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task_id)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks")
+            .state,
         neha::record::TaskState::Blocked
     );
 
@@ -9283,7 +9341,15 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
         "Not now emits TaskStateChanged(Claimed) atomically"
     );
     assert_eq!(
-        space.plane.state.read().unwrap().tasks[&task_id].state,
+        space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task_id)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks")
+            .state,
         neha::record::TaskState::Claimed
     );
 }
@@ -9298,7 +9364,7 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
 
-    let frozen = recorder.start_instruction();
+    let frozen = recorder.start_instruction().await;
     assert!(
         !frozen.contains("Buy the pass"),
         "the run starts without a plan: {frozen}"
@@ -9323,7 +9389,7 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
         state: PlanState::Doing,
     }];
     assert_eq!(
-        recorder.start_instruction(),
+        recorder.start_instruction().await,
         frozen,
         "the frozen instruction is byte-identical after a plan write"
     );
@@ -9335,7 +9401,7 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
 
     // A compaction cuts the history the prompt described, so the next
     // request reads the record's newest memory and plan.
-    let refreshed = recorder.refresh_instruction();
+    let refreshed = recorder.refresh_instruction().await;
     assert!(
         refreshed.contains("- doing: Buy the pass"),
         "the refreshed instruction names the current plan: {refreshed}"
@@ -9433,18 +9499,26 @@ async fn stopping_a_waiting_run_atomically_expires_its_pending_approval() {
         space.plane.state.read().unwrap().approvals.is_empty(),
         "evict_cold_history must remove the expired Approval from hot state"
     );
-    let hot_approvals = space
+    let pending = space
         .plane
         .store
-        .record()
-        .projection_metadata()
+        .reader()
+        .pending_approvals(None, false)
         .await
-        .unwrap()
-        .hot_projections
-        .expect("hot projections present")
-        .approvals;
+        .unwrap();
     assert!(
-        hot_approvals.is_empty(),
-        "expired Approval must leave proj_approvals_pending and cold hydration: {hot_approvals:?}"
+        pending.is_empty(),
+        "expired Approval must leave proj_approvals_pending: {pending:?}"
+    );
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .projection_metrics()
+            .await
+            .unwrap()
+            .approvals_pending,
+        0
     );
 }

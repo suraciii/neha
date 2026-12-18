@@ -1371,7 +1371,7 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(
         view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
-      ).toBe("Allowed · all your Bots can run on this computer"),
+      ).toBe("Allowed · all your Bots can use this computer"),
     );
   });
 
@@ -1420,7 +1420,7 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(
         view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
-      ).toBe("Allowed · all your Bots can run on this computer"),
+      ).toBe("Allowed · all your Bots can use this computer"),
     );
   });
 
@@ -1460,7 +1460,7 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(
         view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
-      ).toBe("Allowed · all your Bots can run on this computer"),
+      ).toBe("Allowed · all your Bots can use this computer"),
     );
     expect(
       view.container.querySelector('[data-approval="a2"] .approval__outcome')?.textContent,

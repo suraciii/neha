@@ -3,16 +3,17 @@
 //! The pure request/response types and the `StoreReader` front half live in
 //! `neha-record::store::read`; the row decoders stay beside `DbRow`.
 
-use neha::id::Id;
 use neha::record::RunStatus;
 use neha::usage::Usage;
 
 use super::sql_error::SqlError as StoreError;
 use crate::db::DbRow;
-use crate::entities::{ENTITY_DTO_VERSION, EntityKindName};
 use crate::projection::{
-    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
+    ActionRow, CompactionRow, FileRow, MemoryRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
+    VaultRequestRow,
 };
+#[cfg(any(test, feature = "test-support"))]
+use neha::id::Id;
 #[cfg(any(test, feature = "test-support"))]
 use neha::record::{Author, EventDraft, EventKind, StandingOutcome};
 #[cfg(any(test, feature = "test-support"))]
@@ -36,6 +37,8 @@ pub const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_
 pub const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 pub const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
 pub const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
+pub const MEMORY_COLUMNS: &str = "memory_id, bot_id, kind, scope, scope_id, author_id, author_bot, acting_id, source_id, source_kind, text, at, seq, superseded, superseded_by";
+pub const VAULT_REQUEST_COLUMNS: &str = "request_id, run_id, chat_id, bot_id, acting_id, step, call_index, call_id, kind, name, label, purpose, replace_id, template, schema_json, defaults_json, ephemeral_only, granted_entry_id, granted_persistent, saved, declined, expired, answered, expires_at, seq";
 
 impl FromDbRow for ActionImageRow {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
@@ -304,6 +307,60 @@ impl FromDbRow for PageRow {
     }
 }
 
+impl FromDbRow for MemoryRow {
+    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            memory_id: row.get_str("memory_id")?,
+            bot_id: row.get_str("bot_id")?,
+            kind: row.get_str("kind")?,
+            scope: row.get_str("scope")?,
+            scope_id: row.get_opt_str("scope_id")?,
+            author_id: row.get_str("author_id")?,
+            author_bot: row.get_int("author_bot")?,
+            acting_id: row.get_str("acting_id")?,
+            source_id: row.get_str("source_id")?,
+            source_kind: row.get_str("source_kind")?,
+            text: row.get_str("text")?,
+            at: row.get_i64("at")?,
+            seq: row.get_i64("seq")?,
+            superseded: row.get_int("superseded")?,
+            superseded_by: row.get_opt_str("superseded_by")?,
+        })
+    }
+}
+
+impl FromDbRow for VaultRequestRow {
+    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            request_id: row.get_str("request_id")?,
+            run_id: row.get_str("run_id")?,
+            chat_id: row.get_str("chat_id")?,
+            bot_id: row.get_str("bot_id")?,
+            acting_id: row.get_str("acting_id")?,
+            step: row.get_int("step")?,
+            call_index: row.get_int("call_index")?,
+            call_id: row.get_str("call_id")?,
+            kind: row.get_str("kind")?,
+            name: row.get_str("name")?,
+            label: row.get_str("label")?,
+            purpose: row.get_str("purpose")?,
+            replace_id: row.get_opt_str("replace_id")?,
+            template: row.get_opt_str("template")?,
+            schema_json: row.get_opt_str("schema_json")?,
+            defaults_json: row.get_opt_str("defaults_json")?,
+            ephemeral_only: row.get_int("ephemeral_only")?,
+            granted_entry_id: row.get_opt_str("granted_entry_id")?,
+            granted_persistent: row.get_int("granted_persistent")?,
+            saved: row.get_int("saved")?,
+            declined: row.get_int("declined")?,
+            expired: row.get_int("expired")?,
+            answered: row.get_int("answered")?,
+            expires_at: row.get_opt_i64("expires_at")?,
+            seq: row.get_i64("seq")?,
+        })
+    }
+}
+
 impl FromDbRow for StandingHistoryRow {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
         Ok(Self {
@@ -385,31 +442,6 @@ impl FromDbRow for PushMessage {
             reply_to: optional_id(row.get_opt_str("reply_to_id")?)?,
         })
     }
-}
-
-pub fn push_bot_name_from_row(row: &DbRow) -> Result<(Id, String), StoreError> {
-    // Push needs only the display name. Validate the authoritative DTO version
-    // and row identity without decoding or returning instructions and the rest
-    // of the Bot configuration.
-    let bot = id(row.get_str("entity_id")?)?;
-    let dto_version = row.get_int("dto_version")?;
-    if dto_version != i64::from(ENTITY_DTO_VERSION) {
-        return Err(corrupt("a projected Bot has an unsupported DTO version").into());
-    }
-    let entity = row.get_opt_str("entity")?;
-    let identity = row.get_opt_str("identity")?;
-    if entity.as_deref() != Some(EntityKindName::Bot.as_str())
-        || identity.as_deref() != Some(bot.to_string().as_str())
-    {
-        return Err(corrupt("a projected Bot identity does not match its row").into());
-    }
-    let name_type = row.get_opt_str("name_type")?;
-    let name = row.get_opt_str("name")?;
-    if name_type.as_deref() != Some("string") {
-        return Err(corrupt("a projected Bot has no string name").into());
-    }
-    let name = name.ok_or_else(|| StoreError::from(corrupt("a projected Bot has no name")))?;
-    Ok((bot, name))
 }
 
 impl FromDbRow for ProjectionRecentRun {
@@ -903,7 +935,7 @@ mod tests {
     use neha::id::Id;
     use neha::record::StandingOutcome;
 
-    use super::{push_bot_name_from_row, search_like_pattern, sqlite_fts_query};
+    use super::{search_like_pattern, sqlite_fts_query};
 
     #[test]
     fn search_quotes_keep_literal_punctuation() {
@@ -932,69 +964,5 @@ mod tests {
         .unwrap();
         assert_eq!(baselines, [run].into_iter().collect());
         assert!(super::standing_baseline_runs(["{not json".to_owned()]).is_none());
-    }
-
-    #[tokio::test]
-    async fn push_bot_names_require_the_current_dto_and_matching_identity() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        let bot = Id::new();
-        for (version, entity, identity, name_type, valid) in [
-            (
-                1_i64,
-                Some("bot"),
-                Some(bot.to_string()),
-                Some("string"),
-                true,
-            ),
-            (
-                2_i64,
-                Some("bot"),
-                Some(bot.to_string()),
-                Some("string"),
-                false,
-            ),
-            (
-                1_i64,
-                Some("user"),
-                Some(bot.to_string()),
-                Some("string"),
-                false,
-            ),
-            (
-                1_i64,
-                Some("bot"),
-                Some(Id::new().to_string()),
-                Some("string"),
-                false,
-            ),
-            (
-                1_i64,
-                Some("bot"),
-                Some(bot.to_string()),
-                Some("number"),
-                false,
-            ),
-        ] {
-            let row = sqlx::query(
-                "SELECT ? AS entity_id, ? AS dto_version, ? AS entity, \
-                 ? AS identity, ? AS name, ? AS name_type",
-            )
-            .bind(bot.to_string())
-            .bind(version)
-            .bind(entity)
-            .bind(identity)
-            .bind(Some("Scout"))
-            .bind(name_type)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            let decoded = push_bot_name_from_row(&crate::db::DbRow::Sqlite(row));
-            if valid {
-                assert_eq!(decoded.unwrap(), (bot, "Scout".to_owned()));
-            } else {
-                assert!(decoded.is_err());
-            }
-        }
-        pool.close().await;
     }
 }

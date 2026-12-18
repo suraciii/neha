@@ -2300,13 +2300,19 @@ impl RedactingRuntime<'_> {
     /// A card names the skill and the digest it was made for; a replacement
     /// under the same names carries another digest, so the answer can never
     /// run code the User did not see.
-    pub(crate) fn script_still_answers(
+    pub(crate) async fn script_still_answers(
         &self,
         action: Id,
         identity: &neha_loop::ScriptIdentity,
         call_skill: &str,
         call_script: &str,
     ) -> Result<(), String> {
+        let answered = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+            .map_err(|_| "the approval record could not be read".to_owned())?;
         let state = self
             .state
             .read()
@@ -2330,12 +2336,10 @@ impl RedactingRuntime<'_> {
                     .to_owned(),
             );
         }
-        let answered = state.approvals.iter().find(|approval| {
-            approval.run == self.run
-                && approval.action == action
-                && approval.tool == neha_loop::tools::RUN_SKILL_SCRIPT
-        });
-        if let Some(answered) = answered {
+        if let Some(answered) = answered
+            .as_ref()
+            .filter(|approval| approval.tool == neha_loop::tools::RUN_SKILL_SCRIPT)
+        {
             let covered = answered.skill == Some(identity.skill)
                 && answered.script.as_deref() == Some(identity.name.as_str())
                 && answered.script_sha256.as_deref() == Some(identity.sha256.as_str());
@@ -2525,6 +2529,10 @@ impl RedactingRuntime<'_> {
                     command: ScreenCommand::Screenshot,
                 })
                 .await;
+            // Only a screen_act tail may be deduplicated, and only while the
+            // previous picture is still in the model's untrimmed, uncompressed
+            // context. An explicit `screenshot` always returns its pixels.
+            let result = self.deduplicate_screen_act_tail(self.computer, &self.inner, result);
             if result.status != neha_computer::ActionStatus::Succeeded {
                 return Ok(screen_act_failure(
                     result,
@@ -2903,16 +2911,20 @@ impl RedactingRuntime<'_> {
     /// A Computer action carries none to its runtime, so the newest unfinished
     /// action the Run recorded for this target answers instead: the loop
     /// records `ActionStarted` before it asks the runtime to run it.
-    fn approved_ssh_settings_changed(&self, target: Id, action: Option<Id>) -> Option<String> {
+    async fn approved_ssh_settings_changed(
+        &self,
+        target: Id,
+        action: Option<Id>,
+    ) -> Option<String> {
         // Fail closed: an unreadable state or a missing Run must stop the
         // action, never read as "the settings are unchanged".
-        let state = match self.state.read() {
-            Ok(state) => state,
-            Err(_) => return Some("the Space state is locked".to_owned()),
-        };
         let action = match action {
             Some(action) => action,
             None => {
+                let state = match self.state.read() {
+                    Ok(state) => state,
+                    Err(_) => return Some("the Space state is locked".to_owned()),
+                };
                 let run = match state.runs.get(&self.run) {
                     Some(run) => run,
                     None => return Some("the run is gone".to_owned()),
@@ -2923,11 +2935,22 @@ impl RedactingRuntime<'_> {
                 view.id
             }
         };
-        let recorded = state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == self.run && approval.action == action)
+        let approval = match self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+        {
+            Ok(approval) => approval,
+            Err(_) => return Some("the approval record could not be read".to_owned()),
+        };
+        let recorded = approval
+            .as_ref()
             .and_then(|approval| approval.ssh_settings.as_deref())?;
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
         let Some(computer) = state.computers.get(&target) else {
             return Some("that Computer does not exist".to_owned());
         };
@@ -2961,7 +2984,7 @@ impl RedactingRuntime<'_> {
         // Fail closed: an unreadable state or a missing Run must stop the
         // action, never read as "the decision still holds". Release the read
         // lock before querying cold taint evidence from the projection.
-        let call =
+        let (action_id, call) =
             {
                 let state = self
                     .state
@@ -2984,15 +3007,6 @@ impl RedactingRuntime<'_> {
                 }) else {
                     return Ok(());
                 };
-                // An answered card recorded the settings the User saw, and
-                // `approved_ssh_settings_changed` compares them with this runtime.
-                if state
-                    .approvals
-                    .iter()
-                    .any(|approval| approval.run == self.run && approval.action == action.id)
-                {
-                    return Ok(());
-                }
                 // The policy resolves the target from the call's `computer`. The
                 // recorded arguments may omit it (a Home action) or name it by a name
                 // an owner can move, so the rebuilt call names the action's own id.
@@ -3002,15 +3016,29 @@ impl RedactingRuntime<'_> {
                 {
                     object.insert("computer".to_owned(), json!(target.to_string()));
                 }
-                neha_loop::RecordedCall {
-                    call: String::new(),
-                    tool: action.tool.clone(),
-                    server: action.server,
-                    tool_name: None,
-                    arguments,
-                    refused: None,
-                }
+                (
+                    action.id,
+                    neha_loop::RecordedCall {
+                        call: String::new(),
+                        tool: action.tool.clone(),
+                        server: action.server,
+                        tool_name: None,
+                        arguments,
+                        refused: None,
+                    },
+                )
             };
+        // An answered card recorded the settings the User saw, and
+        // `approved_ssh_settings_changed` compares them with this runtime.
+        let answered = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action_id)
+            .await
+            .map_err(|_| "the approval record could not be read".to_owned())?;
+        if answered.is_some() {
+            return Ok(());
+        }
         let Some(log) = self.log.as_ref() else {
             return Err("the SSH Computer's settings could not be checked".to_owned());
         };
@@ -3155,7 +3183,7 @@ impl RedactingRuntime<'_> {
         // it was written. A granted runtime has by now been rebuilt from the
         // settings as they are, so the digest is the only thing left that can
         // tell the User approved a machine the action would no longer reach.
-        if let Some(reason) = self.approved_ssh_settings_changed(target, None) {
+        if let Some(reason) = self.approved_ssh_settings_changed(target, None).await {
             return neha_computer::ActionResult::failed(reason);
         }
         // A call the policy allowed without a card has no digest to compare:
@@ -3296,12 +3324,6 @@ impl RedactingRuntime<'_> {
         if let Ok(mut last) = self.last.lock() {
             *last = Some(target);
         }
-        let screenshot = matches!(
-            &action,
-            neha_computer::Action::Screen {
-                command: ScreenCommand::Screenshot
-            }
-        );
         let result = runtime.execute_screen(action, screen_generation).await;
         drop(_screen_geometry);
         let extra: Vec<&str> = secret_screen
@@ -3309,14 +3331,8 @@ impl RedactingRuntime<'_> {
             .map(|(_, value)| value.as_str())
             .into_iter()
             .collect();
-        let result = self
-            .finalize_result_with_extra(target, result, &selection, &extra)
-            .await;
-        if screenshot && result.status == neha_computer::ActionStatus::Succeeded {
-            self.deduplicate_screenshot(target, &runtime, result)
-        } else {
-            result
-        }
+        self.finalize_result_with_extra(target, result, &selection, &extra)
+            .await
     }
 
     /// Returns the digest of the last screen picture recorded for one target
@@ -3339,15 +3355,67 @@ impl RedactingRuntime<'_> {
         unchanged_screen_act_streak_in(run, self.computer, target)
     }
 
-    /// Replaces a repeated screenshot with its text result and drops the
-    /// duplicate picture; a changed picture stays in the runtime's slot for
-    /// the loop to record and send.
-    fn deduplicate_screenshot(
+    /// Whether a `screen_act` tail may replace identical pixels with text.
+    ///
+    /// The previous picture must still be in the current untrimmed and
+    /// uncompressed model context: among the newest
+    /// [`neha_loop::KEPT_TOOL_RESULTS`] tool results and taken after the latest
+    /// compaction of this conversation. A picture that may have been pruned or
+    /// summarized away is never deduplicated, so the Model always sees it
+    /// again when it asks.
+    fn screen_act_tail_can_deduplicate(&self, target: Id) -> bool {
+        let Ok(state) = self.state.read() else {
+            return false;
+        };
+        let Some(run) = state.runs.get(&self.run) else {
+            return false;
+        };
+        let Some(previous) = run.actions.iter().rev().find(|action| {
+            action.computer.unwrap_or(self.computer) == target
+                && action.image.is_some()
+                && neha::tool::observes_screen(&action.tool, true)
+        }) else {
+            return false;
+        };
+        let results_after = run
+            .actions
+            .iter()
+            .rev()
+            .take_while(|action| action.id != previous.id)
+            .count();
+        if results_after >= neha_loop::KEPT_TOOL_RESULTS {
+            return false;
+        }
+        let compaction = state
+            .run_thread_id(run)
+            .and_then(|thread| state.thread_compaction(run.chat, thread, run.bot))
+            .or_else(|| state.compaction(run.chat));
+        if let Some(compaction) = compaction {
+            let Some(reply) = state.run_reply_seq(self.run, previous.step) else {
+                return false;
+            };
+            if compaction.seq > reply {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Replaces a repeated `screen_act` trailing screenshot with its text
+    /// result and drops the duplicate picture while the previous picture is
+    /// still in context; a changed picture, a pruned or compacted-away
+    /// picture, and every explicit `screenshot` keep their pixels.
+    fn deduplicate_screen_act_tail(
         &self,
         target: Id,
         runtime: &RunRuntime,
         mut result: neha_computer::ActionResult,
     ) -> neha_computer::ActionResult {
+        if result.status != neha_computer::ActionStatus::Succeeded
+            || !self.screen_act_tail_can_deduplicate(target)
+        {
+            return result;
+        }
         let Some(picture) = runtime.take_picture() else {
             return result;
         };
@@ -3820,24 +3888,19 @@ impl RedactingRuntime<'_> {
     /// its `transfer_from_settings`. A copy no card recorded has neither: a
     /// lasting rule allowed it, and each Computer's own fence answers. A state
     /// this call cannot read is an error, never "the settings are unchanged".
-    fn sealed_transfer_settings(
+    async fn sealed_transfer_settings(
         &self,
         action: Id,
     ) -> Result<(Option<String>, Option<String>), String> {
-        let state = self
-            .state
-            .read()
-            .map_err(|_| "the Space state is locked".to_owned())?;
-        Ok(state
-            .approvals
-            .iter()
-            .find(|approval| approval.run == self.run && approval.action == action)
-            .map_or((None, None), |approval| {
-                (
-                    approval.ssh_settings.clone(),
-                    approval.transfer_from_settings.clone(),
-                )
-            }))
+        let approval = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+            .map_err(|_| "the approval record could not be read".to_owned())?;
+        Ok(approval.map_or((None, None), |approval| {
+            (approval.ssh_settings, approval.transfer_from_settings)
+        }))
     }
 
     /// Serves one cross-Computer file copy.
@@ -3854,6 +3917,16 @@ impl RedactingRuntime<'_> {
         action: Id,
         call: &TransferFileCall,
     ) -> Result<neha_computer::ActionResult, LoopError> {
+        // The source is the Computer the card resolved. Only an action no
+        // approval recorded — one a lasting rule allowed — reads the name
+        // the call carries now.
+        let recorded = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+            .map_err(|_| LoopError::Record("the approval record could not be read".to_owned()))?
+            .and_then(|approval| approval.transfer_from);
         let (home, from, to, to_view) = {
             let state = self
                 .state
@@ -3873,14 +3946,6 @@ impl RedactingRuntime<'_> {
             // carried: a Computer renamed while the card waited cannot move
             // the copy to another host.
             let to = destination.unwrap_or(home);
-            // The source is the Computer the card resolved. Only an action no
-            // approval recorded — one a lasting rule allowed — reads the name
-            // the call carries now.
-            let recorded = state
-                .approvals
-                .iter()
-                .find(|approval| approval.run == self.run && approval.action == action)
-                .and_then(|approval| approval.transfer_from);
             let from = match recorded {
                 Some(from) => from,
                 None => neha_bot::computer_access::resolve_named_computer(
@@ -3973,7 +4038,7 @@ impl RedactingRuntime<'_> {
         // The card recorded the digest of each SSH end it approved. The bound
         // runtimes hold the settings the copy would use, so a mismatch means
         // the answer no longer names this machine and no byte is read.
-        let (sealed_target, sealed_source) = match self.sealed_transfer_settings(action) {
+        let (sealed_target, sealed_source) = match self.sealed_transfer_settings(action).await {
             Ok(sealed) => sealed,
             Err(reason) => return Ok(neha_computer::ActionResult::failed(reason)),
         };
@@ -4440,8 +4505,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(identity) => identity,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
-                    if let Err(error) =
-                        self.script_still_answers(action, &identity, &skill, &script)
+                    if let Err(error) = self
+                        .script_still_answers(action, &identity, &skill, &script)
+                        .await
                     {
                         return Ok(ActionResult::failed(error));
                     }
@@ -4491,7 +4557,10 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     // granted runtime has by now been rebuilt from the
                     // settings as they are, so the digest is the only thing
                     // left that can tell the answer still names this machine.
-                    if let Some(reason) = self.approved_ssh_settings_changed(target, Some(action)) {
+                    if let Some(reason) = self
+                        .approved_ssh_settings_changed(target, Some(action))
+                        .await
+                    {
                         return Ok(ActionResult::failed(reason));
                     }
                     // A script a rule allowed without a card is re-decided
@@ -6765,10 +6834,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unchanged_screenshot_returns_text_and_no_duplicate_picture() {
+    async fn an_explicit_screenshot_always_returns_its_picture_even_when_unchanged() {
         use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
-
-        use super::UNCHANGED_SCREEN_TEXT;
 
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
         let picture = neha_computer::encode_picture(&[0u8; 12], 2, 2).expect("a JPEG");
@@ -6793,7 +6860,8 @@ mod tests {
             command: neha_computer::ScreenCommand::Screenshot,
         };
 
-        // The same pixels return the readable text and drop the picture.
+        // An explicit screenshot is never deduplicated: the Model asked to see
+        // the screen, so identical pixels still attach their picture.
         let (inner, mut outgoing, link) =
             remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
         let first_runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
@@ -6806,15 +6874,14 @@ mod tests {
             link.deliver(id, picture_answer(&picture, "screenshot 2x2 (321 bytes)"));
         });
         assert_eq!(unchanged.status, ActionStatus::Succeeded, "{unchanged:?}");
-        assert_eq!(unchanged.output.text, UNCHANGED_SCREEN_TEXT);
+        assert_eq!(unchanged.output.text, "screenshot 2x2 (321 bytes)");
         assert!(unchanged.error.is_none());
         assert!(
-            first_runtime.take_picture().is_none(),
-            "an unchanged screenshot attaches no duplicate JPEG"
+            first_runtime.take_picture().is_some(),
+            "an explicit screenshot keeps its picture even unchanged"
         );
 
-        // A second unchanged screenshot compares against the last recorded
-        // picture, not the text-only result that followed it.
+        // A second unchanged explicit screenshot also keeps its picture.
         let (inner, mut outgoing, link) =
             remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
         let second_runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
@@ -6826,8 +6893,8 @@ mod tests {
             };
             link.deliver(id, picture_answer(&picture, "screenshot 2x2 (321 bytes)"));
         });
-        assert_eq!(still_unchanged.output.text, UNCHANGED_SCREEN_TEXT);
-        assert!(second_runtime.take_picture().is_none());
+        assert_eq!(still_unchanged.output.text, "screenshot 2x2 (321 bytes)");
+        assert!(second_runtime.take_picture().is_some());
 
         // Changed pixels are attached as before.
         let changed = neha_computer::encode_picture(&[0xff; 12], 2, 2).expect("a JPEG");
@@ -6848,6 +6915,158 @@ mod tests {
             third_runtime.take_picture().is_some(),
             "a changed screenshot keeps its picture"
         );
+    }
+
+    #[tokio::test]
+    async fn a_screen_act_tail_deduplicates_only_while_the_previous_picture_is_in_context() {
+        use neha_computer::{ComputerRuntime as _, ScreenCommand};
+        use neha_record::state::CompactionView;
+
+        use super::UNCHANGED_SCREEN_TEXT;
+
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        let picture = neha_computer::encode_picture(&[0u8; 12], 2, 2).expect("a JPEG");
+        let digest = crate::blobs::digest(&picture.bytes);
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state
+                .runs
+                .get_mut(&run)
+                .expect("the run")
+                .actions
+                .push(screen_action_view(
+                    "screenshot",
+                    json!({}),
+                    neha::record::ActionStatus::Succeeded,
+                    "screenshot 2x2",
+                    Some(&digest),
+                ));
+            // Older than the newest KEPT_TOOL_RESULTS results: the projection
+            // may already have pruned this picture.
+            for _ in 0..neha_loop::KEPT_TOOL_RESULTS {
+                state
+                    .runs
+                    .get_mut(&run)
+                    .expect("the run")
+                    .actions
+                    .push(screen_action_view(
+                        "screen_act",
+                        json!({"actions": []}),
+                        neha::record::ActionStatus::Succeeded,
+                        "done",
+                        None,
+                    ));
+            }
+        }
+        let groups = GroupLocks::default();
+        let batch = neha_loop::ScreenBatch {
+            commands: vec![neha_loop::ScreenStep::Command(
+                ScreenCommand::CursorPosition,
+            )],
+            observe: true,
+        };
+        let (inner, mut outgoing, link) =
+            remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+        let redacting = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+        let call = neha_loop::run::Runtime::serve_on(
+            &redacting,
+            None,
+            Id::new(),
+            neha_loop::SpaceCall::ScreenAct(batch.clone()),
+        );
+        let (result, ()) = tokio::join!(call, async {
+            let neha_computer::channel::HostFrame::Action { id, .. } =
+                outgoing.recv().await.expect("the command frame")
+            else {
+                panic!("expected a command frame");
+            };
+            link.deliver(id, answer("10,20"));
+            let neha_computer::channel::HostFrame::Action { id, .. } =
+                outgoing.recv().await.expect("the screenshot frame")
+            else {
+                panic!("expected a screenshot frame");
+            };
+            link.deliver(id, picture_answer(&picture, "screenshot 2x2 (321 bytes)"));
+        });
+        let result = result.expect("screen_act serves");
+        assert!(
+            !result.output.text.contains(UNCHANGED_SCREEN_TEXT),
+            "a picture that may have been pruned is never deduplicated: {}",
+            result.output.text
+        );
+        assert!(
+            redacting.take_picture().is_some(),
+            "the pruned-context tail keeps its picture"
+        );
+
+        // A compaction after the previous picture likewise disables dedup.
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state
+                .runs
+                .get_mut(&run)
+                .expect("the run")
+                .actions
+                .push(screen_action_view(
+                    "screenshot",
+                    json!({}),
+                    neha::record::ActionStatus::Succeeded,
+                    "screenshot 2x2",
+                    Some(&digest),
+                ));
+            state.insert_reply_seq((run, 1), neha::seq::Seq::from_i64(5).expect("a sequence"));
+            state.compactions.insert(
+                (chat, None, bot),
+                CompactionView {
+                    chat,
+                    thread: None,
+                    bot,
+                    up_to_seq: neha::seq::Seq::ZERO,
+                    summary: "summary".to_owned(),
+                    seq: neha::seq::Seq::from_i64(10).expect("a sequence"),
+                },
+            );
+        }
+        let screenshot_tail = || neha_loop::ScreenBatch {
+            commands: vec![neha_loop::ScreenStep::Command(
+                ScreenCommand::CursorPosition,
+            )],
+            observe: true,
+        };
+        let (inner, mut outgoing, link) =
+            remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+        let redacting = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+        let call = neha_loop::run::Runtime::serve_on(
+            &redacting,
+            None,
+            Id::new(),
+            neha_loop::SpaceCall::ScreenAct(screenshot_tail()),
+        );
+        let (result, ()) = tokio::join!(call, async {
+            for expected in ["the command frame", "the screenshot frame"] {
+                let neha_computer::channel::HostFrame::Action { id, .. } = outgoing
+                    .recv()
+                    .await
+                    .unwrap_or_else(|| panic!("missing {expected}"))
+                else {
+                    panic!("expected {expected}");
+                };
+                if expected == "the command frame" {
+                    link.deliver(id, answer("10,20"));
+                } else {
+                    link.deliver(id, picture_answer(&picture, "screenshot 2x2 (321 bytes)"));
+                }
+            }
+        });
+        let result = result.expect("screen_act serves");
+        assert!(
+            !result.output.text.contains(UNCHANGED_SCREEN_TEXT),
+            "a picture taken before a compaction is never deduplicated: {}",
+            result.output.text
+        );
+        assert!(redacting.take_picture().is_some());
+        assert_eq!(neha_loop::KEPT_TOOL_RESULTS, 3);
     }
 
     #[tokio::test]

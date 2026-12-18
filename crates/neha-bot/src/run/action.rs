@@ -437,6 +437,15 @@ async fn thread_list(
     // The empty-query `search_history` list keeps the row it always answered:
     // it reads the stored Thread row alone, so a Task created after the Run's
     // snapshot never appears in it.
+    let group_tasks = if enriched {
+        store
+            .reader()
+            .tasks_page(&[scope.chat], None, None)
+            .await
+            .map_err(|error| LoopError::Record(format!("history Tasks: {error}")))?
+    } else {
+        Vec::new()
+    };
     let state = if enriched {
         Some(
             state
@@ -452,14 +461,10 @@ async fn thread_list(
         .collect();
     // A Board Task's Thread is its work log: the pointer names the Task and
     // its state so the Model knows what the Thread answered.
-    let tasks: HashMap<Id, (Id, TaskState)> = state.as_ref().map_or_else(HashMap::new, |state| {
-        state
-            .tasks
-            .values()
-            .filter(|task| task.group == scope.chat)
-            .map(|task| (task.thread, (task.task, task.state)))
-            .collect()
-    });
+    let tasks: HashMap<Id, (Id, TaskState)> = group_tasks
+        .into_iter()
+        .map(|task| (task.thread, (task.task, task.state)))
+        .collect();
     let mut entries: Vec<ThreadEntry> = activity
         .into_iter()
         .filter(|thread| query.since.is_none_or(|since| thread.last_at >= since))
@@ -897,12 +902,16 @@ async fn anchor_thread(
     if let Some(exact) = messages.iter().find(|message| message.seq == seq) {
         return Ok(exact.thread_id);
     }
+    let active_memories = store
+        .reader()
+        .bot_memories(scope.bot, true)
+        .await
+        .map_err(|error| LoopError::Record(format!("history memory anchor: {error}")))?;
     let memory_source = {
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        state
-            .active_memories_of(scope.bot)
+        active_memories
             .into_iter()
             .find(|entry| {
                 entry.scope == neha::memory::MemoryScope::Group

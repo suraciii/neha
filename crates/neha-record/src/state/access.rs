@@ -66,6 +66,8 @@ pub enum ReadEntity {
     VaultRequest(Id),
     /// A Question card.
     Question(Id),
+    /// A Bot Memory entry.
+    Memory(Id),
 }
 
 /// The entities a caller has made available to point reads.
@@ -133,6 +135,11 @@ impl ReadSet {
     /// Allows one Vault request point read without replacing the set.
     pub fn insert_vault_request(&mut self, request: Id) {
         self.entities.insert(ReadEntity::VaultRequest(request));
+    }
+
+    /// Allows one Memory point read without replacing the set.
+    pub fn insert_memory(&mut self, memory: Id) {
+        self.entities.insert(ReadEntity::Memory(memory));
     }
 
     /// Allows one Standing Work firing-history point read without replacing the set.
@@ -1574,6 +1581,10 @@ define_state_access! {
     hmap compactions : Compactions, (Id, Option<Id>, Id) => CompactionView {
         get compaction; insert insert_compaction; retain retain_compactions;
     } |key: &(Id, Option<Id>, Id)| ReadEntity::Compaction(*key);
+    hmap memories : Memories, Id => super::MemoryView {
+        get memory; mut memory_mut; iter memories; entries memory_entries;
+        insert insert_memory; remove remove_memory; retain retain_memories;
+    } |key: &Id| ReadEntity::Memory(*key);
     btree tasks : Tasks, Id => super::TaskView {
         get task; mut task_mut; iter tasks; entries task_entries; insert insert_task;
         retain retain_tasks;
@@ -1600,10 +1611,6 @@ define_state_access! {
     vec plugins : Plugins, Id => super::PluginView {
         get plugin; mut plugin_mut; iter plugins;
         push push_plugin; remove remove_plugin; retain retain_plugins;
-    };
-    vec memories : Memories, Id => super::MemoryView {
-        get memory; mut memory_mut; iter memories;
-        push push_memory; remove remove_memory; retain retain_memories; update_where update_memories_where;
     };
     vec vault : VaultEntries, Id => super::VaultView {
         get vault_entry; mut vault_entry_mut; iter vault;
@@ -1719,6 +1726,34 @@ impl<'a> OverlayState<'a> {
     /// Makes preloaded Pages readable alongside Hot base state.
     pub fn use_preloaded_pages(&mut self, pages: &'a HashMap<Id, PageRecord>) {
         self.pages.use_preloaded(pages);
+    }
+
+    /// Makes preloaded Page ACLs readable and iterable (for `UserRemoved` ACL sync).
+    pub fn use_preloaded_page_acls(&mut self, page_acls: &'a HashMap<Id, PageAcl>) {
+        self.page_acls.use_preloaded_iterable(page_acls);
+    }
+
+    /// Makes preloaded Tasks readable and iterable alongside Hot base state.
+    pub fn use_preloaded_tasks(&mut self, tasks: &'a BTreeMap<Id, super::TaskView>) {
+        self.tasks.use_preloaded(tasks);
+    }
+
+    /// Makes preloaded Approvals readable and iterable alongside Hot base state.
+    pub fn use_preloaded_approvals(&mut self, approvals: &'a HashMap<Id, super::ApprovalView>) {
+        self.approvals.use_preloaded(approvals);
+    }
+
+    /// Makes preloaded Memories readable alongside Hot base state.
+    pub fn use_preloaded_memories(&mut self, memories: &'a HashMap<Id, super::MemoryView>) {
+        self.memories.use_preloaded(memories);
+    }
+
+    /// Makes preloaded Vault requests readable and iterable alongside Hot base state.
+    pub fn use_preloaded_vault_requests(
+        &mut self,
+        vault_requests: &'a HashMap<Id, VaultRequestView>,
+    ) {
+        self.vault_requests.use_preloaded_iterable(vault_requests);
     }
 
     /// Makes preloaded terminal Runs readable alongside Hot active Runs.

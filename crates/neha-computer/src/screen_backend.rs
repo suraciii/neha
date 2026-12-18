@@ -369,9 +369,7 @@ impl Desktops {
             ScreenCommand::BrowserNavigate { .. }
             | ScreenCommand::BrowserSnapshot { .. }
             | ScreenCommand::BrowserAct { .. } => {
-                return self
-                    .perform_browser(bot, bot_folder, display_number, command)
-                    .await;
+                return self.perform_browser(bot, bot_folder, command).await;
             }
             #[cfg(not(feature = "daemon"))]
             ScreenCommand::BrowserNavigate { .. }

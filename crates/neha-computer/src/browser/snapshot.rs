@@ -84,6 +84,12 @@ pub struct SnapshotData {
     /// How many of them were hidden.
     #[serde(default)]
     pub hidden: usize,
+    /// How many `<iframe>` or `<frame>` elements the snapshot traversal saw.
+    ///
+    /// Frame documents are not part of this snapshot; the count tells the
+    /// Model to reach for `screen_act` or `screenshot` when it needs them.
+    #[serde(default)]
+    pub iframes: usize,
     /// A bounded visible-text excerpt of the page.
     #[serde(default)]
     pub text: String,
@@ -177,6 +183,12 @@ pub fn format_snapshot_with_limit(
             ));
         }
     }
+    if data.iframes > 0 {
+        header.push_str(&format!(
+            "\nIframes: {} (content inside frames is not included; use screen_act or a screenshot to inspect it)",
+            data.iframes
+        ));
+    }
 
     let returned_visible = data
         .elements
@@ -194,7 +206,9 @@ pub fn format_snapshot_with_limit(
         None => data
             .elements
             .iter()
-            .filter(|element| !element.hidden)
+            // A hidden file input is a usable upload target; it stays in the
+            // snapshot with its `@eN` ref and a `[hidden]` marker.
+            .filter(|element| !element.hidden || is_hidden_file_input(element))
             .collect(),
     };
 
@@ -223,7 +237,7 @@ pub fn format_snapshot_with_limit(
             selected.iter().filter(|element| !element.hidden).count(),
             visible_total
         ));
-    } else if visible_total == 0 {
+    } else if visible_total == 0 && !selected.iter().any(|element| is_hidden_file_input(element)) {
         let text = clean(&data.text, MAX_TEXT_CHARS);
         let mut output = header;
         output.push_str("\nNo interactive controls found on this page.");
@@ -277,7 +291,9 @@ pub fn format_snapshot_with_limit(
         output.push('\n');
         output.push_str(&line);
         rendered += 1;
-        if !element.hidden && valid_browser_ref(&element.reference) {
+        if (!element.hidden || is_hidden_file_input(element))
+            && valid_browser_ref(&element.reference)
+        {
             valid_refs.insert(element.reference.clone());
         }
     }
@@ -340,7 +356,7 @@ fn render_element(element: &SnapshotElement, include_context: bool) -> String {
         role
     };
     let name = clean(&element.name, MAX_NAME_CHARS);
-    let mut line = if element.hidden {
+    let mut line = if element.hidden && !is_hidden_file_input(element) {
         // A hidden control has no usable ref: it may appear in a filtered
         // query for diagnostics, but actions cannot target it.
         format!("{role} {name:?}")
@@ -397,6 +413,11 @@ fn render_element(element: &SnapshotElement, include_context: bool) -> String {
         line.push_str(&format!(" in: {context}"));
     }
     line
+}
+
+/// Whether a hidden control is still a usable upload target.
+fn is_hidden_file_input(element: &SnapshotElement) -> bool {
+    element.hidden && element.role == "file_input" && !element.disabled
 }
 
 /// Collapses whitespace and control characters into single spaces and bounds
@@ -486,8 +507,44 @@ mod tests {
             total: 5,
             visible: 5,
             hidden: 0,
+            iframes: 0,
             text: "Welcome back. Sign in to continue.".to_owned(),
         }
+    }
+
+    #[test]
+    fn a_snapshot_reports_iframes_and_keeps_hidden_file_inputs_usable() {
+        let mut data = SnapshotData {
+            url: "https://example.com/upload".to_owned(),
+            title: "Upload".to_owned(),
+            origin: "https://example.com".to_owned(),
+            elements: vec![SnapshotElement {
+                hidden: true,
+                ..element("@e1", "file_input", "Upload")
+            }],
+            total: 1,
+            hidden: 1,
+            visible: 0,
+            iframes: 2,
+            text: String::new(),
+        };
+        assert!(is_hidden_file_input(&data.elements[0]));
+        let formatted = format_snapshot(&data, &[], None);
+        assert!(formatted.text.contains("Iframes: 2"), "{}", formatted.text);
+        assert!(
+            formatted
+                .text
+                .contains("@e1 file_input \"Upload\" [hidden]"),
+            "a hidden file input keeps a usable ref: {}",
+            formatted.text
+        );
+        assert!(formatted.valid_refs.contains("@e1"));
+
+        // A disabled hidden file input is neither listed nor usable.
+        data.elements[0].disabled = true;
+        let disabled = format_snapshot(&data, &[], None);
+        assert!(!disabled.text.contains("@e1"), "{}", disabled.text);
+        assert!(disabled.valid_refs.is_empty());
     }
 
     #[test]

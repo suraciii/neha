@@ -146,47 +146,6 @@ pub struct StoredEntityRow {
     pub updated_seq: i64,
 }
 
-/// One stored `proj_tasks` row read for Hot `State::tasks` hydration.
-#[derive(Clone, Debug)]
-pub struct StoredTaskRow {
-    pub task_id: String,
-    pub group_id: String,
-    pub root_message_id: String,
-    pub thread_id: String,
-    pub owner_id: String,
-    pub assignee_id: Option<String>,
-    pub state: String,
-    pub active_run_id: Option<String>,
-    pub claimed_by_id: Option<String>,
-    pub created: i64,
-    pub changed_seq: i64,
-    pub tags_json: String,
-    pub needs_json: String,
-}
-
-/// One stored `proj_pages` row read for Hot `State::page_acls` hydration.
-#[derive(Clone, Debug)]
-pub struct StoredPageAclRow {
-    pub page_id: String,
-    pub owner_id: String,
-    pub access: String,
-    pub chat_id: String,
-    pub bot_id: String,
-    pub read_only: i64,
-    pub seq: i64,
-}
-
-/// One stored `proj_approvals` row read for Hot `State::approvals` hydration.
-#[derive(Clone, Debug)]
-pub struct StoredApprovalRow {
-    pub approval_id: String,
-    pub run_id: String,
-    pub decided: Option<i64>,
-    pub expired: i64,
-    pub seq: i64,
-    pub card_json: String,
-}
-
 /// One active `proj_runs` row read for Hot active-run `steps`, `actions`, and
 /// `screenshot_generations` hydration.
 #[derive(Clone, Debug)]
@@ -198,15 +157,34 @@ pub struct StoredActiveRunChildrenRow {
     pub actions_json: String,
 }
 
+/// One active non-persistent `vault_requests` grant read for Hot
+/// `State::vault_run_grants` hydration.
+#[derive(Clone, Debug)]
+pub struct StoredVaultRunGrantRow {
+    pub run_id: String,
+    pub entry_id: String,
+}
+
 /// Authoritative projection rows read inside the same cold-open snapshot as
-/// `space_entities` to hydrate the Hot collections without entity duplication.
+/// `space_entities` to hydrate active-run state and Batch 1 core runtime
+/// entities (`bots`, `computers`, `computer_grants`, `chats`, `groups`,
+/// `group_members`, `boards`, `board_grants`, `standing_works`) without
+/// duplicating large collections (`tasks`, `approvals`, `page_acls`,
+/// `memories`, `vault_requests`, `vault_uses`) into Hot memory.
 #[derive(Clone, Debug, Default)]
 pub struct HotProjectionRows {
-    pub tasks: Vec<StoredTaskRow>,
-    pub pages: Vec<StoredPageAclRow>,
-    pub approvals: Vec<StoredApprovalRow>,
     pub active_runs: Vec<StoredActiveRunChildrenRow>,
     pub active_run_actions: Vec<crate::projection::ActionRow>,
+    pub vault_run_grants: Vec<StoredVaultRunGrantRow>,
+    pub bots: Vec<crate::projection::BotRow>,
+    pub computers: Vec<crate::projection::ComputerRow>,
+    pub computer_grants: Vec<crate::projection::ComputerGrantRow>,
+    pub chats: Vec<crate::projection::ChatRow>,
+    pub groups: Vec<crate::projection::GroupRow>,
+    pub group_members: Vec<crate::projection::GroupMemberRow>,
+    pub boards: Vec<crate::projection::BoardRow>,
+    pub board_grants: Vec<crate::projection::BoardGrantRow>,
+    pub standing_works: Vec<crate::projection::StandingWorkRow>,
 }
 
 /// A consistent snapshot of the cursor, trust markers, and required DTO rows.
@@ -964,85 +942,21 @@ mod tests {
                 if reason.contains("proj_run_actions") && reason.contains("ahead of projection_seq")
         ));
 
-        // Ahead-of-cursor proj_tasks, proj_pages, proj_approvals, and column/JSON
-        // mismatch on proj_approvals all fail closed to Rebuild.
-        let ahead_task = StoredTaskRow {
-            task_id: neha::id::Id::new().to_string(),
-            group_id: neha::id::Id::new().to_string(),
-            root_message_id: neha::id::Id::new().to_string(),
-            thread_id: neha::id::Id::new().to_string(),
-            owner_id: owner.to_string(),
-            assignee_id: None,
-            state: "ready".to_owned(),
-            active_run_id: None,
-            claimed_by_id: None,
-            created: 0,
-            changed_seq: 6,
-            tags_json: "[]".to_owned(),
-            needs_json: "[]".to_owned(),
+        // Corrupt vault_run_grants rows fail closed to Rebuild.
+        let invalid_grant = StoredVaultRunGrantRow {
+            run_id: "not-a-uuid".to_owned(),
+            entry_id: neha::id::Id::new().to_string(),
         };
         assert!(matches!(
             make_metadata(
                 vec![settings_row(5)],
                 HotProjectionRows {
-                    tasks: vec![ahead_task],
+                    vault_run_grants: vec![invalid_grant],
                     ..HotProjectionRows::default()
                 },
             )
             .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
-            HydratedProjectionTrust::Rebuild(ref reason)
-                if reason.contains("proj_tasks") && reason.contains("ahead of projection_seq")
-        ));
-
-        let ahead_page = StoredPageAclRow {
-            page_id: neha::id::Id::new().to_string(),
-            owner_id: owner.to_string(),
-            access: serde_json::json!({"kind": "space"}).to_string(),
-            chat_id: chat.to_string(),
-            bot_id: bot.to_string(),
-            read_only: 0,
-            seq: 6,
-        };
-        assert!(matches!(
-            make_metadata(
-                vec![settings_row(5)],
-                HotProjectionRows {
-                    pages: vec![ahead_page],
-                    ..HotProjectionRows::default()
-                },
-            )
-            .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
-            HydratedProjectionTrust::Rebuild(ref reason)
-                if reason.contains("proj_pages") && reason.contains("ahead of projection_seq")
-        ));
-
-        let approval_id = neha::id::Id::new();
-        let mismatched_approval = StoredApprovalRow {
-            approval_id: approval_id.to_string(),
-            run_id: active_run_id.to_string(),
-            decided: None,
-            expired: 0,
-            seq: 5,
-            card_json: serde_json::json!({
-                "approval": approval_id,
-                "run": active_run_id,
-                "decided": true,
-                "expired": false,
-                "seq": "5"
-            })
-            .to_string(),
-        };
-        assert!(matches!(
-            make_metadata(
-                vec![settings_row(5)],
-                HotProjectionRows {
-                    approvals: vec![mismatched_approval],
-                    ..HotProjectionRows::default()
-                },
-            )
-            .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
-            HydratedProjectionTrust::Rebuild(ref reason)
-                if reason.contains("proj_approvals") && reason.contains("disagrees")
+            HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("vault_requests")
         ));
 
         let corrupt_answer = StoredEntityRow {

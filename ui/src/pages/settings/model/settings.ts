@@ -359,7 +359,7 @@ export function createSettings(deps: SettingsDeps) {
   // General owns its Retry. Only an unknown deployment that resolves Local
   // needs the invitation follow-up; Members keeps its own Users read and Retry.
   async function refreshGeneral(): Promise<boolean> {
-    const unknown = state.deployment === null;
+    const unknown = untrack(() => state.deployment === null);
     const ready = await refreshSpacePolicies();
     if (ready && unknown) await refreshInvitations();
     return ready;
@@ -369,7 +369,7 @@ export function createSettings(deps: SettingsDeps) {
   // invitation list, so the section stays idle for that reader.
   async function refreshInvitations(): Promise<void> {
     const request = ++invitationsRequest;
-    if (!untrack(account)?.is_admin) {
+    if (!untrack(() => account()?.is_admin)) {
       patch({ invitations: [], invitationsStatus: "idle" });
       return;
     }
@@ -1096,16 +1096,17 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshMyUsage(period?: UsagePeriod, kind?: UsageKind): Promise<void> {
     const request = ++myUsageRequest;
-    const activePeriod = period ?? state.usagePeriod;
-    const activeKind = kind ?? state.myUsageKind;
+    const [currentPeriod, currentKind] = untrack(
+      () => [state.usagePeriod, state.myUsageKind] as const,
+    );
+    const activePeriod = period ?? currentPeriod;
+    const activeKind = kind ?? currentKind;
     // The selection and its results are one snapshot. A failed request must
     // never leave the previous bill under a different period or family.
     patch({
       usagePeriod: activePeriod,
       myUsageKind: activeKind,
-      ...(activePeriod !== state.usagePeriod || activeKind !== state.myUsageKind
-        ? { myUsage: null }
-        : {}),
+      ...(activePeriod !== currentPeriod || activeKind !== currentKind ? { myUsage: null } : {}),
       myUsageStatus: "loading",
     });
     try {
@@ -1125,11 +1126,12 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshSpaceUsage(period?: UsagePeriod): Promise<void> {
     const request = ++spaceUsageRequest;
-    if (!account()?.is_admin) {
+    if (!untrack(() => account()?.is_admin)) {
       patch({ spaceUsage: null, spaceUsageStatus: "idle" });
       return;
     }
-    const activePeriod = period ?? state.spaceUsagePeriod;
+    const currentPeriod = untrack(() => state.spaceUsagePeriod);
+    const activePeriod = period ?? currentPeriod;
     // A same-period refresh keeps the last successful answer while it runs and
     // if it fails; the section marks the retry without relabelling another
     // period's figures. A new period clears first. The session and Space reset
@@ -1137,7 +1139,7 @@ export function createSettings(deps: SettingsDeps) {
     // switch.
     patch({
       spaceUsagePeriod: activePeriod,
-      ...(activePeriod === state.spaceUsagePeriod ? {} : { spaceUsage: null }),
+      ...(activePeriod === currentPeriod ? {} : { spaceUsage: null }),
       spaceUsageStatus: "loading",
     });
     try {
@@ -1156,7 +1158,7 @@ export function createSettings(deps: SettingsDeps) {
 
   async function refreshSpaceQuota(): Promise<void> {
     const request = ++spaceQuotaRequest;
-    if (!account()?.is_admin) {
+    if (!untrack(() => account()?.is_admin)) {
       patch({ spaceQuota: null, spaceQuotaStatus: "idle" });
       return;
     }
@@ -1230,7 +1232,8 @@ export function createSettings(deps: SettingsDeps) {
   async function refreshAdminComputers(): Promise<void> {
     const request = ++adminComputersRequest;
     if (!untrack(canReadAdminComputers)) {
-      if (!untrack(account)?.is_admin) patch({ adminComputers: [], adminComputersStatus: "idle" });
+      if (!untrack(() => account()?.is_admin))
+        patch({ adminComputers: [], adminComputersStatus: "idle" });
       return;
     }
     patch({ adminComputersStatus: "loading" });

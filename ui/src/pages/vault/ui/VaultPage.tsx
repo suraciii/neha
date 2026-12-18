@@ -175,10 +175,13 @@ export default function VaultPage(props: VaultPageProps) {
   createEffect(
     () => {
       const id = openId();
-      return id !== null && entryOf(id) === null;
+      return !workspace.busy() && id !== null && entryOf(id) === null;
     },
     (missing) => {
-      if (missing) openList();
+      if (missing) {
+        workspace.clearError();
+        setView({ kind: "list" });
+      }
     },
   );
 

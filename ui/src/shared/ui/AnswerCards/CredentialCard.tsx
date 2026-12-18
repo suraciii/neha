@@ -153,7 +153,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
       }
       if (wasPending && !pending) {
         clearDraftSecrets();
-        props.onSubmitReset?.(props.request.request);
+        props.onSubmitReset?.(untrack(() => props.request.request));
         props.onClose();
       }
       wasPending = pending;

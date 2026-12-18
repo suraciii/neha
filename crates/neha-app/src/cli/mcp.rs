@@ -331,6 +331,10 @@ fn mcp_oauth_show_lines(result: &McpOAuthInfoResult) -> Vec<String> {
         "  registration_supported: {}",
         result.registration_supported
     ));
+    lines.push(format!(
+        "  client_id_metadata_document_supported: {}",
+        result.client_id_metadata_document_supported
+    ));
     lines.push(format!("  sign_in_ready: {}", result.sign_in_ready));
     if let Some(reason) = result.reason {
         lines.push(format!("  reason: {}", mcp_oauth_reason_label(reason)));
@@ -1903,6 +1907,7 @@ mod tests {
                 "  issuer: https://auth.example.com".to_owned(),
                 "  redirect_uri: https://neha.example.com/api/mcp/signin/key/callback".to_owned(),
                 "  registration_supported: false".to_owned(),
+                "  client_id_metadata_document_supported: false".to_owned(),
                 "  sign_in_ready: false".to_owned(),
                 "  reason: client_required".to_owned(),
                 "  oauth_client: none".to_owned(),
@@ -1921,6 +1926,7 @@ mod tests {
         info.url = "https://mcp.example.com/mcp\n".to_owned();
         info.issuer = "https://auth.example.com\u{001b}[2J".to_owned();
         info.registration_supported = true;
+        info.client_id_metadata_document_supported = true;
         let server = info.server;
         let lines = mcp_oauth_show_lines(&info);
         assert_eq!(
@@ -1931,6 +1937,7 @@ mod tests {
                 "  issuer: https://auth.example.com\\u{001b}[2J".to_owned(),
                 "  redirect_uri: https://neha.example.com/api/mcp/signin/key/callback".to_owned(),
                 "  registration_supported: true".to_owned(),
+                "  client_id_metadata_document_supported: true".to_owned(),
                 "  sign_in_ready: true".to_owned(),
                 "  oauth_client: deployment".to_owned(),
                 "    client_id: client.example.com".to_owned(),

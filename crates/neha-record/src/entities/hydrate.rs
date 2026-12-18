@@ -10,23 +10,22 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    ComputerSharing, PageAccess, PlanEntry, RunReply, RunStatus, SkippedCall, SshComputerConfig,
-    TaskState,
+    ComputerSharing, GroupMemberRef, GroupRole, PlanEntry, RunReply, RunStatus, SkippedCall,
+    SshComputerConfig,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
 use crate::projection::{HotProjectionRows, StoredEntityRow};
 use crate::state::{
-    AccessView, ActionView, ApprovalView, BotView, ChatView, ComputerView, GroupView,
-    McpServerView, MemoryView, ModelView, PageAcl, PluginView, ProviderView, QuestionView,
+    AccessView, ActionView, BoardView, BotView, ChatStatus, ChatView, ComputerView,
+    GroupMemberView, GroupView, McpServerView, ModelView, PluginView, ProviderView, QuestionView,
     RuleView, RunUsage, RunView, SkillView, StandingWorkView, State, StateCollections as _,
-    StepView, TaskView, UserView, VaultRequestView, VaultView,
+    StepView, UserView, VaultView,
 };
 
 use super::dto::{
-    ActionDto, ApprovalCardDto, ENTITY_DTO_VERSION, EntityKindName, EntityPayload, RunAnswerKind,
-    StepDto,
+    ActionDto, ENTITY_DTO_VERSION, EntityKindName, EntityPayload, RunAnswerKind, StepDto,
 };
 
 /// Builds the durable view one recorded Computer describes.
@@ -151,7 +150,6 @@ pub fn hydrate_hot_state_checked(
     let mut skills: Vec<(u32, SkillView)> = Vec::new();
     let mut mcps: Vec<(u32, McpServerView)> = Vec::new();
     let mut plugins: Vec<(u32, PluginView)> = Vec::new();
-    let mut memories: Vec<(u32, MemoryView)> = Vec::new();
     let mut vault: Vec<(u32, VaultView)> = Vec::new();
 
     // Run child collections assembled after all ActiveRuns are decoded so row
@@ -171,10 +169,25 @@ pub fn hydrate_hot_state_checked(
                 "updated_seq is ahead of projection_seq".to_owned(),
             ));
         }
-        // Retired hot collections remain ignored on read so existing Spaces
-        // and N-1 rolling-upgrade writers hydrate cleanly without bumping the
-        // manifest version.
-        if matches!(row.kind.as_str(), "mcp_call" | "standing_admission") {
+        // Retired hot collections and canonical Batch 1 core entities (hydrated
+        // from their dedicated SQL tables via `hot_projections`) remain ignored
+        // in `space_entities` so existing Spaces and N-1 rolling-upgrade
+        // writers hydrate cleanly without bumping the manifest version.
+        if matches!(
+            row.kind.as_str(),
+            "mcp_call"
+                | "standing_admission"
+                | "memory"
+                | "vault_request"
+                | "vault_use"
+                | "bot"
+                | "computer"
+                | "computer_grant"
+                | "chat"
+                | "group"
+                | "board"
+                | "standing_work"
+        ) {
             continue;
         }
         let kind = EntityKindName::parse(&row.kind)
@@ -228,45 +241,10 @@ pub fn hydrate_hot_state_checked(
                 let view = UserView::from(dto);
                 state.users.insert(view.id, view);
             }
-            EntityPayload::Bot(dto) => {
-                let view = BotView::from(dto);
-                state.bots.insert(view.id, view);
-            }
-            EntityPayload::Computer(dto) => {
-                let id = dto.id;
-                let view = recorded_computer(
-                    id,
-                    dto.owner,
-                    dto.kind,
-                    dto.workspace.unwrap_or_default(),
-                    dto.name,
-                    dto.sharing,
-                    dto.space,
-                    dto.ssh,
-                    dto.execution_policy,
-                    dto.screen_geometry,
-                )
-                .map_err(|reason| invalid("computers", &id.to_string(), reason.to_owned()))?;
-                state.computers.insert(view.id, view);
-            }
-            EntityPayload::Chat(dto) => {
-                let failed = dto.failed;
-                let view = ChatView::from(dto);
-                let id = view.id;
-                state.chats.insert(id, view);
-                if failed {
-                    state.chat_runs.entry(id).or_default().failed = true;
-                }
-            }
-            EntityPayload::Group(dto) => {
-                let failed = dto.failed;
-                let view = GroupView::from(dto);
-                let id = view.id;
-                state.groups.insert(id, view);
-                if failed {
-                    state.chat_runs.entry(id).or_default().failed = true;
-                }
-            }
+            EntityPayload::Bot(_)
+            | EntityPayload::Computer(_)
+            | EntityPayload::Chat(_)
+            | EntityPayload::Group(_) => {}
             EntityPayload::Provider(dto) => {
                 let view = ProviderView::from(dto);
                 state.providers.insert(view.id, view);
@@ -295,19 +273,7 @@ pub fn hydrate_hot_state_checked(
                 let ordinal = dto.ordinal;
                 vault.push((ordinal, VaultView::from(dto)));
             }
-            EntityPayload::Memory(dto) => {
-                let ordinal = dto.ordinal;
-                memories.push((ordinal, MemoryView::from(dto)));
-            }
-            EntityPayload::Board(dto) => {
-                let failed = dto.failed;
-                let view = crate::state::BoardView::from(dto);
-                let id = view.board;
-                state.boards.insert(id, view);
-                if failed {
-                    state.chat_runs.entry(id).or_default().failed = true;
-                }
-            }
+            EntityPayload::Memory(_) | EntityPayload::Board(_) => {}
             EntityPayload::ActiveRun(dto) => {
                 if !dto.status.is_active() {
                     return Err(invalid(
@@ -516,10 +482,7 @@ pub fn hydrate_hot_state_checked(
                 }
                 state.questions.insert(view.question, view);
             }
-            EntityPayload::VaultRequest(dto) => {
-                let view = VaultRequestView::from(dto);
-                state.vault_requests.insert(view.request, view);
-            }
+            EntityPayload::VaultRequest(_) => {}
             EntityPayload::NotificationMute(dto) => {
                 state
                     .notification_mutes
@@ -537,9 +500,7 @@ pub fn hydrate_hot_state_checked(
             EntityPayload::PrimaryBotInitialized(dto) => {
                 state.primary_bot_initialized.insert(dto.user);
             }
-            EntityPayload::VaultUse(dto) => {
-                state.insert_vault_use((dto.entry, dto.computer));
-            }
+            EntityPayload::VaultUse(_) => {}
             EntityPayload::VaultLastUse(dto) => {
                 state.insert_vault_last_use(dto.entry, (dto.at, dto.bot));
             }
@@ -548,9 +509,7 @@ pub fn hydrate_hot_state_checked(
                     .first_use_allowed
                     .insert((dto.bot, dto.user, dto.computer));
             }
-            EntityPayload::ComputerGrant(dto) => {
-                state.computer_grants.insert((dto.computer, dto.bot));
-            }
+            EntityPayload::ComputerGrant(_) => {}
             EntityPayload::ScriptRun(dto) => {
                 state
                     .script_runs
@@ -582,27 +541,12 @@ pub fn hydrate_hot_state_checked(
             EntityPayload::ScreenMove(dto) => {
                 state.insert_screen_moved_from(dto.bot, dto.from_computer);
             }
-            EntityPayload::StandingWork(dto) => {
-                let view = StandingWorkView::from(dto);
-                state.standing_work.insert(view.work, view);
-            }
+            EntityPayload::StandingWork(_) => {}
         }
     }
 
-    // A grant lives in its request's answer and admits the entry while the Run
-    // works; rebuilding it from the requests keeps the admission across an
-    // entities-only cold open. A persistent grant's entry is already shared
-    // with the Bot, so admitting it to the Run changes nothing.
-    let run_grants: Vec<(Id, Id)> = state
-        .vault_requests
-        .values()
-        .filter(|request| !request.granted_persistent)
-        .filter_map(|request| request.granted_entry.map(|entry| (request.run, entry)))
-        .filter(|(run, _)| state.runs.contains_key(run))
-        .collect();
-    for grant in run_grants {
-        state.vault_run_grants.insert(grant);
-    }
+    // `vault_run_grants` is hydrated directly from `hot_projections.vault_run_grants`
+    // in `hydrate_hot_projections` below so `State::vault_requests` stays empty.
 
     if settings_count != 1 {
         return Err(format!(
@@ -630,9 +574,6 @@ pub fn hydrate_hot_state_checked(
 
     plugins.sort_by_key(|(ordinal, _)| *ordinal);
     state.plugins = plugins.into_iter().map(|(_, v)| v).collect();
-
-    memories.sort_by_key(|(ordinal, _)| *ordinal);
-    state.memories = memories.into_iter().map(|(_, v)| v).collect();
 
     vault.sort_by_key(|(ordinal, _)| *ordinal);
     state.vault = vault.into_iter().map(|(_, v)| v).collect();
@@ -683,10 +624,6 @@ fn hydrate_hot_projections(
         text.parse::<Id>()
             .map_err(|error| invalid(table, row_id, format!("{field} is not a valid id: {error}")))
     };
-    let parse_opt_id = |table: &str, row_id: &str, field: &str, text: Option<&str>| {
-        text.map(|value| parse_id(table, row_id, field, value))
-            .transpose()
-    };
     let check_seq = |table: &str, row_id: &str, field: &str, raw: i64| -> Result<Seq, String> {
         let seq = Seq::from_i64(raw)
             .ok_or_else(|| invalid(table, row_id, format!("{field} is not a valid cursor")))?;
@@ -701,118 +638,8 @@ fn hydrate_hot_projections(
         }
         Ok(seq)
     };
-    let parse_flag = |table: &str, row_id: &str, field: &str, raw: i64| match raw {
-        0 => Ok(false),
-        1 => Ok(true),
-        other => Err(invalid(
-            table,
-            row_id,
-            format!("{field} has invalid boolean flag {other}"),
-        )),
-    };
 
-    // 1. Tasks from proj_tasks.
-    for row in &hot_projections.tasks {
-        let changed_seq = check_seq("proj_tasks", &row.task_id, "changed_seq", row.changed_seq)?;
-        let task = parse_id("proj_tasks", &row.task_id, "task_id", &row.task_id)?;
-        let group = parse_id("proj_tasks", &row.task_id, "group_id", &row.group_id)?;
-        let root_message = parse_id(
-            "proj_tasks",
-            &row.task_id,
-            "root_message_id",
-            &row.root_message_id,
-        )?;
-        let thread = parse_id("proj_tasks", &row.task_id, "thread_id", &row.thread_id)?;
-        let owner = parse_id("proj_tasks", &row.task_id, "owner_id", &row.owner_id)?;
-        let assignee = parse_opt_id(
-            "proj_tasks",
-            &row.task_id,
-            "assignee_id",
-            row.assignee_id.as_deref(),
-        )?;
-        let active_run = parse_opt_id(
-            "proj_tasks",
-            &row.task_id,
-            "active_run_id",
-            row.active_run_id.as_deref(),
-        )?;
-        let claimed_by = parse_opt_id(
-            "proj_tasks",
-            &row.task_id,
-            "claimed_by_id",
-            row.claimed_by_id.as_deref(),
-        )?;
-        let task_state: TaskState =
-            serde_json::from_value(serde_json::Value::String(row.state.clone()))
-                .map_err(|error| invalid("proj_tasks", &row.task_id, format!("state: {error}")))?;
-        let created = Timestamp::from_microseconds(row.created).ok_or_else(|| {
-            invalid(
-                "proj_tasks",
-                &row.task_id,
-                "created is out of range".to_owned(),
-            )
-        })?;
-        let tags: Vec<String> = serde_json::from_str(&row.tags_json)
-            .map_err(|error| invalid("proj_tasks", &row.task_id, format!("tags_json: {error}")))?;
-        let needs: Vec<Id> = serde_json::from_str(&row.needs_json)
-            .map_err(|error| invalid("proj_tasks", &row.task_id, format!("needs_json: {error}")))?;
-        let view = TaskView {
-            task,
-            group,
-            root_message,
-            thread,
-            owner,
-            assignee,
-            tags,
-            needs,
-            state: task_state,
-            active_run,
-            claimed_by,
-            created,
-            changed_seq,
-        };
-        if state.tasks.insert(task, view).is_some() {
-            return Err(invalid(
-                "proj_tasks",
-                &row.task_id,
-                "duplicate task_id".to_owned(),
-            ));
-        }
-    }
-
-    // 2. Page ACLs from proj_pages.
-    for row in &hot_projections.pages {
-        let _seq = check_seq("proj_pages", &row.page_id, "seq", row.seq)?;
-        let page = parse_id("proj_pages", &row.page_id, "page_id", &row.page_id)?;
-        let owner = parse_id("proj_pages", &row.page_id, "owner_id", &row.owner_id)?;
-        let source_chat = parse_id("proj_pages", &row.page_id, "chat_id", &row.chat_id)?;
-        let bot = parse_id("proj_pages", &row.page_id, "bot_id", &row.bot_id)?;
-        let access: PageAccess = serde_json::from_str(&row.access)
-            .map_err(|error| invalid("proj_pages", &row.page_id, format!("access: {error}")))?;
-        let read_only = parse_flag("proj_pages", &row.page_id, "read_only", row.read_only)?;
-        if state
-            .page_acls
-            .insert(
-                page,
-                PageAcl {
-                    owner,
-                    access,
-                    source_chat,
-                    bot,
-                    read_only,
-                },
-            )
-            .is_some()
-        {
-            return Err(invalid(
-                "proj_pages",
-                &row.page_id,
-                "duplicate page_id".to_owned(),
-            ));
-        }
-    }
-
-    // 3. Active Run steps (from proj_runs) and actions + screenshot generations
+    // 1. Active Run steps (from proj_runs) and actions + screenshot generations
     //    (authoritatively from proj_run_actions, with legacy fallback to
     //    proj_runs.actions_json for in-flight N-1 runs across rolling upgrades).
     let mut seen_proj_runs = BTreeSet::new();
@@ -988,60 +815,621 @@ fn hydrate_hot_projections(
         ));
     }
 
-    // 4. Retained Approvals from proj_approvals.
-    let mut seen_approvals = HashSet::new();
-    for row in &hot_projections.approvals {
-        let seq = check_seq("proj_approvals", &row.approval_id, "seq", row.seq)?;
-        let approval_id = parse_id(
-            "proj_approvals",
-            &row.approval_id,
-            "approval_id",
-            &row.approval_id,
+    // 2. Active non-persistent Vault run grants from `vault_requests`.
+    for row in &hot_projections.vault_run_grants {
+        let run_id = parse_id("vault_requests", &row.run_id, "run_id", &row.run_id)?;
+        let entry_id = parse_id(
+            "vault_requests",
+            &row.entry_id,
+            "granted_entry_id",
+            &row.entry_id,
         )?;
-        if !seen_approvals.insert(approval_id) {
+        if active_runs.contains(&run_id) {
+            state.vault_run_grants.insert((run_id, entry_id));
+        }
+    }
+
+    let parse_scalar = |_table: &str, _row_id: &str, _field: &str, text: &str| {
+        serde_json::Value::String(text.to_owned())
+    };
+    let parse_timestamp = |table: &str, row_id: &str, field: &str, micros: i64| {
+        Timestamp::from_microseconds(micros)
+            .ok_or_else(|| invalid(table, row_id, format!("{field} is not a valid timestamp")))
+    };
+    let parse_bool = |table: &str, row_id: &str, field: &str, raw: i64| match raw {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(invalid(
+            table,
+            row_id,
+            format!("{field} has invalid boolean value {other}"),
+        )),
+    };
+    let parse_member = |table: &str,
+                        parent_id: &str,
+                        kind: &str,
+                        id_str: &str,
+                        role_str: &str,
+                        added_by: Option<&str>,
+                        subscription: Option<&str>,
+                        ordinal: i64|
+     -> Result<(i64, GroupMemberView), String> {
+        let member_id = parse_id(table, parent_id, "member_id", id_str)?;
+        let member = match kind {
+            "user" => GroupMemberRef::User { id: member_id },
+            "bot" => GroupMemberRef::Bot { id: member_id },
+            other => {
+                return Err(invalid(
+                    table,
+                    parent_id,
+                    format!("unknown member kind {other}"),
+                ));
+            }
+        };
+        let role: GroupRole =
+            serde_json::from_value(parse_scalar(table, parent_id, "role", role_str))
+                .map_err(|error| invalid(table, parent_id, format!("role: {error}")))?;
+        let added_by = added_by
+            .map(|text| parse_id(table, parent_id, "added_by", text))
+            .transpose()?;
+        let subscription = subscription
+            .map(|text| {
+                serde_json::from_value(parse_scalar(table, parent_id, "subscription", text))
+                    .map_err(|error| invalid(table, parent_id, format!("subscription: {error}")))
+            })
+            .transpose()?;
+        if ordinal < 0 {
             return Err(invalid(
-                "proj_approvals",
-                &row.approval_id,
-                "duplicate approval_id".to_owned(),
+                table,
+                parent_id,
+                format!("ordinal {ordinal} must be non-negative"),
             ));
         }
-        let run_id = parse_id("proj_approvals", &row.approval_id, "run_id", &row.run_id)?;
-        let decided = row
-            .decided
-            .map(|value| parse_flag("proj_approvals", &row.approval_id, "decided", value))
-            .transpose()?;
-        let expired = parse_flag("proj_approvals", &row.approval_id, "expired", row.expired)?;
-        let dto: ApprovalCardDto = serde_json::from_str(&row.card_json).map_err(|error| {
+        Ok((
+            ordinal,
+            GroupMemberView {
+                member,
+                added_by,
+                role,
+                subscription,
+            },
+        ))
+    };
+
+    // 3. Batch 1 canonical core entities (`bots`, `computers`,
+    //    `computer_grants`, `chats`, `groups`, `group_members`, `boards`,
+    //    `board_grants`, `standing_works`).
+    for row in &hot_projections.bots {
+        let id = parse_id("bots", &row.bot_id, "bot_id", &row.bot_id)?;
+        let owner = parse_id("bots", &row.bot_id, "owner_id", &row.owner_id)?;
+        let computer = parse_id("bots", &row.bot_id, "computer_id", &row.computer_id)?;
+        let chat = parse_id("bots", &row.bot_id, "chat_id", &row.chat_id)?;
+        let created = parse_timestamp("bots", &row.bot_id, "created", row.created)?;
+        let access = serde_json::from_str(&row.access_json)
+            .map_err(|error| invalid("bots", &row.bot_id, format!("access_json: {error}")))?;
+        let grants = serde_json::from_str(&row.grants_json)
+            .map_err(|error| invalid("bots", &row.bot_id, format!("grants_json: {error}")))?;
+        let read_grants = serde_json::from_str(&row.read_grants_json)
+            .map_err(|error| invalid("bots", &row.bot_id, format!("read_grants_json: {error}")))?;
+        let computer_access = serde_json::from_str(&row.computer_access_json).map_err(|error| {
             invalid(
-                "proj_approvals",
-                &row.approval_id,
-                format!("card_json: {error}"),
+                "bots",
+                &row.bot_id,
+                format!("computer_access_json: {error}"),
             )
         })?;
-        if dto.approval != approval_id
-            || dto.run != run_id
-            || dto.decided != decided
-            || dto.expired != expired
-            || dto.seq != seq
-        {
-            return Err(invalid(
-                "proj_approvals",
-                &row.approval_id,
-                "card_json disagrees with proj_approvals columns".to_owned(),
-            ));
+        let thinking = row
+            .thinking
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar("bots", &row.bot_id, "thinking", text))
+                    .map_err(|error| invalid("bots", &row.bot_id, format!("thinking: {error}")))
+            })
+            .transpose()?;
+        let model = row
+            .model_id
+            .as_deref()
+            .map(|text| parse_id("bots", &row.bot_id, "model_id", text))
+            .transpose()?;
+        let skills = serde_json::from_str(&row.skills_json)
+            .map_err(|error| invalid("bots", &row.bot_id, format!("skills_json: {error}")))?;
+        let mcps = serde_json::from_str(&row.mcps_json)
+            .map_err(|error| invalid("bots", &row.bot_id, format!("mcps_json: {error}")))?;
+        let picture = row
+            .picture_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text)
+                    .map_err(|error| invalid("bots", &row.bot_id, format!("picture_json: {error}")))
+            })
+            .transpose()?;
+        let response_mode = serde_json::from_value(parse_scalar(
+            "bots",
+            &row.bot_id,
+            "response_mode",
+            &row.response_mode,
+        ))
+        .map_err(|error| invalid("bots", &row.bot_id, format!("response_mode: {error}")))?;
+        let view = BotView {
+            id,
+            owner,
+            access,
+            manage_bots: parse_bool("bots", &row.bot_id, "manage_bots", row.manage_bots)?,
+            name: row.name.clone(),
+            description: row.description.clone(),
+            instructions: row.instructions.clone(),
+            workspace_dir: row.workspace_dir.clone(),
+            computer,
+            chat,
+            created,
+            full_access: parse_bool("bots", &row.bot_id, "full_access", row.full_access)?,
+            grants,
+            read_grants,
+            computer_access,
+            granted_computers: Vec::new(),
+            thinking,
+            model,
+            model_name: row.model_name.clone(),
+            skills,
+            mcps,
+            picture,
+            response_mode,
+            usage: Default::default(),
+        };
+        if state.bots.insert(id, view).is_some() {
+            return Err(invalid("bots", &row.bot_id, "duplicate bot_id".to_owned()));
         }
-        if !(decided.is_none() && !expired) && !active_runs.contains(&run_id) {
-            return Err(invalid(
-                "proj_approvals",
-                &row.approval_id,
-                "resolved approval does not belong to an active run".to_owned(),
-            ));
-        }
-        state.approvals.push(ApprovalView::from(dto));
     }
-    state
-        .approvals
-        .sort_by_key(|approval| (approval.seq, approval.approval));
+
+    for row in &hot_projections.computers {
+        let id = parse_id(
+            "computers",
+            &row.computer_id,
+            "computer_id",
+            &row.computer_id,
+        )?;
+        let owner = parse_id("computers", &row.computer_id, "owner_id", &row.owner_id)?;
+        let sharing: ComputerSharing = serde_json::from_value(parse_scalar(
+            "computers",
+            &row.computer_id,
+            "sharing",
+            &row.sharing,
+        ))
+        .map_err(|error| invalid("computers", &row.computer_id, format!("sharing: {error}")))?;
+        let ssh = row
+            .ssh_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid("computers", &row.computer_id, format!("ssh_json: {error}"))
+                })
+            })
+            .transpose()?;
+        let execution_policy = row
+            .execution_policy
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar(
+                    "computers",
+                    &row.computer_id,
+                    "execution_policy",
+                    text,
+                ))
+                .map_err(|error| {
+                    invalid(
+                        "computers",
+                        &row.computer_id,
+                        format!("execution_policy: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        let screen_geometry = row
+            .screen_geometry
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar(
+                    "computers",
+                    &row.computer_id,
+                    "screen_geometry",
+                    text,
+                ))
+                .map_err(|error| {
+                    invalid(
+                        "computers",
+                        &row.computer_id,
+                        format!("screen_geometry: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        let view = recorded_computer(
+            id,
+            owner,
+            row.kind.clone(),
+            row.workspace.clone().unwrap_or_default(),
+            row.name.clone(),
+            sharing,
+            parse_bool("computers", &row.computer_id, "is_space", row.is_space)?,
+            ssh,
+            execution_policy,
+            screen_geometry,
+        )
+        .map_err(|reason| invalid("computers", &row.computer_id, reason.to_owned()))?;
+        if state.computers.insert(id, view).is_some() {
+            return Err(invalid(
+                "computers",
+                &row.computer_id,
+                "duplicate computer_id".to_owned(),
+            ));
+        }
+    }
+
+    for row in &hot_projections.computer_grants {
+        let computer = parse_id(
+            "computer_grants",
+            &row.computer_id,
+            "computer_id",
+            &row.computer_id,
+        )?;
+        let bot = parse_id("computer_grants", &row.bot_id, "bot_id", &row.bot_id)?;
+        if !state.computer_grants.insert((computer, bot)) {
+            return Err(invalid(
+                "computer_grants",
+                &format!("{computer}:{bot}"),
+                "duplicate computer grant".to_owned(),
+            ));
+        }
+    }
+
+    for row in &hot_projections.chats {
+        let id = parse_id("chats", &row.chat_id, "chat_id", &row.chat_id)?;
+        let owner = parse_id("chats", &row.chat_id, "owner_id", &row.owner_id)?;
+        let bot = parse_id("chats", &row.chat_id, "bot_id", &row.bot_id)?;
+        let status: ChatStatus =
+            serde_json::from_value(parse_scalar("chats", &row.chat_id, "status", &row.status))
+                .map_err(|error| invalid("chats", &row.chat_id, format!("status: {error}")))?;
+        let active_run = row
+            .active_run_id
+            .as_deref()
+            .map(|text| parse_id("chats", &row.chat_id, "active_run_id", text))
+            .transpose()?;
+        let plan = row
+            .plan_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text)
+                    .map_err(|error| invalid("chats", &row.chat_id, format!("plan_json: {error}")))
+            })
+            .transpose()?;
+        let waiting = row
+            .waiting_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid("chats", &row.chat_id, format!("waiting_json: {error}"))
+                })
+            })
+            .transpose()?;
+        let failed = parse_bool("chats", &row.chat_id, "failed", row.failed)?;
+        let view = ChatView {
+            id,
+            owner,
+            bot,
+            status,
+            active_run,
+            plan,
+            waiting,
+            background: None,
+            last_message_preview: None,
+        };
+        if state.chats.insert(id, view).is_some() {
+            return Err(invalid(
+                "chats",
+                &row.chat_id,
+                "duplicate chat_id".to_owned(),
+            ));
+        }
+        if failed {
+            state.chat_runs.entry(id).or_default().failed = true;
+        }
+    }
+
+    let mut group_members: HashMap<Id, Vec<(i64, GroupMemberView)>> = HashMap::new();
+    let mut seen_group_members: HashSet<(Id, String, Id)> = HashSet::new();
+    for row in &hot_projections.group_members {
+        let group_id = parse_id("group_members", &row.group_id, "group_id", &row.group_id)?;
+        let (ordinal, member) = parse_member(
+            "group_members",
+            &row.group_id,
+            &row.member_kind,
+            &row.member_id,
+            &row.role,
+            row.added_by.as_deref(),
+            row.subscription.as_deref(),
+            row.ordinal,
+        )?;
+        if !seen_group_members.insert((group_id, row.member_kind.clone(), member.member.id())) {
+            return Err(invalid(
+                "group_members",
+                &row.group_id,
+                format!("duplicate group member {:?}", member.member),
+            ));
+        }
+        group_members
+            .entry(group_id)
+            .or_default()
+            .push((ordinal, member));
+    }
+
+    for row in &hot_projections.groups {
+        let id = parse_id("groups", &row.group_id, "group_id", &row.group_id)?;
+        let owner = parse_id("groups", &row.group_id, "owner_id", &row.owner_id)?;
+        let created = parse_timestamp("groups", &row.group_id, "created", row.created)?;
+        let everyone = row
+            .everyone_role
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar("groups", &row.group_id, "everyone_role", text))
+                    .map_err(|error| {
+                        invalid("groups", &row.group_id, format!("everyone_role: {error}"))
+                    })
+            })
+            .transpose()?;
+        let status: ChatStatus =
+            serde_json::from_value(parse_scalar("groups", &row.group_id, "status", &row.status))
+                .map_err(|error| invalid("groups", &row.group_id, format!("status: {error}")))?;
+        let active_runs = serde_json::from_str(&row.active_runs_json).map_err(|error| {
+            invalid(
+                "groups",
+                &row.group_id,
+                format!("active_runs_json: {error}"),
+            )
+        })?;
+        let deleted_bots = serde_json::from_str(&row.deleted_bots_json).map_err(|error| {
+            invalid(
+                "groups",
+                &row.group_id,
+                format!("deleted_bots_json: {error}"),
+            )
+        })?;
+        let board_id = row
+            .board_id
+            .as_deref()
+            .map(|text| parse_id("groups", &row.group_id, "board_id", text))
+            .transpose()?;
+        let canvas = row
+            .canvas_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid("groups", &row.group_id, format!("canvas_json: {error}"))
+                })
+            })
+            .transpose()?;
+        let failed = parse_bool("groups", &row.group_id, "failed", row.failed)?;
+        let mut members = group_members.remove(&id).unwrap_or_default();
+        members.sort_by_key(|(ordinal, _)| *ordinal);
+        let view = GroupView {
+            id,
+            owner,
+            name: row.name.clone(),
+            description: row.description.clone(),
+            created,
+            members: members.into_iter().map(|(_, m)| m).collect(),
+            everyone,
+            status,
+            active_runs,
+            deleted_bots,
+            background: None,
+            board_id,
+            canvas_present: None,
+            canvas,
+            last_message_preview: None,
+        };
+        if state.groups.insert(id, view).is_some() {
+            return Err(invalid(
+                "groups",
+                &row.group_id,
+                "duplicate group_id".to_owned(),
+            ));
+        }
+        if failed {
+            state.chat_runs.entry(id).or_default().failed = true;
+        }
+    }
+    if let Some((orphan_group, _)) = group_members.into_iter().next() {
+        return Err(invalid(
+            "group_members",
+            &orphan_group.to_string(),
+            format!("parent group {orphan_group} is missing"),
+        ));
+    }
+
+    let mut board_grants: HashMap<Id, Vec<(i64, GroupMemberView)>> = HashMap::new();
+    let mut seen_board_grants: HashSet<(Id, String, Id)> = HashSet::new();
+    for row in &hot_projections.board_grants {
+        let board_id = parse_id("board_grants", &row.board_id, "board_id", &row.board_id)?;
+        let (ordinal, grant) = parse_member(
+            "board_grants",
+            &row.board_id,
+            &row.principal_kind,
+            &row.principal_id,
+            &row.role,
+            row.added_by.as_deref(),
+            row.subscription.as_deref(),
+            row.ordinal,
+        )?;
+        if !seen_board_grants.insert((board_id, row.principal_kind.clone(), grant.member.id())) {
+            return Err(invalid(
+                "board_grants",
+                &row.board_id,
+                format!("duplicate board grant {:?}", grant.member),
+            ));
+        }
+        board_grants
+            .entry(board_id)
+            .or_default()
+            .push((ordinal, grant));
+    }
+
+    for row in &hot_projections.boards {
+        let board = parse_id("boards", &row.board_id, "board_id", &row.board_id)?;
+        let owner = parse_id("boards", &row.board_id, "owner_id", &row.owner_id)?;
+        let claimants = serde_json::from_str(&row.claimants_json).map_err(|error| {
+            invalid("boards", &row.board_id, format!("claimants_json: {error}"))
+        })?;
+        let tags = serde_json::from_str(&row.tags_json)
+            .map_err(|error| invalid("boards", &row.board_id, format!("tags_json: {error}")))?;
+        let created = parse_timestamp("boards", &row.board_id, "created", row.created)?;
+        let standalone = parse_bool("boards", &row.board_id, "standalone", row.standalone)?;
+        let everyone = row
+            .everyone_role
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar("boards", &row.board_id, "everyone_role", text))
+                    .map_err(|error| {
+                        invalid("boards", &row.board_id, format!("everyone_role: {error}"))
+                    })
+            })
+            .transpose()?;
+        let archived = parse_bool("boards", &row.board_id, "archived", row.archived)?;
+        let canvas = row
+            .canvas_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid("boards", &row.board_id, format!("canvas_json: {error}"))
+                })
+            })
+            .transpose()?;
+        let deleted_bots = serde_json::from_str(&row.deleted_bots_json).map_err(|error| {
+            invalid(
+                "boards",
+                &row.board_id,
+                format!("deleted_bots_json: {error}"),
+            )
+        })?;
+        let failed = parse_bool("boards", &row.board_id, "failed", row.failed)?;
+        let mut grants = board_grants.remove(&board).unwrap_or_default();
+        grants.sort_by_key(|(ordinal, _)| *ordinal);
+        let view = BoardView {
+            board,
+            owner,
+            name: row.name.clone(),
+            description: row.description.clone(),
+            claimants,
+            tags,
+            created,
+            standalone,
+            members: grants.into_iter().map(|(_, g)| g).collect(),
+            everyone,
+            archived,
+            canvas_present: None,
+            canvas,
+            deleted_bots,
+        };
+        if state.boards.insert(board, view).is_some() {
+            return Err(invalid(
+                "boards",
+                &row.board_id,
+                "duplicate board_id".to_owned(),
+            ));
+        }
+        if failed {
+            state.chat_runs.entry(board).or_default().failed = true;
+        }
+    }
+    if let Some((orphan_board, _)) = board_grants.into_iter().next() {
+        return Err(invalid(
+            "board_grants",
+            &orphan_board.to_string(),
+            format!("parent board {orphan_board} is missing"),
+        ));
+    }
+
+    for row in &hot_projections.standing_works {
+        let work = parse_id("standing_works", &row.work_id, "work_id", &row.work_id)?;
+        let bot = parse_id("standing_works", &row.work_id, "bot_id", &row.bot_id)?;
+        let conversation = parse_id(
+            "standing_works",
+            &row.work_id,
+            "conversation_id",
+            &row.conversation_id,
+        )?;
+        let creator = parse_id(
+            "standing_works",
+            &row.work_id,
+            "creator_id",
+            &row.creator_id,
+        )?;
+        let trigger = serde_json::from_str(&row.trigger_json).map_err(|error| {
+            invalid(
+                "standing_works",
+                &row.work_id,
+                format!("trigger_json: {error}"),
+            )
+        })?;
+        let prompt_author = row
+            .prompt_author_id
+            .as_deref()
+            .map(|text| parse_id("standing_works", &row.work_id, "prompt_author_id", text))
+            .transpose()?;
+        let next_due = row
+            .next_due
+            .map(|micros| parse_timestamp("standing_works", &row.work_id, "next_due", micros))
+            .transpose()?;
+        let failures = u32::try_from(row.failures).map_err(|_| {
+            invalid(
+                "standing_works",
+                &row.work_id,
+                format!("failures {} is out of range", row.failures),
+            )
+        })?;
+        let seq = check_seq("standing_works", &row.work_id, "seq", row.seq)?;
+        let trigger_generation = u64::try_from(row.trigger_generation).map_err(|_| {
+            invalid(
+                "standing_works",
+                &row.work_id,
+                format!(
+                    "trigger_generation {} is out of range",
+                    row.trigger_generation
+                ),
+            )
+        })?;
+        let last_failed_run = row
+            .last_failed_run_id
+            .as_deref()
+            .map(|text| parse_id("standing_works", &row.work_id, "last_failed_run_id", text))
+            .transpose()?;
+        let view = StandingWorkView {
+            work,
+            bot,
+            conversation,
+            creator,
+            name: row.name.clone(),
+            trigger,
+            prompt: row.prompt.clone(),
+            prompt_author,
+            time_zone: row.time_zone.clone(),
+            paused: parse_bool("standing_works", &row.work_id, "paused", row.paused)?,
+            done: parse_bool("standing_works", &row.work_id, "done", row.done)?,
+            next_due,
+            failures,
+            seq,
+            trigger_generation,
+            last_failed_run,
+            fingerprint: row.fingerprint.clone(),
+            can_manage: None,
+        };
+        if state.standing_work.insert(work, view).is_some() {
+            return Err(invalid(
+                "standing_works",
+                &row.work_id,
+                "duplicate work_id".to_owned(),
+            ));
+        }
+    }
 
     Ok(())
 }
@@ -1126,7 +1514,9 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
     check_eq!("chats", hydrated.chats, replayed.chats);
     check_eq!("groups", hydrated.groups, replayed.groups);
     check_eq!("group_order", hydrated.group_order, replayed.group_order);
-    check_eq!("tasks", hydrated.tasks, replayed.tasks);
+    if !hydrated.tasks.is_empty() {
+        return Err("entities-hydrated Hot State must not retain tasks".to_owned());
+    }
     check_eq!("boards", hydrated.boards, replayed.boards);
     check_eq!(
         "notification_mutes",
@@ -1149,7 +1539,9 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         hydrated.primary_bot_initialized,
         replayed.primary_bot_initialized
     );
-    check_eq!("page_acls", hydrated.page_acls, replayed.page_acls);
+    if !hydrated.page_acls.is_empty() {
+        return Err("entities-hydrated Hot State must not retain page_acls".to_owned());
+    }
 
     // Non-empty / failed ChatRuns entries must match across live Chats, Groups,
     // and standalone Boards.
@@ -1242,16 +1634,9 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
             .collect::<HashMap<_, _>>()
     );
 
-    let retained_approvals: Vec<ApprovalView> = replayed
-        .approvals
-        .iter()
-        .filter(|approval| {
-            approval.decided.is_none() && !approval.expired
-                || active_runs.contains_key(&approval.run)
-        })
-        .cloned()
-        .collect();
-    check_eq!("approvals", hydrated.approvals, retained_approvals);
+    if !hydrated.approvals.is_empty() {
+        return Err("entities-hydrated Hot State must not retain approvals".to_owned());
+    }
 
     let retained_questions: HashMap<Id, QuestionView> = replayed
         .questions
@@ -1260,17 +1645,17 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         .map(|(id, q)| (*id, q.clone()))
         .collect();
     check_eq!("questions", hydrated.questions, retained_questions);
-    check_eq!(
-        "vault_requests",
-        hydrated.vault_requests,
-        replayed.vault_requests
-    );
+    if !hydrated.vault_requests.is_empty() {
+        return Err("entities-hydrated Hot State must not retain vault_requests".to_owned());
+    }
 
     check_eq!("rules", hydrated.rules, replayed.rules);
     check_eq!("skills", hydrated.skills, replayed.skills);
     check_eq!("mcps", hydrated.mcps, replayed.mcps);
     check_eq!("plugins", hydrated.plugins, replayed.plugins);
-    check_eq!("memories", hydrated.memories, replayed.memories);
+    if !hydrated.memories.is_empty() {
+        return Err("entities-hydrated Hot State must not retain memories".to_owned());
+    }
     check_eq!("vault", hydrated.vault, replayed.vault);
     check_eq!(
         "standing_work",

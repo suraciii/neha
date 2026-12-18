@@ -3873,7 +3873,7 @@ async fn stop_computer_runs(
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
     for run in &runs {
-        let (mut ended, confirmation) = stop_end_events(context, run)?;
+        let (mut ended, confirmation) = stop_end_events(context, run).await?;
         confirmations.extend(maybe_settle_legacy_command(
             run.settles_command,
             run.command,
@@ -4097,6 +4097,19 @@ async fn computer_delete_with_space(
                 "revoke the Bot's Computer Grant before deleting it",
             ));
         }
+        kind
+    };
+    let pending_approvals = context
+        .store
+        .reader()
+        .pending_approvals(None, false)
+        .await
+        .map_err(store_error)?;
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         let active_run = state.runs.values().any(|run| {
             run.status.is_active()
                 && (run.computer == Some(computer)
@@ -4105,7 +4118,7 @@ async fn computer_delete_with_space(
                         .iter()
                         .any(|action| action.computer == Some(computer)))
         });
-        let pending_approval = state.approvals.iter().any(|approval| {
+        let pending_approval = pending_approvals.iter().any(|approval| {
             (approval.computer == computer || approval.transfer_from == Some(computer))
                 && approval.decided.is_none()
                 && !approval.expired
@@ -4122,8 +4135,7 @@ async fn computer_delete_with_space(
             };
             return Err(ApiError::invalid_argument(message));
         }
-        kind
-    };
+    }
     // A Hosted Computer's Workspace lives in its backend: a worker container's
     // volume or this process's sandbox. When neither is available the deletion
     // would skip the Supervisor, leave its Docker volume behind, and could

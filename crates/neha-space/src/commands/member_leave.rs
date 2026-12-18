@@ -16,7 +16,7 @@ use super::{
     mcp::mcp_remove,
     page::page_delete,
     providers::provider_remove,
-    stop_end_events,
+    stop_end_events, store_error,
     vault::vault_remove,
 };
 use crate::commands::bots::bot_delete_inner;
@@ -276,7 +276,7 @@ async fn remove_account_inner(
 
     // Pages move before their author Bot is deleted: Bot deletion removes its
     // editable Pages, while a transferred read-only archive survives.
-    for page in private_pages(&context, account.id, &solo_boards)? {
+    for page in private_pages(&context, account.id, &solo_boards).await? {
         page_delete(
             &context,
             account,
@@ -293,18 +293,29 @@ async fn remove_account_inner(
         #[cfg(feature = "test-support")]
         pause_page_transfer(account.id).await;
         let _library = context.locks.library().await;
-        for page in shared_pages(&context, account.id, &solo_boards)? {
+        for page in shared_pages(&context, account.id, &solo_boards).await? {
+            let view = context
+                .store
+                .reader()
+                .page_by_id(page)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ApiError::internal("a Page vanished during leave"))?;
             let (access, private) = {
                 let state = context
                     .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                let acl = state
-                    .page_acl(page)
-                    .ok_or_else(|| ApiError::internal("a Page vanished during leave"))?;
                 (
-                    acl.access.clone(),
-                    is_private_page_for_departure(&state, acl, account.id, &solo_boards),
+                    view.access.clone(),
+                    is_private_page_for_departure(
+                        &state,
+                        view.owner,
+                        &view.access,
+                        view.chat,
+                        account.id,
+                        &solo_boards,
+                    ),
                 )
             };
             if private {
@@ -593,15 +604,17 @@ fn is_solo_standalone_board(state: &crate::state::State, board: Id, account: Id)
 
 fn is_private_page_for_departure(
     state: &crate::state::State,
-    acl: &crate::state::PageAcl,
+    owner: Id,
+    access: &PageAccess,
+    source_chat: Id,
     account: Id,
     deleted_solo_boards: &std::collections::BTreeSet<Id>,
 ) -> bool {
-    acl.owner == account
-        && (acl.access == PageAccess::OwnerOnly
-            || (acl.access == PageAccess::Board
-                && (deleted_solo_boards.contains(&acl.source_chat)
-                    || is_solo_standalone_board(state, acl.source_chat, account))))
+    owner == account
+        && (*access == PageAccess::OwnerOnly
+            || (*access == PageAccess::Board
+                && (deleted_solo_boards.contains(&source_chat)
+                    || is_solo_standalone_board(state, source_chat, account))))
 }
 
 fn solo_standalone_boards(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
@@ -618,42 +631,67 @@ fn solo_standalone_boards(context: &CommandContext<'_>, account: Id) -> Result<V
     Ok(boards)
 }
 
-fn private_pages(
+async fn private_pages(
     context: &CommandContext<'_>,
     account: Id,
     deleted_solo_boards: &std::collections::BTreeSet<Id>,
 ) -> Result<Vec<Id>, ApiError> {
+    let owned = context
+        .store
+        .reader()
+        .pages_by_owner(account)
+        .await
+        .map_err(store_error)?;
     let state = context
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    let pages: Vec<Id> = state
-        .page_acls
-        .iter()
-        .filter_map(|(id, acl)| {
-            is_private_page_for_departure(&state, acl, account, deleted_solo_boards).then_some(*id)
+    let pages: Vec<Id> = owned
+        .into_iter()
+        .filter_map(|page| {
+            is_private_page_for_departure(
+                &state,
+                page.owner,
+                &page.access,
+                page.chat,
+                account,
+                deleted_solo_boards,
+            )
+            .then_some(page.id)
         })
         .collect::<Vec<_>>();
     Ok(pages)
 }
 
-fn shared_pages(
+async fn shared_pages(
     context: &CommandContext<'_>,
     account: Id,
     deleted_solo_boards: &std::collections::BTreeSet<Id>,
 ) -> Result<Vec<Id>, ApiError> {
+    let owned = context
+        .store
+        .reader()
+        .pages_by_owner(account)
+        .await
+        .map_err(store_error)?;
     let state = context
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    let pages: Vec<Id> = state
-        .page_acls
-        .iter()
-        .filter_map(|(id, acl)| {
-            (acl.owner == account
-                && !is_private_page_for_departure(&state, acl, account, deleted_solo_boards)
-                && !acl.read_only)
-                .then_some(*id)
+    let pages: Vec<Id> = owned
+        .into_iter()
+        .filter_map(|page| {
+            (page.owner == account
+                && !is_private_page_for_departure(
+                    &state,
+                    page.owner,
+                    &page.access,
+                    page.chat,
+                    account,
+                    deleted_solo_boards,
+                )
+                && !page.read_only)
+                .then_some(page.id)
         })
         .collect::<Vec<_>>();
     Ok(pages)
@@ -884,6 +922,12 @@ async fn stop_runs(
     // the Task or only the Bot. A claim whose Run already ended has no Run to
     // stop, so the Task is released explicitly; stopping only its children
     // would let the Task settle as completed from work nobody delivered.
+    let bound_tasks = context
+        .store
+        .reader()
+        .bound_tasks(None, None)
+        .await
+        .map_err(store_error)?;
     let (bots, claimed) = {
         let state = context
             .state
@@ -902,9 +946,8 @@ async fn stop_runs(
             })
             .map(|run| run.bot)
             .collect::<Vec<_>>();
-        let claimed = state
-            .tasks
-            .values()
+        let claimed = bound_tasks
+            .iter()
             .filter(|task| {
                 crate::board::is_bound(task.state)
                     && claim_accounts(task, claiming_bot_owner(&state, task))
@@ -933,6 +976,13 @@ async fn stop_runs(
     for bot in &bots {
         gates.push(context.runs.gate(*bot).await);
     }
+    let claimed_ids: Vec<Id> = claimed.iter().map(|(task, _, _)| *task).collect();
+    let fresh_tasks = context
+        .store
+        .reader()
+        .tasks_by_ids(&claimed_ids)
+        .await
+        .map_err(store_error)?;
     let (runs, released) = {
         let state = context
             .state
@@ -958,16 +1008,15 @@ async fn stop_runs(
         // in the meantime keeps the state it reached.
         let released = claimed
             .iter()
-            .filter(|(task, binding, bot)| {
-                state.tasks.get(task).is_some_and(|task| {
-                    crate::board::is_bound(task.state)
-                        && task.active_run == *binding
-                        && task.claimed_by == *bot
-                        && claim_accounts(task, claiming_bot_owner(&state, task))
-                            .any(|owner| owner == account)
-                })
+            .filter_map(|(task, binding, bot)| {
+                let current = fresh_tasks.get(task)?;
+                (crate::board::is_bound(current.state)
+                    && current.active_run == *binding
+                    && current.claimed_by == *bot
+                    && claim_accounts(current, claiming_bot_owner(&state, current))
+                        .any(|owner| owner == account))
+                .then_some((*task, current.owner))
             })
-            .map(|(task, _, _)| (*task, state.tasks[task].owner))
             .collect::<Vec<_>>();
         (runs, released)
     };
@@ -994,7 +1043,7 @@ async fn stop_runs(
     }
     let mut confirmations = Vec::new();
     for run in &runs {
-        let (mut ended, confirmation) = stop_end_events(context, run)?;
+        let (mut ended, confirmation) = stop_end_events(context, run).await?;
         confirmations.extend(super::maybe_settle_legacy_command(
             run.settles_command,
             run.command,

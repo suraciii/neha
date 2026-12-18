@@ -1560,7 +1560,7 @@ async fn deliver_page(
     let Some(connection) = result_connection(server, expected, delivery).await else {
         return;
     };
-    if !server.channels.enabled() || !page_readable(server, page.page, delivery.acting) {
+    if !server.channels.enabled() || !page_readable(server, page.page, delivery.acting).await {
         return;
     }
     if let Some(origin) = deep_link_origin(server) {
@@ -1588,7 +1588,7 @@ async fn deliver_page(
         let Some(current) = result_connection(server, &connection, delivery).await else {
             return;
         };
-        if !page_readable(server, page.page, delivery.acting) {
+        if !page_readable(server, page.page, delivery.acting).await {
             return;
         }
         let media = OutboundMedia {
@@ -1607,7 +1607,7 @@ async fn deliver_page(
     {
         return;
     }
-    if !page_readable(server, page.page, delivery.acting) {
+    if !page_readable(server, page.page, delivery.acting).await {
         return;
     }
     let summary = page_summary(server, page.page, delivery.acting).await;
@@ -1616,7 +1616,7 @@ async fn deliver_page(
     let Some(current) = result_connection(server, &connection, delivery).await else {
         return;
     };
-    if !page_readable(server, page.page, delivery.acting) {
+    if !page_readable(server, page.page, delivery.acting).await {
         return;
     }
     let text = page_fallback_text(&page.title, summary.as_deref());
@@ -1632,11 +1632,14 @@ async fn deliver_page(
 }
 
 /// Whether the acting User may read the Page right now.
-fn page_readable(server: &SpaceServer, page: Id, acting: Id) -> bool {
+async fn page_readable(server: &SpaceServer, page: Id, acting: Id) -> bool {
+    let Ok(Some(view)) = server.store.reader().page_by_id(page).await else {
+        return false;
+    };
     server
         .state
         .read()
-        .is_ok_and(|state| state.page_readable(page, acting))
+        .is_ok_and(|state| state.can_read_page(&view.access, view.owner, view.chat, acting))
 }
 
 /// Returns the text that opens one Page by its public HTTPS origin.
@@ -1660,7 +1663,7 @@ pub(crate) fn page_fallback_text(title: &str, summary: Option<&str>) -> String {
 
 /// Reads a short plain-text summary of the Page's current HTML body.
 async fn page_summary(server: &SpaceServer, page: Id, acting: Id) -> Option<String> {
-    if !page_readable(server, page, acting) {
+    if !page_readable(server, page, acting).await {
         return None;
     }
     let sha256 = {
@@ -1687,7 +1690,7 @@ async fn page_summary(server: &SpaceServer, page: Id, acting: Id) -> Option<Stri
     let bytes = server.blobs.get(&sha256).await.ok()?;
     // Access can be revoked while the blob read is in flight; never derive or
     // return a summary for a Page the acting User no longer reads.
-    if !page_readable(server, page, acting) {
+    if !page_readable(server, page, acting).await {
         return None;
     }
     let html = std::str::from_utf8(&bytes).ok()?;
@@ -1965,21 +1968,82 @@ struct ReadyWaiting {
     card: PendingCard,
 }
 
+/// SQL-loaded row for an Approval or Credential card so channel checks never
+/// read evicted Hot `State::approvals` / `State::vault_requests`.
+#[derive(Default)]
+struct CardFacts {
+    approval: Option<crate::state::ApprovalView>,
+    vault_request: Option<crate::state::VaultRequestView>,
+}
+
+async fn load_card_facts(server: &SpaceServer, card: &PendingCard) -> CardFacts {
+    match card {
+        PendingCard::Approval { approval, .. } => CardFacts {
+            approval: server
+                .store
+                .reader()
+                .approval_by_id(*approval)
+                .await
+                .ok()
+                .flatten(),
+            vault_request: None,
+        },
+        PendingCard::Credential { request, .. } => CardFacts {
+            approval: None,
+            vault_request: server
+                .store
+                .reader()
+                .vault_request(*request)
+                .await
+                .ok()
+                .flatten(),
+        },
+        PendingCard::Question { .. } | PendingCard::Takeover { .. } => CardFacts::default(),
+    }
+}
+
+#[cfg(test)]
+fn card_facts_from_state(state: &State, card: &PendingCard) -> CardFacts {
+    match card {
+        PendingCard::Approval { approval, .. } => CardFacts {
+            approval: state.approval(*approval).cloned(),
+            vault_request: None,
+        },
+        PendingCard::Credential { request, .. } => CardFacts {
+            approval: None,
+            vault_request: state.vault_requests.get(request).cloned(),
+        },
+        PendingCard::Question { .. } | PendingCard::Takeover { .. } => CardFacts::default(),
+    }
+}
+
 /// Whether `user` may answer one waiting card, from the same authority the
 /// client's attention list reads.
-fn waiting_user_allowed(state: &State, payload: &WaitingPayload, user: Id) -> bool {
-    pending_card_allowed(state, payload.chat, payload.run, &payload.card, user)
+fn waiting_user_allowed_with(
+    state: &State,
+    payload: &WaitingPayload,
+    user: Id,
+    facts: &CardFacts,
+) -> bool {
+    pending_card_allowed_with(state, payload.chat, payload.run, &payload.card, user, facts)
 }
 
 /// Whether `user` may answer one resolved card from the same authority the
 /// client's attention list reads, rechecked after an asynchronous wait.
-fn pending_card_allowed(state: &State, chat: Id, run: Id, card: &PendingCard, user: Id) -> bool {
+fn pending_card_allowed_with(
+    state: &State,
+    chat: Id,
+    run: Id,
+    card: &PendingCard,
+    user: Id,
+    facts: &CardFacts,
+) -> bool {
     match card {
         PendingCard::Approval { approval, .. } => {
-            let Some(view) = state
-                .approvals
-                .iter()
-                .find(|view| view.approval == *approval)
+            let Some(view) = facts
+                .approval
+                .as_ref()
+                .filter(|view| view.approval == *approval)
             else {
                 return false;
             };
@@ -2012,7 +2076,11 @@ fn pending_card_allowed(state: &State, chat: Id, run: Id, card: &PendingCard, us
             if state.container_kind(chat) != Some(ContainerKind::Chat) {
                 return false;
             }
-            let Some(view) = state.vault_requests.get(request) else {
+            let Some(view) = facts
+                .vault_request
+                .as_ref()
+                .filter(|view| view.request == *request)
+            else {
                 return false;
             };
             if !view.pending() || view.acting != user {
@@ -2049,10 +2117,16 @@ fn pending_card_allowed(state: &State, chat: Id, run: Id, card: &PendingCard, us
 /// A Chat delivers only to its acting User; a Group or Board enumerates the
 /// Users its Grants let answer. Credential and Takeover cards stay in private
 /// Chats.
+#[cfg(test)]
 fn waiting_recipients(state: &State, payload: &WaitingPayload) -> Vec<Id> {
+    let facts = card_facts_from_state(state, &payload.card);
+    waiting_recipients_with(state, payload, &facts)
+}
+
+fn waiting_recipients_with(state: &State, payload: &WaitingPayload, facts: &CardFacts) -> Vec<Id> {
     match state.container_kind(payload.chat) {
         Some(ContainerKind::Chat) => {
-            if waiting_user_allowed(state, payload, payload.acting) {
+            if waiting_user_allowed_with(state, payload, payload.acting, facts) {
                 vec![payload.acting]
             } else {
                 Vec::new()
@@ -2063,7 +2137,7 @@ fn waiting_recipients(state: &State, payload: &WaitingPayload) -> Vec<Id> {
                 .users
                 .keys()
                 .copied()
-                .filter(|user| waiting_user_allowed(state, payload, *user))
+                .filter(|user| waiting_user_allowed_with(state, payload, *user, facts))
                 .collect(),
             PendingCard::Credential { .. } | PendingCard::Takeover { .. } => Vec::new(),
         },
@@ -2092,8 +2166,7 @@ pub(crate) async fn container_source(server: &SpaceServer, chat: Id, run: Id, bo
                     .get(&chat)
                     .map(|board| board.name.clone())
                     .unwrap_or_else(|| "看板".to_owned());
-                let root = board_task_root(&state, chat, run);
-                (container, Some(label), bot_name, root)
+                (container, Some(label), bot_name, None)
             }
             Some(ContainerKind::Group) => {
                 let label = state
@@ -2109,6 +2182,11 @@ pub(crate) async fn container_source(server: &SpaceServer, chat: Id, run: Id, bo
             }
             None => (None, None, bot_name, None),
         }
+    };
+    let root = if container == Some(ContainerKind::Board) {
+        board_task_root(server, chat, run).await
+    } else {
+        root
     };
     match container {
         Some(ContainerKind::Chat) => bot_name,
@@ -2130,27 +2208,29 @@ pub(crate) async fn container_source(server: &SpaceServer, chat: Id, run: Id, bo
 
 /// Finds the root Message of the Task one Run works in a Board, when it names
 /// one.
-fn board_task_root(state: &State, chat: Id, run: Id) -> Option<Id> {
-    state
-        .tasks
-        .values()
-        .find(|task| task.group == chat && task.active_run == Some(run))
-        .or_else(|| {
-            let thread = state.runs.get(&run).and_then(|run| run.thread_id);
-            thread.and_then(|thread| {
-                state
-                    .tasks
-                    .values()
-                    .find(|task| task.group == chat && task.thread == thread)
-            })
-        })
-        .map(|task| task.root_message)
-        .or_else(|| {
+async fn board_task_root(server: &SpaceServer, chat: Id, run: Id) -> Option<Id> {
+    if let Ok(Some(task)) = server.store.reader().task_for_active_run(run).await
+        && task.group == chat
+    {
+        return Some(task.root_message);
+    }
+    let (thread, fallback) = server
+        .state
+        .read()
+        .ok()
+        .and_then(|state| {
             state
                 .runs
                 .get(&run)
-                .map(|run| run.thread_id.unwrap_or(run.message))
+                .map(|run| (run.thread_id, Some(run.thread_id.unwrap_or(run.message))))
         })
+        .unwrap_or((None, None));
+    if let Some(thread) = thread
+        && let Ok(Some(task)) = server.store.reader().task_for_thread(chat, thread).await
+    {
+        return Some(task.root_message);
+    }
+    fallback
 }
 
 /// Reads one Message's collapsed title from Hot state or the projection.
@@ -2192,11 +2272,12 @@ async fn enqueue_waiting(
     let Some(payload) = waiting_payload(server, event).await else {
         return;
     };
+    let facts = load_card_facts(server, &payload.card).await;
     let recipients = {
         let Ok(state) = server.state.read() else {
             return;
         };
-        waiting_recipients(&state, &payload)
+        waiting_recipients_with(&state, &payload, &facts)
     };
     if recipients.is_empty() {
         return;
@@ -2259,24 +2340,34 @@ async fn deliver_waiting_connection(
         return;
     };
     let mut ready = Vec::new();
+    let mut entry_facts = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.user != connection.user_id {
+            continue;
+        }
+        let facts = load_card_facts(server, &entry.payload.card).await;
+        entry_facts.push((entry, facts));
+    }
     {
         let Ok(state) = server.state.read() else {
             return;
         };
         let target_bot = connection.target_bot(&state);
-        for entry in entries {
-            if entry.user != connection.user_id {
-                continue;
-            }
-            if !waiting_user_allowed(&state, &entry.payload, entry.user) {
+        for (entry, facts) in entry_facts {
+            if !waiting_user_allowed_with(&state, &entry.payload, entry.user, &facts) {
                 continue;
             }
             let Some(container) = state.container_kind(entry.payload.chat) else {
                 continue;
             };
-            if let Some(ready_entry) =
-                ready_waiting(&state, &entry.payload, entry.user, container, target_bot)
-            {
+            if let Some(ready_entry) = ready_waiting(
+                &state,
+                &entry.payload,
+                entry.user,
+                container,
+                target_bot,
+                &facts,
+            ) {
                 ready.push(ready_entry);
             }
         }
@@ -2391,6 +2482,7 @@ async fn deliver_waiting_connection(
             } else {
                 None
             };
+            let facts = load_card_facts(&server, &entry.card).await;
             let (allowed, cross_bot, suppressed, muted) = {
                 let Ok(state) = server.state.read() else {
                     return;
@@ -2416,7 +2508,14 @@ async fn deliver_waiting_connection(
                     ),
                 };
                 (
-                    pending_card_allowed(&state, entry.chat, entry.run, &entry.card, entry.user),
+                    pending_card_allowed_with(
+                        &state,
+                        entry.chat,
+                        entry.run,
+                        &entry.card,
+                        entry.user,
+                        &facts,
+                    ),
                     cross_bot,
                     server
                         .presence
@@ -2455,7 +2554,7 @@ async fn deliver_waiting_connection(
             return;
         }
         let mut text = if live.len() == 1 {
-            single_waiting_text(&server, &live[0])
+            single_waiting_text(&server, &live[0]).await
         } else {
             merged_waiting_text(&live)
         };
@@ -2489,6 +2588,7 @@ fn ready_waiting(
     user: Id,
     container: ContainerKind,
     target_bot: Option<Id>,
+    facts: &CardFacts,
 ) -> Option<ReadyWaiting> {
     let cross_bot = container == ContainerKind::Chat && target_bot != Some(payload.bot);
     let muted = match container {
@@ -2518,10 +2618,10 @@ fn ready_waiting(
             lasting_scope,
             ..
         } => {
-            let view = state
-                .approvals
-                .iter()
-                .find(|view| view.approval == *approval)?;
+            let view = facts
+                .approval
+                .as_ref()
+                .filter(|view| view.approval == *approval)?;
             let audience = state.approval_audience(view, user)?;
             if !audience.can_answer {
                 return None;
@@ -2597,7 +2697,7 @@ fn ready_waiting(
 }
 
 /// Renders one card that arrived alone in a connection's batch.
-fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> String {
+async fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> String {
     let shared = card.container != ContainerKind::Chat;
     let cross_bot = card.cross_bot;
     let mut text = match &card.card {
@@ -2609,8 +2709,8 @@ fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> String {
             lasting_scope,
             ..
         } => {
-            let pending = pending_approvals_in_chat(server, card.chat);
-            let single = !shared && !cross_bot && waiting_total(server, card.chat) == 1;
+            let pending = pending_approvals_in_chat(server, card.chat).await;
+            let single = !shared && !cross_bot && waiting_total(server, card.chat).await == 1;
             waiting_text(&WaitingCard::Approval {
                 source: card.source.clone(),
                 tag: card
@@ -2642,7 +2742,7 @@ fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> String {
             } else {
                 // A Question is bare-answerable only when it is the Chat's only
                 // waiting item; with another card waiting, tag it like a list.
-                let tag = (shared || cross_bot || waiting_total(server, card.chat) > 1)
+                let tag = (shared || cross_bot || waiting_total(server, card.chat).await > 1)
                     .then(|| question_tag(*question));
                 waiting_text(&WaitingCard::Question {
                     source: card.source.clone(),
@@ -2755,13 +2855,28 @@ pub(crate) fn takeover_wait_pending(waiting: &crate::state::RunWaitView) -> bool
 ///
 /// A bare number answers the oldest Approval only when it is the Chat's only
 /// waiting item; a Question or Credential request makes the number ambiguous.
-fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
-    server.state.read().map_or(0, |state| {
-        let approvals = state
-            .approvals
-            .iter()
-            .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
-            .count();
+async fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
+    let approvals = server
+        .store
+        .reader()
+        .pending_approvals(Some(chat), false)
+        .await
+        .map_or(0, |rows| {
+            rows.iter()
+                .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+                .count()
+        });
+    let vault = server
+        .store
+        .reader()
+        .pending_vault_requests(None, Some(chat), false)
+        .await
+        .map_or(0, |rows| {
+            rows.iter()
+                .filter(|view| view.chat == chat && view.pending())
+                .count()
+        });
+    server.state.read().map_or(approvals + vault, |state| {
         let questions = state
             .questions
             .values()
@@ -2772,11 +2887,6 @@ fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
                     && !view.closed
                     && !view.expired
             })
-            .count();
-        let vault = state
-            .vault_requests
-            .values()
-            .filter(|view| view.chat == chat && view.pending())
             .count();
         let takeover = state
             .runs
@@ -2790,14 +2900,17 @@ fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
 }
 
 /// Counts the Approvals this Chat still waits on.
-fn pending_approvals_in_chat(server: &SpaceServer, chat: Id) -> usize {
-    server.state.read().map_or(0, |state| {
-        state
-            .approvals
-            .iter()
-            .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
-            .count()
-    })
+async fn pending_approvals_in_chat(server: &SpaceServer, chat: Id) -> usize {
+    server
+        .store
+        .reader()
+        .pending_approvals(Some(chat), false)
+        .await
+        .map_or(0, |rows| {
+            rows.iter()
+                .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+                .count()
+        })
 }
 
 /// Parses one waiting event into the fields every card needs.
@@ -2812,7 +2925,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             if event.acting != Some(data.acting) {
                 return None;
             }
-            if !approval_pending(server, data.approval) {
+            if !approval_pending(server, data.approval).await {
                 return None;
             }
             let lasting_scope = lasting_scope_text(&data);
@@ -2859,7 +2972,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             if event.acting != Some(data.acting) {
                 return None;
             }
-            if !vault_request_pending(server, data.request) {
+            if !vault_request_pending(server, data.request).await {
                 return None;
             }
             Some(WaitingPayload {
@@ -2932,21 +3045,23 @@ pub async fn deliver_waiting_for_test(server: &Arc<SpaceServer>, event: &Event) 
     let Some(payload) = waiting_payload(server, event).await else {
         return false;
     };
+    let facts = load_card_facts(server, &payload.card).await;
     let Ok(state) = server.state.read() else {
         return false;
     };
-    !waiting_recipients(&state, &payload).is_empty()
+    !waiting_recipients_with(&state, &payload, &facts).is_empty()
 }
 
 /// Returns whether the Approval the event named still waits for an answer.
-fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
-    server.state.read().is_ok_and(|state| {
-        state
-            .approvals
-            .iter()
-            .find(|view| view.approval == approval)
-            .is_some_and(|view| view.decided.is_none() && !view.expired)
-    })
+async fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
+    server
+        .store
+        .reader()
+        .approval_by_id(approval)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|view| view.decided.is_none() && !view.expired)
 }
 
 /// Returns whether the Question the event named still waits for an answer.
@@ -2962,13 +3077,15 @@ fn question_pending(server: &SpaceServer, question: Id) -> bool {
 }
 
 /// Returns whether the Credential request the event named still waits.
-fn vault_request_pending(server: &SpaceServer, request: Id) -> bool {
-    server.state.read().is_ok_and(|state| {
-        state
-            .vault_requests
-            .get(&request)
-            .is_some_and(|view| view.pending())
-    })
+async fn vault_request_pending(server: &SpaceServer, request: Id) -> bool {
+    server
+        .store
+        .reader()
+        .vault_request(request)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|view| view.pending())
 }
 
 /// How one Board Task ended.
@@ -3019,11 +3136,18 @@ async fn enqueue_terminal(
         // A canceled Task is the User's own action and never pushes.
         _ => return,
     };
+    let Some(task) = server
+        .store
+        .reader()
+        .task_by_id(data.task)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
     let snapshot = {
         let Ok(state) = server.state.read() else {
-            return;
-        };
-        let Some(task) = state.tasks.get(&data.task) else {
             return;
         };
         // A later transition (for example the Task reopened to Ready) may have
@@ -3164,11 +3288,15 @@ async fn deliver_terminal_connection(
     {
         return;
     }
+    let task_ids: Vec<Id> = entries.iter().map(|entry| entry.task).collect();
+    let Ok(tasks) = server.store.reader().tasks_by_ids(&task_ids).await else {
+        return;
+    };
     let live: Vec<TerminalEntry> = {
         let Ok(state) = server.state.read() else {
             return;
         };
-        live_terminal_entries(&state, &server.presence, owner, entries)
+        live_terminal_entries_with(&state, &server.presence, owner, entries, &tasks)
     };
     if live.is_empty() {
         return;
@@ -3197,8 +3325,10 @@ async fn recheck_terminal(
     {
         return None;
     }
+    let task_ids: Vec<Id> = entries.iter().map(|entry| entry.task).collect();
+    let tasks = server.store.reader().tasks_by_ids(&task_ids).await.ok()?;
     let state = server.state.read().ok()?;
-    let live = live_terminal_entries(&state, &server.presence, owner, entries);
+    let live = live_terminal_entries_with(&state, &server.presence, owner, entries, &tasks);
     (!live.is_empty()).then_some((current, live))
 }
 
@@ -3264,11 +3394,27 @@ async fn send_terminal_text(server: &Arc<SpaceServer>, connection: &ChannelConne
 
 /// Filters one connection's Board Task entries against current access, mute,
 /// and desktop viewing: a Board being viewed suppresses all of its entries.
+#[cfg(test)]
 fn live_terminal_entries(
     state: &State,
     presence: &crate::presence::Presence,
     owner: Id,
     entries: Vec<TerminalEntry>,
+) -> Vec<TerminalEntry> {
+    let tasks: HashMap<Id, crate::state::TaskView> = state
+        .tasks
+        .iter()
+        .map(|(id, task)| (*id, task.clone()))
+        .collect();
+    live_terminal_entries_with(state, presence, owner, entries, &tasks)
+}
+
+fn live_terminal_entries_with(
+    state: &State,
+    presence: &crate::presence::Presence,
+    owner: Id,
+    entries: Vec<TerminalEntry>,
+    tasks: &HashMap<Id, crate::state::TaskView>,
 ) -> Vec<TerminalEntry> {
     let viewing: HashSet<Id> = entries
         .iter()
@@ -3292,8 +3438,7 @@ fn live_terminal_entries(
         .filter(|entry| latest.get(&entry.task) == Some(&entry.transition_seq))
         .filter(|entry| {
             state.reads_conversation(entry.board, owner)
-                && state
-                    .tasks
+                && tasks
                     .get(&entry.task)
                     .is_some_and(|task| task.state == entry.outcome.state())
                 && !state.notification_muted(
@@ -4782,7 +4927,8 @@ mod tests {
                 &payload,
                 fixture.owner,
                 ContainerKind::Board,
-                Some(fixture.bot)
+                Some(fixture.bot),
+                &card_facts_from_state(&fixture.state, &payload.card),
             )
             .is_none(),
             "a flush drops a card decided while it waited"
@@ -4820,7 +4966,8 @@ mod tests {
                 &question,
                 fixture.owner,
                 ContainerKind::Board,
-                Some(fixture.bot)
+                Some(fixture.bot),
+                &card_facts_from_state(&fixture.state, &question.card),
             )
             .is_none()
         );
@@ -4842,6 +4989,7 @@ mod tests {
             fixture.post,
             ContainerKind::Board,
             Some(fixture.bot),
+            &card_facts_from_state(&fixture.state, &payload.card),
         )
         .expect("a Post member is a recipient");
         let PendingCard::Approval {
@@ -4864,6 +5012,7 @@ mod tests {
             fixture.owner,
             ContainerKind::Board,
             Some(fixture.bot),
+            &card_facts_from_state(&fixture.state, &payload.card),
         )
         .expect("the owner is a recipient");
         let PendingCard::Approval { lasting_scope, .. } = owner_card.card else {

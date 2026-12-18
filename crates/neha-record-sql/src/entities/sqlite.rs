@@ -18,8 +18,38 @@ pub async fn write_entities(
     mutations: &[EntityMutation],
 ) -> Result<(), StoreError> {
     for mutation in mutations {
-        if let EntityChange::DeleteRunScope { scope } = &mutation.change {
-            delete_run_scope(transaction, scope).await?;
+        match &mutation.change {
+            EntityChange::DeleteRunScope { scope } => {
+                delete_run_scope(transaction, scope).await?;
+            }
+            EntityChange::DeleteMemoryBot { bot_id } => {
+                sqlx::query(
+                    "DELETE FROM space_entities WHERE kind = 'memory' \
+                     AND entity_id IN (SELECT memory_id FROM memories WHERE bot_id = ?)",
+                )
+                .bind(bot_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            }
+            EntityChange::DeleteVaultRequestBot { bot_id } => {
+                sqlx::query(
+                    "DELETE FROM space_entities WHERE kind = 'vault_request' \
+                     AND entity_id IN (SELECT request_id FROM vault_requests WHERE bot_id = ?)",
+                )
+                .bind(bot_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            }
+            EntityChange::DeleteVaultRequestScope { chat_id } => {
+                sqlx::query(
+                    "DELETE FROM space_entities WHERE kind = 'vault_request' \
+                     AND entity_id IN (SELECT request_id FROM vault_requests WHERE chat_id = ?)",
+                )
+                .bind(chat_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+            }
+            _ => {}
         }
     }
     for mutation in mutations {

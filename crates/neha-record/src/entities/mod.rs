@@ -19,7 +19,7 @@ pub use hydrate::hydrate_hot_state_checked;
 pub use hydrate::recorded_computer;
 #[cfg(any(test, feature = "test-support"))]
 pub use hydrate::verify_hot_state_parity;
-pub use materialize::EntityMaterializer;
+pub use materialize::{DualWriteOptions, EntityMaterializer};
 
 use crate::projection::RunScope;
 
@@ -53,6 +53,24 @@ pub enum EntityChange {
     /// of from a Hot State Run view.
     DeleteRunScope {
         scope: RunScope,
+    },
+    /// Rolling-upgrade dual-write helper: deletes every `space_entities` row of
+    /// kind `'memory'` whose `memory_id` belongs to `bot_id` in `memories`
+    /// (runs before `write_projections` deletes the canonical rows).
+    DeleteMemoryBot {
+        bot_id: Id,
+    },
+    /// Rolling-upgrade dual-write helper: deletes every `space_entities` row of
+    /// kind `'vault_request'` whose `request_id` belongs to `bot_id` in
+    /// `vault_requests` (runs before `write_projections` deletes the rows).
+    DeleteVaultRequestBot {
+        bot_id: Id,
+    },
+    /// Rolling-upgrade dual-write helper: deletes every `space_entities` row of
+    /// kind `'vault_request'` whose `request_id` belongs to `chat_id` in
+    /// `vault_requests` (runs before `write_projections` deletes the rows).
+    DeleteVaultRequestScope {
+        chat_id: Id,
     },
 }
 

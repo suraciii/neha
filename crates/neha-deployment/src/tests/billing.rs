@@ -224,6 +224,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     let server = fixture
         ._running
         .space_server_for_test(space_b_id)
+        .await
         .expect("Space B is open");
     let owner_local = server
         .identity
@@ -549,6 +550,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
     let server = fixture
         ._running
         .space_server_for_test(space_id)
+        .await
         .expect("Space is open");
     let owner_local = server
         .identity

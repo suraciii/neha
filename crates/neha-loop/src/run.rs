@@ -34,8 +34,8 @@ pub use calls::call_id;
 use calls::{StepCall, refuses_before_observation, screen_input};
 use projection::Anchor;
 pub use projection::{
-    chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system, message_chars,
-    prune_for_budget,
+    KEPT_TOOL_RESULTS, chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system,
+    message_chars, prune_for_budget,
 };
 #[cfg(test)]
 use request::final_reply;

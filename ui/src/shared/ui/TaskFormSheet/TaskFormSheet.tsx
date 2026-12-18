@@ -100,9 +100,9 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         ? assignableBots(props.group as Group, props.bots)
         : assignableBoardBots(standalone(), props.bots);
   createEffect(
-    () => writableBoards().map((known) => known.board),
+    () => (props.mode === "promote" ? writableBoards().map((known) => known.board) : null),
     (ids) => {
-      if (props.mode !== "promote") return;
+      if (ids === null) return;
       if (ids.length === 0) {
         setSelectedBoardId("");
       } else if (!ids.includes(untrack(selectedBoardId))) {
@@ -119,9 +119,11 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   );
   let promoteGeneration = 0;
   createEffect(
-    () => (props.mode === "promote" ? selectedBoardId() : null),
-    (boardId) => {
-      if (boardId === null) return;
+    () =>
+      props.mode === "promote" ? { boardId: selectedBoardId(), commands: props.commands } : null,
+    (target) => {
+      if (target === null) return;
+      const { boardId, commands } = target;
       const current = ++promoteGeneration;
       setNeeds([]);
       if (boardId === "") {
@@ -132,8 +134,8 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       setPromoteTasks(untrack(() => props.tasks.filter((task) => task.group === boardId)));
       setPromoteTitles({});
       void Promise.all([
-        props.commands.command("task_list", { board: boardId }).catch(() => null),
-        props.commands.command("group_threads_list", { group: boardId }).catch(() => null),
+        commands.command("task_list", { board: boardId }).catch(() => null),
+        commands.command("group_threads_list", { group: boardId }).catch(() => null),
       ]).then(([list, threads]) => {
         if (current !== promoteGeneration) return;
         if (Array.isArray(list)) setPromoteTasks(list);

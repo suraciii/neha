@@ -1382,6 +1382,7 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
     let mut runs = HashSet::new();
     let mut messages = HashSet::new();
     let mut bots = HashSet::new();
+    let mut tasks = HashSet::new();
     for event in events {
         match event.kind {
             EventKind::RunFinished => {
@@ -1425,6 +1426,9 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
                 if let Author::Bot(bot) = event.author {
                     bots.insert(bot);
                 }
+                if let Ok(data) = serde_json::from_value::<TaskStateChanged>(event.data.clone()) {
+                    tasks.insert(data.task);
+                }
             }
             _ => {}
         }
@@ -1433,6 +1437,8 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
         runs: runs.into_iter().collect(),
         messages: messages.into_iter().collect(),
         bots: bots.into_iter().collect(),
+        tasks: tasks.into_iter().collect(),
+        task_threads: Vec::new(),
     }
 }
 
@@ -1474,6 +1480,12 @@ fn projections_from_state(state: &State) -> PushNotifications {
     }
     for bot in state.bots.values() {
         projections.bot_names.insert(bot.id, bot.name.clone());
+    }
+    for task in state.tasks.values() {
+        projections.tasks.insert(task.task, task.clone());
+        projections
+            .task_threads
+            .insert((task.group, task.root_message));
     }
     projections
 }
@@ -1523,10 +1535,7 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     // Group Task Root can address its Bot, and a claim Run may finish before,
     // or instead of, settling the Task. An ordinary Group delivery names no
     // binding parent and keeps the Group notice rule.
-    let task_run = state
-        .tasks
-        .values()
-        .any(|task| task.group == run.chat && task.root_message == source.id);
+    let task_run = projections.task_threads.contains(&(run.chat, source.id));
     if task_run
         && (run.origin == RunOrigin::BoardTask
             || (run.origin == RunOrigin::SubagentDelivery && run.subagent_parent.is_some()))
@@ -1622,7 +1631,7 @@ fn task_notice(event: &Event, state: &State, projections: &PushNotifications) ->
     let Author::Bot(bot) = event.author else {
         return None;
     };
-    let task = state.tasks.get(&data.task)?;
+    let task = projections.tasks.get(&data.task)?;
     let container = state.container_kind(task.group)?;
     if event.acting != Some(task.owner) || !state.reads_conversation(task.group, task.owner) {
         return None;

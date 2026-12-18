@@ -1160,12 +1160,17 @@ pub mod test_support {
         crate::commands::member_leave::remove_account(&running.server, account, generation).await
     }
 
-    /// Computes one Account's departure impact from live State.
-    pub fn departure_impact(
-        state: &crate::state::State,
+    /// Computes one Account's departure impact from live State and SQL pages.
+    pub async fn departure_impact(
+        running: &Running,
         account: neha::id::Id,
     ) -> crate::space_backend::DepartureImpact {
-        crate::space_backend::departure_impact_for_state(state, account)
+        running
+            .server
+            .plane
+            .departure_impact(account)
+            .await
+            .unwrap()
     }
 
     /// Pauses Member-leave after Bot deletion and before Computer cleanup.

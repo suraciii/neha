@@ -18,8 +18,8 @@ use crate::commands::plane::CommandPlane;
 use crate::state::RunView;
 use crate::state::waits::ExpirableWait;
 use neha_bot::expiry::{
-    Deadline, DueRequest, RUN_STALE_AFTER, expire_request, initial_deadlines, next_backoff,
-    pending_expiries, schedule_request, stale_candidate, take_due, timestamp_after,
+    Deadline, DueRequest, RUN_STALE_AFTER, expire_request, initial_deadlines_with, next_backoff,
+    pending_expiries_with, schedule_request_with, stale_candidate, take_due, timestamp_after,
 };
 #[cfg(feature = "test-support")]
 use neha_bot::expiry::{
@@ -73,9 +73,21 @@ pub(crate) async fn spawn_with_halt(
     // The caller subscribes before spawning: a request committed between the
     // startup scan and the first receive is already in the receiver's backlog.
     let mut events = server.events.subscribe();
+    let pending_approvals = server
+        .store
+        .reader()
+        .pending_approvals(None, true)
+        .await
+        .map_err(|error| error.to_string())?;
+    let pending_requests = server
+        .store
+        .reader()
+        .pending_vault_requests(None, None, true)
+        .await
+        .map_err(|error| error.to_string())?;
     let pending = {
         let state = server.state.read().map_err(|_| "state lock".to_owned())?;
-        pending_expiries(&state)
+        pending_expiries_with(&state, &pending_approvals, &pending_requests)
     };
     let mut deadlines: BTreeSet<Deadline> = pending
         .iter()
@@ -104,7 +116,7 @@ pub(crate) async fn spawn_with_halt(
                 if startup_stopped(&server, halt.as_ref()) {
                     return Ok(true);
                 }
-                let first_use = approval_first_use(&server.state, request.wait);
+                let first_use = approval_first_use(server.store.as_ref(), request.wait).await;
                 if expire_request(
                     server.store.as_ref(),
                     &server.state,
@@ -175,12 +187,7 @@ pub(crate) async fn spawn_with_halt(
                     if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
-                    let request = {
-                        let Ok(state) = server.state.read() else {
-                            return;
-                        };
-                        wait.lookup(&state).map(|meta| meta.bot)
-                    };
+                    let request = wait_bot(server.store.as_ref(), &server.state, wait).await;
                     let Some(bot) = request else {
                         continue;
                     };
@@ -188,7 +195,7 @@ pub(crate) async fn spawn_with_halt(
                     if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
-                    let first_use = approval_first_use(&server.state, wait);
+                    let first_use = approval_first_use(server.store.as_ref(), wait).await;
                     match expire_request(server.store.as_ref(), &server.state, &server.expiry, wait)
                         .await
                     {
@@ -254,17 +261,47 @@ pub(crate) async fn spawn_with_halt(
                             return;
                         }
                         if let Some(wait) = ExpirableWait::from_request_event(&event) {
+                            let (approval, request) = match wait {
+                                ExpirableWait::Approval(id) => (
+                                    server.store.reader().approval_by_id(id).await.ok().flatten(),
+                                    None,
+                                ),
+                                ExpirableWait::Credential(id) => (
+                                    None,
+                                    server.store.reader().vault_request(id).await.ok().flatten(),
+                                ),
+                                ExpirableWait::Question(_) => (None, None),
+                            };
                             let Ok(state) = server.state.read() else {
                                 return;
                             };
-                            schedule_request(&state, &mut deadlines, wait);
+                            schedule_request_with(
+                                &state,
+                                &mut deadlines,
+                                wait,
+                                approval.as_ref(),
+                                request.as_ref(),
+                            );
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
+                        let pending_approvals = server
+                            .store
+                            .reader()
+                            .pending_approvals(None, true)
+                            .await
+                            .unwrap_or_default();
+                        let pending_requests = server
+                            .store
+                            .reader()
+                            .pending_vault_requests(None, None, true)
+                            .await
+                            .unwrap_or_default();
                         let Ok(state) = server.state.read() else {
                             return;
                         };
-                        deadlines = initial_deadlines(&state);
+                        deadlines =
+                            initial_deadlines_with(&state, &pending_approvals, &pending_requests);
                     }
                     Err(RecvError::Closed) => return,
                 },
@@ -373,16 +410,44 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
     }
 }
 
-/// The first-use key an expiring Approval appeared on, if it was such a card.
-fn approval_first_use(
+/// Resolves the Bot owning an expiring wait without reading evicted Hot
+/// `State::approvals` / `State::vault_requests`.
+async fn wait_bot(
+    store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
+    wait: ExpirableWait,
+) -> Option<Id> {
+    match wait {
+        ExpirableWait::Approval(id) => store
+            .reader()
+            .approval_by_id(id)
+            .await
+            .ok()
+            .flatten()
+            .map(|view| view.bot),
+        ExpirableWait::Credential(id) => store
+            .reader()
+            .vault_request(id)
+            .await
+            .ok()
+            .flatten()
+            .map(|view| view.bot),
+        ExpirableWait::Question(_) => {
+            let state = state.read().ok()?;
+            wait.lookup(&state).map(|meta| meta.bot)
+        }
+    }
+}
+
+/// The first-use key an expiring Approval appeared on, if it was such a card.
+async fn approval_first_use(
+    store: &crate::store::ProjectedStore,
     wait: ExpirableWait,
 ) -> Option<(Id, Id, Id)> {
     let ExpirableWait::Approval(id) = wait else {
         return None;
     };
-    let state = state.read().ok()?;
-    let approval = state.approvals.iter().find(|view| view.approval == id)?;
+    let approval = store.reader().approval_by_id(id).await.ok().flatten()?;
     if approval.reason != neha::record::ApprovalReason::FirstUseLocal {
         return None;
     }
@@ -557,11 +622,11 @@ mod tests {
             loop {
                 let done = running
                     .server
-                    .state
-                    .read()
+                    .store
+                    .reader()
+                    .task_by_id(task)
+                    .await
                     .unwrap()
-                    .tasks
-                    .get(&task)
                     .is_some_and(|view| view.state == neha::record::TaskState::Failed);
                 if done {
                     break;
@@ -601,10 +666,19 @@ mod tests {
         {
             let state = running.server.state.read().unwrap();
             assert!(!state.runs.contains_key(&run));
-            assert_eq!(state.tasks[&task].state, neha::record::TaskState::Failed);
-            assert!(state.tasks[&task].active_run.is_none());
-            assert_eq!(state.tasks[&task].changed_seq, task_failed.seq);
+            assert!(state.tasks.is_empty());
         }
+        let stored_task = running
+            .server
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks");
+        assert_eq!(stored_task.state, neha::record::TaskState::Failed);
+        assert!(stored_task.active_run.is_none());
+        assert_eq!(stored_task.changed_seq, task_failed.seq);
         assert_eq!(
             running
                 .server

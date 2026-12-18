@@ -2292,19 +2292,21 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         assert!(server.state.read().unwrap().bots.contains_key(&bot_id));
         assert!(
             server
-                .state
-                .read()
+                .store
+                .reader()
+                .page_by_id(private_page)
+                .await
                 .unwrap()
-                .page_acls
-                .contains_key(&private_page)
+                .is_some()
         );
         assert!(
             server
-                .state
-                .read()
+                .store
+                .reader()
+                .page_by_id(shared_page)
+                .await
                 .unwrap()
-                .page_acls
-                .contains_key(&shared_page)
+                .is_some()
         );
         assert_eq!(
             neha_space::server::test_support::secrets_for_test(server)
@@ -2501,6 +2503,29 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .expect("the other User's private Page survives the Bot");
         assert!(other_private.read_only);
         assert_eq!(other_private.access, neha::record::PageAccess::OwnerOnly);
+        assert!(
+            server
+                .store
+                .reader()
+                .page_by_id(private_page)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let shared_acl = server
+            .store
+            .reader()
+            .page_by_id(shared_page)
+            .await
+            .unwrap()
+            .expect("the transferred Page ACL");
+        let shared_bot_acl = server
+            .store
+            .reader()
+            .page_by_id(shared_bot_page)
+            .await
+            .unwrap()
+            .expect("the shared Bot Page");
         {
             let state = server.state.read().unwrap();
             assert!(!state.users.contains_key(&member_local.id));
@@ -2509,18 +2534,15 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             assert!(!state.computers.contains_key(&hosted_id));
             assert!(!state.computers.contains_key(&space_computer));
             assert!(!state.standing_work.contains_key(&standing));
-            assert!(!state.page_acls.contains_key(&private_page));
-            let shared_acl = state
-                .page_acls
-                .get(&shared_page)
-                .expect("the transferred Page ACL");
+            assert!(state.page_acls.is_empty());
             assert_eq!(shared_acl.owner, owner_local.id);
             assert!(shared_acl.read_only);
             assert_eq!(shared_acl.access, neha::record::PageAccess::Space);
-            assert!(neha_space::server::test_support::page_readable_for_test(
-                &state,
-                shared_bot_page,
-                other_local.id
+            assert!(state.can_read_page(
+                &shared_bot_acl.access,
+                shared_bot_acl.owner,
+                shared_bot_acl.chat,
+                other_local.id,
             ));
             assert_eq!(
                 state
@@ -2712,9 +2734,28 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .unwrap()
                 .is_some()
         );
+        assert!(
+            runtime
+                .server
+                .store
+                .reader()
+                .page_by_id(shared_page)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            runtime
+                .server
+                .store
+                .reader()
+                .page_by_id(private_page)
+                .await
+                .unwrap()
+                .is_none()
+        );
         let state = runtime.server.state.read().unwrap();
-        assert!(state.page_acls.contains_key(&shared_page));
-        assert!(!state.page_acls.contains_key(&private_page));
+        assert!(state.page_acls.is_empty());
         assert!(!state.computers.contains_key(&space_computer));
         assert_eq!(
             state.groups[&transferred_group].owner,

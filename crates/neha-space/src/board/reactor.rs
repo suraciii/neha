@@ -60,7 +60,7 @@ pub(crate) async fn derive_task_transitions(
     if !drafts.iter().any(may_affect_task) {
         return Ok(drafts);
     }
-    let batch = collect_batch(state, &drafts)?;
+    let batch = collect_batch(store, state, &drafts).await?;
     let mut transitioned: HashSet<Id> = drafts
         .iter()
         .filter(|draft| draft.kind == EventKind::TaskStateChanged)
@@ -71,7 +71,7 @@ pub(crate) async fn derive_task_transitions(
     // What every Task this batch leaves without a working bound Run does next.
     let mut leading = Vec::new();
     let mut trailing = Vec::new();
-    for task in affected_tasks(state, &batch)? {
+    for task in affected_tasks(store, state, &batch).await? {
         if transitioned.contains(&task.task) || !continuation::is_bound(task.state) {
             continue;
         }
@@ -100,15 +100,19 @@ pub(crate) async fn derive_task_transitions(
         }) {
             completed.insert(task.task);
         }
-        leading.extend(step_drafts(
-            state,
-            &task,
-            &snapshot.chain,
-            &batch,
-            &steps,
-            &mut transitioned,
-            &completed,
-        )?);
+        leading.extend(
+            step_drafts(
+                store,
+                state,
+                &task,
+                &snapshot.chain,
+                &batch,
+                &steps,
+                &mut transitioned,
+                &completed,
+            )
+            .await?,
+        );
     }
 
     leading.extend(drafts);
@@ -146,7 +150,11 @@ fn parse_status(draft: &EventDraft) -> Option<RunStatus> {
 
 /// Folds the batch into the facts the continuation decision needs, in record
 /// order.
-fn collect_batch(state: &SharedState, drafts: &[EventDraft]) -> Result<Batch, StoreError> {
+async fn collect_batch(
+    store: &dyn crate::store::RecordBackend,
+    state: &SharedState,
+    drafts: &[EventDraft],
+) -> Result<Batch, StoreError> {
     let mut batch = Batch::default();
     for draft in drafts {
         match draft.kind {
@@ -170,7 +178,7 @@ fn collect_batch(state: &SharedState, drafts: &[EventDraft]) -> Result<Batch, St
             EventKind::ApprovalRequested
             | EventKind::QuestionRequested
             | EventKind::VaultRequested => {
-                if let Some(run) = request_run(state, draft)? {
+                if let Some(run) = request_run(store, draft).await? {
                     batch.requested.insert(run);
                     batch.answered.remove(&run);
                 }
@@ -217,7 +225,7 @@ fn collect_batch(state: &SharedState, drafts: &[EventDraft]) -> Result<Batch, St
             | EventKind::VaultRequestGranted
             | EventKind::VaultDeclined
             | EventKind::RunResumed => {
-                if let Some(run) = answered_run(state, &draft.data)? {
+                if let Some(run) = answered_run(store, &draft.data).await? {
                     batch.answered.insert(run);
                     batch.requested.remove(&run);
                 }
@@ -243,7 +251,10 @@ fn collect_batch(state: &SharedState, drafts: &[EventDraft]) -> Result<Batch, St
 }
 
 /// Returns the Run one request draft belongs to.
-fn request_run(state: &SharedState, draft: &EventDraft) -> Result<Option<Id>, StoreError> {
+async fn request_run(
+    store: &dyn crate::store::RecordBackend,
+    draft: &EventDraft,
+) -> Result<Option<Id>, StoreError> {
     if let Some(run) = parse_id(&draft.data, "run") {
         return Ok(Some(run));
     }
@@ -251,14 +262,18 @@ fn request_run(state: &SharedState, draft: &EventDraft) -> Result<Option<Id>, St
     let Some(request) = parse_id(&draft.data, "request") else {
         return Ok(None);
     };
-    Ok(awaitless_state(state)?
-        .vault_requests
-        .get(&request)
+    Ok(store
+        .reader()
+        .vault_request(request)
+        .await?
         .map(|request| request.run))
 }
 
 /// Returns the Run one answered wait belongs to.
-fn answered_run(state: &SharedState, data: &Value) -> Result<Option<Id>, StoreError> {
+async fn answered_run(
+    store: &dyn crate::store::RecordBackend,
+    data: &Value,
+) -> Result<Option<Id>, StoreError> {
     if let Some(run) = parse_id(data, "run") {
         return Ok(Some(run));
     }
@@ -266,9 +281,10 @@ fn answered_run(state: &SharedState, data: &Value) -> Result<Option<Id>, StoreEr
     let Some(request) = parse_id(data, "request") else {
         return Ok(None);
     };
-    Ok(awaitless_state(state)?
-        .vault_requests
-        .get(&request)
+    Ok(store
+        .reader()
+        .vault_request(request)
+        .await?
         .map(|request| request.run))
 }
 
@@ -322,44 +338,49 @@ fn queued_run(state: &SharedState, draft: &EventDraft) -> Result<Option<QueuedRu
 ///
 /// A Run reaches its Task by binding it, or by working the Task's Thread as a
 /// delivery Run or a Subagent. A Run outside the Thread reaches no Task at all.
-fn affected_tasks(state: &SharedState, batch: &Batch) -> Result<Vec<TaskView>, StoreError> {
-    let state = awaitless_state(state)?;
-    let mut tasks = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push = |task: Option<&TaskView>| {
-        if let Some(task) = task
-            && seen.insert(task.task)
-        {
-            tasks.push(task.clone());
-        }
-    };
-    let by_binding = |run: Id| {
-        state
-            .tasks
-            .values()
-            .find(|task| task.active_run == Some(run))
-    };
-    let by_thread = |run: Id| {
-        state
-            .runs
-            .get(&run)
-            .and_then(|run| state.task_for_thread(run.chat, state.run_thread(run)))
-    };
-    for run in batch.ending.keys() {
-        push(by_binding(*run));
-        push(by_thread(*run));
-    }
-    for run in batch
-        .answered
-        .iter()
+async fn affected_tasks(
+    store: &dyn crate::store::RecordBackend,
+    state: &SharedState,
+    batch: &Batch,
+) -> Result<Vec<TaskView>, StoreError> {
+    let mut run_ids: Vec<Id> = batch
+        .ending
+        .keys()
+        .chain(batch.answered.iter())
         .chain(batch.requested.iter())
         .chain(batch.started.iter())
-    {
-        push(by_binding(*run));
-        push(by_thread(*run));
-    }
-    for queued in &batch.queued {
-        push(state.task_for_thread(queued.chat, queued.thread));
+        .copied()
+        .collect();
+    run_ids.sort_unstable();
+    run_ids.dedup();
+    let mut thread_pairs: Vec<(Id, Id)> = {
+        let state = awaitless_state(state)?;
+        let mut pairs: Vec<(Id, Id)> = run_ids
+            .iter()
+            .filter_map(|run| {
+                state
+                    .runs
+                    .get(run)
+                    .map(|view| (view.chat, state.run_thread(view)))
+            })
+            .collect();
+        for queued in &batch.queued {
+            pairs.push((queued.chat, queued.thread));
+        }
+        pairs
+    };
+    thread_pairs.sort_unstable();
+    thread_pairs.dedup();
+
+    let reader = store.reader();
+    let by_binding = reader.tasks_for_active_runs(&run_ids).await?;
+    let by_thread = reader.tasks_for_threads(&thread_pairs).await?;
+    let mut tasks = Vec::new();
+    let mut seen = HashSet::new();
+    for task in by_binding.into_iter().chain(by_thread) {
+        if seen.insert(task.task) {
+            tasks.push(task);
+        }
     }
     Ok(tasks)
 }
@@ -367,7 +388,9 @@ fn affected_tasks(state: &SharedState, batch: &Batch) -> Result<Vec<TaskView>, S
 /// Turns the continuation steps into the Task events that carry them, the
 /// dependents a completion readies, and the participant cascade a settlement
 /// implies.
-fn step_drafts(
+#[allow(clippy::too_many_arguments)]
+async fn step_drafts(
+    store: &dyn crate::store::RecordBackend,
     state: &SharedState,
     task: &TaskView,
     chain: &TaskChain,
@@ -387,7 +410,7 @@ fn step_drafts(
         )
     }) && let Some(bot) = task.claimed_by
     {
-        drafts.extend(ready_dependents(state, task, bot, transitioned, completed)?);
+        drafts.extend(ready_dependents(store, task, bot, transitioned, completed).await?);
     }
     let settling = steps.iter().any(|step| matches!(step, Step::Settle { .. }));
     if settling {
@@ -395,12 +418,27 @@ fn step_drafts(
         // live child, and the Actions they never finished end in this batch.
         // Runs this batch already ends are excluded: the writer that ends them
         // owns their end, and a second one would rewrite it.
+        let ending_ids: Vec<Id> = {
+            let state = awaitless_state(state)?;
+            chain
+                .ending_runs(&state)
+                .into_iter()
+                .filter(|run| !batch.ending.contains_key(run))
+                .collect()
+        };
+        let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+            &store.reader(),
+            state,
+            &ending_ids,
+        )
+        .await?;
         let state = awaitless_state(state)?;
         drafts.extend(cascade_except(
             &state,
             chain,
             &batch.ending,
             &HashSet::new(),
+            &pending_approvals,
         ));
     }
     Ok(drafts)
@@ -412,8 +450,18 @@ fn step_drafts(
 /// the reactor deriving a settlement, the budget path failing a Task, or a
 /// command that writes the settlement itself. Runs are de-duplicated by
 /// identifier, so a claim Run reached twice is ended once.
-pub(crate) fn cascade_drafts(state: &State, chain: &TaskChain) -> Vec<EventDraft> {
-    cascade_except(state, chain, &HashMap::new(), &HashSet::new())
+pub(crate) fn cascade_drafts(
+    state: &State,
+    chain: &TaskChain,
+    pending_approvals: &HashMap<Id, crate::state::ApprovalView>,
+) -> Vec<EventDraft> {
+    cascade_except(
+        state,
+        chain,
+        &HashMap::new(),
+        &HashSet::new(),
+        pending_approvals,
+    )
 }
 
 /// Builds the cascade drafts while leaving `skip` Runs running.
@@ -425,8 +473,9 @@ pub(crate) fn cascade_drafts_except(
     state: &State,
     chain: &TaskChain,
     skip: &HashSet<Id>,
+    pending_approvals: &HashMap<Id, crate::state::ApprovalView>,
 ) -> Vec<EventDraft> {
-    cascade_except(state, chain, &HashMap::new(), skip)
+    cascade_except(state, chain, &HashMap::new(), skip, pending_approvals)
 }
 
 /// Builds the cascade drafts except for Runs another part of the batch ends.
@@ -435,6 +484,7 @@ fn cascade_except(
     chain: &TaskChain,
     ending: &HashMap<Id, RunStatus>,
     skip: &HashSet<Id>,
+    pending_approvals: &HashMap<Id, crate::state::ApprovalView>,
 ) -> Vec<EventDraft> {
     let mut ended = HashSet::new();
     let mut drafts = Vec::new();
@@ -443,24 +493,40 @@ fn cascade_except(
             continue;
         }
         if let Some(run) = state.runs.get(&run) {
-            drafts.extend(neha_bot::run::drafts::stop_run_drafts(state, run));
+            drafts.extend(neha_bot::run::drafts::stop_run_drafts_with(
+                state,
+                run,
+                pending_approvals.get(&run.id),
+            ));
         }
     }
     drafts
 }
 
 /// Builds the `ready` transitions a completed Task unlocks.
-fn ready_dependents(
-    state: &SharedState,
+async fn ready_dependents(
+    store: &dyn crate::store::RecordBackend,
     task: &TaskView,
     bot: Id,
     transitioned: &mut HashSet<Id>,
     completed: &HashSet<Id>,
 ) -> Result<Vec<EventDraft>, StoreError> {
-    let state = awaitless_state(state)?;
-    let dependents = state
-        .tasks
-        .values()
+    let reader = store.reader();
+    let candidates = reader.waiting_dependents(task.group, task.task).await?;
+    let mut extra_needs: Vec<Id> = Vec::new();
+    for dependent in &candidates {
+        if transitioned.contains(&dependent.task) {
+            continue;
+        }
+        for need in &dependent.needs {
+            if *need != task.task && !completed.contains(need) {
+                extra_needs.push(*need);
+            }
+        }
+    }
+    let need_views = reader.tasks_by_ids(&extra_needs).await?;
+    let dependents = candidates
+        .into_iter()
         .filter(|dependent| {
             !transitioned.contains(&dependent.task)
                 && dependent.group == task.group
@@ -469,8 +535,7 @@ fn ready_dependents(
                 && dependent.needs.iter().all(|need| {
                     *need == task.task
                         || completed.contains(need)
-                        || state
-                            .tasks
+                        || need_views
                             .get(need)
                             .is_some_and(|need| need.state == TaskState::Completed)
                 })

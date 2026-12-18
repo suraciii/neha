@@ -455,7 +455,7 @@ async fn dispatch(
         ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
     }
     if !text.is_empty()
-        && let Some(pending) = only_pending(server, chat)
+        && let Some(pending) = only_pending(server, chat).await
         && settle_pending(
             server, connection, account, session, inbound, pending, text, &control,
         )
@@ -464,8 +464,8 @@ async fn dispatch(
         return Ok(());
     }
     if !text.is_empty()
-        && !chat_waiting_exists(server, chat)
-        && let Some(pending) = unique_answerable_pending(server, account.id, chat)
+        && !chat_waiting_exists(server, chat).await
+        && let Some(pending) = unique_answerable_pending(server, account.id, chat).await
         && settle_pending(
             server, connection, account, session, inbound, pending, text, &control,
         )
@@ -757,7 +757,7 @@ async fn decide_tagged(
         .await;
         return Ok(());
     };
-    if !approval_pending(server, approval) {
+    if !approval_pending(server, approval).await {
         reply(
             server,
             connection,
@@ -773,14 +773,19 @@ async fn decide_tagged(
 }
 
 /// Returns whether the Approval still waits in this Chat.
-fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
-    let Ok(state) = server.state.read() else {
-        return false;
-    };
-    approval_waiting(&state, approval)
+async fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
+    server
+        .store
+        .reader()
+        .approval_by_id(approval)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|view| view.decided.is_none() && !view.expired)
 }
 
 /// Returns whether the Approval still waits for an answer in any container.
+#[cfg(test)]
 fn approval_waiting(state: &State, approval: Id) -> bool {
     state
         .approvals
@@ -789,14 +794,14 @@ fn approval_waiting(state: &State, approval: Id) -> bool {
 }
 
 /// Returns whether an Approval supports a lasting answer.
-fn approval_supports_lasting(server: &SpaceServer, approval: Id) -> bool {
-    let Ok(state) = server.state.read() else {
-        return false;
-    };
-    state
-        .approvals
-        .iter()
-        .find(|view| view.approval == approval)
+async fn approval_supports_lasting(server: &SpaceServer, approval: Id) -> bool {
+    server
+        .store
+        .reader()
+        .approval_by_id(approval)
+        .await
+        .ok()
+        .flatten()
         .is_some_and(|view| view.lasting_scope.is_some())
 }
 
@@ -815,7 +820,7 @@ async fn decide_approval(
         TagKind::Always => (true, true, b"approval-allow-lasting", "已总是允许该操作。"),
         TagKind::Deny => (false, false, b"approval-deny", "已拒绝该操作。"),
     };
-    if lasting && !approval_supports_lasting(server, approval) {
+    if lasting && !approval_supports_lasting(server, approval).await {
         reply(
             server,
             connection,
@@ -843,10 +848,22 @@ async fn decide_approval(
 }
 
 /// Returns the one Approval in this Chat, when exactly one waits.
-fn only_pending(server: &SpaceServer, chat: Id) -> Option<Pending> {
+async fn only_pending(server: &SpaceServer, chat: Id) -> Option<Pending> {
+    let approvals = server
+        .store
+        .reader()
+        .pending_approvals(Some(chat), false)
+        .await
+        .ok()?;
+    let vault_requests = server
+        .store
+        .reader()
+        .pending_vault_requests(None, Some(chat), false)
+        .await
+        .ok()?;
     let state = server.state.read().ok()?;
     let mut pending = Vec::new();
-    for view in &state.approvals {
+    for view in &approvals {
         if view.chat == chat && view.decided.is_none() && !view.expired {
             pending.push(Pending::Approval {
                 approval: view.approval,
@@ -861,7 +878,7 @@ fn only_pending(server: &SpaceServer, chat: Id) -> Option<Pending> {
             });
         }
     }
-    for view in state.vault_requests.values() {
+    for view in &vault_requests {
         if view.chat == chat && !view.saved && !view.declined && !view.expired && !view.answered {
             pending.push(Pending::Vault {
                 request: view.request,
@@ -900,12 +917,15 @@ async fn allow_all(
     inbound: &ChannelInbound,
     chat: Id,
 ) -> Result<(), ApiError> {
-    let approvals = {
-        let Ok(state) = server.state.read() else {
-            return Err(ApiError::internal("state lock"));
-        };
-        pending_approvals(&state, chat)
-    };
+    let mut waiting = server
+        .store
+        .reader()
+        .pending_approvals(Some(chat), false)
+        .await
+        .map_err(crate::commands::store_error)?;
+    waiting.retain(|view| view.chat == chat && view.decided.is_none() && !view.expired);
+    waiting.sort_by_key(|view| view.seq);
+    let approvals: Vec<Id> = waiting.into_iter().map(|view| view.approval).collect();
     if approvals.is_empty() {
         reply(server, connection, "当前没有待批操作。").await;
         return Ok(());
@@ -943,6 +963,7 @@ async fn allow_all(
 }
 
 /// Returns every Approval this Chat still waits on, oldest first.
+#[cfg(test)]
 fn pending_approvals(state: &crate::state::State, chat: Id) -> Vec<Id> {
     let mut waiting = state
         .approvals
@@ -1047,19 +1068,34 @@ async fn answer_question(
 }
 
 /// Returns whether this Chat still has any waiting item.
-fn chat_waiting_exists(server: &SpaceServer, chat: Id) -> bool {
+async fn chat_waiting_exists(server: &SpaceServer, chat: Id) -> bool {
+    let Ok(approvals) = server
+        .store
+        .reader()
+        .pending_approvals(Some(chat), false)
+        .await
+    else {
+        return true;
+    };
+    let Ok(vault_requests) = server
+        .store
+        .reader()
+        .pending_vault_requests(None, Some(chat), false)
+        .await
+    else {
+        return true;
+    };
     let Ok(state) = server.state.read() else {
         return true;
     };
-    state
-        .approvals
+    approvals
         .iter()
         .any(|view| view.chat == chat && view.decided.is_none() && !view.expired)
         || state
             .questions
             .values()
             .any(|view| view.chat == chat && view.pending())
-        || state.vault_requests.values().any(|view| {
+        || vault_requests.iter().any(|view| {
             view.chat == chat && !view.saved && !view.declined && !view.expired && !view.answered
         })
         || state.runs.values().any(|view| {
@@ -1079,23 +1115,54 @@ fn chat_waiting_exists(server: &SpaceServer, chat: Id) -> bool {
 /// the channel never sends (Credential and Control requests outside the
 /// target Chat) are not answered by a bare reply. Two or more answerable
 /// items are ambiguous and answer `None`.
-fn unique_answerable_pending(
+async fn unique_answerable_pending(
     server: &SpaceServer,
     account: Id,
     target_chat: Id,
 ) -> Option<Pending> {
+    let approvals = server
+        .store
+        .reader()
+        .pending_approvals(None, false)
+        .await
+        .ok()?;
+    let vault_requests = server
+        .store
+        .reader()
+        .pending_vault_requests(Some(account), None, false)
+        .await
+        .ok()?;
     let state = server.state.read().ok()?;
-    unique_answerable_pending_in_state(&state, account, target_chat)
+    unique_answerable_pending_with(&state, account, target_chat, &approvals, &vault_requests)
 }
 
 /// Returns the one pending item `account` may answer in any container.
+#[cfg(test)]
 fn unique_answerable_pending_in_state(
     state: &State,
     account: Id,
     target_chat: Id,
 ) -> Option<Pending> {
+    let vault_requests: Vec<crate::state::VaultRequestView> =
+        state.vault_requests.values().cloned().collect();
+    unique_answerable_pending_with(
+        state,
+        account,
+        target_chat,
+        &state.approvals,
+        &vault_requests,
+    )
+}
+
+fn unique_answerable_pending_with(
+    state: &State,
+    account: Id,
+    target_chat: Id,
+    pending_approvals: &[crate::state::ApprovalView],
+    pending_vault_requests: &[crate::state::VaultRequestView],
+) -> Option<Pending> {
     let mut pending = Vec::new();
-    for view in &state.approvals {
+    for view in pending_approvals {
         if view.decided.is_some() || view.expired {
             continue;
         }
@@ -1141,7 +1208,7 @@ fn unique_answerable_pending_in_state(
             options: view.input.options.clone(),
         });
     }
-    for view in state.vault_requests.values() {
+    for view in pending_vault_requests {
         if !view.pending() || view.acting != account {
             continue;
         }
@@ -1223,6 +1290,18 @@ async fn status_summary(
     chat: Id,
     bot: Id,
 ) -> Result<String, ApiError> {
+    let all_pending_approvals = server
+        .store
+        .reader()
+        .pending_approvals(None, false)
+        .await
+        .map_err(crate::commands::store_error)?;
+    let chat_pending_vaults = server
+        .store
+        .reader()
+        .pending_vault_requests(None, Some(chat), false)
+        .await
+        .map_err(crate::commands::store_error)?;
     let attention = {
         let state = server
             .state
@@ -1238,8 +1317,7 @@ async fn status_summary(
             .get(&chat)
             .map(|view| view.status)
             .unwrap_or_default();
-        let mut approvals: Vec<(neha::seq::Seq, Id, String)> = state
-            .approvals
+        let mut approvals: Vec<(neha::seq::Seq, Id, String)> = all_pending_approvals
             .iter()
             .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
             .filter_map(|view| {
@@ -1289,9 +1367,8 @@ async fn status_summary(
                 )
             })
             .collect();
-        let vaults = state
-            .vault_requests
-            .values()
+        let vaults = chat_pending_vaults
+            .iter()
             .filter(|view| {
                 view.chat == chat
                     && !view.saved
@@ -1302,7 +1379,7 @@ async fn status_summary(
             .map(|view| short(&view.label, 60))
             .collect();
         let mut other_approvals: Vec<(neha::seq::Seq, Id, Id, Id, Id, String)> = Vec::new();
-        for view in &state.approvals {
+        for view in &all_pending_approvals {
             if view.chat == chat || !state.is_threaded_container(view.chat) {
                 continue;
             }

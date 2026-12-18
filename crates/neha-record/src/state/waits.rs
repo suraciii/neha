@@ -19,8 +19,8 @@ use neha::record::{
 use neha::time::Timestamp;
 
 use super::{
-    AFTER_CONTROL_NOTE, RunView, RunWaitView, State, StateCollections, TAKEOVER_DECLINED_NOTE,
-    TaskChain,
+    AFTER_CONTROL_NOTE, ApprovalView, RunView, RunWaitView, State, StateCollections,
+    TAKEOVER_DECLINED_NOTE, TaskChain, TaskView, VaultRequestView,
 };
 
 /// The one active wait a Run is parked on, if any.
@@ -459,6 +459,61 @@ pub enum ResumeKind {
     Denied,
 }
 
+/// Returns the latest settled request wait a `Running` Run can resume from,
+/// using SQL-resolved latest Approval and Vault request rows instead of Hot
+/// `state.approvals` / `state.vault_requests`.
+#[must_use]
+pub fn resumable_wait_with(
+    state: &State,
+    run: &RunView,
+    latest_approval: Option<&ApprovalView>,
+    vault_requests: &[VaultRequestView],
+) -> Option<ResumableWait> {
+    if run.status != RunStatus::Running {
+        return None;
+    }
+    let vault = vault_requests
+        .iter()
+        .filter(|request| {
+            request.run == run.id
+                && !request.answered
+                && (request.saved
+                    || request.declined
+                    || request.expired
+                    || request.granted_entry.is_some())
+        })
+        .max_by_key(|request| request.seq)
+        .map(|request| (request.seq, ResumableWait::VaultRequest(request.request)));
+    let question = state
+        .resumable_question(run.id)
+        .map(|question| (question.seq, ResumableWait::Question(question.question)));
+    let approval = latest_approval.and_then(|approval| {
+        // A denial resumes the Run like an expired card: its call reads the
+        // denied result from the wait skips and the Model continues.
+        let answered =
+            approval.decided == Some(true) || approval.decided == Some(false) || approval.expired;
+        let ready = answered
+            && !run
+                .actions
+                .iter()
+                .any(|action| action.id == approval.action)
+            && !run.steps.iter().any(|step| step.index == approval.step)
+            && (approval.expired
+                || approval.decided == Some(false)
+                || !state.wait_skips.get(&run.id).is_some_and(|skipped| {
+                    skipped
+                        .iter()
+                        .any(|skip| skip.answers(approval.index, &approval.call))
+                }));
+        ready.then_some((approval.seq, ResumableWait::Approval(approval.approval)))
+    });
+    [vault, question, approval]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, wait)| wait)
+}
+
 /// Returns the latest settled request wait a `Running` Run can resume from, if any.
 #[must_use]
 fn resumable_wait(state: &State, run: &RunView) -> Option<ResumableWait> {
@@ -505,18 +560,44 @@ pub fn is_recovering(state: &State, run: &RunView) -> bool {
     run.status == RunStatus::Running && state.recovered_runs.contains(&run.id)
 }
 
-/// Returns whether `run` sits in the denied-Approval half-state awaiting failure.
+/// Returns whether `run` sits in the denied-Approval half-state awaiting failure,
+/// given its SQL-resolved latest Approval.
 #[must_use]
-fn is_denied(state: &State, run: &RunView) -> bool {
-    // Only the card the Run still waits on may end it. A denial resumed its
-    // Run, so a later Question keeps its wait and is not this half-state.
+pub fn is_denied_with(run: &RunView, latest_approval: Option<&ApprovalView>) -> bool {
     let Some(waiting) = run.approval else {
         return false;
     };
     run.status == RunStatus::Waiting
-        && state
-            .latest_approval(run.id)
+        && latest_approval
             .is_some_and(|approval| approval.approval == waiting && approval.decided == Some(false))
+}
+
+/// Returns whether `run` sits in the denied-Approval half-state awaiting failure.
+#[must_use]
+fn is_denied(state: &State, run: &RunView) -> bool {
+    is_denied_with(run, state.latest_approval(run.id))
+}
+
+/// Single authoritative classifier for how a Run continues on its Bot's pump,
+/// using SQL-resolved latest Approval and Vault request rows instead of Hot
+/// `state.approvals` / `state.vault_requests`.
+#[must_use]
+pub fn classify_resume_with(
+    state: &State,
+    run: &RunView,
+    latest_approval: Option<&ApprovalView>,
+    vault_requests: &[VaultRequestView],
+) -> Option<ResumeKind> {
+    if let Some(wait) = resumable_wait_with(state, run, latest_approval, vault_requests) {
+        return Some(ResumeKind::Resumable(wait));
+    }
+    if is_recovering(state, run) {
+        return Some(ResumeKind::Recovering);
+    }
+    if is_denied_with(run, latest_approval) {
+        return Some(ResumeKind::Denied);
+    }
+    None
 }
 
 /// Single authoritative classifier for how a Run continues on its Bot's pump.
@@ -538,10 +619,40 @@ pub fn classify_resume(state: &State, run: &RunView) -> Option<ResumeKind> {
 }
 
 /// Returns whether `run` is ready to resume from a settled Approval, Question,
+/// or Credential request (`ResumeKind::Resumable`), using SQL-resolved rows.
+#[must_use]
+pub fn is_resumable_with(
+    state: &State,
+    run: &RunView,
+    latest_approval: Option<&ApprovalView>,
+    vault_requests: &[VaultRequestView],
+) -> bool {
+    matches!(
+        classify_resume_with(state, run, latest_approval, vault_requests),
+        Some(ResumeKind::Resumable(_))
+    )
+}
+
+/// Returns whether `run` is ready to resume from a settled Approval, Question,
 /// or Credential request (`ResumeKind::Resumable`).
 #[must_use]
 pub fn is_resumable(state: &State, run: &RunView) -> bool {
     matches!(classify_resume(state, run), Some(ResumeKind::Resumable(_)))
+}
+
+/// Returns whether `run` is ready to continue on its pump, using SQL-resolved
+/// latest Approval and Vault request rows.
+#[must_use]
+pub fn ready_to_resume_with(
+    state: &State,
+    run: &RunView,
+    latest_approval: Option<&ApprovalView>,
+    vault_requests: &[VaultRequestView],
+) -> bool {
+    matches!(
+        classify_resume_with(state, run, latest_approval, vault_requests),
+        Some(ResumeKind::Resumable(_) | ResumeKind::Recovering)
+    )
 }
 
 /// Returns whether `run` is ready to continue on its pump via either
@@ -575,6 +686,19 @@ pub fn startup_screen_resume(run: &RunView) -> Option<(RunResumeReason, &'static
         RunWaitReason::Takeover => (waiting.answer == Some(TakeoverAnswer::NotNow))
             .then_some((RunResumeReason::TakeoverDeclined, TAKEOVER_DECLINED_NOTE)),
     }
+}
+
+/// Returns whether a Run left unfinished by a prior Space process needs startup
+/// recovery, using SQL-resolved latest Approval and Vault request rows.
+#[must_use]
+pub fn needs_startup_recovery_with(
+    state: &State,
+    run: &RunView,
+    latest_approval: Option<&ApprovalView>,
+    vault_requests: &[VaultRequestView],
+) -> bool {
+    !is_resumable_with(state, run, latest_approval, vault_requests)
+        && (run.status == RunStatus::Running || startup_screen_resume(run).is_some())
 }
 
 /// Returns whether a Run left unfinished by a prior Space process needs startup
@@ -728,6 +852,42 @@ impl ExpirableWait {
                 expires_at: view.expires_at,
             }),
         }
+    }
+
+    /// Evaluates whether a SQL-resolved Approval view is still pending with a
+    /// live expiry deadline on its Waiting Run.
+    #[must_use]
+    pub fn pending_deadline_for_approval(
+        state: &State,
+        view: &ApprovalView,
+    ) -> Option<(Timestamp, ExpirableWaitMeta)> {
+        pending_meta(
+            state,
+            Self::Approval(view.approval),
+            view.decided.is_none() && !view.expired,
+            view.run,
+            view.bot,
+            view.acting,
+            view.expires_at,
+        )
+    }
+
+    /// Evaluates whether a SQL-resolved Vault request view is still pending
+    /// with a live expiry deadline on its Waiting Run.
+    #[must_use]
+    pub fn pending_deadline_for_vault_request(
+        state: &State,
+        view: &VaultRequestView,
+    ) -> Option<(Timestamp, ExpirableWaitMeta)> {
+        pending_meta(
+            state,
+            Self::Credential(view.request),
+            view.pending(),
+            view.run,
+            view.bot,
+            view.acting,
+            view.expires_at,
+        )
     }
 
     /// Returns `(expires_at, meta)` when this request is still pending, its Run
@@ -939,19 +1099,21 @@ pub enum WaitExpiryPolicy {
 }
 
 impl WaitExpiryPolicy {
-    /// Classifies `run`'s request-expiry policy from the projection.
-    ///
-    /// `chain` is the claim of the Task in `run`'s Thread, resolved from the
-    /// record by a caller that can read it; a caller with Hot state alone
-    /// leaves it absent.
+    /// Classifies `run`'s request-expiry policy using a SQL-resolved Thread
+    /// Task instead of scanning Hot `state.tasks`.
     #[must_use]
-    pub fn for_run(state: &State, run: &RunView, chain: Option<&TaskChain>) -> Self {
+    pub fn for_run_with_task(
+        state: &State,
+        run: &RunView,
+        task: Option<&TaskView>,
+        chain: Option<&TaskChain>,
+    ) -> Self {
         match run.origin {
             RunOrigin::BoardTask => Self::NoExpiry,
             RunOrigin::StandingWork => Self::Unattended,
             RunOrigin::ProcessEvent => Self::Unattended,
             RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
-                if board_task_thread(state, run, chain) {
+                if board_task_thread_with_task(state, run, task, chain) {
                     Self::NoExpiry
                 } else {
                     Self::Unattended
@@ -965,6 +1127,19 @@ impl WaitExpiryPolicy {
                 }
             }
         }
+    }
+
+    /// Classifies `run`'s request-expiry policy from the projection.
+    ///
+    /// `chain` is the claim of the Task in `run`'s Thread, resolved from the
+    /// record by a caller that can read it; a caller with Hot state alone
+    /// leaves it absent.
+    #[must_use]
+    pub fn for_run(state: &State, run: &RunView, chain: Option<&TaskChain>) -> Self {
+        let task = chain
+            .map(|chain| &chain.task)
+            .or_else(|| state.task_for_thread(run.chat, state.run_thread(run)));
+        Self::for_run_with_task(state, run, task, chain)
     }
 
     /// Computes the deadline for a request made at `now`.
@@ -981,16 +1156,13 @@ impl WaitExpiryPolicy {
 }
 
 /// Whether a Run participates in a Board Task's live claim.
-///
-/// Only the Task's own claim is protected: its binding Run, the delivery Runs
-/// that continue it, and the Subagents it spawned wait for a person like the
-/// Task does. A finished or canceled Task protects nothing, and an ordinary
-/// Run of the same Thread keeps the ordinary unattended expiry even while a
-/// Task lives beside it. A Run the claim cannot place counts as protected:
-/// Hot state alone no longer holds a parent that ended, and expiring a Board
-/// Task's request is the one answer that cannot be taken back.
-fn board_task_thread(state: &State, run: &RunView, chain: Option<&TaskChain>) -> bool {
-    let Some(task) = state.task_for_thread(run.chat, state.run_thread(run)) else {
+fn board_task_thread_with_task(
+    state: &State,
+    run: &RunView,
+    task: Option<&TaskView>,
+    chain: Option<&TaskChain>,
+) -> bool {
+    let Some(task) = task else {
         return false;
     };
     if !super::task_chain::is_bound(task.state) {

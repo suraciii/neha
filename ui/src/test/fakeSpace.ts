@@ -2813,6 +2813,10 @@ export class FakeCommands {
     return space.standingWorkSupported;
   }
 
+  supportsChatSuggestions(): boolean {
+    return space.outdatedRelease === null;
+  }
+
   /**
    * Sends one command whose name and arguments the caller narrowed as a pair.
    * The fake answers through the same switch every tuple call uses.
@@ -6000,6 +6004,7 @@ export class FakeCommands {
           | "group_threads_list"
           | "group_canvas_save"
           | "space_info"
+          | "chat_suggestions"
           | "computer_grant_add"
           | "computer_grant_remove"
           | "computer_permission_request"

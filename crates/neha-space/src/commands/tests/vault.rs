@@ -234,7 +234,24 @@ async fn structured_vault_request(
 /// record-backed part under the state lock, then the readable probes with
 /// the lock released.
 async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
-    let listing = super::super::vault_listing(&space.plane.state.read().unwrap(), viewer, chat);
+    let requests = match chat {
+        Some(chat) => space
+            .plane
+            .store
+            .reader()
+            .vault_requests_in_chat(viewer, chat)
+            .await
+            .unwrap(),
+        None => space
+            .plane
+            .store
+            .reader()
+            .pending_vault_requests(Some(viewer), None, false)
+            .await
+            .unwrap(),
+    };
+    let listing =
+        super::super::vault_listing(&space.plane.state.read().unwrap(), viewer, chat, &requests);
 
     super::super::vault_list_json(
         listing,
@@ -653,13 +670,31 @@ async fn a_vault_submit_saves_the_entry_for_the_request_and_resumes_the_run() {
         assert_eq!(view.label, "Site API key");
         assert_eq!(view.hint, "Use it to call the site.");
         assert_eq!(view.bots, VaultBots::Chosen(vec![bot]));
-        let request_view = &state.vault_requests[&request];
-        assert!(request_view.saved);
-        assert!(!request_view.pending());
         assert_eq!(state.runs[&run].status, crate::state::RunStatus::Running);
         assert_eq!(state.runs[&run].vault_request, Some(request));
-        assert!(state.saved_vault_request(run).is_some());
-        assert!(state.vault_requests_for(owner.id).is_empty());
+        assert!(state.vault_requests.is_empty());
+    }
+    {
+        let request_view = space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .expect("VaultRequest stays in SQL");
+        assert!(request_view.saved);
+        assert!(!request_view.pending());
+        assert!(
+            space
+                .plane
+                .store
+                .reader()
+                .pending_vault_requests(Some(owner.id), None, false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     // A second answer conflicts.
@@ -751,11 +786,20 @@ async fn a_card_replacement_upgrades_the_entry_in_place_and_keeps_a_later_replac
             VaultBots::All,
             "an entry shared with every Bot stays shared with every Bot"
         );
-        assert!(
-            state.vault_requests[&request].granted_entry == Some(old),
-            "the request is fulfilled by the upgraded entry"
-        );
     }
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .granted_entry,
+        Some(old),
+        "the request is fulfilled by the upgraded entry"
+    );
 
     vault_replace(
         &context,
@@ -1231,11 +1275,11 @@ async fn a_vault_submit_refuses_a_bad_value_before_it_seals_anything() {
     assert!(
         space
             .plane
-            .state
-            .read()
+            .store
+            .reader()
+            .vault_request(request)
+            .await
             .unwrap()
-            .vault_requests
-            .get(&request)
             .unwrap()
             .pending(),
         "the card stays"
@@ -1276,12 +1320,22 @@ async fn a_declined_request_resumes_the_run_and_the_queue_continues() {
     );
     {
         let state = space.plane.state.read().unwrap();
-        assert!(state.vault_requests[&request].declined);
         let resumed = state.runs.get(&run).expect("the resumed run");
         assert_eq!(resumed.status, crate::state::RunStatus::Running);
         assert_eq!(resumed.vault_request, None);
         assert!(state.vault.is_empty());
     }
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .declined
+    );
     // A second answer conflicts, and a saved entry never appears.
     let conflict = refused(
         super::super::vault_decline(
@@ -1456,7 +1510,19 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
     // The listing captures the entry, then a replacement commits before
     // the batch query and the probe. The probe must re-read the projection
     // instead of accepting or rejecting the first row it happens to see.
-    let listing = super::super::vault_listing(&space.plane.state.read().unwrap(), owner.id, None);
+    let pending_requests = space
+        .plane
+        .store
+        .reader()
+        .pending_vault_requests(None, None, false)
+        .await
+        .unwrap();
+    let listing = super::super::vault_listing(
+        &space.plane.state.read().unwrap(),
+        owner.id,
+        None,
+        &pending_requests,
+    );
     let listed_entry = &listing.entries[0];
     vault_replace(
         &context,
@@ -1697,8 +1763,19 @@ async fn a_vault_submit_at_the_entry_limit_creates_nothing() {
         last,
         "a refused save writes nothing"
     );
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .pending(),
+        "the card stays"
+    );
     let state = space.plane.state.read().unwrap();
-    assert!(state.vault_requests[&request].pending(), "the card stays");
     assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
     assert_eq!(state.vault_count(owner.id), MAX_VAULT_ENTRIES);
 }
@@ -1730,7 +1807,15 @@ async fn a_second_request_for_a_held_name_replaces_it() {
     )
     .await;
     assert_eq!(
-        space.plane.state.read().unwrap().vault_requests[&request].replace,
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .replace,
         Some(first_entry)
     );
     let submitted = vault_submit(
@@ -1816,7 +1901,17 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
         "a refused save writes nothing"
     );
     assert_eq!(vault_value(&space, request).await, None);
-    assert!(space.plane.state.read().unwrap().vault_requests[&request].pending());
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .pending()
+    );
 
     // A run that stopped waiting takes no entry from the card either.
     let (space, owner, bot, chat, run, _command) = vault_space().await;
@@ -3487,9 +3582,15 @@ async fn an_action_withholds_output_when_a_delivered_entry_becomes_unreadable() 
     assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
     let computer = space.plane.state.read().unwrap().bots[&bot].computer;
     {
-        let state = space.plane.state.read().unwrap();
-        assert!(state.vault_use_seen(bad, computer));
-        assert!(state.vault_use_seen(healthy, computer));
+        let uses = space
+            .plane
+            .store
+            .reader()
+            .vault_uses_on_computer(computer)
+            .await
+            .unwrap();
+        assert!(uses.contains(&bad));
+        assert!(uses.contains(&healthy));
     }
     let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
     let uses = page
@@ -3619,9 +3720,14 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         .await;
     assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
     {
-        let state = space.plane.state.read().unwrap();
-        assert!(state.vault_use_seen(a_entry, computer));
-        assert_eq!(state.vault_uses_on(computer), vec![a_entry]);
+        let uses = space
+            .plane
+            .store
+            .reader()
+            .vault_uses_on_computer(computer)
+            .await
+            .unwrap();
+        assert_eq!(uses, vec![a_entry]);
     }
 
     // Bot B never selects the entry, but its action can read the shared
@@ -3658,10 +3764,15 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
         "the historical value appears nowhere in the record"
     );
     {
-        let state = space.plane.state.read().unwrap();
+        let uses = space
+            .plane
+            .store
+            .reader()
+            .vault_uses_on_computer(computer)
+            .await
+            .unwrap();
         assert!(
-            !state.vault_use_seen(b_entry, computer)
-                && !state.vault_use_seen(fresh_entry, computer),
+            !uses.contains(&b_entry) && !uses.contains(&fresh_entry),
             "Bot B has not delivered either of its own entries yet"
         );
     }
@@ -3738,10 +3849,12 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     assert!(
         !space
             .plane
-            .state
-            .read()
+            .store
+            .reader()
+            .vault_uses_on_computer(computer)
+            .await
             .unwrap()
-            .vault_use_seen(fresh_entry, computer),
+            .contains(&fresh_entry),
         "the fresh entry was never delivered to this Computer"
     );
     let cursor = space.plane.store.last_seq().await.unwrap();
@@ -3757,9 +3870,15 @@ async fn a_shared_computer_redacts_the_value_another_bot_was_delivered() {
     );
     assert_no_vault_diagnosis(&result.output.text, "fresh-key", fresh_value);
     {
-        let state = space.plane.state.read().unwrap();
+        let uses = space
+            .plane
+            .store
+            .reader()
+            .vault_uses_on_computer(computer)
+            .await
+            .unwrap();
         assert!(
-            state.vault_use_seen(fresh_entry, computer),
+            uses.contains(&fresh_entry),
             "the fresh delivery is still audited"
         );
     }
@@ -4316,15 +4435,21 @@ async fn a_credential_request_waits_and_answers_after_the_user_saves() {
 
     // The first call records the request and leaves the run waiting.
     assert_eq!(recorder.vault(1, &call).await.unwrap(), VaultAnswer::Wait);
-    let request = {
+    let request_id = {
         let state = space.plane.state.read().unwrap();
         assert_eq!(state.runs[&run].status, crate::state::RunStatus::Waiting);
-        assert_eq!(
-            state.runs[&run].vault_request,
-            state.vault_requests.keys().next().copied()
-        );
-        state.vault_requests.values().next().unwrap().clone()
+        state.runs[&run]
+            .vault_request
+            .expect("the waiting Run records its VaultRequest id")
     };
+    let request = space
+        .plane
+        .store
+        .reader()
+        .vault_request(request_id)
+        .await
+        .unwrap()
+        .expect("VaultRequest stored in SQL");
     assert_eq!(request.step, 1);
     assert_eq!(request.index, 0);
     assert_eq!(request.call, "call-1");
@@ -4367,11 +4492,16 @@ async fn a_credential_request_waits_and_answers_after_the_user_saves() {
         )
     );
     {
+        let stored = space
+            .plane
+            .store
+            .reader()
+            .vault_request(request.request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.saved && stored.answered);
         let state = space.plane.state.read().unwrap();
-        assert!(
-            state.vault_requests[&request.request].saved
-                && state.vault_requests[&request.request].answered
-        );
         assert_eq!(
             state.vault_answer(run, 1, "call-1"),
             Some(
@@ -5341,20 +5471,33 @@ async fn a_persistent_grant_adds_the_bot_to_the_entry() {
             .collect::<Vec<_>>(),
         vec![EventKind::VaultRequestGranted]
     );
-    let state = space.plane.state.read().unwrap();
-    let entry = state.vault_entry(existing).expect("the granted entry");
+    {
+        let state = space.plane.state.read().unwrap();
+        let entry = state.vault_entry(existing).expect("the granted entry");
+        assert_eq!(
+            entry.bots,
+            VaultBots::Chosen(vec![bot]),
+            "the Bot joins the entry's chosen list"
+        );
+        assert!(
+            state.vault_run_grants.is_empty(),
+            "a lasting grant records no run grant"
+        );
+        assert_eq!(state.runs[&run].status, crate::state::RunStatus::Running);
+        assert!(state.usable_vault_entries(owner.id, bot, Some(run))[0].entry == existing);
+    }
     assert_eq!(
-        entry.bots,
-        VaultBots::Chosen(vec![bot]),
-        "the Bot joins the entry's chosen list"
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .granted_entry,
+        Some(existing)
     );
-    assert_eq!(state.vault_requests[&request].granted_entry, Some(existing));
-    assert!(
-        state.vault_run_grants.is_empty(),
-        "a lasting grant records no run grant"
-    );
-    assert_eq!(state.runs[&run].status, crate::state::RunStatus::Running);
-    assert!(state.usable_vault_entries(owner.id, bot, Some(run))[0].entry == existing);
 }
 
 #[tokio::test]
@@ -5393,25 +5536,34 @@ async fn a_one_off_grant_admits_the_entry_to_its_run_only() {
     )
     .await
     .unwrap();
-    let state = space.plane.state.read().unwrap();
-    assert!(state.vault_run_grants.contains(&(run, existing)));
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(state.vault_run_grants.contains(&(run, existing)));
+        assert_eq!(
+            state.vault_entry(existing).expect("the entry").bots,
+            VaultBots::Chosen(Vec::new()),
+            "a one-off grant leaves the entry's sharing alone"
+        );
+        assert_eq!(
+            state.usable_vault_entries(owner.id, bot, Some(run))[0].entry,
+            existing
+        );
+        assert!(
+            state.usable_vault_entries(owner.id, bot, None).is_empty(),
+            "the grant admits the entry to the run, not the Vault"
+        );
+    }
     assert_eq!(
-        state.vault_entry(existing).expect("the entry").bots,
-        VaultBots::Chosen(Vec::new()),
-        "a one-off grant leaves the entry's sharing alone"
-    );
-    assert_eq!(
-        state.usable_vault_entries(owner.id, bot, Some(run))[0].entry,
-        existing
-    );
-    assert!(
-        state.usable_vault_entries(owner.id, bot, None).is_empty(),
-        "the grant admits the entry to the run, not the Vault"
-    );
-    assert!(
-        state.vault_requests[&request]
-            .granted_entry
-            .is_some_and(|granted| granted == existing)
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .granted_entry,
+        Some(existing)
     );
 }
 
@@ -5553,8 +5705,14 @@ async fn a_card_for_another_shape_never_upgrades_an_entry_in_place() {
         vault_value(&space, legacy).await.as_deref(),
         Some("sk-legacy-value")
     );
-    let state = space.plane.state.read().unwrap();
-    let card = &state.vault_requests[&request];
+    let card = space
+        .plane
+        .store
+        .reader()
+        .vault_request(request)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(card.pending(), "the card stays unanswered");
     assert!(card.granted_entry.is_none());
 }
@@ -6209,9 +6367,20 @@ async fn a_vault_at_its_entry_limit_still_answers_a_grant() {
     assert_eq!(granted.result["entry"], json!(first));
     {
         let state = space.plane.state.read().unwrap();
-        assert_eq!(state.vault_requests[&request].granted_entry, Some(first));
         assert_eq!(state.vault_count(owner.id), MAX_VAULT_ENTRIES);
     }
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .granted_entry,
+        Some(first)
+    );
 }
 
 #[tokio::test]
@@ -6233,7 +6402,15 @@ async fn a_same_name_one_off_answer_saves_beside_the_held_entry() {
     // request names no replacement.
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     assert_eq!(
-        space.plane.state.read().unwrap().vault_requests[&request].replace,
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .replace,
         None
     );
     // A persistent save under the held name is a conflict before anything is
@@ -6253,7 +6430,17 @@ async fn a_same_name_one_off_answer_saves_beside_the_held_entry() {
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
     assert_eq!(vault_value(&space, request).await, None);
-    assert!(space.plane.state.read().unwrap().vault_requests[&request].pending());
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .pending()
+    );
     // The one-off save answers the card and lives only for the Run: the held
     // entry keeps its identifier and its value.
     let submitted = super::super::vault_submit(
@@ -6285,8 +6472,18 @@ async fn a_same_name_one_off_answer_saves_beside_the_held_entry() {
             "the held entry keeps the name"
         );
         assert_eq!(state.vault_count(owner.id), 1);
-        assert!(state.vault_requests[&request].saved);
     }
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .saved
+    );
     assert_eq!(
         vault_value(&space, held).await.as_deref(),
         Some("sk-held-value")
@@ -6494,7 +6691,15 @@ async fn a_replacement_that_would_exceed_the_chosen_bots_is_refused_before_the_a
         "the refused replacement writes nothing"
     );
     assert!(
-        space.plane.state.read().unwrap().vault_requests[&request].pending(),
+        space
+            .plane
+            .store
+            .reader()
+            .vault_request(request)
+            .await
+            .unwrap()
+            .unwrap()
+            .pending(),
         "the card stays for the User to answer"
     );
 }

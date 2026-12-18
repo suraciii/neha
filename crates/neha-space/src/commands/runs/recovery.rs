@@ -33,16 +33,15 @@ use neha::diagnostics::scrub_error;
 use neha_bot::run::PendingRun;
 use neha_bot::run::RunDeps;
 #[cfg(test)]
-use neha_bot::run::plan_recovery;
-#[cfg(test)]
 use neha_bot::run::record_recovered_action as record_recovered_action_with;
 use neha_bot::run::{
     ContinuePlan, Finished, McpCatalog, RecoveryInput, RecoveryPlan, RunQueue, fail_resume,
     fail_run, finish_recovered_final, history_messages_from_snapshot, load_history_snapshot,
-    load_resume_continuation, plan_resume, prepare_recovery_snapshot, replay_pictures,
-    restore_loaded_tools, resume_pending_with_billing, screens_offered,
-    subagent_history_from_snapshot,
+    load_resume_continuation, prepare_recovery_snapshot, replay_pictures, restore_loaded_tools,
+    resume_pending_with_billing, screens_offered, subagent_history_from_snapshot,
 };
+#[cfg(test)]
+use neha_bot::run::{plan_recovery, plan_resume};
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
@@ -123,10 +122,25 @@ pub(crate) async fn resume_run(
         };
         return finish_quiet_run(plane, deps, pending).await;
     }
-    let deployment = plane.deployment_plugins().await?;
+    let latest_approval = store
+        .reader()
+        .latest_approvals_for_runs(&[run.id])
+        .await
+        .map_err(store_error)?
+        .remove(&run.id);
+    let vault_requests = store
+        .reader()
+        .vault_requests_for_run(run.id)
+        .await
+        .map_err(store_error)?;
     let resume_kind = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        state.resume_kind(run)
+        crate::state::waits::classify_resume_with(
+            &state,
+            run,
+            latest_approval.as_ref(),
+            &vault_requests,
+        )
     };
     if matches!(resume_kind, Some(ResumeKind::Resumable(_))) {
         // The run's Model is resolved once, before its tools are chosen: the
@@ -159,6 +173,8 @@ pub(crate) async fn resume_run(
                 return Ok(Finished::Completed(events));
             }
         };
+        let deployment_oauth_clients =
+            super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
         let screens_for_run = screens_offered(state, &pending, links);
         let mut offered = offered_tools(
             state,
@@ -166,7 +182,7 @@ pub(crate) async fn resume_run(
             blobs,
             plane.config.policy.security.clone(),
             &plane.oauth,
-            &deployment.oauth_clients,
+            &deployment_oauth_clients,
             secrets,
             run.bot,
             run.acting,
@@ -244,6 +260,8 @@ pub(crate) async fn resume_run(
         )
         .await
     };
+    let deployment_oauth_clients =
+        super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
     let screens_for_run = pending
         .as_ref()
         .map_or(neha_bot::run::ScreenOffer::None, |pending| {
@@ -255,7 +273,7 @@ pub(crate) async fn resume_run(
         blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
-        &deployment.oauth_clients,
+        &deployment_oauth_clients,
         secrets,
         run.bot,
         run.acting,
@@ -484,6 +502,16 @@ pub(crate) async fn prepare_resume(
 > {
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store, state, run.id).await;
+    let run_approvals = store
+        .reader()
+        .approvals_for_run(run.id)
+        .await
+        .map_err(store_error)?;
+    let run_vault_requests = store
+        .reader()
+        .vault_requests_for_run(run.id)
+        .await
+        .map_err(store_error)?;
     let (snapshot, state) = load_history_snapshot(store, state, run.id).await?;
     let run = state
         .runs
@@ -491,7 +519,14 @@ pub(crate) async fn prepare_resume(
         .cloned()
         .ok_or_else(|| ApiError::internal("the Run is gone"))?;
     let input = recovery_input_from_snapshot(snapshot, &state, &run, mcp, &prerequisite_evidence);
-    Ok(plan_resume(&state, &run, input, pictures)?)
+    Ok(neha_bot::run::plan_resume_with(
+        &state,
+        &run,
+        &run_approvals,
+        &run_vault_requests,
+        input,
+        pictures,
+    )?)
 }
 
 /// Plans how one run this Space start found interrupted continues.

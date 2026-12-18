@@ -464,13 +464,52 @@ pub(super) fn vault_recorder<'a>(
     (owner, bot, chat, run): (Id, Id, Id, Id),
     calls: Vec<LoopCall>,
 ) -> super::super::RunRecorder<'a> {
+    recorder_with(
+        space,
+        model,
+        space.deps(),
+        (owner, bot, chat, run),
+        calls,
+        None,
+    )
+}
+
+/// Builds the Run recorder for an approval test that also holds a Vault-aware
+/// reasoning scrubber and possibly its own review timeout.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn review_recorder<'a>(
+    space: &'a TestSpace,
+    model: &'a dyn neha_bot::ports::BotModelPort,
+    deps: &'a neha_bot::run::RunDeps,
+    (owner, bot, chat, run): (Id, Id, Id, Id),
+    calls: Vec<LoopCall>,
+    reasoning_redactor: &'a dyn neha_bot::run::ReasoningRedactor,
+) -> super::super::RunRecorder<'a> {
+    recorder_with(
+        space,
+        model,
+        deps,
+        (owner, bot, chat, run),
+        calls,
+        Some(reasoning_redactor),
+    )
+}
+
+fn recorder_with<'a>(
+    space: &'a TestSpace,
+    model: &'a dyn neha_bot::ports::BotModelPort,
+    deps: &'a neha_bot::run::RunDeps,
+    (owner, bot, chat, run): (Id, Id, Id, Id),
+    calls: Vec<LoopCall>,
+    reasoning_redactor: Option<&'a dyn neha_bot::run::ReasoningRedactor>,
+) -> super::super::RunRecorder<'a> {
     let request = {
         let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
     let log = super::super::RunLog {
-        plane: space.deps().plane.as_ref(),
-        deps: space.deps(),
+        plane: deps.plane.as_ref(),
+        deps,
         bot,
         acting: owner,
         run,
@@ -498,7 +537,7 @@ pub(super) fn vault_recorder<'a>(
         log,
         model_name: request.model.name.clone(),
         thinking_level: request.thinking,
-        reasoning_redactor: None,
+        reasoning_redactor,
         call_index,
         mcp: McpCatalog::default(),
         identities: HashMap::new(),

@@ -238,6 +238,7 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     let server = fixture
         ._running
         .space_server_for_test(space_id)
+        .await
         .expect("the default Space is open");
     let subject = fixture
         ._running
@@ -491,6 +492,7 @@ async fn a_channel_target_follows_the_primary_bot_and_keeps_the_connection_when_
     let server = fixture
         ._running
         .space_server_for_test(space_id)
+        .await
         .expect("the default Space is open");
     let subject = fixture
         ._running
@@ -884,6 +886,7 @@ async fn a_wechat_question_card_is_answered_in_place() {
     let server = fixture
         ._running
         .space_server_for_test(space_id)
+        .await
         .expect("the default Space is open");
     let subject = fixture
         ._running
@@ -1165,6 +1168,7 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
     let server = fixture
         ._running
         .space_server_for_test(space_id)
+        .await
         .expect("the default Space is open");
     let subject = fixture
         ._running

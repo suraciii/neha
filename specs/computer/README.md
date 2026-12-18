@@ -20,7 +20,7 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 - **What still guards a Local Computer**: Process-tree cleanup, environment hygiene, and the built-in file tools' refusal of Neha's own configuration directories always apply. A Run that read external content MUST pass an Approval before it mutates the machine; its own commands, reads, and proven read-only shell pipelines stay clean.
 - **Background processes are terminals**: A Bot MAY leave a long-running command or an interactive terminal running past its Run. The Computer keeps its output and wakes the Bot when the process exits or goes quiet.
 - **Screen inside Chat**: Watching a Computer's screen builds trust, and taking control lets a User handle login prompts, dialogs, or browsers inside Chat whenever human help is needed.
-- **Semantic work on a Hosted browser**: A Hosted Computer's browser serves a loopback-only semantic channel inside the Worker. A Bot navigates, reads a bounded text snapshot, and acts; a Vault secret fills only after its HTTPS origin is checked and never reaches the Model or record.
+- **Semantic work on a Hosted browser**: A Hosted Computer's browser serves a semantic channel over an inherited DevTools pipe (no TCP port). A Bot navigates, reads a bounded text snapshot, and acts; a Vault secret fills only after its HTTPS origin is checked and never reaches the Model or record.
 
 ## Principles
 

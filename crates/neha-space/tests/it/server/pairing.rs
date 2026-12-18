@@ -489,7 +489,7 @@ async fn a_machine_sees_approved_only_after_its_computer_is_recorded() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_start_rolls_back_a_claim_that_recorded_no_computer() {
+async fn a_start_reconciles_pairing_claims_and_tokens_across_crash_windows() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
     let running = crate::start(home.clone(), 0).await.unwrap();
@@ -497,21 +497,152 @@ async fn a_start_rolls_back_a_claim_that_recorded_no_computer() {
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let token = session["token"].as_str().unwrap().to_owned();
-    let (device, code) = pair_machine(&running).await;
-    // The command claimed the code, then a crash stopped it before the
-    // Computer reached the record.
+
+    let start_pair = |seed: u8| {
+        let running = &running;
+        async move {
+            let machine_token = machine_token_n(seed);
+            let poll_secret = machine_token_n(seed + 100);
+            let response = pair_start(
+                running,
+                &pair_body("laptop", MACHINE_WORKSPACE, &machine_token, &poll_secret),
+            )
+            .await;
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            let body: Value = response.json().await.unwrap();
+            let device = body["device"].as_str().unwrap().to_owned();
+            let code = body["code"].as_str().unwrap().to_owned();
+            assert!(!device.is_empty());
+            assert_eq!(code.len(), 8);
+            (device, code, machine_token, poll_secret)
+        }
+    };
+    let append_computer = |computer: Id| {
+        let running = &running;
+        async move {
+            let draft = neha::record::EventDraft::new(
+                EventKind::ComputerCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "real",
+                    "workspace": MACHINE_WORKSPACE,
+                }),
+            );
+            running
+                .append_for_test(AppendRequest::new(
+                    Id::new(),
+                    format!("crash:{computer}"),
+                    vec![draft],
+                ))
+                .await
+                .unwrap();
+        }
+    };
+
+    // 1. The command claimed the code, then crashed before recording the Computer.
+    let (unrecorded_device, unrecorded_code, unrecorded_token, unrecorded_poll) =
+        start_pair(11).await;
+    let unrecorded_computer = Id::new();
     assert!(
         running
             .test_fields()
             .identity
-            .reserve_pairing(&code, owner, Id::new())
+            .reserve_pairing(&unrecorded_code, owner, unrecorded_computer)
             .await
             .unwrap()
     );
+
+    // 2. The command finalized the token, then crashed before recording the Computer.
+    let (finalized_only_device, finalized_only_code, finalized_only_token, finalized_only_poll) =
+        start_pair(12).await;
+    let finalized_only_computer = Id::new();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&finalized_only_code, owner, finalized_only_computer)
+            .await
+            .unwrap()
+    );
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .finalize_pairing(owner, finalized_only_computer)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .identity
+            .authenticate_computer(&finalized_only_token)
+            .await
+            .unwrap(),
+        Some(finalized_only_computer),
+        "before the crash the token is active"
+    );
+
+    // 3. The command finalized and recorded the Computer, then crashed.
+    let (kept_device, kept_code, kept_token, kept_poll) = start_pair(13).await;
+    let kept_computer = Id::new();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&kept_code, owner, kept_computer)
+            .await
+            .unwrap()
+    );
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .finalize_pairing(owner, kept_computer)
+            .await
+            .unwrap()
+    );
+    append_computer(kept_computer).await;
+
+    // 4. The command recorded the Computer, then crashed before finalizing the token.
+    let (finish_device, finish_code, finish_token, finish_poll) = start_pair(14).await;
+    let finish_computer = Id::new();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&finish_code, owner, finish_computer)
+            .await
+            .unwrap()
+    );
+    append_computer(finish_computer).await;
+
+    // 5. The command recorded the Computer, then the claim's code expired in the crash window.
+    let (expired_device, expired_code, expired_token, expired_poll) = start_pair(15).await;
+    let expired_computer = Id::new();
+    assert!(
+        running
+            .test_fields()
+            .identity
+            .reserve_pairing(&expired_code, owner, expired_computer)
+            .await
+            .unwrap()
+    );
+    append_computer(expired_computer).await;
+    running
+        .test_fields()
+        .identity
+        .test_expire_pairing_for_test(owner, expired_computer)
+        .await
+        .unwrap();
     running.shutdown().await;
 
     let restarted = crate::start(home, 0).await.unwrap();
-    let pending: Value = poll_pairing(&restarted, &device, &machine_poll())
+
+    // Cases 1 & 2 rolled back to pending and deleted their machine tokens.
+    let pending: Value = poll_pairing(&restarted, &unrecorded_device, &unrecorded_poll)
         .await
         .json()
         .await
@@ -525,78 +656,13 @@ async fn a_start_rolls_back_a_claim_that_recorded_no_computer() {
         restarted
             .test_fields()
             .identity
-            .authenticate_computer(&machine_token())
+            .authenticate_computer(&unrecorded_token)
             .await
             .unwrap(),
         None,
         "the reservation's token is deleted with the rollback"
     );
-    assert!(
-        restarted
-            .test_fields()
-            .identity
-            .pairing_claims()
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    // The code is usable again through the real command.
-    let mut socket = open_socket(&restarted, &token).await;
-    let added = command(&mut socket, Id::new(), add_computer(&code)).await;
-    assert_eq!(added["kind"], "local");
-    let approved: Value = poll_pairing(&restarted, &device, &machine_poll())
-        .await
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(approved["state"], "approved");
-    socket.close(None).await.unwrap();
-    restarted.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_start_rolls_back_a_token_that_was_finalized_but_not_recorded() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-    let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = String::new();
-    let session = join(&running, &invite, "Ada", "correct horse battery").await;
-    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
-    let token = session["token"].as_str().unwrap().to_owned();
-    let (device, code) = pair_machine(&running).await;
-    let computer = Id::new();
-    assert!(
-        running
-            .test_fields()
-            .identity
-            .reserve_pairing(&code, owner, computer)
-            .await
-            .unwrap()
-    );
-    // The command finalized the token, then a crash stopped it before the
-    // Computer reached the record.
-    assert!(
-        running
-            .test_fields()
-            .identity
-            .finalize_pairing(owner, computer)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        running
-            .test_fields()
-            .identity
-            .authenticate_computer(&machine_token())
-            .await
-            .unwrap(),
-        Some(computer),
-        "before the crash the token is active"
-    );
-    running.shutdown().await;
-
-    let restarted = crate::start(home, 0).await.unwrap();
-    let pending: Value = poll_pairing(&restarted, &device, &machine_poll())
+    let pending: Value = poll_pairing(&restarted, &finalized_only_device, &finalized_only_poll)
         .await
         .json()
         .await
@@ -606,232 +672,109 @@ async fn a_start_rolls_back_a_token_that_was_finalized_but_not_recorded() {
         restarted
             .test_fields()
             .identity
-            .authenticate_computer(&machine_token())
+            .authenticate_computer(&finalized_only_token)
             .await
             .unwrap(),
         None,
         "an unrecorded Computer never keeps a token after a restart"
     );
-    assert!(
-        restarted
-            .test_fields()
-            .identity
-            .pairing_claims()
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    // The code is usable again through the real command.
-    let mut socket = open_socket(&restarted, &token).await;
-    let added = command(&mut socket, Id::new(), add_computer(&code)).await;
-    assert_eq!(added["kind"], "local");
-    socket.close(None).await.unwrap();
-    restarted.shutdown().await;
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_start_keeps_a_recorded_and_finalized_pairing() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-    let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = String::new();
-    let session = join(&running, &invite, "Ada", "correct horse battery").await;
-    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
-    let (device, code) = pair_machine(&running).await;
-    let computer = Id::new();
-    assert!(
-        running
-            .test_fields()
-            .identity
-            .reserve_pairing(&code, owner, computer)
-            .await
-            .unwrap()
-    );
-    assert!(
-        running
-            .test_fields()
-            .identity
-            .finalize_pairing(owner, computer)
-            .await
-            .unwrap()
-    );
-    let draft = neha::record::EventDraft::new(
-        EventKind::ComputerCreated,
-        neha::record::Author::User(owner),
-        json!({
-            "computer": computer,
-            "owner": owner,
-            "kind": "real",
-            "workspace": MACHINE_WORKSPACE,
-        }),
-    );
-    running
-        .append_for_test(AppendRequest::new(
-            Id::new(),
-            format!("crash:{computer}"),
-            vec![draft],
-        ))
+    let claims = restarted
+        .test_fields()
+        .identity
+        .pairing_claims()
         .await
         .unwrap();
-    running.shutdown().await;
-
-    let restarted = crate::start(home, 0).await.unwrap();
-    let approved: Value = poll_pairing(&restarted, &device, &machine_poll())
-        .await
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(approved, json!({"state": "approved", "computer": computer}));
-    assert_eq!(
-        restarted
-            .test_fields()
-            .identity
-            .authenticate_computer(&machine_token())
-            .await
-            .unwrap(),
-        Some(computer),
-        "a crash after the record leaves the pairing working"
-    );
-    restarted.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_start_finishes_a_claim_that_recorded_its_computer() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-    let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = String::new();
-    let session = join(&running, &invite, "Ada", "correct horse battery").await;
-    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
-    let (device, code) = pair_machine(&running).await;
-    let computer = Id::new();
     assert!(
-        running
-            .test_fields()
-            .identity
-            .reserve_pairing(&code, owner, computer)
-            .await
-            .unwrap()
+        claims
+            .iter()
+            .all(|claim| claim.computer != unrecorded_computer
+                && claim.computer != finalized_only_computer),
+        "rolled-back claims are cleared from pairing_claims: {claims:?}"
     );
-    // The command appended its Computer, then the crash came before it
-    // could write the machine's token.
-    let draft = neha::record::EventDraft::new(
-        EventKind::ComputerCreated,
-        neha::record::Author::User(owner),
-        json!({
-            "computer": computer,
-            "owner": owner,
-            "kind": "real",
-            "workspace": MACHINE_WORKSPACE,
-        }),
-    );
-    running
-        .append_for_test(AppendRequest::new(
-            Id::new(),
-            format!("crash:{computer}"),
-            vec![draft],
-        ))
-        .await
-        .unwrap();
-    running.shutdown().await;
 
-    let restarted = crate::start(home, 0).await.unwrap();
-    let approved: Value = poll_pairing(&restarted, &device, &machine_poll())
+    // Case 3 kept its recorded and finalized pairing working.
+    let approved: Value = poll_pairing(&restarted, &kept_device, &kept_poll)
         .await
         .json()
         .await
         .unwrap();
     assert_eq!(
         approved,
-        json!({"state": "approved", "computer": computer}),
+        json!({"state": "approved", "computer": kept_computer})
+    );
+    assert_eq!(
+        restarted
+            .test_fields()
+            .identity
+            .authenticate_computer(&kept_token)
+            .await
+            .unwrap(),
+        Some(kept_computer),
+        "a crash after the record leaves the pairing working"
+    );
+
+    // Case 4 finished its unfinalized claim at start.
+    let approved: Value = poll_pairing(&restarted, &finish_device, &finish_poll)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        approved,
+        json!({"state": "approved", "computer": finish_computer}),
         "a recorded Computer finishes its claim at start"
     );
     assert_eq!(
         restarted
             .test_fields()
             .identity
-            .authenticate_computer(&machine_token())
+            .authenticate_computer(&finish_token)
             .await
             .unwrap(),
-        Some(computer),
+        Some(finish_computer),
         "the machine can authenticate once the claim is finished"
     );
-    restarted.shutdown().await;
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_start_finishes_a_claim_whose_code_already_expired() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-    let running = crate::start(home.clone(), 0).await.unwrap();
-    let invite = String::new();
-    let session = join(&running, &invite, "Ada", "correct horse battery").await;
-    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
-    let (device, code) = pair_machine(&running).await;
-    let computer = Id::new();
-    assert!(
-        running
-            .test_fields()
-            .identity
-            .reserve_pairing(&code, owner, computer)
-            .await
-            .unwrap()
-    );
-    let draft = neha::record::EventDraft::new(
-        EventKind::ComputerCreated,
-        neha::record::Author::User(owner),
-        json!({
-            "computer": computer,
-            "owner": owner,
-            "kind": "real",
-            "workspace": MACHINE_WORKSPACE,
-        }),
-    );
-    running
-        .append_for_test(AppendRequest::new(
-            Id::new(),
-            format!("crash:{computer}"),
-            vec![draft],
-        ))
-        .await
-        .unwrap();
-    // The claim's code expires in the crash window: the expiry sweeper
-    // must leave a claimed row alone, and the reconciliation finishes it.
-    running
-        .test_fields()
-        .identity
-        .test_expire_pairing_for_test(owner, computer)
-        .await
-        .unwrap();
-    running.shutdown().await;
-
-    let restarted = crate::start(home, 0).await.unwrap();
+    // Case 5 finished its expired claim and dropped the expired poll entry.
     assert_eq!(
         restarted
             .test_fields()
             .identity
-            .authenticate_computer(&machine_token())
+            .authenticate_computer(&expired_token)
             .await
             .unwrap(),
-        Some(computer),
+        Some(expired_computer),
         "an expired claim still gets its machine a working token"
     );
     assert!(
-        restarted
-            .test_fields()
-            .identity
-            .pairing_claims()
-            .await
-            .unwrap()
-            .first()
-            .is_some_and(|claim| claim.finalized)
+        claims
+            .iter()
+            .find(|claim| claim.computer == expired_computer)
+            .is_some_and(|claim| claim.finalized),
+        "the expired claim is recorded as finalized: {claims:?}"
     );
-    let poll = poll_pairing(&restarted, &device, &machine_poll()).await;
+    let poll = poll_pairing(&restarted, &expired_device, &expired_poll).await;
     assert_eq!(
         poll.status(),
         reqwest::StatusCode::NOT_FOUND,
         "the expired pairing itself is gone"
     );
+
+    // Both rolled-back codes are usable again through the real command.
+    let mut socket = open_socket(&restarted, &token).await;
+    let added = command(&mut socket, Id::new(), add_computer(&unrecorded_code)).await;
+    assert_eq!(added["kind"], "local");
+    let approved: Value = poll_pairing(&restarted, &unrecorded_device, &unrecorded_poll)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved["state"], "approved");
+
+    let added = command(&mut socket, Id::new(), add_computer(&finalized_only_code)).await;
+    assert_eq!(added["kind"], "local");
+    socket.close(None).await.unwrap();
     restarted.shutdown().await;
 }
 

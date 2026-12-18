@@ -455,6 +455,16 @@ fn catch_up_routing(state: &State) -> Routing {
             },
         );
     }
+    for (request, view) in &state.vault_requests {
+        routing.vault_requests.insert(
+            *request,
+            crate::store::VaultRequestRouting {
+                chat: view.chat,
+                run: view.run,
+                acting: view.acting,
+            },
+        );
+    }
     routing
 }
 
@@ -498,6 +508,21 @@ fn commit_routing(state: &State) -> CommitRoutingMeta {
             VaultRequestRoutingMeta {
                 chat: view.chat,
                 acting: view.acting,
+            },
+        );
+    }
+    for (task, view) in &state.tasks {
+        meta.tasks
+            .insert(*task, crate::commit::TaskRoutingMeta { group: view.group });
+    }
+    for (page, acl) in &state.page_acls {
+        meta.pages.insert(
+            *page,
+            crate::commit::PageRoutingMeta {
+                owner: acl.owner,
+                access: acl.access.clone(),
+                source_chat: acl.source_chat,
+                read_only: acl.read_only,
             },
         );
     }
@@ -878,12 +903,13 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
     assert!(hot.messages.is_empty());
     assert!(hot.files.is_empty());
     assert!(hot.pages.is_empty());
+    assert!(hot.page_acls.is_empty());
+    assert!(hot.tasks.is_empty());
+    assert!(hot.memories.is_empty());
+    assert!(hot.vault_requests.is_empty());
     assert!(hot.group_threads.is_empty());
     assert!(hot.compactions.is_empty());
     assert!(hot.standing_firings.is_empty());
-    // Pending cards are not historical collections: a Vault request survives
-    // cold eviction, and its projection must still agree across contexts.
-    assert!(hot.vault_requests.contains_key(&fixture.vault_request));
 
     let authority = RoutingAuthority {
         routing,
@@ -1001,6 +1027,15 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
             Some(fixture.member),
             vec![fixture.member],
         ),
+        (
+            event(
+                EventKind::PageSaved,
+                Author::Bot(fixture.bot),
+                json!({"page": fixture.page, "version": 2}),
+            ),
+            None,
+            vec![fixture.member],
+        ),
     ];
     for (mut event, acting, viewers) in cases {
         event.acting = acting;
@@ -1039,14 +1074,6 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
                 EventKind::FileAdded,
                 Author::User(fixture.member),
                 json!({"chat": fixture.group, "file": fixture.file}),
-            ),
-            fixture.member,
-        ),
-        (
-            event(
-                EventKind::PageSaved,
-                Author::Bot(fixture.bot),
-                json!({"page": fixture.page, "version": 2}),
             ),
             fixture.member,
         ),

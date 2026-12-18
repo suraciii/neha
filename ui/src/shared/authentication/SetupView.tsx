@@ -17,7 +17,8 @@ export default function SetupView(props: SetupViewProps) {
   const [identifier, setIdentifier] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
-  const [tokenDraft, setTokenDraft] = createSignal(props.token);
+  const [editedToken, setEditedToken] = createSignal<string | null>(null);
+  const tokenDraft = () => editedToken() ?? props.token;
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const hosted = () => props.config?.require_email === true;
@@ -82,7 +83,7 @@ export default function SetupView(props: SetupViewProps) {
               required
               disabled={pending()}
               value={tokenDraft()}
-              onInput={(event) => setTokenDraft(event.currentTarget.value)}
+              onInput={(event) => setEditedToken(event.currentTarget.value)}
             />
           </Field>
         </Show>

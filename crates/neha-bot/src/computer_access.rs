@@ -243,6 +243,16 @@ pub fn computer_mcp_refusal(
     if !state.attended_for_management(run) {
         return Some("a Computer's local MCP tools require its owner watching this Run".to_owned());
     }
+    // A Computer's local MCP servers belong to the machine's owner alone. A
+    // shared Group or Board carries other people's Messages, so an injected
+    // call there could reach the owner's tools without the owner's own
+    // consent; such a container never offers or approves Computer MCP.
+    if !neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, acting) {
+        return Some(
+            "a Computer's local MCP tools are available only in the owner's private conversation"
+                .to_owned(),
+        );
+    }
     if !links.online(source) {
         return Some(format!(
             "{} is offline, so nothing can run there now",
@@ -478,7 +488,11 @@ pub fn tainted_outside_computer_with_cold(
                 .approvals
                 .iter()
                 .find(|approval| approval.action == action.id)
-                .map(|approval| approval.transfer_from);
+                .map(|approval| approval.transfer_from)
+                .or_else(|| {
+                    resolved
+                        .and_then(|evidence| evidence.transfer_approvals.get(&action.id).copied())
+                });
             let source = match recorded {
                 Some(Some(source)) => source,
                 Some(None) => return true,
@@ -563,6 +577,7 @@ struct SubagentHistory {
 pub struct ColdOutsideTaint {
     subagent: Option<SubagentHistory>,
     cold_deliveries: Vec<Id>,
+    transfer_runs: Vec<Id>,
 }
 
 /// Cold-history taint evidence resolved from the projection for one Run.
@@ -574,17 +589,22 @@ pub struct ResolvedOutsideTaint {
     /// Evicted Run IDs (Subagent parent or consumed child deliveries) whose
     /// durable projection row explicitly proved `external_taint == Some(false)`.
     clean_cold_runs: std::collections::HashSet<Id>,
+    /// SQL-resolved `transfer_from` sources keyed by `action_id` for `transfer_file`
+    /// actions whose Approval card left Hot `state.approvals`.
+    transfer_approvals: std::collections::HashMap<Id, Option<Id>>,
 }
 
-/// Captures the cold external-taint evidence (Subagent parent/earlier turns and
-/// evicted `consumed_deliveries`) of one Run without cloning the whole State.
+/// Captures the cold external-taint evidence (Subagent parent/earlier turns,
+/// evicted `consumed_deliveries`, and `transfer_file` Approval runs) of one Run
+/// without cloning the whole State.
 ///
-/// Returns `None` when the Run is not a Subagent and every consumed delivery is
-/// still resident in Hot `state.runs`, avoiding any database round trip on the
-/// common path.
+/// Returns `None` when the Run is not a Subagent, every consumed delivery is
+/// still resident in Hot `state.runs`, and no `transfer_file` action needs an
+/// evicted Approval lookup, avoiding any database round trip on the common path.
 pub fn cold_outside_taint(state: &State, run: &RunView) -> Option<ColdOutsideTaint> {
     let subagent = subagent_history_external(state, run);
     let mut cold_deliveries = Vec::new();
+    let mut transfer_runs = Vec::new();
     let mut collect_cold_deliveries = |run_id: Id| {
         for reply in state.run_replies(run_id) {
             for child in &reply.consumed_deliveries {
@@ -594,7 +614,22 @@ pub fn cold_outside_taint(state: &State, run: &RunView) -> Option<ColdOutsideTai
             }
         }
     };
+    let mut collect_transfer_run = |run_view: &RunView| {
+        let needs_lookup = run_view.actions.iter().any(|action| {
+            action.tool == "transfer_file"
+                && !state
+                    .approvals
+                    .iter()
+                    .any(|approval| approval.action == action.id)
+        });
+        if needs_lookup && !transfer_runs.contains(&run_view.id) {
+            transfer_runs.push(run_view.id);
+        }
+    };
     collect_cold_deliveries(run.id);
+    if let Some(view) = state.runs.get(&run.id) {
+        collect_transfer_run(view);
+    }
     if run.subagent.is_some()
         && let Some(parent_id) = run.subagent_parent
         && let Some(parent) = state.runs.get(&parent_id)
@@ -602,13 +637,15 @@ pub fn cold_outside_taint(state: &State, run: &RunView) -> Option<ColdOutsideTai
         && parent.subagent.is_none()
     {
         collect_cold_deliveries(parent.id);
+        collect_transfer_run(parent);
     }
-    if subagent.is_none() && cold_deliveries.is_empty() {
+    if subagent.is_none() && cold_deliveries.is_empty() && transfer_runs.is_empty() {
         return None;
     }
     Some(ColdOutsideTaint {
         subagent,
         cold_deliveries,
+        transfer_runs,
     })
 }
 
@@ -669,8 +706,21 @@ pub async fn resolve_outside_taint(
     {
         return ResolvedOutsideTaint {
             tainted: true,
-            clean_cold_runs: std::collections::HashSet::new(),
+            ..Default::default()
         };
+    }
+
+    let mut transfer_approvals = std::collections::HashMap::new();
+    for &run_id in &evidence.transfer_runs {
+        let Ok(approvals) = reader.approvals_for_run(run_id).await else {
+            return ResolvedOutsideTaint {
+                tainted: true,
+                ..Default::default()
+            };
+        };
+        for approval in approvals {
+            transfer_approvals.insert(approval.action, approval.transfer_from);
+        }
     }
 
     let mut all_cold_flags = Vec::new();
@@ -693,6 +743,7 @@ pub async fn resolve_outside_taint(
             return ResolvedOutsideTaint {
                 tainted: true,
                 clean_cold_runs,
+                transfer_approvals,
             };
         };
         let mut flags = std::collections::HashMap::new();
@@ -706,6 +757,7 @@ pub async fn resolve_outside_taint(
             return ResolvedOutsideTaint {
                 tainted: true,
                 clean_cold_runs,
+                transfer_approvals,
             };
         }
         clean_cold_runs.extend(all_cold_flags.iter().copied());
@@ -717,12 +769,14 @@ pub async fn resolve_outside_taint(
         return ResolvedOutsideTaint {
             tainted: true,
             clean_cold_runs: std::collections::HashSet::new(),
+            transfer_approvals,
         };
     }
 
     ResolvedOutsideTaint {
         tainted: false,
         clean_cold_runs,
+        transfer_approvals,
     }
 }
 
@@ -776,7 +830,7 @@ pub fn is_execution_or_write(tool: &str) -> bool {
             | "transfer_file"
             | "process_start"
             | "process_write"
-    ) || tool.starts_with("app_")
+    ) || (neha::tool::is_app_tool(tool) && !neha::tool::is_app_read(tool))
 }
 
 /// Whether one tool name runs as a Computer action.

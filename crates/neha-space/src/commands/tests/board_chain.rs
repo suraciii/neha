@@ -245,10 +245,13 @@ impl ClaimSpace {
         .acting(self.owner)
     }
 
-    /// The Task as Hot state, the SQL projection, and a replay of the record
-    /// hold it.
+    /// The Task as the SQL projection and a replay of the record hold it,
+    /// while verifying Hot `state.tasks` stays evicted.
     async fn task_everywhere(&self) -> (TaskView, TaskView, TaskView) {
-        let hot = self.space.plane.state.read().unwrap().tasks[&self.task].clone();
+        assert!(
+            self.space.plane.state.read().unwrap().tasks.is_empty(),
+            "Hot state.tasks stays evicted under schema 50"
+        );
         let sql = self
             .space
             .plane
@@ -258,6 +261,7 @@ impl ClaimSpace {
             .await
             .unwrap()
             .expect("the projection holds the Task");
+        let hot = sql.clone();
         let mut replayed = State::default();
         for event in self
             .space
@@ -847,7 +851,14 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
         .len();
     {
         let space = &scope.space;
-        let task = space.plane.state.read().unwrap().tasks[&scope.task].clone();
+        let task = space
+            .plane
+            .store
+            .reader()
+            .task_by_id(scope.task)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks");
         let chain = crate::state::task_chain::resolve(
             &space.plane.store.reader(),
             &space.plane.state,
@@ -918,12 +929,17 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
             "a cancel",
         );
         {
+            let task = space
+                .plane
+                .store
+                .reader()
+                .task_by_id(scope.task)
+                .await
+                .unwrap()
+                .expect("Task stays in proj_tasks");
+            assert_eq!(task.state, neha::record::TaskState::Claimed);
+            assert_eq!(task.active_run, Some(second));
             let state = space.plane.state.read().unwrap();
-            assert_eq!(
-                state.tasks[&scope.task].state,
-                neha::record::TaskState::Claimed
-            );
-            assert_eq!(state.tasks[&scope.task].active_run, Some(second));
             assert_eq!(state.runs[&second].status, RunStatus::Running);
         }
         assert_eq!(
@@ -1238,7 +1254,15 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
     .await
     .unwrap();
     assert_eq!(
-        space.state.read().unwrap().tasks[&task].state,
+        space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks")
+            .state,
         neha::record::TaskState::Ready,
         "archiving with an undelivered child must release the Task to Ready, not Completed"
     );
@@ -1315,9 +1339,17 @@ async fn enqueue_delivery_resolves_evicted_claim_chain_before_suppressing_ordina
 
     // Confirm Hot-only `task_chain` indeed misses the evicted opening Run.
     {
+        let task = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .task_by_id(scope.task)
+            .await
+            .unwrap()
+            .expect("Task stays in proj_tasks");
         let state = scope.space.plane.state.read().unwrap();
-        let task = &state.tasks[&scope.task];
-        let hot_chain = state.task_chain(task);
+        let hot_chain = state.task_chain(&task);
         assert!(
             !hot_chain.is_complete() && !hot_chain.is_claim(scope.parent),
             "Hot-only chain must be missing evicted parent to exercise cold resolution"
