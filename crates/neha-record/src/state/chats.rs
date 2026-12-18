@@ -233,10 +233,11 @@ where
     {
         return Err("a Reply must name a Message in the same Conversation".to_owned());
     }
-    if let Some(file) = data.file
-        && optional(state.file_of(data.chat, file))?.is_none()
-    {
-        return Err("a Message's File must belong to its Chat".to_owned());
+    let files = neha::record::canonical_message_files(data.file, &data.files);
+    for file in &files {
+        if optional(state.file_of(data.chat, *file))?.is_none() {
+            return Err("a Message's File must belong to its Chat".to_owned());
+        }
     }
     if let Some(file) = data.card.as_ref().and_then(|card| card.file)
         && optional(state.file_of(data.chat, file))?.is_none()
@@ -286,7 +287,8 @@ where
         author: event.author,
         acting: event.acting,
         text: data.text,
-        file: data.file,
+        file: files.first().copied(),
+        files,
         card: data.card,
         app_context: data.app_context,
         at: event.at,
@@ -633,7 +635,7 @@ impl State {
 
     /// Returns what the Model reads for one Message.
     pub fn model_text(&self, message: &MessageView) -> String {
-        let mut text = self.message_text(message.chat, &message.text, message.file);
+        let mut text = self.message_text(message.chat, &message.text, &message.file_ids());
         // The context travels with this Message, so a steer or a history read
         // sees it exactly when it consumes the Message.
         text.push_str(&super::app_context_prompt(&message.app_context));
@@ -641,24 +643,38 @@ impl State {
         text
     }
 
-    /// Renders Message text and an optional File from the same Conversation.
-    pub fn message_text(&self, chat: Id, text: &str, file_id: Option<Id>) -> String {
-        format_message_text(text, file_id.and_then(|file| self.file_of(chat, file)))
+    /// Renders Message text and its Files from the same Conversation.
+    pub fn message_text(&self, chat: Id, text: &str, file_ids: &[Id]) -> String {
+        format_message_text(
+            text,
+            file_ids.iter().filter_map(|file| self.file_of(chat, *file)),
+        )
     }
 }
 
-/// Renders Message text and an optional File summary without requiring Hot `State::files`.
-pub fn format_message_text(text: &str, file: Option<&FileView>) -> String {
-    let Some(file) = file else {
+/// Renders Message text and its File lines without requiring Hot `State::files`.
+///
+/// This is the one place that formats a Message for the Model: every File is
+/// named on its own line after the text, in order.
+pub fn format_message_text<'a>(
+    text: &str,
+    files: impl IntoIterator<Item = &'a FileView>,
+) -> String {
+    let lines: Vec<String> = files
+        .into_iter()
+        .map(|file| {
+            format!(
+                "[File id={} name={:?} type={} size={}]",
+                file.id, file.name, file.media_type, file.size
+            )
+        })
+        .collect();
+    let Some(block) = (!lines.is_empty()).then(|| lines.join("\n")) else {
         return text.to_owned();
     };
-    let line = format!(
-        "[File id={} name={:?} type={} size={}]",
-        file.id, file.name, file.media_type, file.size
-    );
     if text.trim().is_empty() {
-        line
+        block
     } else {
-        format!("{text}\n\n{line}")
+        format!("{text}\n\n{block}")
     }
 }

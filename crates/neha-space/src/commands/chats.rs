@@ -8,6 +8,8 @@
 
 use std::collections::HashSet;
 
+use axum::http::StatusCode;
+use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{
     Author, EventDraft, EventKind, FileAdded, GroupBotSubscription, GroupBotSubscriptionSet,
@@ -18,7 +20,7 @@ use neha::seq::Seq;
 use neha::surface::{FileSummary, GroupCreate, GroupUpdate};
 use serde_json::json;
 
-use crate::blobs::Blobs;
+use crate::blobs::{Blobs, BlobsError};
 use crate::conversation::access::require_group_bot_access;
 use crate::conversation::drafts::file_added;
 use crate::error::ApiError;
@@ -903,6 +905,56 @@ pub(crate) async fn prepare_file(
         media_type,
         sha256,
         size,
+    })
+}
+
+/// Checks and stores a streamed File without holding any Conversation or Bot
+/// lock.
+///
+/// The name and media type are refused before the stream is read, and the
+/// upload stops at the File size limit with a `413` instead of buffering the
+/// body. The bytes are written before the record that names them.
+pub(crate) async fn prepare_file_stream<S>(
+    state: crate::state::StateRef<'_>,
+    blobs: &Blobs,
+    owner: Id,
+    chat: Id,
+    name: String,
+    media_type: String,
+    stream: S,
+) -> Result<PreparedFile, ApiError>
+where
+    S: futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send,
+{
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        require_file_post(&state, owner, chat)?;
+    }
+    FileAdded::check_name(&name)
+        .and_then(|()| FileAdded::check_media_type(&media_type))
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let stored = match blobs.put_stream(stream, neha::file::MAX_FILE_BYTES).await {
+        Ok(stored) => stored,
+        Err(BlobsError::FileTooLarge) => {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::InvalidArgument,
+                "a File must be at most 32 MiB",
+            ));
+        }
+        Err(BlobsError::Upload(_)) => {
+            return Err(ApiError::invalid_argument(
+                "the request body could not be read",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+
+    Ok(PreparedFile {
+        name,
+        media_type,
+        sha256: stored.sha256,
+        size: stored.size,
     })
 }
 

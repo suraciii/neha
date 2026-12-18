@@ -11,6 +11,7 @@ import Button from "@/shared/ui/Button";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
 import "./FileCard.css";
+import PdfPreview from "./PdfPreview";
 
 interface FileCardProps {
   id: string;
@@ -18,13 +19,21 @@ interface FileCardProps {
   // "card" is the raised File a Message or Page carries. "row" is the compact
   // hairline row a surface uses when it lists many Files, such as a Library.
   variant?: "card" | "row";
+  // A message image already failed to paint inline; the fallback card keeps
+  // only the download/open actions instead of retrying the same preview.
+  preview?: boolean;
 }
 
 const SAFE_RASTER_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
-function isSafeRasterImage(mediaType: string | null | undefined): boolean {
+export function isSafeRasterImage(mediaType: string | null | undefined): boolean {
   const normalized = mediaType?.split(";")[0]?.trim().toLowerCase();
   return normalized !== undefined && SAFE_RASTER_MEDIA_TYPES.has(normalized);
+}
+
+function isPdf(mediaType: string | null | undefined): boolean {
+  const normalized = mediaType?.split(";")[0]?.trim().toLowerCase();
+  return normalized === "application/pdf";
 }
 
 // Whether this window's desktop shell opens and saves Space files itself. A
@@ -46,6 +55,7 @@ export default function FileCard(props: FileCardProps) {
   const previewUrl = () => `${downloadUrl()}?inline=1`;
   const [failedPreviewId, setFailedPreviewId] = createSignal<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = createSignal(false);
+  const [pdfOpen, setPdfOpen] = createSignal(false);
   const [pointerReturn, setPointerReturn] = createSignal(false);
   // What the shell said about the last action on this card: a revealed
   // executable, or a failure it could explain. One quiet line, replaced by
@@ -68,7 +78,10 @@ export default function FileCard(props: FileCardProps) {
     },
   );
   const canPreview = () =>
-    failedPreviewId() !== props.id && isSafeRasterImage(props.file?.media_type);
+    props.preview !== false &&
+    failedPreviewId() !== props.id &&
+    isSafeRasterImage(props.file?.media_type);
+  const canReadPdf = () => props.preview !== false && isPdf(props.file?.media_type);
 
   function openLightbox(event: MouseEvent) {
     // The dialog remembers this control and returns focus to it on close.
@@ -77,6 +90,12 @@ export default function FileCard(props: FileCardProps) {
     // Keyboard and assistive activations have a click count of zero.
     setPointerReturn(event.detail > 0);
     setLightboxOpen(true);
+  }
+
+  function openPdf(event: MouseEvent) {
+    previewButton?.focus();
+    setPointerReturn(event.detail > 0);
+    setPdfOpen(true);
   }
 
   // The shell opens the File, or reveals an executable kind in the file
@@ -163,13 +182,66 @@ export default function FileCard(props: FileCardProps) {
           when={canPreview()}
           fallback={
             <Show
-              when={desktopFiles()}
+              when={canReadPdf()}
               fallback={
-                <a
-                  class="file-card"
-                  href={downloadUrl()}
-                  download={name()}
-                  aria-label={t("chat.file.download", { name: name() })}
+                <Show
+                  when={desktopFiles()}
+                  fallback={
+                    <a
+                      class="file-card"
+                      href={downloadUrl()}
+                      download={name()}
+                      aria-label={t("chat.file.download", { name: name() })}
+                    >
+                      <span class="file-card__icon">
+                        <Icon name="file" size="sm" />
+                      </span>
+                      <span class="file-card__text">
+                        <span class="file-card__name">{name()}</span>
+                        <Show when={props.file}>
+                          {(file) => (
+                            <span class="file-card__size">{formatBytes(file().size)}</span>
+                          )}
+                        </Show>
+                      </span>
+                      <Icon name="download" size="sm" class="file-card__action" />
+                    </a>
+                  }
+                >
+                  <div class="file-card">
+                    {/* The head stays one line: the file name shrinks inside its
+                        own ellipsis before the actions could ever leave it. */}
+                    <div class="file-card__head">
+                      <span class="file-card__icon">
+                        <Icon name="file" size="sm" />
+                      </span>
+                      <span class="file-card__text">
+                        <span class="file-card__name">{name()}</span>
+                        <Show when={props.file}>
+                          {(file) => (
+                            <span class="file-card__size">{formatBytes(file().size)}</span>
+                          )}
+                        </Show>
+                      </span>
+                      {openSaveActions()}
+                    </div>
+                    {actionNote()}
+                  </div>
+                </Show>
+              }
+            >
+              <div class="file-card file-card--document">
+                <button
+                  class="file-card__open"
+                  type="button"
+                  ref={previewButton}
+                  aria-label={t("chat.file.viewPdf", { name: name() })}
+                  data-pointer-return={pointerReturn() || undefined}
+                  onBlur={() => {
+                    if (!pdfOpen()) setPointerReturn(false);
+                  }}
+                  onKeyDown={() => setPointerReturn(false)}
+                  onClick={openPdf}
                 >
                   <span class="file-card__icon">
                     <Icon name="file" size="sm" />
@@ -180,26 +252,27 @@ export default function FileCard(props: FileCardProps) {
                       {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
                     </Show>
                   </span>
-                  <Icon name="download" size="sm" class="file-card__action" />
-                </a>
-              }
-            >
-              <div class="file-card">
-                {/* The head stays one line: the file name shrinks inside its
-                    own ellipsis before the actions could ever leave it. */}
-                <div class="file-card__head">
-                  <span class="file-card__icon">
-                    <Icon name="file" size="sm" />
-                  </span>
-                  <span class="file-card__text">
-                    <span class="file-card__name">{name()}</span>
-                    <Show when={props.file}>
-                      {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
-                    </Show>
-                  </span>
+                  <Icon name="eye" size="sm" class="file-card__action" />
+                </button>
+                <Show
+                  when={desktopFiles()}
+                  fallback={
+                    <a
+                      class="file-card__download"
+                      href={downloadUrl()}
+                      download={name()}
+                      aria-label={t("chat.file.download", { name: name() })}
+                    >
+                      <Icon name="download" size="sm" />
+                    </a>
+                  }
+                >
                   {openSaveActions()}
-                </div>
+                </Show>
                 {actionNote()}
+                <Show when={pdfOpen()}>
+                  <PdfPreview id={props.id} name={name()} onClose={() => setPdfOpen(false)} />
+                </Show>
               </div>
             </Show>
           }

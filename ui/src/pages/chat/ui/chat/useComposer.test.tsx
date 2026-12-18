@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Group, SendOutcome, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { createChatIdentity } from "./identity";
-import { type ComposerController, createComposer } from "./useComposer";
+import {
+  type ComposerContext,
+  type ComposerContextKeep,
+  type ComposerContextSlot,
+  type ComposerController,
+  createComposer,
+} from "./useComposer";
 
 function namedBot(id: string, computer: string, name = id): Bot {
   return { id, name, computer } as unknown as Bot;
@@ -86,8 +92,15 @@ interface Mount {
 }
 
 function mountComposer(
-  options: { bot?: Bot | null; group?: Group | null; bots?: Bot[]; draft?: string } = {},
-): Mount {
+  options: {
+    bot?: Bot | null;
+    group?: Group | null;
+    bots?: Bot[];
+    draft?: string;
+    onSend?: (text: string, files: File[]) => Promise<SendOutcome>;
+    keep?: ComposerContextKeep;
+  } = {},
+): Mount & { unmount: () => void } {
   const state = { draft: options.draft ?? "" };
   const [retiring, setRetiring] = createSignal(false);
   const viewProps: Parameters<typeof createComposer>[0] = {
@@ -107,7 +120,8 @@ function mountComposer(
       state.draft = text;
       viewProps.draft = text;
     },
-    onSend: async () => "sent" as SendOutcome,
+    onSend: async (text, files) =>
+      options.onSend ? options.onSend(text, files) : ("sent" as SendOutcome),
   };
   let controller: ComposerController | undefined;
   const view = render(() => {
@@ -119,11 +133,34 @@ function mountComposer(
       bots: options.bots ?? [],
       users: [] as User[],
     });
-    controller = createComposer(viewProps, identity, () => {});
+    controller = createComposer(
+      viewProps,
+      identity,
+      () => {},
+      viewProps.onSend,
+      () => false,
+      options.keep,
+    );
     return <textarea ref={controller.setComposer} />;
   });
   if (!controller) throw new Error("the composer did not mount");
-  return { controller, container: view.container, state, setRetiring };
+  return { controller, container: view.container, state, setRetiring, unmount: view.unmount };
+}
+
+function pickFiles(controller: ComposerController, files: File[]) {
+  const input = { files, value: "" };
+  controller.pick({ currentTarget: input } as unknown as Event);
+  flush();
+}
+
+function pasteFiles(controller: ComposerController, files: File[]) {
+  const preventDefault = vi.fn();
+  controller.onPaste({
+    preventDefault,
+    clipboardData: { files },
+  } as unknown as ClipboardEvent);
+  flush();
+  return preventDefault;
 }
 
 const twoBotGroup = {
@@ -145,7 +182,7 @@ describe("the composer's dropped folders", () => {
     controller.onDrop(event);
     await waitFor(() => expect(controller.dropNotice()).toContain("desktop app"));
     expect(preventDefault).toHaveBeenCalled();
-    expect(controller.attachment()).toBeNull();
+    expect(controller.attachments()[0]?.file ?? null).toBeNull();
     expect(state.draft).toBe("");
   });
 
@@ -157,7 +194,7 @@ describe("the composer's dropped folders", () => {
     const { controller } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
     controller.onDrop(dropEvent([droppedFolder()]).event);
     await waitFor(() => expect(controller.dropNotice()).toContain("paste its path"));
-    expect(controller.attachment()).toBeNull();
+    expect(controller.attachments()[0]?.file ?? null).toBeNull();
   });
 
   it("the desktop shell turns a dropped folder into a path at the caret", async () => {
@@ -174,7 +211,7 @@ describe("the composer's dropped folders", () => {
     controller.onDrop(dropEvent([dropped]).event);
     await waitFor(() => expect(state.draft).toBe("see `/Users/ada/Reports` "));
     expect(shell.resolveDroppedFolderPath).toHaveBeenCalledWith(dropped);
-    expect(controller.attachment()).toBeNull();
+    expect(controller.attachments()[0]?.file ?? null).toBeNull();
     expect(controller.dropNotice()).toBeNull();
   });
 
@@ -202,7 +239,7 @@ describe("the composer's dropped folders", () => {
     );
     expect(shell.localComputerId).toHaveBeenCalled();
     expect(state.draft).toBe("");
-    expect(controller.attachment()).toBeNull();
+    expect(controller.attachments()[0]?.file ?? null).toBeNull();
   });
 
   it("says the same in Chinese", async () => {
@@ -221,7 +258,7 @@ describe("the composer's dropped folders", () => {
     controller.onDrop(dropEvent([droppedFolder()]).event);
     await waitFor(() => expect(controller.dropNotice()).toContain("paste its path"));
     expect(state.draft).toBe("");
-    expect(controller.attachment()).toBeNull();
+    expect(controller.attachments()[0]?.file ?? null).toBeNull();
   });
 
   it("a plain file still rides along as the attachment", async () => {
@@ -230,7 +267,7 @@ describe("the composer's dropped folders", () => {
     const file = droppedFile();
     const { event, preventDefault } = dropEvent([file]);
     controller.onDrop(event);
-    await waitFor(() => expect(controller.attachment()).toBe(file));
+    await waitFor(() => expect(controller.attachments()[0]?.file ?? null).toBe(file));
     expect(preventDefault).toHaveBeenCalled();
     expect(controller.dropNotice()).toBeNull();
     expect(state.draft).toBe("");
@@ -336,7 +373,9 @@ describe("the composer's dropped folders", () => {
       { file: empty, entry: { isDirectory: false } },
     ]);
     controller.onDrop(event);
-    await waitFor(() => expect(controller.attachment()).toBe(empty));
+    await waitFor(() =>
+      expect(controller.attachments().map((attachment) => attachment.file)).toEqual([empty]),
+    );
     expect(controller.dropNotice()).toBeNull();
     expect(state.draft).toBe("");
     expect(preventDefault).toHaveBeenCalled();
@@ -349,7 +388,7 @@ describe("the composer's dropped folders", () => {
     const { event } = dropItemsEvent([{ file: folder, entry: { isDirectory: true } }]);
     controller.onDrop(event);
     await waitFor(() => expect(state.draft).toBe("`/Users/ada/Reports` "));
-    expect(controller.attachment()).toBeNull();
+    expect(controller.attachments()).toEqual([]);
   });
 
   it("replaces the selected text instead of inserting beside it", async () => {
@@ -433,7 +472,11 @@ describe("the composer's dropped folders", () => {
       currentTarget: { files: [pickedFile], value: "notes.txt" },
     } as unknown as Event);
     await waitFor(() => expect(picked.controller.dropNotice()).toBeNull());
-    await waitFor(() => expect(picked.controller.attachment()).toBe(pickedFile));
+    await waitFor(() =>
+      expect(picked.controller.attachments().map((attachment) => attachment.file)).toEqual([
+        pickedFile,
+      ]),
+    );
     cleanup();
 
     // Pasting a file.
@@ -446,7 +489,11 @@ describe("the composer's dropped folders", () => {
       preventDefault: vi.fn(),
     } as unknown as ClipboardEvent);
     await waitFor(() => expect(pasted.controller.dropNotice()).toBeNull());
-    await waitFor(() => expect(pasted.controller.attachment()).toBe(pastedFile));
+    await waitFor(() =>
+      expect(pasted.controller.attachments().map((attachment) => attachment.file)).toEqual([
+        pastedFile,
+      ]),
+    );
   });
 
   it("clears the drop hint when the reader sends", async () => {
@@ -477,5 +524,191 @@ describe("the composer's dropped folders", () => {
     controller.onDrop(dropEvent([droppedFolder()]).event);
     await waitFor(() => expect(state.draft).toContain("`/Users/ada/Reports`"));
     await waitFor(() => expect(controller.dropNotice()).toBeNull());
+  });
+});
+
+describe("the composer's pending attachments", () => {
+  const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+
+  afterEach(() => {
+    if (originalCreateObjectURL) {
+      Object.defineProperty(URL, "createObjectURL", originalCreateObjectURL);
+    } else {
+      Reflect.deleteProperty(URL, "createObjectURL");
+    }
+    if (originalRevokeObjectURL) {
+      Object.defineProperty(URL, "revokeObjectURL", originalRevokeObjectURL);
+    } else {
+      Reflect.deleteProperty(URL, "revokeObjectURL");
+    }
+    cleanup();
+  });
+
+  it("collects multiple picked, dropped, and pasted files in order", () => {
+    const { controller } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const picked = [
+      new File(["a"], "a.txt", { type: "text/plain" }),
+      new File(["b"], "b.txt", { type: "text/plain" }),
+    ];
+    pickFiles(controller, picked);
+    const dropped = [
+      new File(["c"], "c.txt", { type: "text/plain" }),
+      new File(["d"], "d.txt", { type: "text/plain" }),
+    ];
+    controller.onDrop(dropEvent(dropped).event);
+    flush();
+    const pasted = [new File(["e"], "e.txt", { type: "text/plain" })];
+    expect(pasteFiles(controller, pasted)).toHaveBeenCalled();
+
+    expect(controller.attachments().map((attachment) => attachment.file.name)).toEqual([
+      "a.txt",
+      "b.txt",
+      "c.txt",
+      "d.txt",
+      "e.txt",
+    ]);
+    expect(new Set(controller.attachments().map((attachment) => attachment.id)).size).toBe(5);
+  });
+
+  it("keeps a truly empty typed file as an attachment while an untyped zero-byte drop stays a folder", async () => {
+    const { controller } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const emptyFile = new File([], "empty.txt", { type: "text/plain" });
+    controller.onDrop(dropEvent([emptyFile]).event);
+    flush();
+    await waitFor(() => expect(controller.attachments()[0]?.file).toBe(emptyFile));
+    expect(controller.dropNotice()).toBeNull();
+
+    controller.onDrop(dropEvent([droppedFolder("Reports")]).event);
+    await waitFor(() => expect(controller.dropNotice()).not.toBeNull());
+    expect(controller.attachments().map((attachment) => attachment.file.name)).toEqual([
+      "empty.txt",
+    ]);
+  });
+
+  it("caps the pending attachments at ten and announces the limit", () => {
+    const { controller } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const files = Array.from(
+      { length: 12 },
+      (_, index) => new File(["x"], `file-${index}.txt`, { type: "text/plain" }),
+    );
+    pickFiles(controller, files);
+    expect(controller.attachments().map((attachment) => attachment.file.name)).toEqual(
+      files.slice(0, 10).map((file) => file.name),
+    );
+    expect(controller.attachmentNotice()).toContain("up to 10 files");
+
+    controller.removeAttachment(controller.attachments()[0]?.id ?? "");
+    flush();
+    expect(controller.attachmentNotice()).toBeNull();
+    pickFiles(controller, files.slice(10));
+    expect(controller.attachments()).toHaveLength(10);
+    expect(controller.attachmentNotice()).toContain("up to 10 files");
+  });
+
+  it("sends every pending file and clears the strip after success", async () => {
+    const sent: File[][] = [];
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "hi",
+      onSend: async (_text, files) => {
+        sent.push(files);
+        return "sent";
+      },
+    });
+    const files = [
+      new File(["a"], "a.txt", { type: "text/plain" }),
+      new File(["b"], "b.txt", { type: "text/plain" }),
+      new File(["c"], "c.txt", { type: "text/plain" }),
+    ];
+    pickFiles(controller, files);
+    await controller.send();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.map((file) => file.name)).toEqual(["a.txt", "b.txt", "c.txt"]);
+    expect(controller.attachments()).toEqual([]);
+    expect(state.draft).toBe("");
+  });
+
+  it("restores every attachment and the text when the send fails", async () => {
+    let outcome: SendOutcome = "failed";
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "hi",
+      onSend: async () => outcome,
+    });
+    pickFiles(controller, [
+      new File(["a"], "a.txt", { type: "text/plain" }),
+      new File(["b"], "b.txt", { type: "text/plain" }),
+    ]);
+    const ids = controller.attachments().map((attachment) => attachment.id);
+    await controller.send();
+    await waitFor(() => expect(controller.attachments()).toHaveLength(2));
+    expect(controller.attachments().map((attachment) => attachment.id)).toEqual(ids);
+    expect(state.draft).toBe("hi");
+
+    outcome = "sent";
+    await controller.send();
+    await waitFor(() => expect(controller.attachments()).toEqual([]));
+    expect(state.draft).toBe("");
+  });
+
+  it("revokes image object URLs on removal and unmount", () => {
+    const create = vi.fn(() => "blob:image");
+    const revoke = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: create });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
+
+    const first = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    pickFiles(first.controller, [
+      new File(["x"], "photo.png", { type: "image/png" }),
+      new File(["y"], "second.png", { type: "image/png" }),
+    ]);
+    expect(create).toHaveBeenCalledTimes(2);
+    const removed = first.controller.attachments()[0];
+    first.controller.removeAttachment(removed?.id ?? "");
+    flush();
+    expect(revoke).toHaveBeenCalledWith("blob:image");
+    expect(first.controller.attachments()).toHaveLength(1);
+
+    first.unmount();
+    expect(revoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a Thread composer's attachments across a slot switch", () => {
+    const [slot, setSlot] = createSignal<ComposerContextSlot | undefined>(undefined);
+    let generation = 0;
+    let fieldRevision = 0;
+    const keep: ComposerContextKeep = {
+      current: () => slot(),
+      publish: (field, value, base) => {
+        const current = slot();
+        if ((current?.revisions[field] ?? 0) !== base) return null;
+        generation += 1;
+        fieldRevision += 1;
+        const previous = current?.context ?? {
+          attachments: [],
+          mentions: [],
+          allBots: false,
+          reply: null,
+        };
+        setSlot({
+          context: { ...previous, [field]: value } as ComposerContext,
+          generation,
+          revisions: {
+            ...(current?.revisions ?? { attachments: 0, mentions: 0, allBots: 0, reply: 0 }),
+            [field]: fieldRevision,
+          },
+        });
+        return { generation, revision: fieldRevision };
+      },
+    };
+    const first = mountComposer({ bot: namedBot("b1", "p1", "Sage"), keep });
+    pickFiles(first.controller, [new File(["a"], "a.txt", { type: "text/plain" })]);
+    const kept = slot()?.context.attachments[0];
+    expect(kept).toBeTruthy();
+    first.unmount();
+
+    const second = mountComposer({ bot: namedBot("b1", "p1", "Sage"), keep });
+    expect(second.controller.attachments().map((attachment) => attachment.id)).toEqual([kept?.id]);
   });
 });

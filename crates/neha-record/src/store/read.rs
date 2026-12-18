@@ -26,7 +26,7 @@ use crate::projection::{
 use crate::state::{
     ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, LastMessagePreview,
     MemoryView, MessageView, RunView, StandingWorkFireView, State, StepView, TaskView, ThreadView,
-    VaultRequestView,
+    VaultRequestView, format_message_text,
 };
 use neha::usage::Usage;
 
@@ -208,29 +208,28 @@ impl HistorySnapshot {
         self.messages.iter().find(|view| view.id == message)
     }
 
-    /// Renders one Message with the File row from this same snapshot.
+    /// Returns the File rows of every attachment this Message carries.
+    #[must_use]
+    pub fn file_views<'a>(&'a self, message: &MessageView) -> Vec<&'a FileView> {
+        message
+            .file_ids()
+            .into_iter()
+            .filter_map(|file| self.files.get(&(file, message.chat)))
+            .collect()
+    }
+
+    /// Renders one Message with its File rows from this same snapshot.
     pub fn model_text(&self, message: &MessageView) -> String {
-        let file = message
-            .file
-            .and_then(|file| self.files.get(&(file, message.chat)));
-        message_model_text(message, file)
+        format_message_text(&message.text, self.file_views(message))
     }
 }
 
-/// Renders one Message as the Model reads it, with its File line when present.
+/// Renders one Message as the Model reads it, with one line per File.
+///
+/// This wrapper carries the legacy single-File call shape; a snapshot uses
+/// [`HistorySnapshot::model_text`] so every attachment prints.
 pub fn message_model_text(message: &MessageView, file: Option<&FileView>) -> String {
-    let Some(file) = file else {
-        return message.text.clone();
-    };
-    let line = format!(
-        "[File id={} name={:?} type={} size={}]",
-        file.id, file.name, file.media_type, file.size
-    );
-    if message.text.trim().is_empty() {
-        line
-    } else {
-        format!("{}\n\n{line}", message.text)
-    }
+    format_message_text(&message.text, file)
 }
 
 impl HistorySnapshot {
@@ -252,7 +251,7 @@ impl HistorySnapshot {
         messages.sort_by_key(|message| message.seq);
         let files = messages
             .iter()
-            .filter_map(|message| message.file)
+            .flat_map(MessageView::file_ids)
             .filter_map(|file| state.files.get_keyed(&(file, request.chat)))
             .map(|file| ((file.id, file.chat), file.clone()))
             .collect();
@@ -342,10 +341,19 @@ pub struct SteerMessages {
 }
 
 impl SteerMessages {
-    /// Renders one steer Message with its File row from this snapshot.
+    /// Returns the File rows of every attachment the Message carries.
+    #[must_use]
+    pub fn file_views<'a>(&'a self, message: &MessageView) -> Vec<&'a FileView> {
+        message
+            .file_ids()
+            .into_iter()
+            .filter_map(|file| self.files.get(&file))
+            .collect()
+    }
+
+    /// Renders one steer Message with its File rows from this snapshot.
     pub fn model_text(&self, message: &MessageView) -> String {
-        let file = message.file.and_then(|file| self.files.get(&file));
-        message_model_text(message, file)
+        format_message_text(&message.text, self.file_views(message))
     }
 }
 
@@ -2544,13 +2552,19 @@ pub fn standing_baseline_runs(outcomes: impl IntoIterator<Item = String>) -> Opt
 
 impl MessageRow {
     pub fn into_view(self) -> Result<MessageView, StoreError> {
+        let file = optional_id(self.file_id)?;
+        let files =
+            optional_json::<Vec<Id>>(self.files_json.filter(|json| !json.trim().is_empty()))?
+                .unwrap_or_default();
+        let files = neha::record::canonical_message_files(file, &files);
         Ok(MessageView {
             id: id(self.message_id)?,
             chat: id(self.chat_id)?,
             author: json(&self.author)?,
             acting: optional_id(self.acting_id)?,
             text: self.text,
-            file: optional_id(self.file_id)?,
+            file: files.first().copied(),
+            files,
             card: optional_json(self.card_json)?,
             at: timestamp(self.at)?,
             seq: seq(self.seq)?,

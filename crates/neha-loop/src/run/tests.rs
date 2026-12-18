@@ -1299,8 +1299,8 @@ async fn a_picture_an_action_made_reaches_the_record_and_the_model() {
     let result = requests[1].messages.last().unwrap();
     assert_eq!(result.role, crate::model::Role::Tool);
     assert_eq!(
-        result.picture,
-        Some(picture),
+        result.pictures,
+        vec![picture],
         "the next request carries the picture beside the same result"
     );
 }
@@ -3014,7 +3014,7 @@ async fn the_projection_keeps_the_three_newest_tool_results_raw() {
         .find(|message| message.tool_call_id.as_deref() == Some("old"))
         .expect("the pruned result still answers its call");
     assert!(
-        pruned.picture.is_none(),
+        pruned.pictures.is_empty(),
         "a pruned result drops the picture with its text"
     );
     for expected in ["b".repeat(4_000), "c".repeat(4_000), "d".repeat(4_000)] {

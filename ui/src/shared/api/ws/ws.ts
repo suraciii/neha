@@ -480,6 +480,8 @@ export class Commands {
   private serverVersion: number | null = null;
   // The Space can start a subscription at its current end without scanning history.
   private subscribeTail = false;
+  // The capability strings the Space advertised in its hello.
+  private serverCapabilities = new Set<string>();
 
   /** Whether this Space speaks the Standing Work protocol. */
   supportsStandingWork(): boolean {
@@ -512,6 +514,15 @@ export class Commands {
       this.serverVersion !== null &&
       this.serverVersion >= CHAT_SUGGESTIONS_VERSION
     );
+  }
+
+  /**
+   * Whether this Space can carry several Files in one Message. Before the
+   * greeting the answer is false: a client that sends `files` to an older
+   * Space would see every File after the first silently disappear.
+   */
+  supportsMessageFiles(): boolean {
+    return this.connected && this.serverCapabilities.has("message_files_v1");
   }
 
   /**
@@ -883,6 +894,7 @@ export class Commands {
             "cursor_expiry",
             "run_working_dir",
             "message_pagination_v1",
+            "message_files_v1",
           ],
         };
         const release = pageRelease();
@@ -905,8 +917,10 @@ export class Commands {
               this.clearReconnectTimer();
               this.helloReject = null;
               this.serverVersion = frame.version ?? null;
-              this.subscribeTail =
-                Array.isArray(frame.capabilities) && frame.capabilities.includes("subscribe_tail");
+              this.serverCapabilities = new Set(
+                Array.isArray(frame.capabilities) ? frame.capabilities : [],
+              );
+              this.subscribeTail = this.serverCapabilities.has("subscribe_tail");
               helloResolve();
             } else if (frame?.type === "protocol_error") {
               socket.removeEventListener("message", onHello);

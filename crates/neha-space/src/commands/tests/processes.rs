@@ -2081,6 +2081,7 @@ async fn an_unmentioned_group_message_resets_the_wake_budget() {
             chat: fixture.group,
             text: "carry on".to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: Vec::new(),

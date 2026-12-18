@@ -23,30 +23,32 @@ pub(super) async fn chat_completions(
         "{}/chat/completions",
         request.base_url.trim_end_matches('/')
     );
-    // A tool Message is text on this protocol: a picture a tool returned
-    // follows the tool results it belongs to as a User Message, which is
+    // A tool Message is text on this protocol: pictures a tool returned
+    // follow the tool results they belong to as a User Message, which is
     // where Chat Completions reads images from.
     let mut messages: Vec<WireMessage> = Vec::with_capacity(request.messages.len());
-    let mut pictures: Vec<(Option<&str>, &ChatImage)> = Vec::new();
+    let mut pictures: Vec<(Option<&str>, Vec<&ChatImage>)> = Vec::new();
     for message in &request.messages {
         if message.role != ChatRole::Tool {
             push_tool_pictures(&mut messages, &mut pictures);
         }
-        let content = message
-            .content
-            .as_deref()
-            .map(|text| match (&message.image, message.role) {
-                // A tool Message carries text alone; its picture follows
-                // the tool results in the User Message built below.
-                (Some(_), ChatRole::Tool) | (None, _) => WireContent::Text(text),
-                (Some(image), _) => WireContent::Parts(vec![
-                    serde_json::json!({"type": "text", "text": text}),
-                    serde_json::json!({
-                        "type": "image_url",
-                        "image_url": {"url": image_data_url(image)},
-                    }),
-                ]),
-            });
+        let content = if message.role == ChatRole::Tool || message.images.is_empty() {
+            // A tool Message carries text alone; its pictures follow the
+            // tool results in the User Message built below.
+            message.content.as_deref().map(WireContent::Text)
+        } else {
+            let mut parts = Vec::with_capacity(message.images.len() + 1);
+            if let Some(text) = message.content.as_deref() {
+                parts.push(serde_json::json!({"type": "text", "text": text}));
+            }
+            parts.extend(message.images.iter().map(|image| {
+                serde_json::json!({
+                    "type": "image_url",
+                    "image_url": {"url": image_data_url(image)},
+                })
+            }));
+            Some(WireContent::Parts(parts))
+        };
         messages.push(WireMessage {
             role: message.role,
             content,
@@ -57,10 +59,11 @@ pub(super) async fn chat_completions(
             },
             tool_call_id: message.tool_call_id.as_deref(),
         });
-        if let Some(image) = &message.image
-            && message.role == ChatRole::Tool
-        {
-            pictures.push((message.tool_call_id.as_deref(), image));
+        if !message.images.is_empty() && message.role == ChatRole::Tool {
+            pictures.push((
+                message.tool_call_id.as_deref(),
+                message.images.iter().collect(),
+            ));
         }
     }
     push_tool_pictures(&mut messages, &mut pictures);
@@ -381,18 +384,20 @@ fn tool_picture_text(call: Option<&str>) -> String {
 /// caption names the call it answers.
 fn push_tool_pictures<'a>(
     messages: &mut Vec<WireMessage<'a>>,
-    pictures: &mut Vec<(Option<&'a str>, &'a ChatImage)>,
+    pictures: &mut Vec<(Option<&'a str>, Vec<&'a ChatImage>)>,
 ) {
-    for (call, image) in pictures.drain(..) {
+    for (call, images) in pictures.drain(..) {
+        let mut parts = Vec::with_capacity(images.len() + 1);
+        parts.push(serde_json::json!({"type": "text", "text": tool_picture_text(call)}));
+        parts.extend(images.into_iter().map(|image| {
+            serde_json::json!({
+                "type": "image_url",
+                "image_url": {"url": image_data_url(image)},
+            })
+        }));
         messages.push(WireMessage {
             role: ChatRole::User,
-            content: Some(WireContent::Parts(vec![
-                serde_json::json!({"type": "text", "text": tool_picture_text(call)}),
-                serde_json::json!({
-                    "type": "image_url",
-                    "image_url": {"url": image_data_url(image)},
-                }),
-            ])),
+            content: Some(WireContent::Parts(parts)),
             tool_calls: None,
             tool_call_id: None,
         });

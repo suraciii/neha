@@ -1202,7 +1202,8 @@ async fn postgres_v37_checksum(
 /// Additive Space columns that an N-1 stopped SQLite source may lack. When
 /// absent from the source, PostgreSQL supplies the column's `DEFAULT`; when
 /// present, migration copies them faithfully.
-const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 1] = [("commands", "created_at")];
+const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 2] =
+    [("commands", "created_at"), ("messages", "files_json")];
 
 /// Retired columns present on an N-1 (schema 53) stopped SQLite source that
 /// were dropped in schema 54 and must be ignored when validating and copying
@@ -1453,9 +1454,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v51_schema_present(connection).await?
         || !postgres::v52_schema_present(connection).await?
         || !postgres::v54_schema_present(connection).await?
+        || !postgres::v55_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, or 54 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, or 55 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -3137,18 +3139,6 @@ mod tests {
                 .await
                 .unwrap();
         }
-        for (legacy, clean) in V54_TABLE_RENAMES {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE {clean} RENAME TO {legacy}"
-            )))
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        }
-        sqlx::query("DROP TABLE IF EXISTS messages_fts")
-            .execute(&mut conn)
-            .await
-            .unwrap();
         let prev_version = SCHEMA_VERSION - 1;
         for sql in [
             "DELETE FROM events WHERE seq <= 1".to_owned(),

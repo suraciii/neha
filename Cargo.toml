@@ -54,6 +54,7 @@ ed25519-dalek = "3"
 flate2 = "1"
 futures-util = "0.3"
 hmac = "0.13"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 http = "1"
 http-body = "1"
 http-body-util = "0.1"

@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::Continuation;
 
+/// The actionable text a non-vision Model reads in place of image pixels.
+///
+/// The Bot loop appends it once to a User turn whose image attachments were
+/// omitted; the model adapters use the same sentence for a tool picture.
+pub const NON_VISION_PICTURE_NOTE: &str =
+    "[this Model does not read images; use shell tools to inspect it]";
+
 /// The role of a Message sent to a Model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,13 +67,14 @@ pub struct Message {
     /// The call a tool Message answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    /// The picture a tool result carries for the Model to read.
+    /// The pictures this Message carries for the Model to read.
     ///
-    /// A picture reaches the Model in the request only; it never returns in a
-    /// reply, and a record that replays a result does not read the picture
-    /// again.
+    /// A tool result usually carries one screenshot; a User Message carries
+    /// the pictures attached to the latest turn. Pictures reach the Model in
+    /// the request only; they never return in a reply, and a record that
+    /// replays a result does not read the pictures again.
     #[serde(skip)]
-    pub picture: Option<Picture>,
+    pub pictures: Vec<Picture>,
 }
 
 impl Message {
@@ -78,7 +86,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: None,
-            picture: None,
+            pictures: Vec::new(),
         }
     }
 
@@ -108,8 +116,15 @@ impl Message {
             content,
             tool_calls,
             tool_call_id: None,
-            picture: None,
+            pictures: Vec::new(),
         }
+    }
+
+    /// Attaches pictures for the Model to read to this Message.
+    #[must_use]
+    pub fn with_pictures(mut self, pictures: Vec<Picture>) -> Self {
+        self.pictures = pictures;
+        self
     }
 
     /// Builds a tool result Message.
@@ -119,6 +134,9 @@ impl Message {
     }
 
     /// Builds a tool result Message that may carry one picture.
+    ///
+    /// A tool result still hands back at most one picture; the picture joins
+    /// the Message's picture list so a User turn can carry several.
     #[must_use]
     pub fn tool_result_with_picture(
         tool_call_id: impl Into<String>,
@@ -130,7 +148,7 @@ impl Message {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
-            picture,
+            pictures: picture.into_iter().collect(),
         }
     }
 }

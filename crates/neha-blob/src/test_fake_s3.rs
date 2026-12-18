@@ -18,6 +18,8 @@ pub struct FakeStore {
     pub objects: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     /// Whether every `DELETE` answers `500`.
     pub fail_delete: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether every `CopyObject` answers `500`.
+    pub fail_copy: Arc<std::sync::atomic::AtomicBool>,
     /// How many `DELETE` requests reached the fake.
     pub delete_attempts: Arc<std::sync::atomic::AtomicUsize>,
     /// Per-object LastModified override: `Some(iso)` replaces the default old
@@ -45,6 +47,12 @@ impl FakeStore {
     /// Makes every following `DELETE` answer `500` when `fail` is true.
     pub fn set_delete_failure(&self, fail: bool) {
         self.fail_delete
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Makes every following `CopyObject` answer `500` when `fail` is true.
+    pub fn set_copy_failure(&self, fail: bool) {
+        self.fail_copy
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -125,6 +133,16 @@ async fn fake_s3_handler(
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value == "*");
+    let copy_source = request
+        .headers()
+        .get("x-amz-copy-source")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let request_range = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let is_part_upload = method == Method::PUT && query.contains("partNumber=");
     if store.stall.load(std::sync::atomic::Ordering::SeqCst)
         || (is_part_upload && store.stall_parts.load(std::sync::atomic::Ordering::SeqCst))
@@ -291,6 +309,32 @@ async fn fake_s3_handler(
         }
         {
             let mut objects = store.objects.lock().unwrap();
+            if let Some(source) = copy_source {
+                if if_none_match && objects.contains_key(&key) {
+                    return response(StatusCode::PRECONDITION_FAILED, &[], Vec::new());
+                }
+                if store.fail_copy.load(std::sync::atomic::Ordering::SeqCst) {
+                    return response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &[],
+                        b"s3 copy failed".to_vec(),
+                    );
+                }
+                let source = percent_decode(source.strip_prefix("neha/").unwrap_or(&source));
+                let Some(copied) = objects.get(&source).cloned() else {
+                    return response(StatusCode::NOT_FOUND, &[], Vec::new());
+                };
+                objects.insert(key, copied);
+                let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+                     <CopyObjectResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+                     <LastModified>2015-10-21T07:28:00.000Z</LastModified>\
+                     <ETag>\"fake\"</ETag></CopyObjectResult>";
+                return response(
+                    StatusCode::OK,
+                    &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                    body.as_bytes().to_vec(),
+                );
+            }
             if if_none_match && objects.contains_key(&key) {
                 return response(StatusCode::PRECONDITION_FAILED, &[], Vec::new());
             }
@@ -321,6 +365,29 @@ async fn fake_s3_handler(
         return response(StatusCode::OK, &headers, Vec::new());
     }
     if method == Method::GET {
+        if let Some(spec) = request_range
+            .as_deref()
+            .and_then(|value| value.strip_prefix("bytes="))
+            && let Some((start, end)) = spec.split_once('-')
+            && let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>())
+            && start < object.len()
+        {
+            let end = end.min(object.len() - 1);
+            let part = object[start..=end].to_vec();
+            let range_headers = [
+                (header::CONTENT_LENGTH.as_str(), part.len().to_string()),
+                (
+                    header::CONTENT_RANGE.as_str(),
+                    format!("bytes {start}-{end}/{}", object.len()),
+                ),
+                (header::ETAG.as_str(), "\"fake\"".to_owned()),
+                (
+                    header::CONTENT_TYPE.as_str(),
+                    "application/octet-stream".to_owned(),
+                ),
+            ];
+            return response(StatusCode::PARTIAL_CONTENT, &range_headers, part);
+        }
         return response(StatusCode::OK, &headers, object);
     }
     if method == Method::DELETE {

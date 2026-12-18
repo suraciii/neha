@@ -1,4 +1,4 @@
-import { createEffect, createSignal, createUniqueId, untrack } from "solid-js";
+import { createEffect, createSignal, createUniqueId, onCleanup, untrack } from "solid-js";
 import type { Bot, Message, MessageRoute } from "@/shared/api";
 import { localComputerId, resolveDroppedFolderPath, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -11,11 +11,59 @@ type ComposerProps = Pick<
   "group" | "bot" | "submitting" | "draft" | "edits" | "retiring" | "onDraft" | "onEdit" | "onSend"
 >;
 
+export const MAX_ATTACHMENTS = 10;
+
+// One File the composer has picked but not sent yet. Its id keeps removal and
+// slot reconciliation stable, and an image's object URL feeds the thumbnail
+// until the File is removed or the visit ends.
+export interface PendingAttachment {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+let pendingSerial = 0;
+
+export function isImageFile(file: File): boolean {
+  return file.type.split(";")[0]?.trim().toLowerCase().startsWith("image/") === true;
+}
+
+function createPendingAttachment(file: File): PendingAttachment {
+  pendingSerial += 1;
+  let previewUrl: string | null = null;
+  if (
+    isImageFile(file) &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function"
+  ) {
+    try {
+      previewUrl = URL.createObjectURL(file);
+    } catch {
+      previewUrl = null;
+    }
+  }
+  return { id: `pending-${pendingSerial}`, file, previewUrl };
+}
+
+export function releasePendingAttachment(attachment: PendingAttachment): void {
+  if (
+    attachment.previewUrl !== null &&
+    typeof URL !== "undefined" &&
+    typeof URL.revokeObjectURL === "function"
+  ) {
+    URL.revokeObjectURL(attachment.previewUrl);
+  }
+}
+
+export function releasePendingAttachments(attachments: readonly PendingAttachment[]): void {
+  for (const attachment of attachments) releasePendingAttachment(attachment);
+}
+
 // The visit-local parts of one Thread reply. The page owns the text; a Thread
 // keeps these beside it so closing or switching that Thread does not silently
 // drop an attachment, a mention, or the Message being replied to.
 export interface ComposerContext {
-  attachment: File | null;
+  attachments: PendingAttachment[];
   mentions: string[];
   allBots: boolean;
   reply: Message | null;
@@ -95,14 +143,16 @@ export function createComposer(
   const initialSlot = untrack(() => keep?.current?.());
   let consumedGeneration = initialSlot?.generation ?? 0;
   let fieldRevisions: ComposerContextRevisions = initialSlot?.revisions ?? {
-    attachment: 0,
+    attachments: 0,
     mentions: 0,
     allBots: 0,
     reply: 0,
   };
-  const [attachment, setAttachmentSignal] = createSignal<File | null>(
-    initialSlot?.context.attachment ?? null,
-  );
+  const initialAttachments = initialSlot?.context.attachments ?? [];
+  const [attachments, setAttachmentsSignal] = createSignal<PendingAttachment[]>([
+    ...initialAttachments,
+  ]);
+  const [attachmentNotice, setAttachmentNotice] = createSignal<string | null>(null);
   const [dragging, setDragging] = createSignal(false);
   const [mentionOpen, setMentionOpen] = createSignal(false);
   const [mentionQuery, setMentionQuery] = createSignal("");
@@ -131,13 +181,15 @@ export function createComposer(
   // Each change carries the slot generation it is based on; a newer view's
   // change makes an old view's late send outcome a no-op instead of a rollback.
   const contextState: ComposerContext = {
-    attachment: initialSlot?.context.attachment ?? null,
+    attachments: [...initialAttachments],
     mentions: initialSlot?.context.mentions ? [...initialSlot.context.mentions] : [],
     allBots: initialSlot?.context.allBots ?? false,
     reply: initialSlot?.context.reply ?? null,
   };
   const sameMentions = (left: string[], right: string[]) =>
     left.length === right.length && left.every((id, index) => id === right[index]);
+  const sameAttachments = (left: PendingAttachment[], right: PendingAttachment[]) =>
+    left.length === right.length && left.every((item, index) => item.id === right[index]?.id);
   const publishField = <K extends ComposerContextField>(field: K, value: ComposerContext[K]) => {
     if (!keep?.publish) return;
     const accepted = keep.publish(field, value, fieldRevisions[field]);
@@ -145,11 +197,37 @@ export function createComposer(
     fieldRevisions = { ...fieldRevisions, [field]: accepted.revision };
     consumedGeneration = accepted.generation;
   };
-  const setAttachment = (next: File | null) => {
-    const changed = contextState.attachment !== next;
-    contextState.attachment = next;
-    setAttachmentSignal(next);
-    if (changed) publishField("attachment", next);
+  const setAttachments = (
+    next: PendingAttachment[] | ((current: PendingAttachment[]) => PendingAttachment[]),
+    options: { revoke?: boolean } = {},
+  ) => {
+    const value = typeof next === "function" ? next(contextState.attachments) : next;
+    const previous = contextState.attachments;
+    const changed = !sameAttachments(previous, value);
+    contextState.attachments = value;
+    setAttachmentsSignal([...value]);
+    if (options.revoke !== false) {
+      const kept = new Set(value.map((attachment) => attachment.id));
+      for (const attachment of previous) {
+        if (!kept.has(attachment.id)) releasePendingAttachment(attachment);
+      }
+    }
+    if (changed) publishField("attachments", value);
+  };
+  const addFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    const available = Math.max(0, MAX_ATTACHMENTS - contextState.attachments.length);
+    const accepted = files.slice(0, available).map(createPendingAttachment);
+    const truncated = files.length > accepted.length;
+    if (accepted.length > 0) {
+      setAttachments([...contextState.attachments, ...accepted]);
+    }
+    setAttachmentNotice(truncated ? t("chat.attachments.limit") : null);
+  };
+  const removeAttachment = (id: string) => {
+    const next = contextState.attachments.filter((attachment) => attachment.id !== id);
+    setAttachments(next);
+    if (next.length < MAX_ATTACHMENTS) setAttachmentNotice(null);
   };
   const setMentions = (next: Parameters<typeof setMentionsSignal>[0]) => {
     const value =
@@ -184,11 +262,17 @@ export function createComposer(
       if (!slot || slot.generation === consumedGeneration) return;
       consumedGeneration = slot.generation;
       fieldRevisions = { ...slot.revisions };
-      contextState.attachment = slot.context.attachment;
+      const incomingAttachments = slot.context.attachments ?? [];
+      releasePendingAttachments(
+        contextState.attachments.filter(
+          (attachment) => !incomingAttachments.some((incoming) => incoming.id === attachment.id),
+        ),
+      );
+      contextState.attachments = [...incomingAttachments];
       contextState.mentions = [...slot.context.mentions];
       contextState.allBots = slot.context.allBots;
       contextState.reply = slot.context.reply;
-      setAttachmentSignal(contextState.attachment);
+      setAttachmentsSignal([...contextState.attachments]);
       setMentionsSignal([...contextState.mentions]);
       setAllBotsSignal(contextState.allBots);
       setReplySignal(contextState.reply);
@@ -211,13 +295,21 @@ export function createComposer(
     (leaving) => {
       if (!leaving) return;
       setVisit((count) => count + 1);
-      setAttachment(null);
+      setAttachments([]);
+      setAttachmentNotice(null);
       setDragging(false);
       setDropNotice(null);
       setMentionOpen(false);
       setReply(null);
     },
   );
+
+  // A composer with no Thread slot owns its pending object URLs outright.
+  // A Thread's slot outlives the view, so the Chat view releases those when
+  // the slot is dropped or the Chat leaves.
+  onCleanup(() => {
+    if (!keep) releasePendingAttachments(contextState.attachments);
+  });
 
   // Close the Group mention listbox on outside press, Escape, or iframe focus.
   createEffect(
@@ -408,12 +500,12 @@ export function createComposer(
     !blocked() &&
     !props.submitting &&
     (!!props.bot || !!props.group) &&
-    (props.draft.trim() !== "" || attachment() !== null);
+    (props.draft.trim() !== "" || attachments().length > 0);
 
   async function send(event?: SubmitEvent) {
     event?.preventDefault();
     const text = props.draft;
-    const file = attachment();
+    const sentAttachments = [...attachments()];
     const sentMentions = [...contextState.mentions];
     const sentAllBots = contextState.allBots;
     const sentReply = contextState.reply;
@@ -427,7 +519,10 @@ export function createComposer(
     // The reader joins the conversation at the foot again.
     onJoinFoot();
     props.onDraft("");
-    setAttachment(null);
+    setAttachmentNotice(null);
+    // Hold the object URLs through the send outcome: a refusal may restore
+    // these exact attachments, while a delivery releases them below.
+    setAttachments([], { revoke: false });
     const route: MessageRoute | undefined = props.group
       ? {
           mentions: sentMentions,
@@ -438,19 +533,31 @@ export function createComposer(
       : undefined;
     // The recorded Sending preference decides how a Message behaves while the
     // Run works; the composer names no per-Message mode.
-    const outcome = await sendMessage(text.trim(), file, route);
+    const outcome = await sendMessage(
+      text.trim(),
+      sentAttachments.map((attachment) => attachment.file),
+      route,
+    );
     // Nothing left the composer, so it takes its text back: the text it was
     // given, and only while the User has written nothing since. The File
     // belongs to that same draft, so it returns while no newer File replaced
     // it; a newer reply target does not take the failed File away.
+    let restoredAttachments = false;
     if (outcome === "failed") {
       if (props.edits === edits) {
         props.onDraft(text);
-        if (file && visit() === started && contextState.attachment === null) {
-          setAttachment(file);
+        if (
+          sentAttachments.length > 0 &&
+          visit() === started &&
+          contextState.attachments.length === 0
+        ) {
+          setAttachments(sentAttachments, { revoke: false });
+          restoredAttachments = true;
         }
       }
+      if (!restoredAttachments) releasePendingAttachments(sentAttachments);
     } else {
+      releasePendingAttachments(sentAttachments);
       // Mentions belong to the draft: clear them only while the composer holds
       // the Message this send took, never a new draft that still routes to
       // the same Bot or all Bots. A reply is independent, so clear it only if
@@ -494,7 +601,7 @@ export function createComposer(
   function pick(event: Event) {
     setDropNotice(null);
     const input = event.currentTarget as HTMLInputElement;
-    setAttachment(input.files?.[0] ?? null);
+    addFiles(Array.from(input.files ?? []));
     // Clearing lets the same file be picked again after it is removed.
     input.value = "";
   }
@@ -502,11 +609,10 @@ export function createComposer(
   function onPaste(event: ClipboardEvent) {
     if (blocked() || (!props.bot && !props.group) || props.submitting) return;
     setDropNotice(null);
-    const files = event.clipboardData?.files;
-    const pasted = files && files.length > 0 ? files[0] : null;
-    if (!pasted) return;
+    const pasted = Array.from(event.clipboardData?.files ?? []);
+    if (pasted.length === 0) return;
     event.preventDefault();
-    setAttachment(pasted);
+    addFiles(pasted);
   }
 
   function onDragOver(event: DragEvent) {
@@ -538,10 +644,10 @@ export function createComposer(
       void admitDroppedFolder(folder);
       return;
     }
-    const dropped = event.dataTransfer?.files?.[0];
-    if (!dropped) return;
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (dropped.length === 0) return;
     event.preventDefault();
-    setAttachment(dropped);
+    addFiles(dropped);
   }
 
   // The field's hint is visually hidden, so the field names it: a stable id per
@@ -556,8 +662,10 @@ export function createComposer(
   };
 
   return {
-    attachment,
-    setAttachment,
+    attachments,
+    attachmentNotice,
+    setAttachments,
+    removeAttachment,
     dragging,
     dropNotice,
     mentionOpen,

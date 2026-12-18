@@ -37,7 +37,10 @@ async fn the_socket_requires_a_token_and_answers_hello() {
         frame,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
-            capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+            capabilities: vec![
+                neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
+                neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
+            ],
             release: None,
         }
     );
@@ -438,7 +441,10 @@ async fn the_socket_checks_the_protocol_window() {
         next_frame(&mut current, None).await,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
-            capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+            capabilities: vec![
+                neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
+                neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
+            ],
             release: None,
         }
     );
@@ -630,6 +636,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
                     chat,
                     text: "hello".to_owned(),
                     file: None,
+                    files: Vec::new(),
 
                     cwd: None,
                     cwd_writable: None,
@@ -696,6 +703,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
             chat,
             text: "again".to_owned(),
             file: None,
+            files: Vec::new(),
 
             cwd: None,
             cwd_writable: None,
@@ -1013,6 +1021,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
                     chat,
                     text: "answer with a huge reply".to_owned(),
                     file: None,
+                    files: Vec::new(),
 
                     cwd: None,
                     cwd_writable: None,

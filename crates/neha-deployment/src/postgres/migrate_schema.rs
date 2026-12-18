@@ -15,7 +15,7 @@ use neha_space::postgres::schema::{
     table_exists, v37_tables_present, v38_tables_present, v40_tables_present, v42_tables_present,
     v44_tables_present, v45_tables_present, v46_schema_present, v48_schema_present,
     v49_schema_present, v50_schema_present, v51_schema_present, v52_schema_present,
-    v54_clean_indexes_valid, v54_schema_present,
+    v54_clean_indexes_valid, v54_schema_present, v55_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -393,6 +393,7 @@ async fn verify_contract_objects_present(
         || !v51_schema_present(connection).await?
         || !v52_schema_present(connection).await?
         || !v54_schema_present(connection).await?
+        || !v55_schema_present(connection).await?
         || !v54_clean_indexes_valid(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
@@ -402,7 +403,7 @@ async fn verify_contract_objects_present(
         || !host_v16_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2556,15 +2557,14 @@ mod tests {
             "expected v51 contract refusal: {contract_err}"
         );
 
-        // 2. On a contracted `52/52` cluster that still carries `space_entities`
-        //    alongside live canonical v52 rows, `--expand` preserves
-        //    `space_entities` with forced RLS and keeps `52/52` for live N-1
-        //    schema 52 Pods.
+        // 2. On a contracted `53/53` cluster that still carries `space_entities`
+        //    alongside live canonical rows, `--expand` preserves
+        //    `space_entities` with forced RLS and keeps `53/53`.
         sqlx::raw_sql(CREATE_RETIRED_TABLES_SQL)
             .execute(&mut *conn)
             .await
             .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 52, min_reader_version = 52")
+        sqlx::query("UPDATE neha_schema SET version = 53, min_reader_version = 53")
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -2602,8 +2602,8 @@ mod tests {
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(expanded.space_version, 52);
-        assert_eq!(expanded.space_min_reader_version, 52);
+        assert_eq!(expanded.space_version, 53);
+        assert_eq!(expanded.space_min_reader_version, 53);
         assert!(
             super::table_exists(&mut conn, "space_entities")
                 .await

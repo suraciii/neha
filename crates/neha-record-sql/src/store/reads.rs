@@ -2397,7 +2397,7 @@ pub async fn read_history_snapshot(
                     || steer_set.contains(&message.id)
                     || message.id == current.message
             })
-            .filter_map(|message| message.file)
+            .flat_map(MessageView::file_ids)
             .collect(),
     );
     let mut files = HashMap::new();
@@ -3638,9 +3638,7 @@ async fn read_steer_messages(
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
             let message = MessageRow::from_db_row(&row)?.into_view()?;
-            if let Some(file) = message.file {
-                file_ids.push(file);
-            }
+            file_ids.extend(message.file_ids());
             messages.insert(message.id, message);
         }
     }

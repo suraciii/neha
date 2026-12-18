@@ -18,7 +18,32 @@ export interface CopyFeedbackOptions {
 export interface CopyFeedback {
   state: Accessor<CopyState>;
   copy: (text: string) => Promise<"copied" | "failed" | "cancelled">;
+  /** Writes rich text and clean plain text together; falls back to plain text. */
+  copyRich: (html: string, plain: string) => Promise<"copied" | "failed" | "cancelled">;
   reset: () => void;
+}
+
+// Both MIME forms through the async clipboard API when the client supports it.
+// A browser without ClipboardItem or clipboard.write keeps the plain-text path,
+// and a refused rich write retries the plain text so the copy still lands.
+async function writeRichClipboard(html: string, plain: string): Promise<void> {
+  const clipboard = navigator.clipboard;
+  const Item = (globalThis as { ClipboardItem?: typeof ClipboardItem }).ClipboardItem;
+  if (typeof Item === "function" && typeof clipboard?.write === "function") {
+    try {
+      await clipboard.write([
+        new Item({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([plain], { type: "text/plain" }),
+        }),
+      ]);
+      return;
+    } catch {
+      // A browser that refuses rich clipboard data still gets the clean text.
+    }
+  }
+  if (!clipboard?.writeText) throw new Error("clipboard unavailable");
+  await clipboard.writeText(plain);
 }
 
 /**
@@ -77,15 +102,14 @@ export function createCopyFeedback(options: CopyFeedbackOptions = {}): CopyFeedb
     clearTimer();
   });
 
-  async function copy(text: string): Promise<"copied" | "failed" | "cancelled"> {
+  async function run(write: () => Promise<void>): Promise<"copied" | "failed" | "cancelled"> {
     if (disposed) return "cancelled";
     const request = ++requestId;
     clearTimer();
     setState("working");
     let outcome: "copied" | "failed";
     try {
-      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
-      await navigator.clipboard.writeText(text);
+      await write();
       if (disposed || request !== requestId) return "cancelled";
       outcome = "copied";
       setState("copied");
@@ -106,5 +130,13 @@ export function createCopyFeedback(options: CopyFeedbackOptions = {}): CopyFeedb
     return outcome;
   }
 
-  return { state, copy, reset };
+  const copy = (text: string) =>
+    run(async () => {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+    });
+
+  const copyRich = (html: string, plain: string) => run(() => writeRichClipboard(html, plain));
+
+  return { state, copy, copyRich, reset };
 }

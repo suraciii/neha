@@ -1197,6 +1197,7 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
             chat: fixture.group,
             text: "keep going".to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: Vec::new(),

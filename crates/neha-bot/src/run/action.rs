@@ -1558,6 +1558,7 @@ mod tests {
             acting: None,
             text: text.to_owned(),
             file: None,
+            files: Vec::new(),
             card: None,
             at: Timestamp::UNIX_EPOCH,
             seq: Seq::from_i64(seq).unwrap(),

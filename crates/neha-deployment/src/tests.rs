@@ -1207,7 +1207,10 @@ async fn authenticated_space_socket(fixture: &Fixture, host: &str, cookie: &str)
         next_space_frame(&mut socket).await,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
-            capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+            capabilities: vec![
+                neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
+                neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
+            ],
             release: Some(CLIENT_RELEASE.to_owned()),
         }
     );

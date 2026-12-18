@@ -454,6 +454,7 @@ fn group_message(conversation: Id, text: &str) -> MessageSend {
         chat: conversation,
         text: text.to_owned(),
         file: None,
+        files: Vec::new(),
         cwd: None,
         cwd_writable: None,
         mentions: Vec::new(),

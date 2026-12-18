@@ -2010,6 +2010,7 @@ mod tests {
             acting: None,
             text: "start".to_owned(),
             file: None,
+            files: Vec::new(),
             card: None,
             at: neha::time::Timestamp::UNIX_EPOCH,
             seq: Seq::from_i64(1).unwrap(),

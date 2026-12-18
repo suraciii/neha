@@ -423,7 +423,7 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, \
          mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, \
          compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, \
-         bot_id TEXT, PRIMARY KEY (message_id))",
+         bot_id TEXT, files_json TEXT, PRIMARY KEY (message_id))",
     "CREATE INDEX IF NOT EXISTS messages_chat_seq \
       ON messages(chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS messages_chat_thread_seq \
@@ -1145,6 +1145,13 @@ const VERSION_FIFTY_THREE_STATEMENTS: [&str; 0] = [];
 /// [`ensure_v54_base_indexes`] from [`ensure_v37_columns`].
 const VERSION_FIFTY_FOUR_STATEMENTS: [&str; 0] = [];
 
+/// Version 55 adds `messages.files_json`, the ordered File list of a Message.
+/// Older rows keep NULL and their single `file_id` names the whole list.
+///
+/// Applied idempotently inside [`ensure_v55_schema`] from [`ensure_v37_columns`]
+/// after the schema 54 rename, so partial synthetic restore fixtures are safe.
+const VERSION_FIFTY_FIVE_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -1207,6 +1214,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FIFTY_TWO_STATEMENTS,
     &VERSION_FIFTY_THREE_STATEMENTS,
     &VERSION_FIFTY_FOUR_STATEMENTS,
+    &VERSION_FIFTY_FIVE_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1400,6 +1408,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     Box::pin(ensure_v51_schema(connection)).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
     ensure_v53_schema(connection).await?;
+    ensure_v55_schema(connection).await?;
     // A restored or partially-created database may predate the runs
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -2819,6 +2828,30 @@ async fn ensure_v53_schema(connection: &mut SqliteConnection) -> Result<(), Sche
         .execute(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Adds `messages.files_json` once the schema 54 clean table exists.
+async fn ensure_v55_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_messages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_messages == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('messages')")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    if !columns.iter().any(|column| column == "files_json") {
+        sqlx::query("ALTER TABLE messages ADD COLUMN files_json TEXT")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
     Ok(())
 }
 

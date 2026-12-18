@@ -65,7 +65,7 @@ pub(super) fn prepare_resume(
         replayed_observed |= observation_recorded
             && call.recorded.server.is_none()
             && call.recorded.tool == tools::SCREENSHOT
-            && result.picture.is_some();
+            && !result.pictures.is_empty();
         messages.push(result);
     }
     let all_done = recovered && from >= calls.len();

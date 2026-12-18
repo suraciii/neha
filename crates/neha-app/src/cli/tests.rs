@@ -2969,6 +2969,67 @@ fn page_save_names_the_html_file_once_as_positional_or_option() {
 }
 
 #[test]
+fn chat_send_accepts_repeated_files_in_order() {
+    let chat = Id::new();
+    let Top::Chat {
+        command:
+            super::chats::ChatCommand::Send {
+                file,
+                text,
+                chat: parsed_chat,
+                ..
+            },
+    } = parse(&[
+        "chat",
+        "send",
+        "--chat",
+        &chat.to_string(),
+        "--file",
+        "first.png",
+        "--file",
+        "second.pdf",
+        "look",
+    ])
+    else {
+        panic!("expected a chat send");
+    };
+    assert_eq!(parsed_chat, Some(chat));
+    assert_eq!(
+        file,
+        vec![
+            std::path::PathBuf::from("first.png"),
+            std::path::PathBuf::from("second.pdf"),
+        ]
+    );
+    assert_eq!(text.as_deref(), Some("look"));
+
+    // A Group send uses the same command and accepts a File without text.
+    let group = Id::new();
+    let Top::Chat {
+        command:
+            super::chats::ChatCommand::Send {
+                file,
+                group: parsed_group,
+                text,
+                ..
+            },
+    } = parse(&[
+        "chat",
+        "send",
+        "--group",
+        &group.to_string(),
+        "--file",
+        "notes.txt",
+    ])
+    else {
+        panic!("expected a group send");
+    };
+    assert_eq!(parsed_group, Some(group));
+    assert_eq!(file, vec![std::path::PathBuf::from("notes.txt")]);
+    assert!(text.is_none());
+}
+
+#[test]
 fn a_bot_shell_notice_separates_count_and_byte_truncation() {
     use super::chats::truncation_notice;
 
