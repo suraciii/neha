@@ -251,7 +251,7 @@ impl SqliteSpaceBackend {
             "SELECT key, value FROM meta WHERE key IN \
              ('last_seq', 'floor_seq', 'rebuild_cursor', 'projection_seq', \
               'hot_state_manifest_version', 'max_authority_kind_version', \
-              'space_scope', 'min_reader_version')",
+              'used_bot_workspace_dirs', 'space_scope', 'min_reader_version')",
         )
         .fetch_all(&mut *connection)
         .await?;
@@ -883,6 +883,80 @@ mod tests {
         let offline = backend.read_directory(space_id).await.unwrap();
         assert_eq!(offline.roles, vec![(account.id, Role::Owner)]);
         assert_eq!(offline.accounts.get("subject-1"), Some(&account.id));
+    }
+
+    #[tokio::test]
+    async fn sqlite_marker_reads_the_used_bot_folder_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let space_id = Id::new();
+        let home = Home::open(directory.path().join(space_id.to_string())).unwrap();
+        let store = std::sync::Arc::new(
+            Store::open_with_space(&home, Some(&space_id.to_string()))
+                .await
+                .unwrap(),
+        );
+        let projected = crate::store::ProjectedStore::open(store.clone())
+            .await
+            .unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "marker-used-bot-folders".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/space",
+                            "name": "Laptop",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                            "workspace_dir": "Scout",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotDeleted,
+                        Author::User(owner),
+                        json!({"bot": bot, "deleted_by": owner, "groups": []}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        drop(projected);
+        drop(store);
+
+        let mut connection =
+            SqliteSpaceBackend::open_read_only_db(&directory.path().join(space_id.to_string()))
+                .await
+                .unwrap()
+                .expect("a readable Space database");
+        let metadata = SqliteSpaceBackend::read_sqlite_marker(&mut connection, space_id)
+            .await
+            .unwrap()
+            .expect("a projection marker");
+        assert_eq!(metadata.used_bot_workspace_dirs, vec!["scout".to_owned()]);
     }
 
     #[tokio::test]

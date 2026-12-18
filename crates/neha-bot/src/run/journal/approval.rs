@@ -1749,10 +1749,13 @@ fn transfer_precheck(
                 } else {
                     '/'
                 };
+                // The Bot's own folder is the one it works in: its locked
+                // folder name, or its identifier for a Bot recorded before
+                // folder names were locked.
                 roots.push(format!(
                     "{}{separator}{}",
                     computer.workspace.trim_end_matches(['/', '\\']),
-                    bot.id
+                    bot.effective_workspace_dir()
                 ));
             }
             let absolute = to_path.starts_with('/')

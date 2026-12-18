@@ -1225,11 +1225,6 @@ impl PostgresStore {
             let (mut tx, _) = self.begin_fenced_write().await?;
             projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
             crate::projection::writer::write_marker(&mut tx.exec(), cursor).await?;
-            crate::projection::writer::write_used_bot_workspace_dirs(
-                &mut tx.exec(),
-                plan.used_bot_workspace_dirs(),
-            )
-            .await?;
             tx.commit().await.map_err(|error| {
                 SqlError::CommitUnknown(format!("PostgreSQL catch-up batch failed: {error}"))
             })?;

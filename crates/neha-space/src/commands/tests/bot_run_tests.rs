@@ -1083,6 +1083,131 @@ mod approval {
     }
 
     #[tokio::test]
+    async fn a_hosted_transfer_allows_the_locked_bot_folder_and_refuses_other_roots() {
+        let panel = panel_with("hosted", false, None).await;
+        let source = panel.grant_ssh("Web Box", "/srv");
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .workspace = "/workspace".to_owned();
+            state
+                .bots
+                .get_mut(&panel.bot.id)
+                .expect("the Bot")
+                .workspace_dir = Some("Scout".to_owned());
+        }
+        let transfer = |to_path: &str| {
+            panel.plan(
+                "transfer_file",
+                json!({
+                    "from_computer": "Web Box",
+                    "from_path": "notes.txt",
+                    "to_path": to_path,
+                }),
+            )
+        };
+
+        // The Bot's locked folder under the Hosted Workspace is writable.
+        match transfer("/workspace/Scout/notes.txt") {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, panel.computer);
+                assert_eq!(card.transfer_from, Some(source));
+            }
+            ApprovalPlan::Refuse(reason) => panic!("the locked folder is writable: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+        // Once the folder is locked, the Bot's identifier is not its folder.
+        let id_path = format!("/workspace/{}/notes.txt", panel.bot.id);
+        match transfer(&id_path) {
+            ApprovalPlan::Refuse(reason) => assert!(
+                reason.contains("grant the folder before transferring"),
+                "{reason}"
+            ),
+            _ => panic!("a write under the identifier folder must be refused"),
+        }
+        // Outside the write roots and parent traversal stay refused.
+        for (to_path, expected) in [
+            ("/etc/passwd", "the Bot may not write"),
+            (
+                "/workspace/Scout/../other/notes.txt",
+                "does not copy through a parent",
+            ),
+        ] {
+            match transfer(to_path) {
+                ApprovalPlan::Refuse(reason) => {
+                    assert!(reason.contains(expected), "{to_path}: {reason}")
+                }
+                _ => panic!("{to_path} must be refused"),
+            }
+        }
+
+        // A Bot recorded before folder names were locked keeps its identifier
+        // folder and does not own the locked folder name.
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .bots
+            .get_mut(&panel.bot.id)
+            .expect("the Bot")
+            .workspace_dir = None;
+        let id_path = format!("/workspace/{}/notes.txt", panel.bot.id);
+        match transfer(&id_path) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.transfer_from, Some(source)),
+            ApprovalPlan::Refuse(reason) => panic!("an old Bot keeps its id folder: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+        match transfer("/workspace/Scout/notes.txt") {
+            ApprovalPlan::Refuse(reason) => {
+                assert!(reason.contains("the Bot may not write"), "{reason}")
+            }
+            _ => panic!("an old Bot does not own the locked folder name"),
+        }
+
+        // A protected root is refused even inside the Bot's folder.
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .bots
+            .get_mut(&panel.bot.id)
+            .expect("the Bot")
+            .workspace_dir = Some("Scout".to_owned());
+        let (frames, _outgoing) = tokio::sync::mpsc::channel(4);
+        panel.space.plane.links.connect_with_version(
+            panel.computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            Some(neha::computer::ReadIsolationReport {
+                workspace: None,
+                home: None,
+                toolchain: Vec::new(),
+                system: Vec::new(),
+                denied: vec!["/workspace/Scout/secret".to_owned()],
+                case_insensitive: false,
+            }),
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        match transfer("/workspace/Scout/secret/notes.txt") {
+            ApprovalPlan::Refuse(reason) => {
+                assert!(
+                    reason.contains("protected path on that Computer"),
+                    "{reason}"
+                )
+            }
+            _ => panic!("a protected root must be refused even inside the folder"),
+        }
+    }
+
+    #[tokio::test]
     async fn an_ssh_allow_rule_never_covers_a_compound_shell() {
         let panel = panel(false).await;
         write_rule(&panel, RuleEffect::Allow, "ls");

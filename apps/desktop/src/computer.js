@@ -638,7 +638,6 @@ async function runPairing(controller, spaceUrl, ticketFile, signal) {
   // controller cached that default before the Space was paired.
   const workspace = ctx.computerWorkspaceFor(controller);
   fs.mkdirSync(ctx.computerHome(), { recursive: true });
-  fs.mkdirSync(workspace, { recursive: true });
   const args = [
     "computer",
     "pair",

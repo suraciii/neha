@@ -5195,6 +5195,178 @@ async fn sqlite_resumable_rebuild_checkpoints_and_resumes_across_batches_with_co
     pool.close().await;
 }
 
+#[tokio::test]
+async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let scout = Id::new();
+    let messenger = Id::new();
+    let scout_chat = Id::new();
+    let chat = Id::new();
+    let mut drafts = vec![
+        joined(owner, "Owner"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/recovery-workspace",
+                "name": "Laptop",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": scout,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": scout_chat,
+                "workspace_dir": "Scout",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": messenger,
+                "owner": owner,
+                "name": "Messenger",
+                "computer": computer,
+                "chat": chat,
+                "workspace_dir": "Messenger",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": scout_chat, "owner": owner, "bot": scout}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": messenger}),
+        ),
+        EventDraft::new(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            json!({"bot": scout, "deleted_by": owner, "groups": []}),
+        ),
+    ];
+    // Exceed REBUILD_PAGE_SIZE (256) so the rebuild stops between batches.
+    for i in 0..270 {
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": Id::new(),
+                "chat": chat,
+                "text": format!("message-{i}"),
+            }),
+        ));
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:tombstone-rebuild".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let total_seq = projected.last_seq().await.unwrap();
+    assert!(
+        total_seq.as_i64() > 256,
+        "the corpus must span more than one rebuild batch"
+    );
+    let expected_state = projected.shared_state().read().unwrap().clone();
+    assert!(expected_state.used_bot_workspace_dirs.contains("scout"));
+    close_sqlite(record, projected).await;
+
+    let pool = sqlite_pool(&directory).await;
+    // Rebuild as a record written before the marker existed: the reconstruction
+    // has to recover the deleted Bot's tombstone from the events themselves.
+    for key in ["projection_seq", "used_bot_workspace_dirs"] {
+        sqlx::query("DELETE FROM meta WHERE key = ?")
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Abort on the 2nd batch's rebuild_cursor checkpoint (> 256) after batch 1
+    // commits both its projections and its tombstone marker.
+    sqlx::query(
+        "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta \
+         WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256 \
+         BEGIN SELECT RAISE(ABORT, 'injected second-batch failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    assert!(ProjectedStore::open(record.clone()).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("failed open released record")
+        .close()
+        .await
+        .unwrap();
+    assert_eq!(marker(&pool, "projection_seq").await, None);
+    assert_eq!(
+        marker(&pool, "rebuild_cursor").await.as_deref(),
+        Some("256")
+    );
+    let checkpoint = marker(&pool, "used_bot_workspace_dirs")
+        .await
+        .expect("the first batch writes the tombstone marker beside its cursor");
+    assert!(
+        checkpoint.contains("scout"),
+        "the checkpoint keeps the deleted Bot's folder: {checkpoint}"
+    );
+
+    // Drop the fault trigger; resuming from rebuild_cursor must keep the
+    // tombstone even though no Bot row for Scout exists in the projections.
+    sqlx::query("DROP TRIGGER abort_second_batch")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let resumed = projected.shared_state().read().unwrap().clone();
+    assert!(
+        resumed.used_bot_workspace_dirs.contains("scout"),
+        "the resumed rebuild keeps the deleted Bot's folder"
+    );
+    neha_record::entities::verify_hot_state_parity(&resumed, &expected_state).unwrap();
+    assert_eq!(
+        marker(&pool, "projection_seq").await.as_deref(),
+        Some(total_seq.as_i64().to_string().as_str())
+    );
+    assert_eq!(marker(&pool, "rebuild_cursor").await, None);
+    let final_marker = marker(&pool, "used_bot_workspace_dirs")
+        .await
+        .expect("the finalized marker");
+    assert!(
+        final_marker.contains("scout"),
+        "the finalized marker keeps the deleted Bot's folder: {final_marker}"
+    );
+    close_sqlite(record, projected).await;
+
+    // A cold reopen after the rebuild keeps the tombstone as well.
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = projected.shared_state().read().unwrap().clone();
+    assert!(reopened.used_bot_workspace_dirs.contains("scout"));
+    assert!(reopened.used_bot_workspace_dirs.contains("messenger"));
+    close_sqlite(record, projected).await;
+    pool.close().await;
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
