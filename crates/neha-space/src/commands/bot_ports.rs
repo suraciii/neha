@@ -436,6 +436,10 @@ impl BotLinksPort for CommandPlane {
             .and_then(|link| link.reported_workspace())
     }
 
+    fn local_office_python(&self, computer: Id) -> Option<String> {
+        self.links.local_office_python(computer)
+    }
+
     fn hosted_workers(&self) -> bool {
         self.links.hosted_workers()
     }
@@ -612,6 +616,10 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
     fn reported_workspace(&self, computer: Id) -> Option<String> {
         self.link(computer)
             .and_then(|link| link.reported_workspace())
+    }
+
+    fn local_office_python(&self, computer: Id) -> Option<String> {
+        ComputerLinks::local_office_python(self, computer)
     }
 
     fn hosted_workers(&self) -> bool {

@@ -31,6 +31,7 @@ mod fs;
 #[cfg(feature = "daemon")]
 pub(crate) use fs::normalize_dos_path;
 pub mod mcp;
+pub mod office_runtime;
 mod process;
 mod process_sessions;
 #[cfg(unix)]
@@ -40,6 +41,7 @@ mod toolchain_path;
 #[cfg(windows)]
 mod windows_fs;
 
+pub use office_runtime::office_python;
 pub use process_sessions::{
     Chunk as ProcessChunk, Cursors as ProcessCursors, DEFAULT_WATCH_MAX_SECS,
     EXITED_BACKGROUND_RETENTION, HOSTED_BACKGROUND_MAX_TTL, HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL,

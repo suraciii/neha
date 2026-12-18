@@ -641,6 +641,16 @@ pub(super) async fn connect_and_serve(
     }
     let hello_workspace =
         crate::local::normalize_dos_path(&active_workspace_path(&active_workspace));
+    // A Local Computer reports the managed office Python interpreter the
+    // Desktop's background installer verified under `~/.neha/runtime/office`.
+    // A Hosted Worker runs in a container and serves no host runtime.
+    let office_python = if worker {
+        None
+    } else {
+        crate::local::machine_home()
+            .and_then(|home| crate::local::office_python(&home))
+            .map(|path| path.to_string_lossy().into_owned())
+    };
     let hello_frame = DeviceFrame::Hello {
         version: CHANNEL_VERSION,
         computer: config.computer.clone(),
@@ -679,6 +689,7 @@ pub(super) async fn connect_and_serve(
         connection: Some(connection.clone()),
         mcp_servers: mcp.servers(),
         mcp_error: mcp.config_error().map(ToOwned::to_owned),
+        office_python,
     };
     let hello = send(&mut socket, &hello_frame);
     if channel_step(&mut stopped, hello).await?.is_none() {
@@ -1520,7 +1531,9 @@ pub(super) async fn serve_channel(
             enum FrameOutcome {
                 Stopped,
                 Cancelled,
-                Finished(DeviceFrame),
+                // A greeting frame is large; boxing keeps the outcome small
+                // now that `Hello` carries its optional managed Python path.
+                Finished(Box<DeviceFrame>),
             }
 
             loop {
@@ -1588,7 +1601,9 @@ pub(super) async fn serve_channel(
                                     }
                                     FrameOutcome::Cancelled
                                 }
-                                answer = &mut executing => FrameOutcome::Finished(answer),
+                                answer = &mut executing => {
+                                    FrameOutcome::Finished(Box::new(answer))
+                                }
                             };
                             outcome
                         };
@@ -1596,7 +1611,7 @@ pub(super) async fn serve_channel(
                         let answer = match outcome {
                             FrameOutcome::Stopped => break,
                             FrameOutcome::Cancelled => continue,
-                            FrameOutcome::Finished(answer) => answer,
+                            FrameOutcome::Finished(answer) => *answer,
                         };
                         if !queue_answer(&answers, &outbound_bytes, answer).await {
                             let _ = stop.send(true);

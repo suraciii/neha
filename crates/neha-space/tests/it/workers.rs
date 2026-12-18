@@ -830,6 +830,7 @@ async fn connect_worker_channel(
                 connection: Some(neha::id::Id::new().to_string()),
                 mcp_servers: vec![],
                 mcp_error: None,
+                office_python: None,
             })
             .unwrap()
             .into(),
@@ -5722,6 +5723,7 @@ async fn connect_local_channel(
                 connection: Some(neha::id::Id::new().to_string()),
                 mcp_servers: vec![],
                 mcp_error: None,
+                office_python: None,
             })
             .unwrap()
             .into(),

@@ -23,6 +23,7 @@ export interface ShellContext {
   handleDesktopLink?: (url: any) => any;
   markDesktopLinkReady?: () => any;
   cancelRemoteLogin?: () => any;
+  cancelOfficeRuntime?: () => any;
   checkForUpdateFromMenu?: () => Promise<any>;
   cleanup?: () => any;
   clearSpaceCookies?: (origin: any, onlyName?: any) => Promise<any>;
@@ -98,6 +99,8 @@ export interface ShellContext {
   openLocalSpaceInBrowserFromMenu?: () => void;
   openedFilesRoot?: () => any;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
+  officeTask?: Promise<any>;
+  officeTasksRunning?: any;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any, options?: { rememberRoot?: boolean }) => Promise<any>;
   openRootHandoff?: (handoff: any, rootOrigin?: any) => Promise<any>;

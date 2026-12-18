@@ -63,6 +63,7 @@ const {
   STATUS_TARGET,
 } = require("./local-computer");
 const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
+const { ensureOfficeRuntime, MANIFEST: OFFICE_RUNTIME_MANIFEST } = require("./office-runtime");
 const logs = require("./logs");
 const updater = require("./updater");
 const { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
@@ -129,6 +130,8 @@ protocol.registerSchemesAsPrivileged([
 ctx.server = undefined;
 ctx.driverTask = Promise.resolve();
 ctx.driverTasksRunning = 0;
+ctx.officeTask = Promise.resolve();
+ctx.officeTasksRunning = 0;
 ctx.mainWindow = undefined;
 ctx.tray = undefined;
 ctx.launcherView = undefined;
@@ -216,7 +219,8 @@ const lib = {
   prefetchPairings,
   pairingWorkspace, pathsOverlap, pollRemotePairing, randomSecret, readPairings,
   refreshPairing, removePairing, spaceKey, startRemotePairing, stopComputerDaemon,
-  workspaceSlug, ACTION_TARGET, STATUS_TARGET, ensureAgentDesktop, MANIFEST, logs, updater,
+  workspaceSlug, ACTION_TARGET, STATUS_TARGET, ensureAgentDesktop, MANIFEST,
+  ensureOfficeRuntime, OFFICE_RUNTIME_MANIFEST, logs, updater,
   hidesOnClose,
   quitsWhenAllWindowsClosed, buildMenuTemplate, createTray, cliInvocation,
   process, fetch: globalThis.fetch, setTimeout: globalThis.setTimeout,
@@ -2433,6 +2437,7 @@ function hasLocalServices() {
         controller.driverState === "installing",
     ) ||
     ctx.driverTasksRunning > 0 ||
+    ctx.officeTasksRunning > 0 ||
     ctx.spaceStopTask ||
     // A start or restart between its stop and start is a live service too;
     // cleanup must wait for it instead of finishing before it spawns.
@@ -2456,7 +2461,10 @@ function cleanup() {
   if (ctx.cleanupTask !== null) return ctx.cleanupTask;
   const generation = ++ctx.cleanupGeneration;
   const running = (async () => {
-    await Promise.all([ctx.stopAllLocalComputers(), ctx.driverTask]);
+    // Stop an in-flight office runtime install (it removes its staging
+    // directory) and wait for it alongside the driver task.
+    ctx.cancelOfficeRuntime?.();
+    await Promise.all([ctx.stopAllLocalComputers(), ctx.driverTask, ctx.officeTask]);
     // A stopped transaction can still be inside its CLI writer or its
     // conditional rollback; wait for it before this round is called done.
     await Promise.all([...ctx.pairingSessions].map((session) => session.done?.catch(() => {})));

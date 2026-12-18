@@ -10,6 +10,65 @@ const { ensureDshCua, MANIFEST: DSH_CUA_MANIFEST, supportsDshCua } = require("./
 const { messages: desktopMessages } = require("./i18n");
 
 /**
+ * Queues the managed office runtime install as its own non-blocking chain.
+ *
+ * Pairing and daemon startup never await it, and the app control driver
+ * install task is not extended by it. A failed install only logs and leaves
+ * any existing environment alone. Once a new environment is published, every
+ * live Local Computer daemon is restarted so its next Hello advertises the
+ * managed office Python.
+ */
+function createOfficeRuntimeScheduler({ ctx, app, path, process: proc, ensure, manifest }) {
+  if (!ctx.officeTask) ctx.officeTask = Promise.resolve();
+  if (!Number.isFinite(ctx.officeTasksRunning)) ctx.officeTasksRunning = 0;
+  let abort = new AbortController();
+  const cancel = () => {
+    abort.abort();
+    abort = new AbortController();
+  };
+  function schedule() {
+    if (ctx.quitting) return;
+    ctx.markLocalServiceStarted?.();
+    ctx.officeTasksRunning += 1;
+    const signal = abort.signal;
+    const previous = ctx.officeTask;
+    const run = async () => {
+      try {
+        if (ctx.quitting || signal.aborted) return;
+        const manifestPath = app.isPackaged
+          ? path.join(proc.resourcesPath, manifest)
+          : path.join(ctx.REPO_ROOT, "eng", "office-runtime", manifest);
+        /** @type {any} */
+        const locale = ctx.systemLocale?.();
+        /** @type {any} */
+        const timeZone = ctx.preferencesView?.()?.systemTimeZone ?? undefined;
+        const result = await ensure({
+          manifestPath,
+          env: proc.env,
+          ...(locale === undefined ? {} : { locale }),
+          ...(timeZone === undefined ? {} : { timeZone }),
+          signal,
+          log: (...args) => ctx.log(...args),
+        });
+        if (result?.changed !== true) return;
+        for (const controller of ctx.computerControllers.values()) {
+          if (ctx.controllerDaemonLive(controller)) ctx.restartControllerDaemon(controller);
+        }
+      } catch (error) {
+        if (!signal.aborted && !ctx.quitting) {
+          ctx.log("could not prepare the managed office runtime:", error?.message || String(error));
+        }
+      } finally {
+        ctx.officeTasksRunning -= 1;
+      }
+    };
+    const task = previous.then(run, run);
+    ctx.officeTask = task;
+  }
+  return { schedule, cancel };
+}
+
+/**
  * The shared shell every domain module reads and writes: configuration, live
  * state, and the functions the modules call by name. The composition root
  * assembles it from this file and the module exports.
@@ -19,9 +78,17 @@ const { messages: desktopMessages } = require("./i18n");
 /**
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
-module.exports = function createComputer({ ctx, electron, lib }) {
+function createComputer({ ctx, electron, lib }) {
   const { app, dialog, protocol, session } = electron;
-  const { AbortController, ACTION_TARGET, CREDENTIAL_REJECTED, MANIFEST, STATUS_TARGET, URL, applyPairing, clearTimeout, cliInvocation, ensureAgentDesktop, fetch, findPairing, fs, isLocalComputerAction, localComputerActionPhase, localComputerConnectFailure, localComputerStatus, logs, machineName, migratePairing, migrationCandidate, pairingWorkspace, path, pathsOverlap, pollRemotePairing, process, randomSecret, readPairings, readline, refreshPairing, removePairing, selection, send, sendSpaceRequest, setTimeout, spaceKey, spawn, startRemotePairing, stopComputerDaemon } = lib;
+  const { AbortController, ACTION_TARGET, CREDENTIAL_REJECTED, MANIFEST, OFFICE_RUNTIME_MANIFEST, STATUS_TARGET, URL, applyPairing, clearTimeout, cliInvocation, ensureAgentDesktop, ensureOfficeRuntime, fetch, findPairing, fs, isLocalComputerAction, localComputerActionPhase, localComputerConnectFailure, localComputerStatus, logs, machineName, migratePairing, migrationCandidate, pairingWorkspace, path, pathsOverlap, pollRemotePairing, process, randomSecret, readPairings, readline, refreshPairing, removePairing, selection, send, sendSpaceRequest, setTimeout, spaceKey, spawn, startRemotePairing, stopComputerDaemon } = lib;
+  const officeRuntime = createOfficeRuntimeScheduler({
+    ctx,
+    app,
+    path,
+    process,
+    ensure: ensureOfficeRuntime,
+    manifest: OFFICE_RUNTIME_MANIFEST,
+  });
 function resumeLocalComputer() {
   const controller = ctx.computerController(selection.LOCAL_KEY);
   if (controller.watcher || controller.daemon) return;
@@ -442,7 +509,7 @@ function installDriver(controller) {
   ctx.installMenu();
   // A stopped session can still be cleaning its staging directory. Serialize
   // installs across sessions, without ever delaying pairing or the daemon.
-  ctx.driverTask = ctx.driverTask.then(async () => {
+    ctx.driverTask = ctx.driverTask.then(async () => {
     const manifest = app.isPackaged ? path.join(process.resourcesPath, MANIFEST)
       : path.join(ctx.REPO_ROOT, "eng", "agent-desktop", MANIFEST);
     const dshCuaManifest = app.isPackaged ? path.join(process.resourcesPath, DSH_CUA_MANIFEST)
@@ -473,10 +540,18 @@ function installDriver(controller) {
       ctx.log("could not install the app control driver:", error.message);
     }
     ctx.installMenu();
-  }).finally(() => {
-    ctx.driverTasksRunning -= 1;
-  });
-}
+    }).finally(() => {
+      ctx.driverTasksRunning -= 1;
+    });
+    // The office runtime is an independent background task: it starts after
+    // the driver install settles, but pairing, daemon startup, and the driver
+    // task itself never wait for it.
+    const driverTask = ctx.driverTask;
+    void driverTask.then(
+      () => officeRuntime.schedule(),
+      () => officeRuntime.schedule(),
+    );
+  }
 
 /** Restarts one daemon after its driver changed, without touching its consent. */
 function restartControllerDaemon(controller) {
@@ -1572,6 +1647,9 @@ function startPairedController(controller) {
   const state = ctx.pairingState(controller);
   if (!state.paired || state.error !== null) return false;
   cancelControllerRestart(controller);
+  // Saved pairings start without installDriver, so every paired controller
+  // schedules the managed runtime before its daemon advertises the machine.
+  officeRuntime.schedule();
   ctx.runLocalComputer(controller, origin);
   return true;
 }
@@ -1657,5 +1735,7 @@ function showLocalStartFailure(error) {
 // -------------------------------------------------------------------- choices ---
 
 
-  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, computerController, computerRestartDelay, computerSpaceVisibility, computerWorkspaceFor, connectLocalComputer, controllerBusy, controllerDaemonLive, controllerInUse, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, localComputerStatusForPage, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, retryLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startSavedComputerControllers, stopAllLocalComputers, stopController, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
-};
+  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, cancelOfficeRuntime: officeRuntime.cancel, computerController, computerRestartDelay, computerSpaceVisibility, computerWorkspaceFor, connectLocalComputer, controllerBusy, controllerDaemonLive, controllerInUse, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, localComputerStatusForPage, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, retryLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startSavedComputerControllers, stopAllLocalComputers, stopController, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
+}
+
+module.exports = Object.assign(createComputer, { createOfficeRuntimeScheduler });
