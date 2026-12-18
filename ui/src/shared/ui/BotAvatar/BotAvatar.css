@@ -537,6 +537,15 @@
       0 0 0 3.5px var(--ink);
   }
 
+  /* The selected swatch's ink ring would otherwise replace the shared
+     keyboard ring; the focus stop shows the ring so it stays distinct from
+     the unfocused selected swatch. */
+  @media (forced-colors: none) {
+    .bpe__colour.is-selected:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
   .bpe__colour:disabled {
     opacity: 0.5;
     cursor: default;

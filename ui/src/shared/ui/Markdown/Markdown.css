@@ -110,7 +110,9 @@
     align-items: center;
     gap: 8px;
     min-height: 40px;
-    padding: 0 0 0 12px;
+    /* The block clips to its rounded border; leave room for the copy button's
+       3.5px focus ring inside the frame so it is not cut off. */
+    padding: var(--sp-1) var(--sp-1) var(--sp-1) 12px;
     border-bottom: 1px solid var(--line);
   }
 
@@ -147,15 +149,18 @@
     white-space: pre;
   }
 
-  /* The block clips its corners, so its ring belongs to the frame rather than
-     to the inner copy button or scrolling code. */
+  /* The block clips its corners, so the scrolling code's ring belongs to the
+     frame; the copy button sits in the head where its own ring is visible. */
   @media (forced-colors: none) {
-    .md-code:has(pre:focus-visible),
-    .md-code:has(.md-code__copy:focus-visible) {
+    .md-code:has(pre:focus-visible) {
       box-shadow: var(--focus-ring);
     }
 
-    .md-code__copy:focus-visible,
+    .md-code__copy:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+
     .md-code pre:focus-visible {
       outline: none;
       box-shadow: none;

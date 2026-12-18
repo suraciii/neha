@@ -441,7 +441,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
           >
             <Radio
               class="bot-model__row bot-model__row--follow"
-              inputClass="bot-model__radio"
+              inputClass="bot-model__radio sr-only"
               name="bot_model"
               value=""
               checked={props.model === ""}
@@ -480,7 +480,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                     {(model) => (
                       <Radio
                         class="bot-model__row"
-                        inputClass="bot-model__radio"
+                        inputClass="bot-model__radio sr-only"
                         title={
                           personalBlocked(model)
                             ? t("bot.model.personalPrivateOnly")
@@ -559,7 +559,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                       {(choice) => (
                         <Radio
                           class="bot-model__level-row"
-                          inputClass="bot-model__radio"
+                          inputClass="bot-model__radio sr-only"
                           name="bot_thinking"
                           value={choice.value}
                           checked={props.thinking === choice.value}

@@ -713,6 +713,10 @@
       border-radius: var(--r-sm);
     }
 
+    .settings > .dialog__head .dialog__close {
+      margin-inline-start: 0;
+    }
+
     .settings__actions {
       max-width: 45%;
     }

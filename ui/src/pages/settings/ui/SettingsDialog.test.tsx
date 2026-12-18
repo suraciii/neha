@@ -1599,6 +1599,43 @@ describe("SettingsDialog phone pairing", () => {
       ),
     );
   });
+
+  it("does not reopen Connect phone when the deployment refreshes after Back", async () => {
+    vi.spyOn(api, "connectPair").mockResolvedValue({
+      nonce: "nonce-1",
+      connect_url: "https://phone.space.test/connect?pair=nonce-1",
+      expires_in: 300,
+    });
+    const base = defaults();
+    const [state, setState] = createStore<SettingsDialogState>({
+      ...base.state,
+      deployment: localDeployment,
+      autoOpenPhoneConnect: true,
+    });
+    const view = render(() => (
+      <SettingsDialog
+        {...base}
+        state={state}
+        actions={base.actions}
+        section="account"
+        onSection={() => undefined}
+      />
+    ));
+    await waitFor(() => expect(view.baseElement.querySelector(".phone-connect__qr")).toBeTruthy());
+    flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings-account")).toBeTruthy());
+
+    // A refreshed deployment with the same connect capability must not reopen
+    // the subview the User closed manually.
+    flush(() =>
+      setState((draft) => {
+        draft.deployment = { ...localDeployment };
+      }),
+    );
+    flush();
+    expect(view.baseElement.querySelector(".phone-connect-page")).toBeNull();
+    expect(view.baseElement.querySelector(".settings-account")).toBeTruthy();
+  });
 });
 
 describe("SettingsDialog personal Model focus", () => {
@@ -1648,6 +1685,57 @@ describe("SettingsDialog personal Model focus", () => {
     flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".model-config")).toBeNull());
     const restored = view.baseElement.querySelector('[data-model-configure="pm1"]');
+    await waitFor(() => expect(document.activeElement).toBe(restored));
+  });
+
+  it("returns to a personal Model's gear when its id has selector characters", async () => {
+    const specialId = 'pm "o3" ]\n[1]\\';
+    const personalProvider: Provider = {
+      id: "pp1",
+      protocol: "chat_completions",
+      base_url: "https://api.openai.com/v1",
+      vendor: "openai",
+      owner: "u1",
+      scope: "personal",
+    };
+    const personalModel: Model = {
+      id: specialId,
+      name: "o3",
+      provider: "pp1",
+      context_limit: 128_000,
+      max_output: 8_192,
+      reads_images: false,
+      thinks: false,
+      tools: true,
+      thinking: null,
+      thinking_levels: [],
+      is_default: false,
+    };
+    const view = renderDialog("models", {
+      state: {
+        users,
+        allowPersonalProviders: true,
+        providers: [personalProvider],
+        models: [personalModel],
+        providersStatus: "ready",
+      },
+    });
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "My models" })));
+    const card = view.baseElement.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no personal Provider card");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Models for/ })));
+    const configure = within(card).getByRole("button", { name: "Configure o3" });
+    expect(configure.getAttribute("data-model-configure")).toBe(specialId);
+    flush(() => fireEvent.click(configure));
+    expect(view.baseElement.querySelector(".model-config")).toBeTruthy();
+
+    flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".model-config")).toBeNull());
+    const restored = Array.from(
+      view.baseElement.querySelectorAll<HTMLButtonElement>("[data-model-configure]"),
+    ).find((candidate) => candidate.dataset.modelConfigure === specialId);
+    expect(restored).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(restored));
   });
 });

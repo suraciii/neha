@@ -1192,6 +1192,32 @@ describe("Model configuration return focus", () => {
     expect(restored?.getAttribute("aria-label")).toBe("配置 o3");
     await waitFor(() => expect(document.activeElement).toBe(restored));
   });
+
+  it("returns to a Model's gear when its id has selector characters", async () => {
+    const specialId = 'm3 "o3" ]\n[1]\\';
+    const heads: Array<SettingsSectionHead | null> = [];
+    const view = renderSection({
+      models: [model(specialId, "o3", "p1")],
+      onHead: (value) => {
+        heads.push(value);
+      },
+    });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /Models for/ })));
+    const configure = within(card).getByRole("button", { name: "Configure o3" });
+    expect(configure.getAttribute("data-model-configure")).toBe(specialId);
+    flush(() => fireEvent.click(configure));
+    expect(document.querySelector(".model-config")).toBeTruthy();
+
+    heads.at(-1)?.onBack?.();
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
+    const restored = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>("[data-model-configure]"),
+    ).find((candidate) => candidate.dataset.modelConfigure === specialId);
+    expect(restored).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(restored));
+  });
 });
 
 describe("Model pricing", () => {

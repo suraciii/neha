@@ -11,7 +11,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
-import { Input, Textarea } from "@/shared/ui/Field";
+import { Field, Input, Textarea } from "@/shared/ui/Field";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
@@ -612,8 +612,16 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         <Show
           when={sshAuthKind() === "private_key"}
           fallback={
-            <label class="field" for="ssh-password">
-              <span class="field__label">{t("settings.computers.ssh.password")}</span>
+            <Field
+              label={t("settings.computers.ssh.password")}
+              forId="ssh-password"
+              error={
+                showErrors() && credentialMissing()
+                  ? t("settings.computers.ssh.error.password")
+                  : undefined
+              }
+              errorId="ssh-password-error"
+            >
               <PasswordInput
                 id="ssh-password"
                 disabled={pending()}
@@ -631,12 +639,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
                 showLabel={t("common.showSecret")}
                 hideLabel={t("common.hideSecret")}
               />
-              <Show when={showErrors() && credentialMissing()}>
-                <span class="field__error" id="ssh-password-error" role="alert">
-                  {t("settings.computers.ssh.error.password")}
-                </span>
-              </Show>
-            </label>
+            </Field>
           }
         >
           <label class="field" for="ssh-private-key">
@@ -669,8 +672,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               </span>
             </Show>
           </label>
-          <label class="field" for="ssh-passphrase">
-            <span class="field__label">{t("settings.computers.ssh.passphrase")}</span>
+          <Field label={t("settings.computers.ssh.passphrase")} forId="ssh-passphrase">
             <PasswordInput
               id="ssh-passphrase"
               disabled={pending()}
@@ -684,7 +686,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               showLabel={t("common.showSecret")}
               hideLabel={t("common.hideSecret")}
             />
-          </label>
+          </Field>
         </Show>
 
         <Show when={sshTested()}>
