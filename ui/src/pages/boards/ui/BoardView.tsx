@@ -67,6 +67,9 @@ interface BoardViewProps {
   // A one-person Local Deployment keeps Board settings and Bots while dropping
   // every human sharing surface; its settings entry says what it opens.
   soloLocal?: boolean;
+  // Whether the Space serves public Pages, so a Page viewer may offer an
+  // owner a public read-only link.
+  publicPagesEnabled?: boolean;
   // Every readable Board, so a Page in Library names its Board.
   boards: Board[];
   users: User[];
@@ -1000,6 +1003,7 @@ export default function BoardView(props: BoardViewProps) {
                       account={props.account}
                       users={props.users}
                       soloLocal={props.soloLocal}
+                      publicPagesEnabled={props.publicPagesEnabled}
                       commands={props.commands}
                       events={props.events}
                       pageEvents={props.pageEvents}
@@ -1024,6 +1028,7 @@ export default function BoardView(props: BoardViewProps) {
                   account={props.account}
                   users={props.users}
                   soloLocal={props.soloLocal}
+                  publicPagesEnabled={props.publicPagesEnabled}
                   bots={props.bots}
                   computers={props.computers}
                   credentials={props.credentials}

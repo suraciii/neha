@@ -329,7 +329,11 @@ pub fn of(kind: EventKind) -> Kind {
         | EventKind::PageSaved
         | EventKind::PageRenamed
         | EventKind::PageArchived => Kind::PageContent,
-        EventKind::PageAccessChanged => Kind::PageSharing,
+        // A public link is the owner's alone: the event carries only the token
+        // digest, and the owner is the one account that may copy the link.
+        EventKind::PageAccessChanged
+        | EventKind::PagePublicLinkEnabled
+        | EventKind::PagePublicLinkRevoked => Kind::PageSharing,
         EventKind::PageDeleted => Kind::PageDeletion,
         EventKind::PageTransferred => Kind::PageTransfer,
         EventKind::RunQueued
@@ -411,6 +415,14 @@ pub fn of(kind: EventKind) -> Kind {
 /// belongs to.
 #[must_use]
 pub fn changes_audience(kind: EventKind) -> bool {
+    // A public link changes who may read the Page through the public origin,
+    // never who reads the Space's own event stream.
+    if matches!(
+        kind,
+        EventKind::PagePublicLinkEnabled | EventKind::PagePublicLinkRevoked
+    ) {
+        return false;
+    }
     matches!(
         of(kind),
         Kind::GroupMembership

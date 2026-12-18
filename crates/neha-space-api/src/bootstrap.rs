@@ -32,4 +32,9 @@ pub struct SpaceBootstrap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub allow_private_endpoints: Option<bool>,
+    /// Whether this Deployment serves revocable public Page links on its
+    /// dedicated public-pages origin. A Local deployment always reads false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_pages_enabled: Option<bool>,
 }

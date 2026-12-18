@@ -108,6 +108,15 @@ impl DeploymentRuntime {
                 return hosting.pod_health_response(readiness, is_head);
             }
             if !matches_origin {
+                // A public Pages snapshot lives on its own configured origin,
+                // not the signed-in Space origin. Only `/p/` reaches the
+                // Space; its guard still requires the exact shared Host and
+                // refuses every other route on that origin.
+                if path.starts_with("/p/") && hosting.placement.hosts_spaces() {
+                    return hosting
+                        .dispatch_single_origin_space(default_address, false, false, true, request)
+                        .await;
+                }
                 let local_redirect = !hosting.cp.policy.security.require_email
                     && origin.scheme() == "http"
                     && origin.host_str() == Some(local_domain(&hosting.cp.config.root).as_str())
@@ -144,7 +153,13 @@ impl DeploymentRuntime {
                         }
                     } else {
                         hosting
-                            .dispatch_single_origin_space(default_address, false, true, request)
+                            .dispatch_single_origin_space(
+                                default_address,
+                                false,
+                                true,
+                                false,
+                                request,
+                            )
                             .await
                     }
                 }
@@ -157,7 +172,7 @@ impl DeploymentRuntime {
                         }
                     } else {
                         hosting
-                            .dispatch_single_origin_space(address, is_api, false, request)
+                            .dispatch_single_origin_space(address, is_api, false, false, request)
                             .await
                     }
                 }
@@ -168,7 +183,13 @@ impl DeploymentRuntime {
                         hosting.oneshot_host(request).await
                     } else {
                         hosting
-                            .dispatch_single_origin_space(default_address, false, false, request)
+                            .dispatch_single_origin_space(
+                                default_address,
+                                false,
+                                false,
+                                false,
+                                request,
+                            )
                             .await
                     }
                 }
@@ -363,11 +384,15 @@ impl DeploymentRuntime {
         address: &str,
         is_api: bool,
         is_metrics: bool,
+        is_public_page: bool,
         request: Request<Body>,
     ) -> Response {
         let default = match self.cp.store.space_by_address(address).await {
             Ok(Some(space)) => space,
             Ok(None) => {
+                if is_public_page {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
                 if is_metrics {
                     return Self::setup_required_response();
                 }
@@ -386,6 +411,9 @@ impl DeploymentRuntime {
         }
         let active = default.deleted_at.is_none() && default.status == "active";
         if !active {
+            if is_public_page {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             if is_metrics {
                 return Self::setup_required_response();
             }

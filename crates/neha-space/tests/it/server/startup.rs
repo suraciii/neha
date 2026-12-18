@@ -1655,6 +1655,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": expected_origin,
         })
     );
@@ -1749,6 +1750,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": "https://remote.neha.test",
         })
     );
@@ -1766,6 +1768,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": "http://neha-dual.localhost:7337",
         })
     );
@@ -1841,6 +1844,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "address_mode": "subdomain",
             "deployment_mode": "standalone",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": "https://neha.example.com",
             "allow_private_endpoints": false,
         })

@@ -2309,7 +2309,11 @@ async fn an_exited_background_task_surfaces_through_wait_fatal_and_healthz() {
     assert_eq!(probe("/readyz").await, StatusCode::OK);
 
     // Simulate the maintenance scanner dying unexpectedly.
-    running.maintenance.abort();
+    running
+        .maintenance
+        .as_ref()
+        .expect("maintenance task")
+        .abort();
     let fatal = tokio::time::timeout(Duration::from_secs(5), running.wait_fatal())
         .await
         .expect("wait_fatal resolves when a critical task exits");
@@ -2428,11 +2432,14 @@ async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle
     let cluster_task = Some(tokio::spawn(async move {
         cluster_notify.notified().await;
     }));
+    let (channel_stop, _channel_stop_rx) = tokio::sync::watch::channel(false);
     let mut running = RunningHosting {
         addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         hosting: Arc::clone(&hosting),
-        task,
-        maintenance,
+        task: Some(task),
+        maintenance: Some(maintenance),
+        channel_stop,
+        channel_task: None,
         setup_url: None,
         cluster_task,
     };
@@ -2501,11 +2508,14 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
         listener_notify.notified().await;
     });
     let maintenance = tokio::spawn(std::future::pending());
+    let (channel_stop, _channel_stop_rx) = tokio::sync::watch::channel(false);
     let running = RunningHosting {
         addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         hosting: Arc::clone(&hosting),
-        task,
-        maintenance,
+        task: Some(task),
+        maintenance: Some(maintenance),
+        channel_stop,
+        channel_task: None,
         setup_url: None,
         cluster_task: Some(swap),
     };

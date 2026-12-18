@@ -11,15 +11,20 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use super::*;
 
 pub(super) struct SingleFixture {
-    pub(super) _directory: TempDir,
     pub(super) _running: RunningHosting,
     pub(super) base: String,
     pub(super) authority: String,
     pub(super) origin: String,
     pub(super) client: reqwest::Client,
+    pub(super) _directory: TempDir,
 }
 
 impl SingleFixture {
+    pub(super) async fn shutdown(self) {
+        self._running.shutdown().await;
+        drop(self._directory);
+    }
+
     pub(super) async fn start(
         deployment: neha_space::config::DeploymentMode,
         hosted: bool,
@@ -368,6 +373,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": fixture.origin,
         })
     );
@@ -2295,6 +2301,7 @@ async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
             "address_mode": "single_origin",
             "deployment_mode": "standalone",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": fixture.origin,
         })
     );

@@ -267,6 +267,18 @@ impl TestSpace {
         }
     }
 
+    /// Returns this Space's context as one deployment mode, with the fixture's
+    /// configuration.
+    pub(crate) fn context_in_deployment(
+        &self,
+        deployment: crate::config::DeploymentMode,
+    ) -> CommandContext<'_> {
+        CommandContext {
+            deployment,
+            ..self.context()
+        }
+    }
+
     /// Returns this Space's context with no Hosted Computer backend: no worker
     /// runtime and no process-local sandbox, as a worker-backed Local Space
     /// started with `NEHA_WORKERS_DISABLED=true` runs.

@@ -1835,6 +1835,12 @@ pub fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), S
             EventData::PageDeleted(data) => pages::apply_deleted(state, event, data)?,
             EventData::PageTransferred(data) => pages::apply_transferred(state, event, data)?,
             EventData::PageArchived(data) => pages::apply_archived(state, event, data)?,
+            EventData::PagePublicLinkEnabled(data) => {
+                pages::apply_public_link_enabled(state, event, data)?
+            }
+            EventData::PagePublicLinkRevoked(data) => {
+                pages::apply_public_link_revoked(state, event, data)?
+            }
             EventData::MessageAdded(data) => chats::apply_message_added(state, event, data)?,
             EventData::RunQueued(data) => runs::apply_queued(state, event, data)?,
             EventData::RunStarted(data) => runs::apply_started(state, event, data)?,

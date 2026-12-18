@@ -154,6 +154,8 @@ macro_rules! with_command_results {
             "page_sharing" => $crate::responses::PageWriteResult,
             "page_rename" => $crate::responses::PageWriteResult,
             "page_delete" => $crate::responses::PageDeleteResult,
+            "page_public_link_enable" => $crate::responses::PageWriteResult,
+            "page_public_link_revoke" => $crate::responses::PageWriteResult,
             "chat_read" => $crate::responses::MessagePage,
             "conversation_read" => $crate::responses::MessagePage,
             "search" => ::neha::surface::SearchResults,
@@ -4090,6 +4092,16 @@ mod tests {
                 CommandCall::PageDelete { .. } => {
                     result_type("page_delete").expect("the map answers page_delete");
                     "page_delete"
+                }
+                CommandCall::PagePublicLinkEnable { .. } => {
+                    result_type("page_public_link_enable")
+                        .expect("the map answers page_public_link_enable");
+                    "page_public_link_enable"
+                }
+                CommandCall::PagePublicLinkRevoke { .. } => {
+                    result_type("page_public_link_revoke")
+                        .expect("the map answers page_public_link_revoke");
+                    "page_public_link_revoke"
                 }
                 CommandCall::ChatRead { .. } => {
                     result_type("chat_read").expect("the map answers chat_read");

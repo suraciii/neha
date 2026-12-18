@@ -29,7 +29,7 @@ pub use neha::config::{
 pub use neha::config::{ApprovalsConfig, LimitsConfig};
 pub use neha::config::{
     DeploymentPluginSeed, MAX_OAUTH_CLIENTS, McpConfig, OAuthClientConfig, PluginsConfig,
-    PublicDirectoryKind, normalize_oauth_client_url, validate_plugins_config,
+    PublicDirectoryKind, PublicPagesConfig, normalize_oauth_client_url, validate_plugins_config,
 };
 pub use neha::config::{S3Storage, Storage};
 pub use neha::deployment::DeploymentMode;
@@ -55,6 +55,8 @@ pub struct Config {
     pub limits: LimitsConfig,
     /// Which remote MCP servers the Operator preconfigured an OAuth client for.
     pub mcp: McpConfig,
+    /// Whether public Page snapshots are served, and from which origin.
+    pub public_pages: PublicPagesConfig,
 }
 
 /// The configuration values a running Space uses after startup.
@@ -77,6 +79,19 @@ pub struct SpaceConfig {
     pub limits: LimitsConfig,
     /// Which remote MCP servers the Operator preconfigured an OAuth client for.
     pub mcp: McpConfig,
+    /// Whether public Page snapshots are served, and from which origin.
+    pub public_pages: PublicPagesConfig,
+}
+
+impl SpaceConfig {
+    /// Whether this Space serves public Page snapshots in `mode`.
+    ///
+    /// A Local deployment serves nothing publicly, whatever the configuration
+    /// says; a hosted one needs both an origin and the link switch.
+    #[must_use]
+    pub fn public_pages_enabled(&self, mode: DeploymentMode) -> bool {
+        self.public_pages.enabled(mode)
+    }
 }
 
 fn utf8_env(
@@ -217,16 +232,25 @@ pub fn private_endpoints_override_from_env() -> Result<Option<bool>, ConfigError
 fn private_endpoints_override_from_lookup(
     mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Option<bool>, ConfigError> {
-    let Some(value) = utf8_env(&mut lookup, "NEHA_ALLOW_PRIVATE_ENDPOINTS")? else {
+    env_bool(&mut lookup, "NEHA_ALLOW_PRIVATE_ENDPOINTS")
+}
+
+/// Reads one boolean environment switch: `true`, `false`, `1`, or `0`, in any
+/// case; unset or empty means no opinion. Any other value names its variable.
+fn env_bool(
+    lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
+    name: &str,
+) -> Result<Option<bool>, ConfigError> {
+    let Some(value) = utf8_env(lookup, name)? else {
         return Ok(None);
     };
     match value.trim().to_ascii_lowercase().as_str() {
         "" => Ok(None),
         "1" | "true" => Ok(Some(true)),
         "0" | "false" => Ok(Some(false)),
-        _ => Err(ConfigError::Invalid(
-            "NEHA_ALLOW_PRIVATE_ENDPOINTS must be \"true\", \"false\", \"1\", or \"0\"".to_owned(),
-        )),
+        _ => Err(ConfigError::Invalid(format!(
+            "{name} must be \"true\", \"false\", \"1\", or \"0\""
+        ))),
     }
 }
 
@@ -864,13 +888,16 @@ impl Config {
     /// `NEHA_STORAGE_*` values take precedence over the file's `[storage]`
     /// section, which takes precedence over the local default.
     pub fn load_with_storage(home: &Home, storage: Option<Storage>) -> Result<Self, ConfigError> {
-        Self::load_with_storage_lookup(home, storage, storage_from_env)
+        Self::load_with_storage_lookup(home, storage, storage_from_env, |name: &str| {
+            std::env::var_os(name)
+        })
     }
 
     fn load_with_storage_lookup(
         home: &Home,
         storage: Option<Storage>,
         from_env: impl FnOnce() -> Result<Option<Storage>, ConfigError>,
+        mut env: impl FnMut(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Self, ConfigError> {
         let path = home.root().join(CONFIG_FILE);
         let document: Document = match std::fs::read_to_string(&path) {
@@ -880,6 +907,7 @@ impl Config {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Document::default(),
             Err(source) => return Err(ConfigError::Read { path, source }),
         };
+        let public_pages_env = PublicPagesSettings::from_env_lookup(&mut env)?;
 
         let storage = match storage {
             Some(storage) => storage,
@@ -899,6 +927,7 @@ impl Config {
             approvals: document.approvals.into_approvals()?,
             limits: document.limits.into_limits()?,
             mcp: document.mcp.into_mcp()?,
+            public_pages: document.public_pages.resolve(public_pages_env)?,
         })
     }
 
@@ -912,6 +941,7 @@ impl Config {
             approvals: self.approvals.clone(),
             limits: self.limits,
             mcp: self.mcp.clone(),
+            public_pages: self.public_pages.clone(),
         }
     }
 }
@@ -1096,6 +1126,8 @@ struct Document {
     limits: LimitsSettings,
     #[serde(default)]
     mcp: McpSettings,
+    #[serde(default)]
+    public_pages: PublicPagesSettings,
     /// Parsed so a Cluster deployment can keep its deployment-wide `[auth]`
     /// section in the root `config.toml` it copies into every Space home; a
     /// Space itself never reads sign-in configuration.
@@ -1646,6 +1678,63 @@ impl PluginsSettings {
 struct SkillsSettings {
     /// Whether skills are instructions only, so their scripts never run.
     instructions_only: Option<bool>,
+}
+
+/// The `[public_pages]` section, before the environment has its say.
+///
+/// The same shape reads `NEHA_PUBLIC_PAGES_ORIGIN` and
+/// `NEHA_ALLOW_PUBLIC_PAGE_LINKS`; the environment wins over the file per
+/// key, the way `NEHA_STORAGE_*` win over `[storage]`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicPagesSettings {
+    origin: Option<String>,
+    allow_public_page_links: Option<bool>,
+}
+
+impl PublicPagesSettings {
+    /// Reads the public Pages switches from the environment.
+    fn from_env_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        let origin = match utf8_env(&mut lookup, "NEHA_PUBLIC_PAGES_ORIGIN")? {
+            Some(value) if value.trim().is_empty() => None,
+            Some(value) => Some(PublicPagesConfig::parse_origin(&value).map_err(|detail| {
+                ConfigError::Invalid(format!("NEHA_PUBLIC_PAGES_ORIGIN {detail}"))
+            })?),
+            None => None,
+        };
+
+        Ok(Self {
+            origin,
+            allow_public_page_links: env_bool(&mut lookup, "NEHA_ALLOW_PUBLIC_PAGE_LINKS")?,
+        })
+    }
+
+    /// Resolves the file section under the environment: an environment value
+    /// replaces the file's, and without either the link switch follows the
+    /// origin, since an operator who names an origin means to link to it.
+    fn resolve(self, env: Self) -> Result<PublicPagesConfig, ConfigError> {
+        let origin = match (env.origin, self.origin) {
+            (Some(origin), _) => Some(origin),
+            (None, Some(raw)) => {
+                Some(PublicPagesConfig::parse_origin(&raw).map_err(|detail| {
+                    ConfigError::Invalid(format!("public_pages.origin {detail}"))
+                })?)
+            }
+            (None, None) => None,
+        };
+        let allow_public_page_links = env
+            .allow_public_page_links
+            .or(self.allow_public_page_links)
+            .unwrap_or(origin.is_some());
+
+        Ok(PublicPagesConfig {
+            // A switch without an origin has nothing to link to.
+            allow_public_page_links: allow_public_page_links && origin.is_some(),
+            origin,
+        })
+    }
 }
 
 /// The `[approvals]` section.

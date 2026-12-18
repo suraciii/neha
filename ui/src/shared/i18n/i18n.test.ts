@@ -145,6 +145,8 @@ describe("i18n", () => {
       "MCP",
       "Markdown",
       "OAuth",
+      // A printout's file format, beside HTML.
+      "PDF",
       "Passkey",
       "Passkeys",
       "QR",

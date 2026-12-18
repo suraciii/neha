@@ -19,13 +19,13 @@ const EXTERNAL_AUTHORITY: &str = "pc.example.test";
 
 /// One Local deployment with remote access enabled.
 struct DualFixture {
-    _directory: TempDir,
     _running: RunningHosting,
     base: String,
     domain: String,
     local_authority: String,
     local_origin: String,
     client: reqwest::Client,
+    _directory: TempDir,
 }
 
 impl DualFixture {
@@ -772,6 +772,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": fixture.local_origin,
         })
     );
@@ -800,6 +801,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "address_mode": "single_origin",
             "deployment_mode": "local",
             "direct_invitations": false,
+            "public_pages_enabled": false,
             "root_origin": EXTERNAL,
         })
     );

@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use neha::id::Id;
 use neha::record::{
     ActionFinished, ActionStarted, Author, BoardDeleted, Compacted, GroupCreated, PageDeleted,
-    PageSaved, RunFinished, StandingOutcome, StandingWorkFired,
+    PagePublicLinkEnabled, PagePublicLinkRevoked, PageSaved, RunFinished, StandingOutcome,
+    StandingWorkFired,
 };
 use neha::seq::Seq;
 use thiserror::Error;
@@ -231,6 +232,12 @@ impl MutationSet {
 
     fn delete_page(&mut self, page: Id) {
         self.remove(&ProjectionRowKey::text(ProjectionTable::Pages, page));
+        // The `PageDelete` statement removes the Page's public link row too, so
+        // a link write queued earlier in this batch must not resurrect it.
+        self.remove(&ProjectionRowKey::text(
+            ProjectionTable::PagePublicLinks,
+            page,
+        ));
         self.discard_page_versions(page);
         self.delete(ProjectionMutation::PageDelete(page));
     }
@@ -561,6 +568,7 @@ fn run_row(run: &RunView) -> Result<RunRow, ProjectionMaterializeError> {
         // Both taint levels share the one historical integer column so the
         // change needs no schema migration; see the codec in `state::taint`.
         taint_code: crate::state::taint::encode_projection(run.tainted, run.external_taint),
+        finished_at: run.finished_at.map(|at| at.as_microseconds()),
     })
 }
 
@@ -817,12 +825,23 @@ fn page_version_row(
     })
 }
 
+/// The public link one Page holds after the events of a batch.
+#[derive(Clone)]
+enum PublicLinkChange {
+    /// The link an enable event gave it.
+    Enabled(PagePublicLinkProjectionRow),
+    /// No link. `Some` names the token a revoke retires only while the stored
+    /// row still holds it; `None` removes whatever the Page held.
+    Revoked(Option<String>),
+}
+
 fn collect_pages(
     delta: &StateDelta,
     events: &[neha::record::Event],
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     let mut created_pages = BTreeSet::new();
+    let mut links: BTreeMap<Id, PublicLinkChange> = BTreeMap::new();
     // Event order matters: PageDeleted → PageCreated(same id) coalesces to one
     // final Page upsert, but the old immutable versions must still be deleted.
     for event in events {
@@ -846,6 +865,39 @@ fn collect_pages(
             neha::record::EventKind::PageDeleted => {
                 let deleted: PageDeleted = decode(event)?;
                 output.delete_page_versions(deleted.page);
+                links.insert(deleted.page, PublicLinkChange::Revoked(None));
+            }
+            neha::record::EventKind::PagePublicLinkEnabled => {
+                let enabled: PagePublicLinkEnabled = decode(event)?;
+                links.insert(
+                    enabled.page,
+                    PublicLinkChange::Enabled(PagePublicLinkProjectionRow {
+                        page_id: enabled.page.to_string(),
+                        token_hash: enabled.token_hash,
+                        enabled_at: event.at.as_microseconds(),
+                        seq: event.seq.as_i64(),
+                    }),
+                );
+            }
+            neha::record::EventKind::PagePublicLinkRevoked => {
+                let revoked: PagePublicLinkRevoked = decode(event)?;
+                let change = match links.get(&revoked.page) {
+                    // An enable earlier in this batch named another token: the
+                    // revoke is late and leaves the new link alone.
+                    Some(PublicLinkChange::Enabled(row))
+                        if row.token_hash != revoked.token_hash =>
+                    {
+                        continue;
+                    }
+                    // The revoked link never reaches the table, and whatever
+                    // the Page held before this batch goes with it.
+                    Some(PublicLinkChange::Enabled(_)) => PublicLinkChange::Revoked(None),
+                    Some(PublicLinkChange::Revoked(_)) => continue,
+                    // Only the stored row knows whether this is the current
+                    // token, so the delete names the token it may remove.
+                    None => PublicLinkChange::Revoked(Some(revoked.token_hash)),
+                };
+                links.insert(revoked.page, change);
             }
             _ => {}
         }
@@ -867,6 +919,27 @@ fn collect_pages(
     for page in created_pages {
         if !final_pages.contains(&page) {
             output.discard_page_versions(page);
+        }
+    }
+    // A Page the batch deleted has no link to write; its `PageDelete` removes
+    // the row the cascade takes.
+    for (page, change) in links {
+        let deleted = delta
+            .pages
+            .changes
+            .iter()
+            .any(|(id, change)| *id == page && matches!(change, Change::Delete { .. }));
+        if deleted {
+            continue;
+        }
+        match change {
+            PublicLinkChange::Enabled(row) => output.upsert(&row, false)?,
+            PublicLinkChange::Revoked(None) => {
+                output.delete(ProjectionMutation::PagePublicLinkDelete(page));
+            }
+            PublicLinkChange::Revoked(Some(token_hash)) => {
+                output.delete(ProjectionMutation::PagePublicLinkRevoke { page, token_hash });
+            }
         }
     }
     Ok(())

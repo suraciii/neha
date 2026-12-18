@@ -20,6 +20,14 @@ On a wide screen the Page fills the main area and Back returns to the Chat. On a
 
 A Page runs sandboxed. Its inline styles and scripts work, but it cannot load the network, reach the Space, open forms or popups, or navigate the client. Pages that need a resource from another site cannot use it.
 
+## Export, present, or print
+
+The owner opens **Share & export** in the Page viewer to download the current version as one offline `.html` file, or choose **Print or save as PDF**. In a one-person Local Space the trigger is labeled **Export**, and sharing/public-link sections are hidden. Printing goes through a Space-served print document (`/api/pages/<id>/print`) with a controlled print trigger, so the whole Page prints without the viewer's controls. The Page content stays in a sandboxed frame; the client document never renders it.
+
+The full-screen control turns the Page into a presentation filling the viewport. Escape exits the presentation first, and the next Escape closes the viewer. On a wide screen the viewer can also dock beside the Chat as a split pane; the Chat keeps its composer and draft, and the Page refreshes in place when a new version is saved. A narrow screen keeps the full overlay and Back.
+
+The `…` menu holds **Rename** and **Delete** for the owner. Non-owners see only Back and the title.
+
 ## Share a Page
 
 A new Page in a Chat is private to its owner. A new Page in a Group starts with Group access: every member of that Group can read it.
@@ -34,15 +42,23 @@ In a personal Local Space, the Page viewer hides **Share** and the access label;
 
 The viewer and `neha page share` offer these three choices, not Group. A Group Page starts on Group access, and choosing Private, People, or Space moves it off Group access; the owner cannot choose Group access from the client.
 
-There is no public link. A person who can read the source Chat does not get the Page automatically, and neither does everyone who can use the Bot. Someone without access sees a private Card with no title.
+A person who can read the source Chat does not get the Page automatically, and neither does everyone who can use the Bot. Someone without access sees a private Card with no title.
 
 Sharing takes effect on the next read. Removing someone closes their Page and blocks its HTML.
 
+### Public read-only link
+
+A hosted single-Space or self-hosted non-Local Space can let a Page's owner publish the current version as a read-only public link. The deployment must name a separate public origin with `NEHA_PUBLIC_PAGES_ORIGIN` and set `NEHA_ALLOW_PUBLIC_PAGE_LINKS=true` (or the `[public_pages]` section of `config.toml`). Without an origin and the switch, and always in a Local Space, the viewer shows no public-link control and the command is refused. A Multi-Space deployment needs a deployment-level mapping from its public origin to the owning Space and is not enabled by this version's single-origin routing.
+
+When it is offered, **Share & export** has a **Public read-only link** section: **Enable** publishes a snapshot and shows the link, a copy button, and a QR code; **Revoke** asks for a second click and removes the published copy immediately. Anyone with the link can read that snapshot without signing in. The link reads the Page's current version each time the owner enables or a Bot saves a new version, and a revoked or deleted Page stops answering at once.
+
+The raw token appears only in the link and in the owner's sealed Space secret, never in the record, a command result, or the log. Enabling returns the command's Page write result without a link; the client reads the link back with `page_show`. The public origin serves only `/p/<token>`: no Space API, cookies, or signed-in routes. Its response is sandboxed, `noindex`/`nofollow`, sends no referrer, and does not touch the database or cookies. The Space's own origin never serves the public route.
+
 ## Rename or delete
 
-The owner can rename a Page in the viewer. A rename changes the title without adding a version.
+The owner can rename a Page in the viewer or its `…` menu. A rename changes the title without adding a version.
 
-Deleting a Page removes it from every reader, revokes its shares, and makes its Cards unavailable. The Space keeps the stored HTML; no reader can reach it.
+Deleting a Page removes it from every reader, revokes its shares and public link, deletes the public snapshot and sealed token, and makes its Cards unavailable. The Space keeps the stored HTML; no reader can reach it.
 
 ## In the Bot's Library
 
@@ -58,6 +74,8 @@ neha page show "$PAGE_ID"
 neha page share "$PAGE_ID" --people "$USER_ID"
 neha page share "$PAGE_ID" --space
 neha page share "$PAGE_ID"
+neha page share "$PAGE_ID" --public
+neha page share "$PAGE_ID" --revoke-public
 neha page rename "$PAGE_ID" "Q3 report"
 neha page delete "$PAGE_ID"
 ```
@@ -68,5 +86,5 @@ A User's credential can read and manage a Page. Only a Bot's shell creates or up
 
 - A Page version is at most 2 MiB.
 - A title is at most 200 bytes.
-- A Page has no public link, no Group sharing, and no older-version viewer.
+- A Page has no Group sharing and no older-version viewer.
 - The Library has no search.

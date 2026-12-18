@@ -600,6 +600,194 @@
     font-size: var(--text-base);
   }
 
+  /* A wide viewport docks the viewer beside the Chat: the same component as a
+     pane rather than a cover, so the conversation beside it keeps its
+     keyboard, scroll, and draft. */
+
+  .page-viewer--docked {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    flex: none;
+    width: min(50%, 640px);
+    min-width: 0;
+    border-left: 1px solid var(--line);
+  }
+
+  /* Presentation covers the whole viewport with the Page alone: the head
+     steps out of the way, and one floating control brings the viewer back.
+     It wins over both the cover and the docked pane, above every other
+     surface of the main area and under the client's dialogs. */
+
+  .page-viewer--presenting {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-dialog);
+    height: var(--viewport-height, 100%);
+  }
+
+  /* Presentation covers the whole viewport with the Page alone: the head
+     steps out of the way, and one floating control brings the viewer back. */
+
+  .page-viewer--presenting .page-viewer__head {
+    display: none;
+  }
+
+  .page-viewer--presenting .page-viewer__body {
+    padding-bottom: 0;
+  }
+
+  .page-viewer__present-exit {
+    position: absolute;
+    top: calc(var(--sp-3) + var(--safe-top));
+    right: calc(var(--sp-3) + var(--safe-right));
+    z-index: var(--z-sticky);
+  }
+
+  /* The print layer shows the Space's print document for the Page in one frame,
+     under one quiet line that says what is happening and the way out. */
+
+  .page-print {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-sticky);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+  }
+
+  .page-print__bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+    padding: calc(var(--sp-2) + var(--safe-top)) calc(var(--sp-3) + var(--safe-right)) var(--sp-2)
+      calc(var(--sp-3) + var(--safe-left));
+    border-bottom: 1px solid var(--line);
+  }
+
+  .page-print__status {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .page-print__frame {
+    display: block;
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--bg);
+  }
+
+  /* The owner's Share & export popover: a head that names it, then one
+     group per kind of action, so each row reads as the one thing it does.
+     The public link's address and QR code sit together above the way to
+     turn the link off. */
+
+  .page-export__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-1) var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .page-export__title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font-size: var(--text-base);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .page-export__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-group);
+    padding: var(--sp-3);
+  }
+
+  .page-export__group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+  }
+
+  .page-export__label {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .page-export__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* A row starts its words where the group's label starts, as a menu row
+     does, instead of centring itself under the group. */
+  .page-export__action {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .page-link {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-item);
+    padding-top: var(--gap-group);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .page-link__url {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .page-link__address {
+    flex: 1;
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  /* The code is optical data, not chrome: its ground and modules stay fixed
+     so a scanner reads the same contrast in either theme. */
+  .page-link__qr {
+    display: block;
+    flex: none;
+    width: 120px;
+    height: 120px;
+    border-radius: var(--r-sm);
+  }
+
+  .page-link__qr-ground {
+    fill: var(--qr-ground);
+  }
+
+  .page-link__qr-modules {
+    fill: var(--qr-modules);
+  }
+
+  .page-link__revoke {
+    align-self: flex-start;
+  }
+
   /* A share or delete panel over the Page is the standard DialogShell: the
    Page stays mounted underneath, so a cancel returns to the same document.
    Its body holds the choices and the write's error; the shell owns the

@@ -56,6 +56,9 @@ export interface ChatShellPorts {
   // Whether this is a one-person Local Deployment, so the Chat's views drop
   // the multi-human sharing shell while keeping Groups and Bots.
   soloLocal: Accessor<boolean>;
+  // Whether the Space serves public Pages, so the Page viewer may offer an
+  // owner a public read-only link. False until the Space's bootstrap says so.
+  publicPagesEnabled: Accessor<boolean>;
 
   session: {
     account: Accessor<Account>;

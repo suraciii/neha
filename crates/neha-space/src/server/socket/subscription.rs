@@ -1289,6 +1289,8 @@ mod tests {
             EventKind::PageDeleted,
             EventKind::PageTransferred,
             EventKind::PageArchived,
+            EventKind::PagePublicLinkEnabled,
+            EventKind::PagePublicLinkRevoked,
             EventKind::RunQueued,
             EventKind::RunStarted,
             EventKind::RunContext,
@@ -2048,6 +2050,7 @@ mod tests {
             "task": fixture.task,
             "board": fixture.board,
             "owner": fixture.owner,
+            "token_hash": "a".repeat(64),
             "user": fixture.member,
             "acting": fixture.member,
             "from": fixture.stranger,
@@ -3010,6 +3013,7 @@ mod tests {
         forwarder.abort();
         let _ = forwarder.await;
         running.server.fanout.unregister(connection);
+        running.shutdown().await;
     }
 
     #[cfg(feature = "test-support")]

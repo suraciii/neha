@@ -197,6 +197,10 @@ event_kinds! {
         PageTransferred(super::PageTransferred) => "neha.page.transferred",
         /// A Page outlived its author Bot as another User's read-only archive.
         PageArchived(super::PageArchived) => "neha.page.archived",
+        /// A Page's owner enabled a public read-only link.
+        PagePublicLinkEnabled(super::PagePublicLinkEnabled) => "neha.page.public_link_enabled",
+        /// A Page's owner revoked the Page's public link.
+        PagePublicLinkRevoked(super::PagePublicLinkRevoked) => "neha.page.public_link_revoked",
         /// A run entered its Bot's queue.
         RunQueued(super::RunQueued) => "neha.run.queued",
         /// A run started.

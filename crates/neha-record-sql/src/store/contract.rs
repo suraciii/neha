@@ -35,8 +35,8 @@ mod postgres_fixture;
 mod sqlite_fixture;
 
 pub(super) struct ContractStores {
-    _directory: TempDir,
     pub(super) store: Arc<Store>,
+    _directory: TempDir,
 }
 
 #[cfg(feature = "postgres")]
@@ -3767,6 +3767,290 @@ async fn projection_reads_serve_the_recorded_corpus<F: ContractFixture>() {
     );
 }
 
+/// A seq0 replay projects `page_public_links` from the public-link events
+/// alone, identically on SQLite and PostgreSQL: an enable replaces the Page's
+/// link, a revoke removes it only while it names the current token, events of
+/// one replay batch coalesce in record order, and deleting the Page removes its
+/// link. The reader answers one Page's link and the Space's whole list.
+async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let page = Id::new();
+    let other_page = Id::new();
+    let token = |digit: char| digit.to_string().repeat(64);
+    let enabled = |page: Id, token_hash: &str, author: Id| {
+        EventDraft::new(
+            EventKind::PagePublicLinkEnabled,
+            Author::User(author),
+            json!({"page": page, "token_hash": token_hash}),
+        )
+    };
+    let revoked = |page: Id, token_hash: &str, author: Id| {
+        EventDraft::new(
+            EventKind::PagePublicLinkRevoked,
+            Author::User(author),
+            json!({"page": page, "token_hash": token_hash}),
+        )
+    };
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "links:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Grace", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Links"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": group,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "owner": owner,
+                        "bot": bot,
+                        "source_chat": group,
+                        "title": "Report",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": other_page,
+                        "owner": member,
+                        "bot": bot,
+                        "source_chat": group,
+                        "title": "Draft",
+                    }),
+                )
+                .acting(member),
+            ],
+        ))
+        .await
+        .unwrap();
+    let reader = fixture.store.reader();
+    fixture.store.rebuild_projections().await.unwrap();
+    assert!(
+        reader.page_public_link(page).await.unwrap().is_none(),
+        "a Page starts without a public link"
+    );
+    let append =
+        |command: &str, drafts: Vec<EventDraft>| AppendRequest::new(Id::new(), command, drafts);
+    let expected = |token_hash: &str, enabled_at: Timestamp, seq: i64| {
+        Some(neha_record::store::PagePublicLinkRow {
+            page,
+            token_hash: token_hash.to_owned(),
+            enabled_at,
+            seq: Seq::from_i64(seq).unwrap(),
+        })
+    };
+
+    fixture.store.rebuild_projections().await.unwrap();
+    // 1. An enable writes the link with the event's time and cursor.
+    let first_at = Timestamp::from_microseconds(1_000_000_000).unwrap();
+    fixture
+        .store
+        .append(append("links:enable", vec![enabled(page, &token('1'), owner)]).with_at(first_at))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let first = reader.page_public_link(page).await.unwrap();
+    assert_eq!(first, expected(&token('1'), first_at, 8));
+
+    fixture.store.rebuild_projections().await.unwrap();
+    // 2. A second enable replaces the link, and a late revoke that names the
+    //    replaced token leaves the current link alone.
+    let second_at = Timestamp::from_microseconds(2_000_000_000).unwrap();
+    fixture
+        .store
+        .append(append("links:replace", vec![enabled(page, &token('2'), owner)]).with_at(second_at))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .append(append(
+            "links:late-revoke",
+            vec![revoked(page, &token('1'), owner)],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    assert_eq!(
+        reader.page_public_link(page).await.unwrap(),
+        expected(&token('2'), second_at, 9)
+    );
+
+    fixture.store.rebuild_projections().await.unwrap();
+    // 3. Inside one batch a revoke of the current token followed by an enable
+    //    leaves the enabled link, and an enable followed by a revoke of that
+    //    same token leaves nothing (the stored link goes with it).
+    fixture
+        .store
+        .append(append(
+            "links:revoke-then-enable",
+            vec![
+                revoked(page, &token('2'), owner),
+                enabled(page, &token('3'), owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let third = reader
+        .page_public_link(page)
+        .await
+        .unwrap()
+        .expect("the re-enabled link");
+    assert_eq!(third.token_hash, token('3'));
+    fixture
+        .store
+        .append(append(
+            "links:enable-then-revoke",
+            vec![
+                enabled(page, &token('4'), owner),
+                revoked(page, &token('4'), owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    assert!(
+        reader.page_public_link(page).await.unwrap().is_none(),
+        "an enable and its revoke in one batch leave no link"
+    );
+
+    fixture.store.rebuild_projections().await.unwrap();
+    // 4. A revoke of the current token removes the stored link, and a revoke
+    //    without any link is a harmless no-op.
+    fixture
+        .store
+        .append(append(
+            "links:enable-again",
+            vec![enabled(page, &token('3'), owner)],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    assert!(reader.page_public_link(page).await.unwrap().is_some());
+    fixture
+        .store
+        .append(append(
+            "links:revoke",
+            vec![revoked(page, &token('3'), owner)],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    assert!(reader.page_public_link(page).await.unwrap().is_none());
+    fixture
+        .store
+        .append(append(
+            "links:revoke-none",
+            vec![revoked(page, &token('3'), owner)],
+        ))
+        .await
+        .unwrap();
+    assert!(reader.page_public_link(page).await.unwrap().is_none());
+
+    fixture.store.rebuild_projections().await.unwrap();
+    // 5. Another Page's link is listed beside it, and deleting a Page removes
+    //    its link with it.
+    fixture
+        .store
+        .append(append(
+            "links:two-pages",
+            vec![
+                enabled(page, &token('a'), owner),
+                enabled(other_page, &token('b'), member),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let mut listed = reader.page_public_links().await.unwrap();
+    listed.sort_by_key(|row| row.page);
+    let mut pages = vec![other_page, page];
+    pages.sort();
+    assert_eq!(
+        listed.iter().map(|row| row.page).collect::<Vec<_>>(),
+        pages,
+        "the listing names every Page that holds a link"
+    );
+    for row in &listed {
+        assert_eq!(
+            row.token_hash,
+            if row.page == page {
+                token('a')
+            } else {
+                token('b')
+            }
+        );
+    }
+    fixture
+        .store
+        .append(append(
+            "links:delete-page",
+            vec![EventDraft::new(
+                EventKind::PageDeleted,
+                Author::User(owner),
+                json!({"page": page, "access": {"kind": "group"}}),
+            )],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    assert!(
+        reader.page_public_link(page).await.unwrap().is_none(),
+        "a deleted Page takes its public link with it"
+    );
+    assert_eq!(reader.page_public_links().await.unwrap().len(), 1);
+
+    // 6. A second replay from seq0 lands on the same rows.
+    fixture.store.rebuild_projections().await.unwrap();
+    let rebuilt = reader.page_public_links().await.unwrap();
+    assert_eq!(rebuilt.len(), 1);
+    assert_eq!(rebuilt[0].page, other_page);
+    assert_eq!(rebuilt[0].token_hash, token('b'));
+}
+
 /// Message search (short <3-char and >=3-char FTS5 vs LIKE), SQL wildcard
 /// escaping, conversation history author filters, and File search + carrier
 /// resolution agree identically on SQLite and PostgreSQL.
@@ -7487,6 +7771,171 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
     );
 }
 
+async fn terminal_run_finished_at_survives_event_pruning<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let msg = Id::new();
+    let run = Id::new();
+    let run_cmd = Id::new();
+    let started_at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let finished_at = Timestamp::from_microseconds(1_700_000_042_123_456).unwrap();
+    let later_at =
+        Timestamp::from_microseconds(1_700_000_042_123_456 + 20 * 86_400 * 1_000_000).unwrap();
+
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "finished-at:seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Helper", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": msg, "chat": chat, "text": "hello"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": run_cmd,
+                            "message": msg,
+                            "origin": "user",
+                            "quiet": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": run, "chat": chat, "bot": bot, "command": run_cmd, "message": msg}),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(started_at),
+        )
+        .await
+        .unwrap();
+
+    let finish_receipt = fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "finished-at:finish",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(finished_at),
+        )
+        .await
+        .unwrap();
+    let finish_seq = finish_receipt.last_seq;
+
+    // Append one much-newer event so retention pruning advances `floor_seq`
+    // strictly past `finish_seq` while retaining only this single tail event.
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "finished-at:tail",
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "later"}),
+                )],
+            )
+            .with_at(later_at),
+        )
+        .await
+        .unwrap();
+
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+    let before = reader.run_snapshot(run).await.unwrap().unwrap();
+    assert_eq!(before.run.finished_at, Some(finished_at));
+
+    let pruned = fixture.store.prune_events(7, 1, later_at).await.unwrap();
+    assert!(
+        pruned.floor_seq >= finish_seq,
+        "expected floor_seq ({:?}) to advance past finish_seq ({:?})",
+        pruned.floor_seq,
+        finish_seq
+    );
+    assert!(
+        pruned.deleted_events > 0,
+        "pruning must delete RunFinished event"
+    );
+
+    // Even after `events` rows <= `finish_seq` are physically deleted,
+    // `runs.finished_at` keeps serving the exact terminal timestamp.
+    let after_one = reader.run_snapshot(run).await.unwrap().unwrap();
+    assert_eq!(
+        after_one.run.finished_at,
+        Some(finished_at),
+        "run_snapshot must preserve finished_at after events pruning"
+    );
+    let after_ids = reader.runs_by_ids(&[run]).await.unwrap();
+    assert_eq!(after_ids.runs.len(), 1);
+    assert_eq!(
+        after_ids.runs[0].run.finished_at,
+        Some(finished_at),
+        "runs_by_ids must preserve finished_at after events pruning"
+    );
+    let after_list = reader
+        .run_page(RunListQuery {
+            acting: owner,
+            chats: vec![chat],
+            bot: Some(bot),
+            chat: Some(chat),
+            thread: None,
+            before_seq: None,
+            terminal_limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_list.runs.len(), 1);
+    assert_eq!(
+        after_list.runs[0].run.finished_at,
+        Some(finished_at),
+        "run_page must preserve finished_at after events pruning"
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -7585,9 +8034,13 @@ macro_rules! contract_tests {
 
             contract_case!(projection_reads_serve_every_file_of_a_message);
 
+            contract_case!(page_public_links_follow_their_events_and_their_page);
+
             contract_case!(search_messages_and_files_respect_escapes_and_filters);
 
             contract_case!(runs_subagents_tasks_notifications_and_prompt_source);
+
+            contract_case!(terminal_run_finished_at_survives_event_pruning);
 
             contract_case!(int4_projections_preload_metadata_and_aux_parity);
         }

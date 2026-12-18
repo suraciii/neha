@@ -182,6 +182,8 @@ fn main() {
         neha::record::InvitationChanged,
         neha::record::PageTransferred,
         neha::record::PageArchived,
+        neha::record::PagePublicLinkEnabled,
+        neha::record::PagePublicLinkRevoked,
         neha::record::SubagentAnswered,
         neha::record::SkillAdded,
         neha::record::SkillUpdated,

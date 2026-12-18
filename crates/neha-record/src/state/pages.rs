@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use neha::record::{
     Author, Event, PageAccess, PageAccessChanged, PageArchived, PageCreated, PageDeleted,
-    PageRenamed, PageSaved, PageTransferred,
+    PagePublicLinkEnabled, PagePublicLinkRevoked, PageRenamed, PageSaved, PageTransferred,
 };
 
 use super::*;
@@ -71,6 +71,7 @@ where
                 created: event.at,
                 updated: event.at,
                 seq: event.seq,
+                public_link: None,
             },
             versions: HashMap::new(),
         },
@@ -281,6 +282,53 @@ where
     Ok(())
 }
 
+/// Validates that a Page's owner enables its public link.
+///
+/// The link is projected straight from the events, so the State keeps nothing
+/// for it: only the owner of an existing Page may enable a public link.
+pub(super) fn apply_public_link_enabled<S>(
+    state: &mut S,
+    event: &Event,
+    data: PagePublicLinkEnabled,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    check_public_link_owner(state, event, data.page)
+}
+
+/// Validates that a Page's owner revokes its public link.
+///
+/// The event names the token digest it retires. Whether that digest is still
+/// the Page's current link is a question for the projection, which sees every
+/// enable event of the batch, so the State only checks the owner here.
+pub(super) fn apply_public_link_revoked<S>(
+    state: &mut S,
+    event: &Event,
+    data: PagePublicLinkRevoked,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    check_public_link_owner(state, event, data.page)
+}
+
+/// Checks that a public-link event is written by the Page's owner.
+fn check_public_link_owner<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    page: Id,
+) -> Result<(), String> {
+    let Author::User(author) = event.author else {
+        return Err("a public link must be managed by a User".to_owned());
+    };
+    let record = required(state.page(&page), "a public link's Page must exist")?;
+    if record.view.owner != author {
+        return Err("only a Page's owner manages its public link".to_owned());
+    }
+    Ok(())
+}
+
 /// Updates the lightweight ACL index after the shared reducer has validated and
 /// applied an event. Content-only Page events deliberately do not touch it.
 ///
@@ -296,7 +344,11 @@ pub(super) fn sync_event_acls<S: StateAccess>(state: &mut S, event: &Event) -> R
             let page = event_id(event, "page").ok_or("a Page event names its Page")?;
             sync_page_acl(state, page)?;
         }
-        EventKind::PageSaved | EventKind::PageRenamed | EventKind::GroupDeleted => {}
+        EventKind::PageSaved
+        | EventKind::PageRenamed
+        | EventKind::PagePublicLinkEnabled
+        | EventKind::PagePublicLinkRevoked
+        | EventKind::GroupDeleted => {}
         _ => {}
     }
     Ok(())
@@ -456,7 +508,7 @@ impl State {
 mod acl_tests {
     use super::*;
     use crate::state::{OverlayState, ReadSet, apply_event};
-    use neha::record::{EventKind, KIND_VERSION};
+    use neha::record::{EventDataError, EventDraft, EventKind, KIND_VERSION};
     use neha::seq::Seq;
     use neha::time::Timestamp;
 
@@ -1133,5 +1185,89 @@ mod acl_tests {
         assert!(delta.page_acls.changes.is_empty());
         assert_eq!(partial.page_acls[&shared].owner, member);
         assert_eq!(partial.page_acls[&private].owner, member);
+    }
+
+    #[test]
+    fn a_public_link_is_validated_against_its_owner_and_changes_no_state() {
+        let owner = Id::new();
+        let member = Id::new();
+        let bot = Id::new();
+        let mut state = State::default();
+        user(&mut state, owner, true, 1);
+        user(&mut state, member, false, 2);
+        add_bot(&mut state, owner, bot, 3);
+        let chat = chat(&mut state, owner, bot, 5);
+        let page = page(&mut state, owner, bot, chat, 6);
+        let digest = "ab".repeat(32);
+        let before = state.clone();
+        for seq in 10..=11 {
+            state
+                .apply(&event(
+                    EventKind::PagePublicLinkEnabled,
+                    Author::User(owner),
+                    serde_json::json!({"page": page, "token_hash": digest}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        // Enabling twice changes nothing the State keeps: the link lives in the
+        // projection, which the event stream alone rebuilds.
+        state
+            .apply(&event(
+                EventKind::PagePublicLinkRevoked,
+                Author::User(owner),
+                serde_json::json!({"page": page, "token_hash": digest}),
+                12,
+            ))
+            .unwrap();
+        assert_eq!(state.pages[&page], before.pages[&page]);
+        assert_eq!(state.page_acls[&page], before.page_acls[&page]);
+
+        for kind in [
+            EventKind::PagePublicLinkEnabled,
+            EventKind::PagePublicLinkRevoked,
+        ] {
+            let data = serde_json::json!({"page": page, "token_hash": digest});
+            let other = state
+                .apply(&event(kind, Author::User(member), data.clone(), 13))
+                .err();
+            assert!(
+                other
+                    .as_deref()
+                    .is_some_and(|error| error.contains("only a Page's owner")),
+                "{kind:?}: {other:?}"
+            );
+            let bot_authored = EventDraft::new(kind, Author::Bot(bot), data.clone());
+            assert!(
+                bot_authored
+                    .validate()
+                    .is_err_and(|error| matches!(error, EventDataError::Author)),
+                "{kind:?}: a Bot never manages a public link"
+            );
+            let missing = state
+                .apply(&event(
+                    kind,
+                    Author::User(owner),
+                    serde_json::json!({"page": Id::new(), "token_hash": digest}),
+                    14,
+                ))
+                .err();
+            assert!(
+                missing
+                    .as_deref()
+                    .is_some_and(|error| error.contains("must exist")),
+                "{kind:?}: {missing:?}"
+            );
+            let bad_token = state.apply(&event(
+                kind,
+                Author::User(owner),
+                serde_json::json!({"page": page, "token_hash": "AB".repeat(32)}),
+                15,
+            ));
+            assert!(
+                bad_token.is_err(),
+                "{kind:?}: an uppercase digest is refused"
+            );
+        }
     }
 }

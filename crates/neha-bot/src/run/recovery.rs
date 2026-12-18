@@ -1458,8 +1458,13 @@ pub fn prepare_recovery(
     }
 
     // A recorded final step is the answer: the Space stopped before recording
-    // the run's end, not before the Model called again.
-    if let Some(last) = run.steps.last()
+    // the run's end, not before the Model called again. Once a steer or
+    // delivery continuation already recorded a reply or action at `next_step`,
+    // that newer step owns the recovery outcome instead of the completed step.
+    let has_later_step = replies.iter().any(|reply| reply.step >= next_step)
+        || run.actions.iter().any(|action| action.step >= next_step);
+    if !has_later_step
+        && let Some(last) = run.steps.last()
         && last.tool_calls == 0
         && state.unconsumed_steers(run.id).is_empty()
     {
@@ -2449,7 +2454,6 @@ mod tests {
             "an MCP summary is part of the approved arguments"
         );
     }
-
     #[test]
     fn an_edited_outgoing_draft_action_matches_its_original_recorded_call() {
         let mcp = McpCatalog::build(Vec::new());
@@ -2559,5 +2563,113 @@ mod tests {
         unedited.script = edited.script.clone();
         unedited.arguments = call.arguments.clone();
         assert!(call_matches_action(&state, &unedited, &call, &mcp));
+    }
+    #[test]
+    fn recovery_continues_a_steered_step_after_a_zero_tool_call_step() {
+        let mut run = run();
+        run.steps = vec![StepView {
+            index: 1,
+            usage: None,
+            tool_calls: 0,
+            skipped: Vec::new(),
+        }];
+        let id = run.id;
+        let steer_id = Id::new();
+        let steer_message: neha_record::state::MessageView =
+            serde_json::from_value(serde_json::json!({
+                "id": steer_id,
+                "chat": run.chat,
+                "author": {"kind": "user", "id": run.acting},
+                "acting": null,
+                "text": "check the subagent detail before stopping",
+                "file": null,
+                "at": neha::time::Timestamp::now(),
+                "seq": "1",
+                "run": null,
+            }))
+            .expect("a valid steer MessageView");
+        let mut step_one = reply(id, 1, Vec::new());
+        step_one.content = Some("step one prose".to_owned());
+        let mut step_two = reply(
+            id,
+            2,
+            vec![recorded_call(
+                "call-list",
+                neha_loop::tools::SUBAGENT_LIST,
+                None,
+            )],
+        );
+        step_two.consumed_steers = vec![steer_id];
+
+        let mut state = state_with(run.clone(), vec![step_one.clone(), step_two]);
+        state.run_steers.insert(id, vec![steer_id]);
+        state.messages.push(steer_message.clone());
+
+        let mcp = McpCatalog::build(Vec::new());
+        let build_input = |state: &State| {
+            let snapshot = HistorySnapshot::from_state(
+                neha_record::store::read::HistoryRequest {
+                    run: id,
+                    chat: run.chat,
+                    thread: None,
+                    group: false,
+                    bot: run.bot,
+                    acting: run.acting,
+                    after: Seq::ZERO,
+                    cutoff: run.seq,
+                    run_seq: run.seq,
+                    subagent: None,
+                    message_ids: vec![steer_id],
+                    run_ids: Vec::new(),
+                    include_subagent_catalog: false,
+                },
+                state,
+            );
+            RecoveryInput {
+                history: Vec::new(),
+                history_cursors: Vec::new(),
+                snapshot,
+                mcp: &mcp,
+            }
+        };
+
+        let plan = prepare_recovery(&state, &run, build_input(&state), &HashMap::new())
+            .expect("a steered step 2 with tool calls recovers instead of finalizing step 1");
+        let RecoveryPlan::Continue(plan) = plan else {
+            panic!("expected Continue for step 2, got Final");
+        };
+        assert_eq!(plan.next_step, 2);
+        let resume = plan.resume.expect("step 2 builds a Resume");
+        assert_eq!(resume.step, 2);
+        assert_eq!(resume.calls.len(), 1);
+        assert_eq!(resume.calls[0].call, "call-list");
+
+        // A steered step 2 that already produced final prose also wins over step 1.
+        let mut step_two_final = reply(id, 2, Vec::new());
+        step_two_final.content = Some("steered final answer".to_owned());
+        step_two_final.consumed_steers = vec![steer_id];
+        let mut final_state = state_with(run.clone(), vec![step_one, step_two_final]);
+        final_state.run_steers.insert(id, vec![steer_id]);
+        final_state.messages.push(steer_message);
+
+        let plan = prepare_recovery(
+            &final_state,
+            &run,
+            build_input(&final_state),
+            &HashMap::new(),
+        )
+        .expect("a steered step 2 with final prose recovers with step 2's answer");
+        let RecoveryPlan::Final {
+            text,
+            succeeded,
+            record_step,
+            ..
+        } = plan
+        else {
+            panic!("expected Final for step 2 prose");
+        };
+        assert!(succeeded);
+        assert_eq!(text, "steered final answer");
+        assert_eq!(record_step, Some(2));
     }
 }

@@ -663,7 +663,6 @@ mod tests {
         };
         let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
-        initialize(&admin).await.unwrap();
         sqlx::query("DROP INDEX space_invitations_recipient")
             .execute(&admin)
             .await
@@ -693,7 +692,6 @@ mod tests {
         };
         let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
-        initialize(&admin).await.unwrap();
         sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
             .execute(&admin)
             .await
@@ -749,7 +747,6 @@ mod tests {
         };
         let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
-        initialize(&admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
         assert!(
             host_v16_schema_present(&mut connection).await.unwrap(),
@@ -798,9 +795,13 @@ mod tests {
     async fn postgres_fresh_baseline_matches_full_convergence() {
         use sqlx::Connection as _;
 
-        let Some(url) = test_database_url() else {
+        let Some(base_url) = test_database_url() else {
             return;
         };
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
+            .await
+            .unwrap();
+        let url = isolated.url().to_owned();
         let (runtime, fresh_schema) = test_pool(&url).await.unwrap();
         let fresh_admin = test_admin_pool(&url, &fresh_schema).await.unwrap();
 
@@ -935,6 +936,7 @@ mod tests {
         .unwrap();
         cleanup.close().await.unwrap();
         drop_test_schema(&url, &fresh_schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
     }
 
     #[tokio::test]
@@ -944,7 +946,6 @@ mod tests {
         };
         let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
-        initialize(&admin).await.unwrap();
         // A Host upgraded from #731 without running `migrate-schema --expand`
         // lacks this additive #740 column; admitting it would make startup and
         // the migration commands write a configuration they cannot read back.
@@ -980,7 +981,6 @@ mod tests {
         };
         let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
-        initialize(&admin).await.unwrap();
         sqlx::query(
             "INSERT INTO host_deployment_config \
              (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
@@ -1054,7 +1054,6 @@ mod tests {
         };
         let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
-        initialize(&admin).await.unwrap();
         sqlx::query(
             "INSERT INTO host_deployment_config \
              (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \

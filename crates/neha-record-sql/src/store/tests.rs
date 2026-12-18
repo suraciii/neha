@@ -524,6 +524,11 @@ fn draft(kind: EventKind) -> EventDraft {
                 "archived_by": user,
             }),
         ),
+        EventKind::PagePublicLinkEnabled | EventKind::PagePublicLinkRevoked => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"page": Id::new(), "token_hash": "ab".repeat(32)}),
+        ),
         EventKind::RunQueued => EventDraft::new(
             kind,
             Author::Bot(Id::new()),

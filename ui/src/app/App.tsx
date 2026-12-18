@@ -78,6 +78,7 @@ import {
   type ProviderProtocol,
   type ProviderTestResult,
   type SpaceBootstrap,
+  spaceServesPublicPages,
   type TaskView,
   type ThinkingLevel,
 } from "@/shared/api";
@@ -313,6 +314,11 @@ export default function App() {
   // What the deployment says about itself: whether this origin is the root or
   // one Space's subdomain, and which entry the address bar asks for.
   const [deployment, setDeployment] = createSignal<DeploymentConfig | null>(null);
+  // Whether the Space's Deployment serves public Pages, read from the Space's
+  // own bootstrap before the session opens. A Page owner may offer a public
+  // read-only link only where the Space serves one; until the bootstrap lands,
+  // and on a Space built before the field, no public link is offered.
+  const [publicPagesEnabled, setPublicPagesEnabled] = createSignal(false);
   // The signed-in Account's Host identity: which explicit sign-in factors the
   // Space holds. It decides whether the Desktop client may sign out without
   // locking a passwordless personal Local Space out, and the Account pane
@@ -826,6 +832,7 @@ export default function App() {
           return;
         }
       }
+      setPublicPagesEnabled(spaceServesPublicPages(bootstrap));
 
       if (bootstrap !== null && bootstrap.address_mode === "subdomain") {
         const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
@@ -1661,6 +1668,7 @@ export default function App() {
     });
     return {
       soloLocal,
+      publicPagesEnabled,
       session: { account },
       workspace: {
         state: () => shellState.workspace,
@@ -1979,6 +1987,7 @@ export default function App() {
                             <BoardsPage
                               section={boardSection}
                               soloLocal={soloLocal}
+                              publicPagesEnabled={publicPagesEnabled}
                               boardId={board}
                               boardTask={boardTask()}
                               onOpenBoardTask={(task, replace) => openBoardTask(task, { replace })}

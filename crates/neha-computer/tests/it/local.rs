@@ -2191,7 +2191,8 @@ async fn a_cancelled_skill_script_leaves_no_file_behind() {
             runtime
                 .execute(Action::RunScript {
                     name: "slow.sh".to_owned(),
-                    content: "#!/bin/sh\nprintf '%s' \"$0\" > \"$1\"\nsleep 30\n".to_owned(),
+                    content: "#!/bin/sh\nprintf '%s' \"$0\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\nsleep 30\n"
+                        .to_owned(),
                     arguments: vec![observed.to_str().unwrap().to_owned()],
                 })
                 .await

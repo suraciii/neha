@@ -462,6 +462,13 @@ async fn delete_one(
             exec.execute(q).await?;
         }
         ProjectionMutation::PageDelete(page) => {
+            let mut links = exec.sql();
+            links
+                .push("DELETE FROM page_public_links WHERE ")
+                .where_space()
+                .push("page_id = ")
+                .bind(*page);
+            exec.execute(links).await?;
             let mut versions = exec.sql();
             versions
                 .push("DELETE FROM page_versions WHERE ")
@@ -482,6 +489,23 @@ async fn delete_one(
             keep_page_ids,
         } => {
             let keep: Vec<String> = keep_page_ids.iter().map(Id::to_string).collect();
+            // The link rows go first: they find their Pages through the rows
+            // the last statement removes.
+            let mut links = exec.sql();
+            links
+                .push("DELETE FROM page_public_links WHERE ")
+                .where_space()
+                .push("page_id IN (SELECT page_id FROM pages WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(*bot_id)
+                .push(" AND read_only = 0");
+            if !keep.is_empty() {
+                links.push(" AND NOT (page_id ").in_strings(&keep).push(")");
+            }
+            links.push(")");
+            exec.execute(links).await?;
+
             let mut versions = exec.sql();
             versions
                 .push("DELETE FROM page_versions WHERE ")
@@ -511,6 +535,18 @@ async fn delete_one(
                 pages.push(" AND NOT (page_id ").in_strings(&keep).push(")");
             }
             exec.execute(pages).await?;
+        }
+        ProjectionMutation::PagePublicLinkRevoke { page, token_hash } => {
+            // A revoke names the token it retires, so a late revoke of a
+            // replaced token leaves the Page's current link alone.
+            let mut q = exec.sql();
+            q.push("DELETE FROM page_public_links WHERE ")
+                .where_space()
+                .push("page_id = ")
+                .bind(*page)
+                .push(" AND token_hash = ")
+                .bind(token_hash.as_str());
+            exec.execute(q).await?;
         }
         ProjectionMutation::TaskScopeDelete { group_id } => {
             let mut q = exec.sql();
@@ -803,6 +839,10 @@ async fn upsert_rows(
                      WHEN excluded.seq > runs.seq THEN NULL \
                      ELSE runs.thread_id END",
                 );
+            } else if table == ProjectionTable::Runs && *column == "finished_at" {
+                // Keep a backfilled or recorded completion timestamp if a later
+                // delivery/preload upsert carries NULL `finished_at`.
+                q.push("finished_at = COALESCE(excluded.finished_at, runs.finished_at)");
             } else {
                 q.push(column).push(" = excluded.").push(column);
             }

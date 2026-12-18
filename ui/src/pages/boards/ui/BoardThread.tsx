@@ -75,6 +75,9 @@ interface BoardThreadProps {
   account: Account;
   // A one-person Local Deployment has nobody to share a Page with.
   soloLocal?: boolean;
+  // Whether the Space serves public Pages, so the Page viewer may offer an
+  // owner a public read-only link.
+  publicPagesEnabled?: boolean;
   users: User[];
   bots: Bot[];
   computers: Computer[];
@@ -1302,6 +1305,7 @@ export default function BoardThread(props: BoardThreadProps) {
             users={props.users}
             boards={props.boards}
             soloLocal={props.soloLocal}
+            publicPagesEnabled={props.publicPagesEnabled}
             pageEvents={props.pageEvents}
             onClose={pageOverlay.close}
           />

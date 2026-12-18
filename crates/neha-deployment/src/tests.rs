@@ -418,10 +418,10 @@ const ORIGIN: &str = "https://neha.test";
 const CLIENT_RELEASE: &str = "hosting-test";
 
 struct Fixture {
-    _directory: TempDir,
     _running: RunningHosting,
     base: String,
     client: reqwest::Client,
+    _directory: TempDir,
 }
 
 impl Fixture {

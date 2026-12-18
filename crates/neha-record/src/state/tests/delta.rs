@@ -1453,6 +1453,16 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         }),
     );
     push(
+        EventKind::PagePublicLinkEnabled,
+        Author::User(owner),
+        serde_json::json!({"page": page, "token_hash": "ab".repeat(32)}),
+    );
+    push(
+        EventKind::PagePublicLinkRevoked,
+        Author::User(owner),
+        serde_json::json!({"page": page, "token_hash": "ab".repeat(32)}),
+    );
+    push(
         EventKind::PageArchived,
         Author::User(owner),
         serde_json::json!({

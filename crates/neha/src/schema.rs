@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 55;
+pub const SCHEMA_VERSION: i64 = 57;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -102,6 +102,20 @@ pub const SPACE_ENTITIES_RETIRED_SCHEMA_VERSION: i64 = 53;
 /// dropped the retired `runs.actions_json` column.
 pub const PROJ_TABLES_RENAMED_SCHEMA_VERSION: i64 = 54;
 
+/// Space schema version that added the `page_public_links` projection table.
+///
+/// The table is projected from `neha.page.public_link_enabled` and
+/// `neha.page.public_link_revoked` alone. Both kinds are Authority events no
+/// older reader accepts, so a record written before this version holds none
+/// and an upgraded Space starts with the correct empty table.
+pub const PAGE_PUBLIC_LINKS_SCHEMA_VERSION: i64 = 56;
+
+/// Space schema version that persists `runs.finished_at`, installs the three
+/// Bot/handoff/FileScope lookup indexes (`messages_bot_chat`,
+/// `messages_handoff_chat`, `file_scopes_author_chat`), and drops the
+/// `neha.migration_resume` GUC bypass from `neha_purge_space_events*` after
+/// contract.
+pub const RUN_FINISHED_AT_SCHEMA_VERSION: i64 = 57;
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -113,6 +127,8 @@ const _: () = assert!(CORE_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CONFIG_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(SPACE_ENTITIES_RETIRED_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(PROJ_TABLES_RENAMED_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(PAGE_PUBLIC_LINKS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(RUN_FINISHED_AT_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

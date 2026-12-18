@@ -328,6 +328,8 @@ command_specs! {
         CommandCall::PageSharing { .. } => Spec::write(),
         CommandCall::PageRename { .. } => Spec::write(),
         CommandCall::PageDelete { .. } => Spec::write(),
+        CommandCall::PagePublicLinkEnable { .. } => Spec::write(),
+        CommandCall::PagePublicLinkRevoke { .. } => Spec::write(),
         CommandCall::MessageSend(_) => Spec::write(),
         CommandCall::RunStop { .. } => Spec::write(),
         CommandCall::SubagentStop { .. } => Spec::write(),

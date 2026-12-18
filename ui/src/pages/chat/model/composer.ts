@@ -215,7 +215,9 @@ export function createComposer(deps: ComposerDeps): Composer {
       return null;
     }
     try {
-      return await api.uploadFile(chat.id, file, file.name, mediaTypeFor(file));
+      return (deps.commands.supportsFileStaging?.() ?? false)
+        ? await api.uploadFile(chat.id, file, file.name, mediaTypeFor(file), true)
+        : await api.uploadFile(chat.id, file, file.name, mediaTypeFor(file));
     } catch (reason) {
       if (!deps.isCurrentChat(chat, generation)) return null;
       deps.updateShell({
