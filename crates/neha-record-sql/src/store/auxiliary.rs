@@ -815,6 +815,80 @@ pub async fn record_command_result(
     Ok(())
 }
 
+/// Pins or unpins one File or Page in a User's Library scope.
+///
+/// Returns `false` only when `pinned` would add a new key past
+/// [`neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE`] for that User and scope,
+/// in which case nothing is written. Unpinning a key the User never pinned, pinning a key
+/// that is already pinned (which refreshes `pinned_at`), and every unpin
+/// return `true`. The caller's transaction holds the Space's write lock, so
+/// the count and the write cannot interleave with another pin.
+pub async fn set_library_pin(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    scope: Id,
+    item_kind: neha::surface::LibraryPinKind,
+    item_id: Id,
+    pinned: bool,
+    pinned_at: Timestamp,
+) -> Result<bool, StoreError> {
+    let kind = item_kind.as_str();
+    if !pinned {
+        let mut q = exec.sql();
+        q.push("DELETE FROM library_pins WHERE ")
+            .where_space()
+            .push("user_id = ")
+            .bind(user)
+            .push(" AND scope_id = ")
+            .bind(scope)
+            .push(" AND item_kind = ")
+            .bind(kind)
+            .push(" AND item_id = ")
+            .bind(item_id);
+        exec.execute(q).await?;
+        return Ok(true);
+    }
+    let mut present = exec.sql();
+    present
+        .push("SELECT EXISTS(SELECT 1 FROM library_pins WHERE ")
+        .where_space()
+        .push("user_id = ")
+        .bind(user)
+        .push(" AND scope_id = ")
+        .bind(scope)
+        .push(" AND item_kind = ")
+        .bind(kind)
+        .push(" AND item_id = ")
+        .bind(item_id)
+        .push(")");
+    if !exec.fetch_bool(present).await? {
+        let mut count = exec.sql();
+        count
+            .push("SELECT COUNT(*) FROM library_pins WHERE ")
+            .where_space()
+            .push("user_id = ")
+            .bind(user)
+            .push(" AND scope_id = ")
+            .bind(scope);
+        let pinned_count: i64 = exec.fetch_one(count).await?.col_i64(0)?;
+        if pinned_count >= neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE as i64 {
+            return Ok(false);
+        }
+    }
+    let mut q = exec.sql();
+    q.insert("library_pins")
+        .col("user_id", user)
+        .col("scope_id", scope)
+        .col("item_kind", kind)
+        .col("item_id", item_id)
+        .col("pinned_at", pinned_at.as_microseconds())
+        .finish()
+        .on_conflict(&["user_id", "scope_id", "item_kind", "item_id"])
+        .push(" DO UPDATE SET pinned_at = excluded.pinned_at");
+    exec.execute(q).await?;
+    Ok(true)
+}
+
 /// Claims a command identifier before an idempotent effect runs.
 ///
 /// Returns `Ok(None)` when this call inserted the claim, or `Ok(Some(record))`

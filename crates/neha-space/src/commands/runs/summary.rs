@@ -2227,6 +2227,7 @@ mod tests {
             "read_history",
             "group_read",
             "group_search",
+            "library_search",
             "canvas_read",
             "canvas_edit",
             "plan",

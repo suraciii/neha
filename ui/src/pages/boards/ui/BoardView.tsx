@@ -135,6 +135,12 @@ export default function BoardView(props: BoardViewProps) {
   const [returnFocus, setReturnFocus] = createSignal<string | null>(null);
   // The File a Search result landed on in Library.
   const [libraryFocus, setLibraryFocus] = createSignal<string | null>(null);
+  // The Page a Search result named, which Library opens in the viewer once
+  // its rows are in. The request number lets the same Page open again.
+  const [libraryPage, setLibraryPage] = createSignal<{
+    page: string;
+    request: number;
+  } | null>(null);
   let appliedFocus = 0;
   const [archiveArmed, setArchiveArmed] = createSignal(false);
   const [deleteArmed, setDeleteArmed] = createSignal(false);
@@ -404,6 +410,10 @@ export default function BoardView(props: BoardViewProps) {
         setTab("library");
         setLibraryFocus(focus.file);
       }
+      if (focus.page !== null && focus.page !== undefined) {
+        setTab("library");
+        setLibraryPage({ page: focus.page, request: focus.request });
+      }
       if (focus.task !== null && focus.task !== undefined) {
         setTab("tasks");
         return;
@@ -470,6 +480,7 @@ export default function BoardView(props: BoardViewProps) {
         setTaskFormOpen(false);
         setActionBusy(false);
         setLibraryFocus(null);
+        setLibraryPage(null);
         setTaskFilter(noTaskFilter());
         setFiltersOpen(false);
         setReturnFocus(null);
@@ -1031,6 +1042,7 @@ export default function BoardView(props: BoardViewProps) {
                       events={props.events}
                       pageEvents={props.pageEvents}
                       focusFile={libraryFocus()}
+                      focusPage={libraryPage()}
                     />
                   </Show>
                 </div>

@@ -702,6 +702,82 @@ pub async fn read_projection_snapshot(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ReadResponse::PagePublicLinks(links))
         }
+        ReadRequest::LibraryPins { user, scope } => {
+            let mut q = exec.sql();
+            q.push("SELECT item_kind, item_id FROM library_pins WHERE ")
+                .where_space()
+                .push("user_id = ")
+                .bind(user)
+                .push(" AND scope_id = ")
+                .bind(scope)
+                .push(" ORDER BY pinned_at DESC, item_kind, item_id");
+            let pins = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok(neha::surface::LibraryPinKey {
+                        item_kind: scalar(row.get_str("item_kind")?)?,
+                        item_id: required_id(row.get_str("item_id")?)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            Ok(ReadResponse::LibraryPins(pins))
+        }
+        ReadRequest::SearchPages {
+            needle_folded,
+            chat,
+            since,
+            until,
+        } => {
+            let pattern = search_like_pattern(&needle_folded);
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM pages WHERE ")
+                .where_space();
+            // SQLite's lower() and PG's ILIKE do not both guarantee the
+            // shared Unicode fold on every store. ASCII and uncased (CJK)
+            // needles use the SQL prefilter; only a cased non-ASCII needle
+            // falls back to the caller's fold check over the chat/time window.
+            let sql_fold = needle_folded
+                .chars()
+                .all(|c| c.is_ascii() || c.to_lowercase().eq(c.to_uppercase()));
+            if sql_fold {
+                match exec.dialect() {
+                    Dialect::Sqlite => {
+                        q.push("lower(title) LIKE ")
+                            .bind(pattern.as_str())
+                            .push(" ESCAPE '\\'");
+                    }
+                    #[cfg(feature = "postgres")]
+                    Dialect::Postgres => {
+                        q.push("title ILIKE ")
+                            .bind(pattern.as_str())
+                            .push(" ESCAPE '\\'");
+                    }
+                }
+            } else {
+                q.push("1 = 1");
+            }
+            if let Some(chat) = chat {
+                q.push(" AND chat_id = ").bind(chat);
+            }
+            if let Some(since) = since {
+                q.push(" AND updated >= ").bind(since);
+            }
+            if let Some(until) = until {
+                q.push(" AND updated <= ").bind(until);
+            }
+            q.push(" ORDER BY updated DESC, page_id DESC");
+            let pages = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Pages(pages))
+        }
         ReadRequest::PageLibrary { bot } => {
             let mut pages_q = exec.sql();
             pages_q

@@ -156,6 +156,7 @@ macro_rules! with_command_results {
             "page_delete" => $crate::responses::PageDeleteResult,
             "page_public_link_enable" => $crate::responses::PageWriteResult,
             "page_public_link_revoke" => $crate::responses::PageWriteResult,
+            "library_pin_set" => $crate::responses::LibraryPinSetResult,
             "chat_read" => $crate::responses::MessagePage,
             "conversation_read" => $crate::responses::MessagePage,
             "search" => ::neha::surface::SearchResults,
@@ -839,6 +840,9 @@ pub struct BoardLibraryResult {
     pub pages: Vec<neha::surface::PageSummary>,
     /// The Files in this Board.
     pub files: Vec<neha::surface::FileSummary>,
+    /// The caller's pins among the currently readable Pages and Files.
+    #[serde(default)]
+    pub pins: Vec<neha::surface::LibraryPinKey>,
 }
 
 /// The kind of Container a Bot's run token is bound to.
@@ -1007,6 +1011,22 @@ pub struct PageWriteResult {
     pub page: PageView,
     /// The User who asked.
     pub user: Id,
+}
+
+/// The caller's pin choice for one Library item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct LibraryPinSetResult {
+    /// The User who asked.
+    pub user: Id,
+    /// The Bot or Board whose Library holds the item.
+    pub scope: Id,
+    /// Whether the item is a File or a Page.
+    pub item_kind: neha::surface::LibraryPinKind,
+    /// The pinned File or Page.
+    pub item_id: Id,
+    /// Whether the item is now pinned.
+    pub pinned: bool,
 }
 
 /// The Page a delete removed.
@@ -4102,6 +4122,10 @@ mod tests {
                     result_type("page_public_link_revoke")
                         .expect("the map answers page_public_link_revoke");
                     "page_public_link_revoke"
+                }
+                CommandCall::LibraryPinSet { .. } => {
+                    result_type("library_pin_set").expect("the map answers library_pin_set");
+                    "library_pin_set"
                 }
                 CommandCall::ChatRead { .. } => {
                     result_type("chat_read").expect("the map answers chat_read");

@@ -10,6 +10,7 @@ import type {
   Group,
   GroupPrincipal,
   GroupRole,
+  LibraryPinKey,
   Message,
   TaskView,
 } from "@/shared/api";
@@ -47,6 +48,8 @@ export interface BoardTaskState {
   boardArchives: { board: string; archived: boolean }[];
   boardCanvases: Record<string, CanvasView>;
   boardLibraries: Record<string, BoardLibraryResult>;
+  // The reader's Library pins by `account:scope`, as the fake Space keeps them.
+  libraryPins: Record<string, LibraryPinKey[]>;
   boardFileDeletes: { board: string; file: string }[];
   taskCreates: {
     group: string;
@@ -424,15 +427,22 @@ export function boardTaskCommand(
     case "board_library": {
       const asked = args as { board: string };
       const known = requireBoard(asked.board);
+      const library = state.boardLibraries[known.board] ?? { pages: [], files: [] };
+      // The Space names only the pins whose item the caller may still read.
+      const pins = (state.libraryPins[`${account.id}:${known.board}`] ?? []).filter((pin) =>
+        pin.item_kind === "page"
+          ? library.pages.some((page) => page.id === pin.item_id)
+          : library.files.some((file) => file.id === pin.item_id),
+      );
       return JSON.parse(
-        JSON.stringify(state.boardLibraries[known.board] ?? { pages: [], files: [] }),
+        JSON.stringify({ ...library, pins }),
       ) satisfies CommandResultMap["board_library"];
     }
     case "board_file_delete": {
       const asked = args as { board: string; file: string };
       const known = requireBoard(asked.board);
       if (known.archived) throw refuse("conflict", "the Board is archived");
-      const library = state.boardLibraries[known.board] ?? { pages: [], files: [] };
+      const library = state.boardLibraries[known.board] ?? { pages: [], files: [], pins: [] };
       const file = library.files.find((candidate) => candidate.id === asked.file);
       if (!file) throw refuse("not_found", "no such File");
       const role = boardRole(known);

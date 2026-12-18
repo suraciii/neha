@@ -364,7 +364,7 @@ The browser client has one Search surface. The Search entry at the top of the ro
 
 From the search field, press Down to focus the first match or Up to focus the last. Use the arrow keys to move between results and Enter to open one. On a phone, Back returns to the screen you searched from.
 
-The surface searches the newest Messages, Files, Bots, and Groups you can read, grouped by kind. Each result states where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat or Group at the Message, a File opens the Message that carries it, a Bot opens its Chat, and a Group opens its stream.
+The surface searches the newest Messages, Files, Pages, Bots, Groups, and Boards you can read, grouped by kind. Each result states where it is, who wrote it, when the record holds it, and the words that matched. Choosing a Message opens its Chat or Group at the Message, a File opens the Message that carries it, a Page opens its viewer in the Chat or Group (or in the Board's Library, or the shell when its container is gone), a Bot opens its Chat, and a Group opens its stream.
 
 Group Messages and Files are searched only for current members. Open the Group to read its complete stream; [Chat in a Group](groups.md#read-the-stream) covers its history.
 
@@ -376,9 +376,10 @@ The CLI searches the same record:
 target/debug/neha search budget
 target/debug/neha search budget --chat "$CHAT_ID" --older
 target/debug/neha search budget --bot "$BOT_ID" --since 2026-01-01T00:00:00Z
+target/debug/neha search portfolio --kind page
 ```
 
-`neha search` prints each kind's matches with the place, the author, the time, and the words that matched. `--file` narrows to Messages that carry a File, `--until` ends a time range, and `--older` widens the search. Another User's Chats, the Vault, and a Bot's memory are never searched (see [Messaging](../specs/messaging/README.md)).
+`neha search` prints each kind's matches with the place, the author, the time, and the words that matched. `--kind` keeps one kind: `message`, `file`, `page`, `bot`, `group`, `board`, or `canvas`. A Page matches by its title and prints the Chat, Group, or Board it came from. `--file` narrows to Messages that carry a File, `--until` ends a time range, and `--older` widens the search. Another User's Chats, the Vault, and a Bot's memory are never searched, and a Page appears only for the people its sharing admits (see [Messaging](../specs/messaging/README.md)).
 
 ## Keyboard shortcuts
 

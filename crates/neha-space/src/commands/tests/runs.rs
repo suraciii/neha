@@ -2834,6 +2834,13 @@ fn a_servers_tool_is_never_a_record_operation() {
     // server's tool that shares its name is still an action.
     assert!(super::super::is_memory_call(&call("group_read", None)));
     assert!(super::super::is_memory_call(&call("group_search", None)));
+    // A Library search is a Record operation too: its answer replays from
+    // the record and no action is recorded for it.
+    assert!(super::super::is_memory_call(&call("library_search", None)));
+    assert!(!super::super::is_memory_call(&call(
+        "library_search",
+        Some(Id::new())
+    )));
     // A Canvas read and edit are Record operations too: their answers replay
     // from the record and no action is recorded for them.
     assert!(super::super::is_memory_call(&call("canvas_read", None)));

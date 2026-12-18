@@ -855,6 +855,612 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
     );
 }
 
+/// A Space with a Bot that saved Pages into the owner's private Chat and
+/// into a standalone Board the owner shares with a Member, and delivered one
+/// File to each.
+struct PinFixture {
+    owner: Id,
+    member: Id,
+    bot: Id,
+    other_bot: Id,
+    chat: Id,
+    /// A private Page in the owner's Chat.
+    page: Id,
+    /// A Page in the owner's Chat shared with the Member.
+    shared_page: Id,
+    /// A File the Bot delivered in the owner's Chat.
+    file: Id,
+    board: Id,
+    board_page: Id,
+    board_file: Id,
+}
+
+async fn save_page(space: &TestSpace, token: &crate::state::BotToken, title: &str) -> Id {
+    let saved = super::super::bot_page_save(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &space.plane.bot_runtime,
+        &space.plane.blobs,
+        token,
+        super::super::PageSave {
+            page: None,
+            title: Some(title.to_owned()),
+            bytes: format!("<h1>{title}</h1>").into_bytes(),
+            command: Id::new(),
+        },
+    )
+    .await
+    .unwrap();
+    saved.result["page"].as_str().unwrap().parse().unwrap()
+}
+
+async fn deliver_file(space: &TestSpace, token: &crate::state::BotToken, chat: Id) -> Id {
+    let prepared = super::super::prepare_file(
+        &space.plane.state,
+        &space.plane.blobs,
+        token.acting,
+        chat,
+        super::super::FileUpload {
+            name: "brief.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            bytes: bytes::Bytes::from_static(b"brief"),
+        },
+    )
+    .await
+    .unwrap();
+    super::super::record_prepared_file(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        token.acting,
+        Author::Bot(token.bot),
+        chat,
+        prepared,
+    )
+    .await
+    .unwrap()
+    .result["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// A Page the Bot saved once in `chat` for `owner`, as record drafts.
+fn saved_page_drafts(page: Id, bot: Id, chat: Id, owner: Id) -> Vec<EventDraft> {
+    vec![
+        EventDraft::new(
+            EventKind::PageCreated,
+            Author::Bot(bot),
+            json!({
+                "page": page,
+                "source_chat": chat,
+                "owner": owner,
+                "bot": bot,
+                "title": "Extra",
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::PageSaved,
+            Author::Bot(bot),
+            json!({
+                "page": page,
+                "version": 1,
+                "media_type": "text/html",
+                "size": 6,
+                "sha256": "a".repeat(64),
+            }),
+        )
+        .acting(owner),
+    ]
+}
+
+async fn pin_fixture(space: &TestSpace) -> PinFixture {
+    let (owner, member, bot, other_bot) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (computer, other_computer, chat, other_chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+    {
+        let mut state = space.plane.state.write().unwrap();
+        for (seq, user, admin) in [(1, owner, true), (2, member, false)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    None,
+                    json!({"display_name": user.to_string(), "is_admin": admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        for (seq, the_computer) in [(3, computer), (5, other_computer)] {
+            state
+                .apply(&event(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    None,
+                    json!({
+                        "computer": the_computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                    seq,
+                ))
+                .unwrap();
+        }
+        // Each Bot needs its own Computer: an exclusive Computer holds one.
+        for (seq, the_bot, the_chat, the_computer, name) in [
+            (4, bot, chat, computer, "Scout"),
+            (6, other_bot, other_chat, other_computer, "Other"),
+        ] {
+            state
+                .apply(&event(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    None,
+                    json!({
+                        "bot": the_bot,
+                        "owner": owner,
+                        "name": name,
+                        "computer": the_computer,
+                        "chat": the_chat,
+                    }),
+                    seq,
+                ))
+                .unwrap();
+            state
+                .apply(&event(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    None,
+                    json!({"chat": the_chat, "owner": owner, "bot": the_bot}),
+                    seq + 1,
+                ))
+                .unwrap();
+        }
+    }
+    let run = space.queue_run_for_test(bot, chat, owner);
+    let token = crate::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting: owner,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
+    };
+    space.issue_bot_token_for_test(token.clone());
+    let page = save_page(space, &token, "Private").await;
+    let shared_page = save_page(space, &token, "Shared").await;
+    let file = deliver_file(space, &token, chat).await;
+    let board: Id = serde_json::from_value(
+        run_as(
+            space,
+            owner,
+            Id::new(),
+            CommandCall::BoardCreate {
+                description: None,
+                name: "Reports".to_owned(),
+                users: vec![member],
+                bots: vec![bot],
+                claimants: vec![],
+                tags: vec![],
+                public: false,
+            },
+        )
+        .await
+        .unwrap()
+        .result["board"]
+            .clone(),
+    )
+    .unwrap();
+    run_as(
+        space,
+        owner,
+        Id::new(),
+        CommandCall::PageSharing {
+            page: shared_page,
+            access: neha::record::PageAccess::People {
+                users: vec![member],
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let run = space.queue_run_for_test(bot, board, owner);
+    let board_token = crate::state::BotToken {
+        chat: board,
+        run,
+        ..token
+    };
+    space.issue_bot_token_for_test(board_token.clone());
+    let board_page = save_page(space, &board_token, "Board report").await;
+    let board_file = deliver_file(space, &board_token, board).await;
+    PinFixture {
+        owner,
+        member,
+        bot,
+        other_bot,
+        chat,
+        page,
+        shared_page,
+        file,
+        board,
+        board_page,
+        board_file,
+    }
+}
+
+async fn run_as(
+    space: &TestSpace,
+    who: Id,
+    command_id: Id,
+    call: CommandCall,
+) -> Result<super::super::Outcome, super::super::ApiError> {
+    super::super::execute(
+        &space.context(),
+        &account(who, neha::role::Role::Member),
+        &session(),
+        command_id,
+        call,
+    )
+    .await
+}
+
+async fn pins_of(space: &TestSpace, who: Id, call: CommandCall) -> Value {
+    run_as(space, who, Id::new(), call).await.unwrap().result["pins"].clone()
+}
+
+#[tokio::test]
+async fn library_pins_follow_the_item_the_scope_and_the_caller() {
+    use neha::surface::LibraryPinKind;
+
+    let space = TestSpace::open().await;
+    let f = pin_fixture(&space).await;
+    let pin = |scope, item_kind, item_id, pinned| CommandCall::LibraryPinSet {
+        scope,
+        item_kind,
+        item_id,
+        pinned,
+    };
+    let key = |item_kind: &str, item_id| json!({"item_kind": item_kind, "item_id": item_id});
+    let bot_library = CommandCall::PageLibrary { bot: f.bot };
+    let board_library = CommandCall::BoardLibrary { board: f.board };
+
+    // A pin is the caller's own row: no event, and the answer names the caller.
+    let command_id = Id::new();
+    let first = run_as(
+        &space,
+        f.owner,
+        command_id,
+        pin(f.bot, LibraryPinKind::Page, f.page, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.committed, None, "a pin appends no event");
+    assert_eq!(
+        first.result,
+        json!({"user": f.owner, "scope": f.bot, "item_kind": "page", "item_id": f.page, "pinned": true})
+    );
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.bot, LibraryPinKind::File, f.file, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pins_of(&space, f.owner, bot_library.clone()).await,
+        json!([key("file", f.file), key("page", f.page)]),
+        "most recently pinned first"
+    );
+
+    // The same command id replays its recorded answer; new parameters under
+    // that id conflict and change nothing.
+    let replay = run_as(
+        &space,
+        f.owner,
+        command_id,
+        pin(f.bot, LibraryPinKind::Page, f.page, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, first.result);
+    let conflict = refused(
+        run_as(
+            &space,
+            f.owner,
+            command_id,
+            pin(f.bot, LibraryPinKind::Page, f.page, false),
+        )
+        .await,
+    );
+    assert_eq!(conflict.code(), ErrorCode::IdempotencyConflict);
+    assert_eq!(
+        pins_of(&space, f.owner, bot_library.clone())
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Pinning needs the item to be readable in the scope: the Member cannot
+    // read the owner's private Chat, and every refusal reads the same.
+    for (item_kind, item_id) in [
+        (LibraryPinKind::Page, f.page),
+        (LibraryPinKind::File, f.file),
+    ] {
+        let error = refused(
+            run_as(
+                &space,
+                f.member,
+                Id::new(),
+                pin(f.bot, item_kind, item_id, true),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::NotFound);
+        assert_eq!(error.to_string(), "no such Library item");
+    }
+    // The Page shared with the Member is theirs to pin, and only in their view.
+    run_as(
+        &space,
+        f.member,
+        Id::new(),
+        pin(f.bot, LibraryPinKind::Page, f.shared_page, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pins_of(&space, f.member, bot_library.clone()).await,
+        json!([key("page", f.shared_page)])
+    );
+    assert_eq!(
+        pins_of(&space, f.owner, bot_library.clone()).await,
+        json!([key("file", f.file), key("page", f.page)])
+    );
+
+    // The item must live in the named Library: another Bot of the owner's and
+    // the Board (where the private Page is not) refuse it, and a missing item
+    // reads the same as one out of scope.
+    for scope in [f.other_bot, f.board] {
+        for item_id in [f.page, Id::new()] {
+            let error = refused(
+                run_as(
+                    &space,
+                    f.owner,
+                    Id::new(),
+                    pin(scope, LibraryPinKind::Page, item_id, true),
+                )
+                .await,
+            );
+            assert_eq!(error.code(), ErrorCode::NotFound, "scope {scope}");
+            assert_eq!(error.to_string(), "no such Library item");
+        }
+    }
+    // An unusable scope is refused as a scope, and answers the same for an
+    // item that does not exist, so it reveals nothing about items.
+    for item_id in [f.page, Id::new()] {
+        let error = refused(
+            run_as(
+                &space,
+                f.owner,
+                Id::new(),
+                pin(Id::new(), LibraryPinKind::Page, item_id, true),
+            )
+            .await,
+        );
+        assert_eq!(error.to_string(), "no such Bot");
+    }
+    let error = refused(
+        run_as(
+            &space,
+            f.member,
+            Id::new(),
+            pin(f.other_bot, LibraryPinKind::Page, f.shared_page, true),
+        )
+        .await,
+    );
+    assert_eq!(error.to_string(), "no such Bot");
+
+    // A Board is a Library scope too, and each caller sees only their pins.
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.board, LibraryPinKind::Page, f.board_page, true),
+    )
+    .await
+    .unwrap();
+    run_as(
+        &space,
+        f.member,
+        Id::new(),
+        pin(f.board, LibraryPinKind::File, f.board_file, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pins_of(&space, f.owner, board_library.clone()).await,
+        json!([key("page", f.board_page)])
+    );
+    assert_eq!(
+        pins_of(&space, f.member, board_library.clone()).await,
+        json!([key("file", f.board_file)])
+    );
+
+    // Re-pinning with a fresh command moves the item to the front and adds
+    // no second row.
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.bot, LibraryPinKind::Page, f.page, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pins_of(&space, f.owner, bot_library.clone()).await,
+        json!([key("page", f.page), key("file", f.file)])
+    );
+
+    // A deleted item drops out of the Library read without an unpin.
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::PageDelete { page: f.board_page },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pins_of(&space, f.owner, board_library.clone()).await,
+        json!([])
+    );
+    let error = refused(
+        run_as(
+            &space,
+            f.owner,
+            Id::new(),
+            pin(f.board, LibraryPinKind::Page, f.board_page, true),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::NotFound);
+
+    // Unpinning needs no visibility: after the Member loses the Board and
+    // the owner deletes the private Page, both still drop their pins, while
+    // pinning the deleted Page back stays refused.
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::BoardGrantRevoke {
+            board: f.board,
+            principal: neha::record::GroupPrincipal::User { id: f.member },
+        },
+    )
+    .await
+    .unwrap();
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::PageDelete { page: f.page },
+    )
+    .await
+    .unwrap();
+    for (who, scope, item_kind, item_id) in [
+        (f.member, f.board, LibraryPinKind::File, f.board_file),
+        (f.owner, f.bot, LibraryPinKind::Page, f.page),
+    ] {
+        let unpinned = run_as(
+            &space,
+            who,
+            Id::new(),
+            pin(scope, item_kind, item_id, false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unpinned.result["pinned"], json!(false));
+    }
+    assert_eq!(
+        pins_of(&space, f.owner, bot_library.clone()).await,
+        json!([key("file", f.file)])
+    );
+    assert!(
+        run_as(
+            &space,
+            f.member,
+            Id::new(),
+            CommandCall::BoardLibrary { board: f.board }
+        )
+        .await
+        .is_err()
+    );
+    let error = refused(
+        run_as(
+            &space,
+            f.owner,
+            Id::new(),
+            pin(f.bot, LibraryPinKind::Page, f.page, true),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn a_library_scope_keeps_at_most_fifty_pins_per_user() {
+    use neha::surface::LibraryPinKind;
+    use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
+
+    let space = TestSpace::open().await;
+    let f = pin_fixture(&space).await;
+    let extra: Vec<Id> = (0..MAX_LIBRARY_PINS_PER_SCOPE).map(|_| Id::new()).collect();
+    let drafts = extra
+        .iter()
+        .flat_map(|page| saved_page_drafts(*page, f.bot, f.chat, f.owner))
+        .collect();
+    space
+        .record_events(Id::new(), "library-pins:pages", drafts, json!(null))
+        .await;
+    let pin = |scope, item_id, pinned| CommandCall::LibraryPinSet {
+        scope,
+        item_kind: LibraryPinKind::Page,
+        item_id,
+        pinned,
+    };
+    let bot_library = CommandCall::PageLibrary { bot: f.bot };
+
+    // Fifty new pins fit; the fifty-first is refused by name and leaves the
+    // fifty in place.
+    for page in &extra {
+        run_as(&space, f.owner, Id::new(), pin(f.bot, *page, true))
+            .await
+            .unwrap();
+    }
+    let error = refused(run_as(&space, f.owner, Id::new(), pin(f.bot, f.page, true)).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error
+            .to_string()
+            .contains(&MAX_LIBRARY_PINS_PER_SCOPE.to_string()),
+        "{error}"
+    );
+    assert_eq!(
+        pins_of(&space, f.owner, bot_library.clone())
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        MAX_LIBRARY_PINS_PER_SCOPE
+    );
+
+    // Re-pinning one of the fifty and unpinning one always work, the latter
+    // making room again; the limit is per User and scope.
+    run_as(&space, f.owner, Id::new(), pin(f.bot, extra[0], true))
+        .await
+        .unwrap();
+    run_as(&space, f.member, Id::new(), pin(f.bot, f.shared_page, true))
+        .await
+        .unwrap();
+    run_as(&space, f.owner, Id::new(), pin(f.bot, extra[1], false))
+        .await
+        .unwrap();
+    run_as(&space, f.owner, Id::new(), pin(f.bot, f.page, true))
+        .await
+        .unwrap();
+    let pins = pins_of(&space, f.owner, bot_library.clone())
+        .await
+        .as_array()
+        .cloned()
+        .unwrap();
+    assert_eq!(pins.len(), MAX_LIBRARY_PINS_PER_SCOPE);
+    assert_eq!(pins[0]["item_id"], json!(f.page), "the newest pin leads");
+    assert!(!pins.iter().any(|pin| pin["item_id"] == json!(extra[1])));
+}
+
 #[tokio::test]
 async fn deleting_a_bot_removes_the_public_snapshot_of_its_removed_pages() {
     use neha::surface::CommandCall;

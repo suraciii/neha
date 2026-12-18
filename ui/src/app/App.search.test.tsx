@@ -7,9 +7,9 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Group, Message, SearchResults } from "@/shared/api";
+import type { BoardView, Group, Message, SearchResults } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { space } from "@/test/fakeSpace";
+import { pageOf, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -593,14 +593,14 @@ describe("the search surface", () => {
     space.searchAnswers.release = {
       groups: [
         {
-          kind: "page",
+          kind: "widget",
           more: false,
           results: [
             {
-              id: "p1",
+              id: "w1",
               place: "h1",
               title: "Release notes",
-              snippet: "the page that matched",
+              snippet: "the widget that matched",
               at: "2026-11-23T09:00:00.000Z",
             },
           ],
@@ -745,6 +745,137 @@ describe("the search surface", () => {
     } finally {
       Element.prototype.scrollIntoView = hadScroll;
     }
+  });
+});
+
+describe("a Page result", () => {
+  // The search answer for one Page, found by its title and named with the
+  // Chat, Group, or Board it was authored in.
+  function pageAnswer(id: string, place: string | null, title = "Q3 report"): void {
+    space.searchAnswers.report = {
+      groups: [
+        {
+          kind: "page",
+          more: false,
+          results: [{ id, place, title, at: "2026-11-20T09:00:00.000Z" }],
+        },
+      ],
+    };
+  }
+
+  it("is listed under Pages with where it is and when it changed, and opens in its Chat", async () => {
+    space.pages = [pageOf({ id: "pg1", chat: "h1", title: "Q3 report", current_version: 3 })];
+    pageAnswer("pg1", "h1");
+    const view = await openChat();
+    await openSearch(view);
+    await type(view, "report");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+
+    expect(headings(view)).toEqual(["Pages"]);
+    expect(rows(view)[0]?.textContent).toContain("Q3 report");
+    expect(rows(view)[0]?.textContent).toContain(`in ${space.bot.name}`);
+    expect(rows(view)[0]?.textContent).not.toContain("Group");
+
+    // The Page opens in the viewer over its own Chat, at its current version.
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
+    expect(element<HTMLIFrameElement>(view, ".page-viewer__frame").getAttribute("src")).toBe(
+      "/api/pages/pg1/content?v=3",
+    );
+    expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+  });
+
+  it("opens in its Group's Chat", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-11-01T09:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    space.groups = [group];
+    space.groupMessages = [];
+    space.pages = [pageOf({ id: "pg1", chat: "g1", title: "Q3 report" })];
+    pageAnswer("pg1", "g1");
+    const view = await openChat();
+    await openSearch(view);
+    await type(view, "report");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    expect(rows(view)[0]?.textContent).toContain("in Launch");
+
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
+  });
+
+  it("opens in its Board's Library", async () => {
+    const board: BoardView = {
+      board: "board1",
+      owner: "u1",
+      name: "Launch Board",
+      claimants: [],
+      tags: [],
+      created: "2026-01-01T00:00:00.000Z",
+      standalone: true,
+      members: [],
+      archived: false,
+    };
+    const page = pageOf({ id: "pg1", chat: "board1", title: "Q3 report" });
+    space.boards = [board];
+    space.pages = [page];
+    space.boardLibraries = {
+      board1: { pages: [{ ...page, shared: false }], files: [], pins: [] },
+    };
+    pageAnswer("pg1", "board1");
+    const view = await openChat();
+    await openSearch(view);
+    await type(view, "report");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    expect(rows(view)[0]?.textContent).toContain("in Launch Board");
+
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() => expect(element(view, ".board-library")).toBeTruthy());
+    // The Board opens on Library, and the Page opens in the viewer above it.
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
+    expect(view.baseElement.querySelector(".search")).toBeNull();
+  });
+
+  it("opens in the shell's viewer when its own Chat, Group, and Board are gone", async () => {
+    space.pages = [pageOf({ id: "pg1", chat: "gone", title: "Q3 report" })];
+    pageAnswer("pg1", null);
+    const view = await openChat();
+    await openSearch(view);
+    await type(view, "report");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    expect(rows(view)[0]?.textContent).not.toContain(" in ");
+
+    // No result is a dead link: the Page opens over the main area.
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
+    expect(element(view, ".main").contains(element(view, ".page-viewer"))).toBe(true);
+    expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
+
+    // Escape closes it like any reader.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+
+    // A place that is no Chat, Group, or Board this page knows is the same case.
+    pageAnswer("pg1", "gone");
+    await openSearch(view);
+    await type(view, "report");
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
   });
 });
 

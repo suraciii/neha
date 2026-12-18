@@ -62,6 +62,8 @@ pub const LIST_MEMORIES: &str = "list_memories";
 pub const SEARCH_HISTORY: &str = "search_history";
 /// The memory tool that reads earlier Messages and pruned tool results.
 pub const READ_HISTORY: &str = "read_history";
+/// The memory tool that finds the Bot's Files and Pages by name or title.
+pub const LIBRARY_SEARCH: &str = "library_search";
 /// The Record tool that lists a Group's recent Threads or reads one Thread.
 pub const GROUP_READ: &str = "group_read";
 /// The Record tool that searches a Group's history.

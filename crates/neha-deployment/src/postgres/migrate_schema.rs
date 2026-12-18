@@ -17,6 +17,7 @@ use neha_space::postgres::schema::{
     v45_tables_present, v46_schema_present, v48_schema_present, v49_schema_present,
     v50_schema_present, v51_schema_present, v52_schema_present, v54_clean_indexes_valid,
     v54_schema_present, v55_schema_present, v56_schema_present, v57_schema_present,
+    v58_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -441,6 +442,7 @@ async fn verify_contract_objects_present(
         || !v55_schema_present(connection).await?
         || !v56_schema_present(connection).await?
         || !v57_schema_present(connection).await?
+        || !v58_schema_present(connection).await?
         || !v54_clean_indexes_valid(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
@@ -451,7 +453,7 @@ async fn verify_contract_objects_present(
         || !host_v17_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16/17 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57, 58 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16/17 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -588,7 +590,7 @@ mod tests {
     };
     use neha_space::postgres::{PostgresError, drop_test_schema};
     use neha_space::schema::{
-        SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES, V45_TABLES,
+        SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES, V45_TABLES, V58_TABLES,
     };
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
@@ -1822,14 +1824,15 @@ mod tests {
             .await
             .unwrap();
 
-        // Put one synthetic row in every new table so purge proves that the
-        // shared catalog, not only the legacy tables, is fully cleared.
+        // Put one synthetic row in every new table (and the schema 58 pin
+        // table, the newest additive table) so purge proves that the shared
+        // catalog, not only the legacy tables, is fully cleared.
         sqlx::query("SELECT set_config('neha.space_id', $1, true)")
             .bind(space.to_string())
             .execute(&mut *transaction)
             .await
             .unwrap();
-        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES).chain(V58_TABLES) {
             let columns: Vec<(String, String)> = sqlx::query_as(
                 "SELECT column_name, data_type FROM information_schema.columns \
                  WHERE table_schema = current_schema() AND table_name = $1 \
@@ -1890,7 +1893,7 @@ mod tests {
         transaction.rollback().await.unwrap();
 
         purge(&admin, space).await.unwrap();
-        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES).chain(V58_TABLES) {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
             )))
@@ -2116,7 +2119,7 @@ mod tests {
         transaction.rollback().await.unwrap();
 
         // After contract (and even after a repeated expand on the contracted
-        // 57/57 baseline), `neha.migration_resume` is rejected on non-draining
+        // 58/58 baseline), `neha.migration_resume` is rejected on non-draining
         // Spaces; only a draining Space lease may invoke the purge guard.
         let mut transaction = runtime.begin().await.unwrap();
         sqlx::query("SELECT set_config('neha.space_id', $1, true)")
@@ -2202,11 +2205,12 @@ mod tests {
             "DROP INDEX IF EXISTS messages_handoff_chat",
             "DROP INDEX IF EXISTS file_scopes_author_chat",
             "ALTER TABLE runs DROP COLUMN finished_at",
+            "DROP TABLE IF EXISTS library_pins",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(SCHEMA_VERSION - 1)
+            .bind(56)
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -2263,8 +2267,8 @@ mod tests {
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(expanded.space_version, SCHEMA_VERSION - 1);
-        assert_eq!(expanded.space_min_reader_version, SCHEMA_VERSION - 1);
+        assert_eq!(expanded.space_version, 56);
+        assert_eq!(expanded.space_min_reader_version, 56);
         assert!(super::v57_schema_present(&mut conn).await.unwrap());
         assert!(super::v54_clean_indexes_valid(&mut conn).await.unwrap());
 
@@ -2311,7 +2315,7 @@ mod tests {
 
         // Simulate an N-1 v56 writer finishing another Run during the expanded
         // window (leaving `finished_at = NULL`) so `--contract` delta backfill
-        // catches it before advancing to 57/57.
+        // catches it before advancing to 58/58.
         {
             let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
                 .await
@@ -2341,7 +2345,7 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        // 2. Contract delta-backfills `run-during-expand`, advances to 57/57,
+        // 2. Contract delta-backfills `run-during-expand`, advances to 58/58,
         //    and removes `neha.migration_resume` permanently (even if `--expand`
         //    is re-run afterwards!).
         let contracted =
@@ -2362,7 +2366,7 @@ mod tests {
             Some(1_700_000_000_999_000),
             "contract delta backfill must catch Runs finished by N-1 pods during expand"
         );
-        // Re-running expand on contracted 57/57 must NOT reopen `neha.migration_resume`.
+        // Re-running expand on contracted 58/58 must NOT reopen `neha.migration_resume`.
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -2394,7 +2398,7 @@ mod tests {
                 .unwrap_err();
             assert!(
                 err.to_string().contains("not draining"),
-                "contracted 57/57 (even after re-expand) must reject neha.migration_resume: {err}"
+                "contracted 58/58 (even after re-expand) must reject neha.migration_resume: {err}"
             );
             tx.rollback().await.unwrap();
         }
@@ -2860,17 +2864,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v54_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51() {
+    async fn v56_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51() {
         use neha::id::Id;
 
         let Some(url) = test_database_url() else {
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V54_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V56_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "v54_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51",
+                    "v56_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -2880,7 +2884,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v54 migrate-schema child failed:\n{}\n{}",
+                "v56 migrate-schema child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -2934,7 +2938,7 @@ mod tests {
         let space = Id::new();
         let owner = Id::new();
         sqlx::query(
-            "INSERT INTO host_spaces              (id, address, name, owner_account_id, status, created_at)              VALUES ($1, 'v54-retire', 'V54 Retire', 'owner', 'active', 0)",
+            "INSERT INTO host_spaces              (id, address, name, owner_account_id, status, created_at)              VALUES ($1, 'v56-retire', 'V56 Retire', 'owner', 'active', 0)",
         )
         .bind(space.to_string())
         .execute(&mut *conn)

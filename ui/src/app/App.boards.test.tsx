@@ -851,6 +851,7 @@ describe("a standalone Board", () => {
       board1: {
         pages: [{ ...page, shared: false }],
         files: [fileOf({ id: "lf1", chat: "board1", name: "plan.html" })],
+        pins: [],
       },
     };
     const view = await openBoard();
@@ -868,6 +869,109 @@ describe("a standalone Board", () => {
     );
   });
 
+  it("searches Board Library rows by name and keeps pins through the Space", async () => {
+    const plan = pageOf({ id: "pg1", chat: "board1", title: "Launch plan" });
+    const notes = pageOf({ id: "pg2", chat: "board1", title: "Notes" });
+    space.pages = [plan, notes];
+    space.boards = [boardFixture()];
+    space.boardLibraries = {
+      board1: {
+        pages: [
+          { ...plan, shared: false },
+          { ...notes, shared: false },
+        ],
+        files: [fileOf({ id: "lf1", chat: "board1", name: "plan.html" })],
+        pins: [],
+      },
+    };
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Library")));
+    await waitFor(() => expect(element(view, ".board-library__search")).toBeTruthy());
+
+    // The search narrows the loaded rows at once, whatever the case, and keeps
+    // the kind narrowing it started from.
+    const search = element<HTMLInputElement>(view, ".board-library__search .search-input__field");
+    flush(() => fireEvent.input(search, { target: { value: "PLAN" } }));
+    expect(view.container.querySelectorAll(".board-library__row")).toHaveLength(1);
+    expect(element(view, ".board-library__row").textContent).toContain("Launch plan");
+    expect(view.container.querySelector('.board-library__file[data-file="lf1"]')).toBeTruthy();
+    flush(() => fireEvent.input(search, { target: { value: "notes" } }));
+    expect(element(view, ".board-library__row").textContent).toContain("Notes");
+    expect(view.container.querySelector(".board-library__file")).toBeNull();
+    flush(() => fireEvent.input(search, { target: { value: "nothing" } }));
+    expect(element(view, ".board-library").textContent).toContain(
+      "Nothing here matches your search.",
+    );
+    // Clearing also clears the words.
+    flush(() => fireEvent.click(button(view, "Clear filters")));
+    expect(
+      element<HTMLInputElement>(view, ".board-library__search .search-input__field").value,
+    ).toBe("");
+    expect(view.container.querySelectorAll(".board-library__row")).toHaveLength(2);
+
+    // The pin control sits beside the row's own control, never inside it.
+    const pin = view.container.querySelector<HTMLButtonElement>(
+      '.board-library__item button[aria-label="Pin Launch plan"]',
+    );
+    expect(pin?.getAttribute("aria-pressed")).toBe("false");
+    expect(pin?.closest(".board-library__row")).toBeNull();
+    flush(() => fireEvent.click(pin!));
+    await waitFor(() =>
+      expect(space.libraryPinSets).toEqual([
+        { scope: "board1", item_kind: "page", item_id: "pg1", pinned: true },
+      ]),
+    );
+    // A pinned item moves to the Pinned group and appears once.
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll<HTMLElement>(".board-library__title")].map(
+          (known) => known.textContent,
+        ),
+      ).toEqual(["Pinned", "Pages", "Files"]),
+    );
+    expect(
+      view.container.querySelectorAll('.board-library__row[aria-label="Open Page Launch plan"]'),
+    ).toHaveLength(1);
+    expect(
+      view.container
+        .querySelector(".board-library__title")
+        ?.closest(".board-library__group")
+        ?.querySelector(".board-library__row")?.textContent,
+    ).toContain("Launch plan");
+  });
+
+  it("shows the pins the Space keeps for this reader in Board Library", async () => {
+    const page = pageOf({ id: "pg1", chat: "board1", title: "Launch plan" });
+    space.pages = [page];
+    space.boards = [boardFixture()];
+    space.libraryPins["u1:board1"] = [
+      { item_kind: "file", item_id: "lf1" },
+      { item_kind: "page", item_id: "gone" },
+    ];
+    space.boardLibraries = {
+      board1: {
+        pages: [{ ...page, shared: false }],
+        files: [fileOf({ id: "lf1", chat: "board1", name: "plan.html" })],
+        pins: [],
+      },
+    };
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Library")));
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll<HTMLElement>(".board-library__title")].map(
+          (known) => known.textContent,
+        ),
+      ).toEqual(["Pinned", "Pages"]),
+    );
+    // Only the File is pinned, and it appears once: under Pinned, not Files.
+    expect(view.container.querySelectorAll('.board-library__file[data-file="lf1"]')).toHaveLength(
+      1,
+    );
+    expect(view.container.querySelector(".board-library__pin.is-pinned")).toBeTruthy();
+    expect(space.libraryPinSets).toEqual([]);
+  });
+
   it("lists Library Pages and Files as one row each, with one download action", async () => {
     const page = pageOf({ id: "pg1", chat: "board1", title: "Launch plan", current_version: 2 });
     space.pages = [page];
@@ -875,6 +979,7 @@ describe("a standalone Board", () => {
     space.boardLibraries = {
       board1: {
         pages: [{ ...page, shared: false }],
+        pins: [],
         files: [
           fileOf({
             id: "lf1",
@@ -967,12 +1072,14 @@ describe("a standalone Board", () => {
       board1: {
         pages: [],
         files: [ownFile, otherFile],
+        pins: [],
       },
     };
     const uploadSpy = vi.spyOn(api, "uploadFile").mockImplementation(async (chat) => {
       space.boardLibraries[chat] = {
         pages: [],
         files: [...(space.boardLibraries[chat]?.files ?? []), uploadedFile],
+        pins: [],
       };
       return uploadedFile;
     });
@@ -986,8 +1093,12 @@ describe("a standalone Board", () => {
       // Post member sees Remove only on their own upload, never on another member's File.
       const ownRow = element(view, '.board-library__file[data-file="lf1"]');
       const otherRow = element(view, '.board-library__file[data-file="lf2"]');
-      expect(ownRow.querySelector("button")?.textContent?.trim()).toBe("Remove");
-      expect(otherRow.querySelector(".board-library__file-actions")).toBeNull();
+      expect(ownRow.querySelector(".board-library__file-actions .btn")?.textContent?.trim()).toBe(
+        "Remove",
+      );
+      // Every reader may pin a File; only its uploader or a manager may remove it.
+      expect(otherRow.querySelector(".board-library__pin")).toBeTruthy();
+      expect(otherRow.querySelector(".board-library__file-actions .btn")).toBeNull();
 
       // Upload via file input calls uploadFile against the Board and refreshes the list.
       const input = element<HTMLInputElement>(view, ".board-library__input");
@@ -1002,7 +1113,9 @@ describe("a standalone Board", () => {
 
       // Removing a File arms InlineConfirm first (Cancel on left, Remove on right).
       const liveOwnRow = () => element(view, '.board-library__file[data-file="lf1"]');
-      const removeButton = liveOwnRow().querySelector<HTMLButtonElement>("button")!;
+      const removeButton = liveOwnRow().querySelector<HTMLButtonElement>(
+        ".board-library__file-actions .btn",
+      )!;
       flush(() => fireEvent.click(removeButton));
       await waitFor(() => expect(liveOwnRow().querySelector(".inline-confirm")).toBeTruthy());
       const confirmButtons = [
@@ -1665,7 +1778,11 @@ describe("a standalone Board", () => {
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t1", "m1", "ready")];
     space.boardLibraries = {
-      board1: { pages: [], files: [fileOf({ id: "lf1", chat: "board1", name: "plan.html" })] },
+      board1: {
+        pages: [],
+        files: [fileOf({ id: "lf1", chat: "board1", name: "plan.html" })],
+        pins: [],
+      },
     };
     space.searchAnswers.plan = {
       groups: [
@@ -2983,7 +3100,9 @@ describe("a standalone Board", () => {
     const file = fileOf({ id: "f1", name: "plan.html" });
     space.pages = [page];
     space.boards = [boardFixture()];
-    space.boardLibraries = { board1: { pages: [{ ...page, shared: false }], files: [file] } };
+    space.boardLibraries = {
+      board1: { pages: [{ ...page, shared: false }], files: [file], pins: [] },
+    };
     const view = await openBoard();
     flush(() => fireEvent.click(tab(view, "Library")));
     await waitFor(() => expect(element(view, ".board-library__filters")).toBeTruthy());
@@ -3038,7 +3157,7 @@ describe("a standalone Board", () => {
       author: { kind: "user", id: "u1" },
     });
     space.boards = [boardFixture()];
-    space.boardLibraries = { board1: { pages: [], files: [fileA, fileB] } };
+    space.boardLibraries = { board1: { pages: [], files: [fileA, fileB], pins: [] } };
 
     let releaseUpload!: () => void;
     const uploadSpy = vi.spyOn(api, "uploadFile").mockImplementation(
@@ -3048,6 +3167,7 @@ describe("a standalone Board", () => {
             space.boardLibraries[chat] = {
               pages: [],
               files: [...(space.boardLibraries[chat]?.files ?? []), uploaded],
+              pins: [],
             };
             resolve(uploaded);
           };
@@ -3078,7 +3198,11 @@ describe("a standalone Board", () => {
       expect(element<HTMLButtonElement>(view, ".board-library__upload").disabled).toBe(true);
 
       const rowA = () => element(view, '.board-library__file[data-file="lf1"]');
-      flush(() => fireEvent.click(rowA().querySelector<HTMLButtonElement>("button")!));
+      flush(() =>
+        fireEvent.click(
+          rowA().querySelector<HTMLButtonElement>(".board-library__file-actions .btn")!,
+        ),
+      );
       await waitFor(() => expect(rowA().querySelector(".inline-confirm")).toBeTruthy());
       const confirmButtons = [
         ...rowA().querySelectorAll<HTMLButtonElement>(".inline-confirm__actions button"),
@@ -3104,6 +3228,7 @@ describe("a standalone Board", () => {
       space.boardLibraries.board1 = {
         pages: [],
         files: [uploaded],
+        pins: [],
       };
       record("neha.file.deleted", { file: "lf2", chat: "board1" });
       await waitFor(() =>

@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary, PageSummary } from "@/shared/api";
 import {
+  clearLegacyPins,
   fileDownloadUrl,
   filterLibrary,
   groupLibrary,
   itemKey,
+  itemName,
   itemTime,
   libraryItems,
+  pinKey,
+  pinOfKey,
   pinStorageKey,
-  readPins,
-  writePins,
+  readLegacyPins,
+  searchLibrary,
 } from "./library";
 
 // One Page as `page_library` answers it, at a local time the test names.
@@ -160,28 +164,62 @@ describe("the Library's groups", () => {
   });
 });
 
-describe("the viewer's pins", () => {
-  it("keeps one viewer's pins per account and Bot and survives a broken value", () => {
+describe("the pins an earlier build kept", () => {
+  it("names one viewer's key per account and Bot, and reads the keys or nothing", () => {
     const key = pinStorageKey("u1", "b1");
     expect(key).not.toBe(pinStorageKey("u2", "b1"));
     expect(key).not.toBe(pinStorageKey("u1", "b2"));
 
-    writePins(key, new Set(["page:p1", "file:f1"]));
-    expect(readPins(key)).toEqual(new Set(["page:p1", "file:f1"]));
+    // A browser that keeps nothing for the key has nothing to carry over.
+    expect(readLegacyPins(key)).toBeNull();
+    localStorage.setItem(key, JSON.stringify(["page:p1", "file:f1", 7]));
+    expect(readLegacyPins(key)).toEqual(["page:p1", "file:f1"]);
 
+    // A broken value is an empty carry-over, so the key is still cleared.
     localStorage.setItem(key, "{not json");
-    expect(readPins(key)).toEqual(new Set());
+    expect(readLegacyPins(key)).toEqual([]);
+
+    clearLegacyPins(key);
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
-  it("degrades silently when storage refuses the write", () => {
-    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+  it("degrades silently when storage refuses the clear", () => {
+    const spy = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
       throw new Error("storage is off");
     });
     try {
-      expect(() => writePins("key", new Set(["page:p1"]))).not.toThrow();
+      expect(() => clearLegacyPins("key")).not.toThrow();
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("turns a `kind:id` key into the pin the Space names, and refuses other kinds", () => {
+    expect(pinOfKey("page:p1")).toEqual({ item_kind: "page", item_id: "p1" });
+    expect(pinOfKey("file:f1")).toEqual({ item_kind: "file", item_id: "f1" });
+    expect(pinOfKey("note:n1")).toBeNull();
+    expect(pinOfKey("page:")).toBeNull();
+    expect(pinOfKey("page")).toBeNull();
+    // The Space's pin and the item share one identity.
+    expect(pinKey({ item_kind: "page", item_id: "p1" })).toBe("page:p1");
+  });
+});
+
+describe("the Library's search", () => {
+  it("keeps the items whose Page title or File name carries the words, whatever the case", () => {
+    const items = libraryItems(
+      [page("p1", { title: "Q3 Report" }), page("p2", { title: "Notes" })],
+      [file("report"), file("plan")],
+    );
+    expect(searchLibrary(items, "  ").map(itemName)).toEqual([
+      "Q3 Report",
+      "Notes",
+      "report.txt",
+      "plan.txt",
+    ]);
+    expect(searchLibrary(items, "REP").map(itemKey)).toEqual(["page:p1", "file:report"]);
+    expect(searchLibrary(items, "notes")).toEqual([items[1]]);
+    expect(searchLibrary(items, "nothing")).toEqual([]);
   });
 });
 

@@ -1470,6 +1470,10 @@ mod tests {
         );
         assert!(names.contains(&neha_loop::tools::GROUP_READ));
         assert!(names.contains(&neha_loop::tools::GROUP_SEARCH));
+        assert!(
+            names.contains(&neha_loop::tools::LIBRARY_SEARCH),
+            "a Subagent searches the Library"
+        );
     }
 
     #[test]

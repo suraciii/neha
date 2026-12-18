@@ -64,13 +64,18 @@ Deleting a Page removes it from every reader, revokes its shares and public link
 
 Select the Bot's name in the Chat header to open the overview, then choose **Library**. It lists the Pages you can read and the Files the Bot delivered in your Chats. Filter it to All, Pages, Files, or Shared; a personal Local Space omits Shared.
 
-Pin an item to keep it at the top; a pin belongs to your view in this browser, not to the Page or the Space. The remaining rows fall into Today, This week, and Older. Opening a Page from the Library uses the same viewer and its current version.
+Pin an item to keep it at the top. A pin belongs to you, not to the Page or the Space: it follows your account to every device and the CLI, and you may pin up to 50 items in one Library. A pin never outlives its item: deleting a Page or File, or losing access to it, drops it from your pinned rows. The remaining rows fall into Today, This week, and Older. Opening a Page from the Library uses the same viewer and its current version.
+
+The Library has its own search box when it holds at least one item. It filters the loaded Pages by title and Files by name while keeping the type narrowing; clearing it restores the pinned and time groups.
 
 ## From the CLI
 
 ```bash
 neha page list --bot "$BOT_ID"
 neha page show "$PAGE_ID"
+neha library pin --bot "$BOT_ID" --page "$PAGE_ID"
+neha library unpin --bot "$BOT_ID" --page "$PAGE_ID"
+neha library pin --board "$BOARD_ID" --file "$FILE_ID"
 neha page share "$PAGE_ID" --people "$USER_ID"
 neha page share "$PAGE_ID" --space
 neha page share "$PAGE_ID"
@@ -80,11 +85,11 @@ neha page rename "$PAGE_ID" "Q3 report"
 neha page delete "$PAGE_ID"
 ```
 
-A User's credential can read and manage a Page. Only a Bot's shell creates or updates its content.
+A User's credential can read and manage a Page. Only a Bot's shell creates or updates its content. `neha library pin` and `neha library unpin` take `--bot` or `--board` for the Library and `--page` or `--file` for the item; add `--json` to print the answer. `neha page list --bot` and `neha board library list` print your pins of the listed items in their JSON output.
 
 ## Limits
 
 - A Page version is at most 2 MiB.
 - A title is at most 200 bytes.
 - A Page has no Group sharing and no older-version viewer.
-- The Library has no search.
+- One Library keeps at most 50 pins for one User.

@@ -165,7 +165,7 @@ describe("the command palette", () => {
   it("restores the empty hint immediately on clear", async () => {
     const { type, onSearch } = openSearch();
     const hint = document.querySelector(".search__hint")?.textContent;
-    expect(hint).toBe("Messages · Files · Bots · Groups · Boards · Canvas");
+    expect(hint).toBe("Messages · Files · Pages · Bots · Groups · Boards · Canvas");
     type("budget");
     await vi.runAllTimersAsync();
     expect(rowTexts()).toHaveLength(1);

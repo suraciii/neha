@@ -4,6 +4,7 @@ export { attentionId } from "./model/attention";
 export { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "./model/cards";
 export { computerIsOwnMachine, computerLabel } from "./model/computer";
 export { type GroupMembersRequest, requestGroupView } from "./model/groupView";
+export { PAGE_OPEN_REQUEST_TTL_MS, requestPageOpen } from "./model/pageOpen";
 export { liveRetained } from "./model/reads";
 export { ended } from "./model/runs";
 export type { ChatRuntime } from "./model/runtime";

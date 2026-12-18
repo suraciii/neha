@@ -1488,6 +1488,16 @@ pub enum ReadRequest {
         page: Id,
     },
     PagePublicLinks,
+    LibraryPins {
+        user: Id,
+        scope: Id,
+    },
+    SearchPages {
+        needle_folded: String,
+        chat: Option<Id>,
+        since: Option<Timestamp>,
+        until: Option<Timestamp>,
+    },
     PageLibrary {
         bot: Id,
     },
@@ -1694,6 +1704,7 @@ pub enum ReadResponse {
     Pages(Vec<PageView>),
     PagePublicLink(Option<PagePublicLinkRow>),
     PagePublicLinks(Vec<PagePublicLinkRow>),
+    LibraryPins(Vec<neha::surface::LibraryPinKey>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
     SearchMessages(Vec<MessageView>),
@@ -1786,6 +1797,13 @@ impl ReadResponse {
         match self {
             Self::PagePublicLinks(links) => Ok(links),
             _ => Err(Self::wrong_response("page public links")),
+        }
+    }
+
+    pub fn library_pins(self) -> Result<Vec<neha::surface::LibraryPinKey>, StoreError> {
+        match self {
+            Self::LibraryPins(pins) => Ok(pins),
+            _ => Err(Self::wrong_response("library pins")),
         }
     }
 

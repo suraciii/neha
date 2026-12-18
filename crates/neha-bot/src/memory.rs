@@ -308,6 +308,7 @@ pub fn plan_memory_with_entries(
         | MemoryCall::ReadHistory(_)
         | MemoryCall::GroupRead(_)
         | MemoryCall::GroupSearch(_)
+        | MemoryCall::LibrarySearch(_)
         | MemoryCall::CanvasRead
         | MemoryCall::CanvasEdit(_) => {
             MemoryWrite::Nothing("the history tool reads the record directly".to_owned())

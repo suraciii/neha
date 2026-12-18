@@ -217,6 +217,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "file_list",
   "page_show",
   "page_library",
+  "library_pin_set",
   "page_rename",
   "page_sharing",
   "page_delete",

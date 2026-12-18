@@ -9,7 +9,7 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunStatus};
 use neha::seq::Seq;
-use neha::surface::ThinkingLevel;
+use neha::surface::{LibraryPinKey, LibraryPinKind, ThinkingLevel};
 use neha::time::Timestamp;
 use neha::usage::Usage;
 use neha_record::projection::{ProjectionTrust, RunScope};
@@ -29,6 +29,7 @@ use crate::store::{
     ReasoningRow, ReasoningWrite, RoutingIds, RunMetadataWrite, SecretWrite, Store, StoreError,
     StoredChannelConnection, StoredPushSubscription, VaultValueWrite,
 };
+use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
 
 #[cfg(feature = "postgres")]
 mod postgres_fixture;
@@ -4051,6 +4052,390 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
     assert_eq!(rebuilt[0].token_hash, token('b'));
 }
 
+/// `library_pins` round-trips identically on SQLite and PostgreSQL: a pin
+/// is idempotent, the per-scope limit refuses a new pin without writing, pins
+/// are isolated by User, scope, and Space, and a rebuild leaves them alone
+/// because they are not a projection of the record.
+async fn library_pins_round_trip_cap_and_scope_isolation<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    let user = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+    let board = Id::new();
+    let file = Id::new();
+    let page = Id::new();
+    let at = |micros: i64| Timestamp::from_microseconds(micros).unwrap();
+    async fn pin(
+        store: &Store,
+        user: Id,
+        scope: Id,
+        item_kind: LibraryPinKind,
+        item_id: Id,
+        pinned: bool,
+        at: Timestamp,
+    ) -> bool {
+        store
+            .set_library_pin(user, scope, item_kind, item_id, pinned, at)
+            .await
+            .unwrap()
+    }
+    let reader = first.store.reader();
+    assert!(
+        reader.library_pins(user, bot).await.unwrap().is_empty(),
+        "a User starts without pins"
+    );
+
+    // 1. Pins are keyed by User and scope, newest pin first.
+    for (actor, scope, item_kind, item_id, micros) in [
+        (user, bot, LibraryPinKind::File, file, 10),
+        (user, bot, LibraryPinKind::Page, page, 20),
+        (user, board, LibraryPinKind::File, file, 30),
+        (other, bot, LibraryPinKind::File, file, 40),
+    ] {
+        assert!(
+            pin(
+                &first.store,
+                actor,
+                scope,
+                item_kind,
+                item_id,
+                true,
+                at(micros)
+            )
+            .await
+        );
+    }
+    assert_eq!(
+        reader.library_pins(user, bot).await.unwrap(),
+        vec![
+            LibraryPinKey {
+                item_kind: LibraryPinKind::Page,
+                item_id: page
+            },
+            LibraryPinKey {
+                item_kind: LibraryPinKind::File,
+                item_id: file
+            },
+        ]
+    );
+    assert_eq!(
+        reader.library_pins(user, board).await.unwrap(),
+        vec![LibraryPinKey {
+            item_kind: LibraryPinKind::File,
+            item_id: file
+        }]
+    );
+    assert_eq!(
+        reader.library_pins(other, bot).await.unwrap(),
+        vec![LibraryPinKey {
+            item_kind: LibraryPinKind::File,
+            item_id: file
+        }],
+        "the same item pinned by another User stays theirs"
+    );
+
+    // 2. Re-pinning moves the item to the front; unpinning is idempotent.
+    assert!(
+        pin(
+            &first.store,
+            user,
+            bot,
+            LibraryPinKind::File,
+            file,
+            true,
+            at(50)
+        )
+        .await
+    );
+    assert_eq!(
+        reader.library_pins(user, bot).await.unwrap(),
+        vec![
+            LibraryPinKey {
+                item_kind: LibraryPinKind::File,
+                item_id: file
+            },
+            LibraryPinKey {
+                item_kind: LibraryPinKind::Page,
+                item_id: page
+            },
+        ]
+    );
+    for _ in 0..2 {
+        assert!(
+            pin(
+                &first.store,
+                user,
+                bot,
+                LibraryPinKind::Page,
+                page,
+                false,
+                at(60)
+            )
+            .await,
+            "unpinning an absent pin still succeeds"
+        );
+    }
+    assert_eq!(
+        reader.library_pins(user, bot).await.unwrap(),
+        vec![LibraryPinKey {
+            item_kind: LibraryPinKind::File,
+            item_id: file
+        }]
+    );
+
+    // 3. The limit counts distinct keys per User and scope: the 51st new key
+    //    is refused and nothing is written, a re-pin at the limit still works,
+    //    and unpinning frees a slot.
+    for index in 1..MAX_LIBRARY_PINS_PER_SCOPE {
+        assert!(
+            pin(
+                &first.store,
+                user,
+                board,
+                LibraryPinKind::File,
+                Id::new(),
+                true,
+                at(100 + index as i64)
+            )
+            .await
+        );
+    }
+    assert_eq!(
+        reader.library_pins(user, board).await.unwrap().len(),
+        MAX_LIBRARY_PINS_PER_SCOPE
+    );
+    let late = Id::new();
+    assert!(
+        !pin(
+            &first.store,
+            user,
+            board,
+            LibraryPinKind::Page,
+            late,
+            true,
+            at(500)
+        )
+        .await,
+        "a new pin past the limit is refused"
+    );
+    assert!(
+        !reader
+            .library_pins(user, board)
+            .await
+            .unwrap()
+            .iter()
+            .any(|pin| pin.item_id == late),
+        "the refused pin wrote nothing"
+    );
+    assert!(
+        pin(
+            &first.store,
+            user,
+            board,
+            LibraryPinKind::File,
+            file,
+            true,
+            at(600)
+        )
+        .await,
+        "re-pinning an existing key at the limit succeeds"
+    );
+    assert!(
+        pin(
+            &first.store,
+            user,
+            board,
+            LibraryPinKind::File,
+            file,
+            false,
+            at(700)
+        )
+        .await
+    );
+    assert!(
+        pin(
+            &first.store,
+            user,
+            board,
+            LibraryPinKind::Page,
+            late,
+            true,
+            at(800)
+        )
+        .await,
+        "an unpin frees a slot"
+    );
+    assert_eq!(
+        reader.library_pins(user, board).await.unwrap().len(),
+        MAX_LIBRARY_PINS_PER_SCOPE
+    );
+
+    // 4. Another Space never sees these pins, and a rebuild keeps them.
+    assert!(
+        second
+            .store
+            .reader()
+            .library_pins(user, bot)
+            .await
+            .unwrap()
+            .is_empty(),
+        "pins are isolated by Space"
+    );
+    first.store.rebuild_projections().await.unwrap();
+    assert_eq!(
+        reader.library_pins(user, bot).await.unwrap().len(),
+        1,
+        "pins are stored beside the record, not projected from it"
+    );
+}
+
+/// Page title search matches case-insensitively on SQLite and PostgreSQL,
+/// takes a LIKE pattern literally, and honors the Conversation and update
+/// window; the caller still applies the search fold and the Page ACL.
+async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let report = Id::new();
+    let notes = Id::new();
+    let wild = Id::new();
+    let umlaut = Id::new();
+    let other_chat_page = Id::new();
+    let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "page-search:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Search"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    for (page, source_chat, title, seconds) in [
+        (report, group, "Quarterly Report", 10),
+        (notes, group, "quarterly notes", 20),
+        (wild, group, "100%_done checklist", 30),
+        (umlaut, group, "Übersicht Plan", 50),
+        (other_chat_page, chat, "Quarterly private", 40),
+    ] {
+        fixture
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("page-search:{page}"),
+                    vec![
+                        EventDraft::new(
+                            EventKind::PageCreated,
+                            Author::Bot(bot),
+                            json!({
+                                "page": page,
+                                "owner": owner,
+                                "bot": bot,
+                                "source_chat": source_chat,
+                                "title": title,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(at(seconds)),
+            )
+            .await
+            .unwrap();
+    }
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+    let ids = |pages: Vec<neha::surface::PageView>| {
+        pages.into_iter().map(|page| page.id).collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        ids(reader
+            .search_pages("quarterly", None, None, None)
+            .await
+            .unwrap()),
+        vec![other_chat_page, notes, report],
+        "case-insensitive substring, newest update first"
+    );
+    assert_eq!(
+        ids(reader
+            .search_pages("quarterly", Some(group), None, None)
+            .await
+            .unwrap()),
+        vec![notes, report],
+        "the Conversation filter narrows the read"
+    );
+    assert_eq!(
+        ids(reader
+            .search_pages("quarterly", None, Some(at(15)), Some(at(35)))
+            .await
+            .unwrap()),
+        vec![notes],
+        "the update window is inclusive on both ends"
+    );
+    assert_eq!(
+        ids(reader.search_pages("%_", None, None, None).await.unwrap()),
+        vec![wild],
+        "a LIKE wildcard in the needle is matched literally"
+    );
+    assert!(
+        reader
+            .search_pages("missing", None, None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        ids(reader
+            .search_pages("übersicht", None, None, None)
+            .await
+            .unwrap())
+        .contains(&umlaut),
+        "the store never misses a non-ASCII title; the caller's fold decides"
+    );
+}
+
 /// Message search (short <3-char and >=3-char FTS5 vs LIKE), SQL wildcard
 /// escaping, conversation history author filters, and File search + carrier
 /// resolution agree identically on SQLite and PostgreSQL.
@@ -8035,6 +8420,10 @@ macro_rules! contract_tests {
             contract_case!(projection_reads_serve_every_file_of_a_message);
 
             contract_case!(page_public_links_follow_their_events_and_their_page);
+
+            contract_case!(library_pins_round_trip_cap_and_scope_isolation);
+
+            contract_case!(search_pages_matches_titles_case_insensitively);
 
             contract_case!(search_messages_and_files_respect_escapes_and_filters);
 

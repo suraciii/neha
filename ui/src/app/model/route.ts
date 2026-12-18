@@ -8,14 +8,19 @@ import type { Accessor } from "solid-js";
 import { createEffect, createSignal, createTrackedEffect, onCleanup, onSettled } from "solid-js";
 import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
-import { COMPUTER_PANEL_MEDIA, type GroupMembersRequest, requestGroupView } from "@/pages/chat";
+import {
+  COMPUTER_PANEL_MEDIA,
+  type GroupMembersRequest,
+  requestGroupView,
+  requestPageOpen,
+} from "@/pages/chat";
 import type { PluginsTab } from "@/pages/library";
 import {
   effectiveSettingsSection,
   normalizeSettingsSection,
   type SettingsSection,
 } from "@/pages/settings";
-import type { Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
+import type { BoardView, Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import type { BoardFocus, BoardFocusRequest } from "@/shared/lib/domain";
@@ -112,6 +117,14 @@ export interface RouteChat {
 export interface RouteDeps {
   chat: () => RouteChat;
   chatState: ChatState;
+  // Every Board the reader can see. A Page result names its Board in `place`,
+  // and the Boards list is what tells a Board apart from a container that is
+  // gone.
+  boards: () => BoardView[];
+  // Opens a Page whose Chat, Group, or Board this page cannot open: its Bot
+  // and container are gone and the Space keeps it read-only. The shell's own
+  // viewer shows it, so no result is a dead link.
+  showPage: (page: string) => void;
   // The Hosted Space's directory name, or null while its read is on its way
   // and for a Local Space. The window title names the Space this browser
   // serves, so it follows this as well as the desktop shell's label.
@@ -798,9 +811,32 @@ export function createRoute(deps: RouteDeps) {
       void chat().selectGroup(group, null, result.message);
       return true;
     }
-    if (found !== undefined) {
+    if (found !== undefined && (kind === "message" || kind === "file")) {
       leaveSearchForChat(found.id);
       void chat().selectChat(found, null, result.message);
+      return true;
+    }
+    // A Page opens in the viewer of the conversation that holds it, or of the
+    // Board it was authored in; a Page whose Chat, Group, and Board are all
+    // gone opens in the shell's own viewer rather than nowhere.
+    if (kind === "page") {
+      if (group !== undefined) {
+        requestPageOpen(group.id, result.id);
+        leaveSearchForChat(group.id);
+        void chat().selectGroup(group, null, null);
+        return true;
+      }
+      if (found !== undefined) {
+        requestPageOpen(found.id, result.id);
+        leaveSearchForChat(found.id);
+        void chat().selectChat(found, null, null);
+        return true;
+      }
+      if (place !== null && deps.boards().some((known) => known.board === place)) {
+        leaveSearchForBoard(place, { tab: "library", page: result.id });
+        return true;
+      }
+      deps.showPage(result.id);
       return true;
     }
     // A place that is neither a Chat nor a Group can be a Board whose list has

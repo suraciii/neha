@@ -42,6 +42,8 @@ import type {
   IndexEntryView,
   InFlightMode,
   InstalledPackage,
+  LibraryPinKey,
+  LibraryPinKind,
   LocalExecutionPolicy,
   McpAppCallResult,
   McpAppResourceResult,
@@ -1865,6 +1867,16 @@ export const space = {
   pageRenames: [] as { page: string; title: string }[],
   pageSharings: [] as { page: string; access: PageAccess }[],
   pageDeletes: [] as string[],
+  // The reader's Library pins as the Space keeps them, by `account:scope`, so
+  // they survive a reload the way a browser preference did not.
+  libraryPins: {} as Record<string, LibraryPinKey[]>,
+  // The pin writes the client sent, in order.
+  libraryPinSets: [] as {
+    scope: string;
+    item_kind: LibraryPinKind;
+    item_id: string;
+    pinned: boolean;
+  }[],
   messages: [] as Message[],
   otherMessages: [] as Message[],
   // What a `search` command answers, by the words the surface sent. The
@@ -2265,6 +2277,8 @@ export const space = {
     space.pageRenames = [];
     space.pageSharings = [];
     space.pageDeletes = [];
+    space.libraryPins = {};
+    space.libraryPinSets = [];
     space.messages = [];
     space.otherMessages = [];
     space.searchAnswers = {};
@@ -3522,8 +3536,77 @@ export class FakeCommands {
         const files = space.files.filter(
           (file) => file.author.kind === "bot" && file.author.id === asked.bot,
         );
-        const answer: PageLibraryView = { bot: asked.bot, pages, files };
+        // The Space names only the pins whose item the caller may still read.
+        const pins = (space.libraryPins[`${space.account.id}:${asked.bot}`] ?? []).filter((pin) =>
+          pin.item_kind === "page"
+            ? pages.some((page) => page.id === pin.item_id)
+            : files.some((file) => file.id === pin.item_id),
+        );
+        const answer: PageLibraryView = { bot: asked.bot, pages, files, pins };
         return answer satisfies CommandResultMap["page_library"];
+      }
+      case "library_pin_set": {
+        const asked = args as {
+          scope: string;
+          item_kind: LibraryPinKind;
+          item_id: string;
+          pinned: boolean;
+        };
+        if (space.refuse.library_pin_set) throw space.refuse.library_pin_set;
+        space.libraryPinSets.push({ ...asked });
+        const bots = [space.bot, space.otherBot, ...space.extraBots];
+        const botScope = bots.some((bot) => bot.id === asked.scope);
+        const boardScope = space.boards.some((board) => board.board === asked.scope);
+        if (!botScope && !boardScope) throw refuseCommand("not_found", "no such Library");
+        const key = `${space.account.id}:${asked.scope}`;
+        const current = space.libraryPins[key] ?? [];
+        if (asked.pinned) {
+          // Pinning names an item the caller may read in that Library; unpinning
+          // always works, even for an item that is gone.
+          const library = space.boardLibraries[asked.scope];
+          const visible = botScope
+            ? asked.item_kind === "page"
+              ? space.pages.some(
+                  (page) =>
+                    page.id === asked.item_id &&
+                    page.bot === asked.scope &&
+                    space.pagePrivate[page.id] !== true,
+                )
+              : space.files.some(
+                  (file) =>
+                    file.id === asked.item_id &&
+                    file.author.kind === "bot" &&
+                    file.author.id === asked.scope,
+                )
+            : asked.item_kind === "page"
+              ? (library?.pages.some((page) => page.id === asked.item_id) ?? false)
+              : (library?.files.some((file) => file.id === asked.item_id) ?? false);
+          if (!visible) throw refuseCommand("not_found", "no such item in this Library");
+          if (current.length >= 50) {
+            throw refuseCommand("invalid_argument", "a reader may pin 50 items in one Library");
+          }
+          if (
+            !current.some(
+              (pin) => pin.item_kind === asked.item_kind && pin.item_id === asked.item_id,
+            )
+          ) {
+            space.libraryPins[key] = [
+              ...current,
+              { item_kind: asked.item_kind, item_id: asked.item_id },
+            ];
+          }
+        } else {
+          space.libraryPins[key] = current.filter(
+            (pin) => pin.item_kind !== asked.item_kind || pin.item_id !== asked.item_id,
+          );
+        }
+        return {
+          user: space.account.id,
+          scope: asked.scope,
+          item_kind: asked.item_kind,
+          item_id: asked.item_id,
+          pinned: asked.pinned,
+        } satisfies CommandResultMap["library_pin_set"];
       }
       case "page_rename": {
         const asked = args as { page: string; title: string };

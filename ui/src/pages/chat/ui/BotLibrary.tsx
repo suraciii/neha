@@ -1,6 +1,7 @@
 // A Bot's Library: the Pages it hosts and the Files it delivered in Chats the
-// reader may read, narrowed by kind and grouped by when the Space last reported
-// them. A pin is the reader's own preference and stays in this browser.
+// reader may read, narrowed by kind, found by name, and grouped by when the
+// Space last reported them. A pin is the reader's own choice, and the Space
+// keeps it, so it follows the reader to every device.
 
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type {
@@ -13,7 +14,7 @@ import type {
   PageSummary,
   User,
 } from "@/shared/api";
-import { formatBytes } from "@/shared/api";
+import { ApiError, formatBytes, ProtocolError } from "@/shared/api";
 import {
   openSpaceFileInDesktop,
   saveSpaceFileAsInDesktop,
@@ -25,9 +26,11 @@ import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
 import Icon from "@/shared/ui/Icon";
 import PageViewer from "@/shared/ui/PageViewer";
+import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./BotLibrary.css";
 import {
+  clearLegacyPins,
   fileDownloadUrl,
   filterLibrary,
   groupLibrary,
@@ -37,9 +40,11 @@ import {
   type LibraryFilter,
   type LibraryItem,
   libraryItems,
+  pinKey,
+  pinOfKey,
   pinStorageKey,
-  readPins,
-  writePins,
+  readLegacyPins,
+  searchLibrary,
 } from "../model/library";
 
 interface BotLibraryProps {
@@ -71,13 +76,38 @@ function desktopFiles(): boolean {
 
 type LibraryStatus = "loading" | "ready" | "failed";
 
+// A refused pin is final when the item is gone or the scope is full. A closed
+// connection, timeout, or server failure keeps the legacy entry for the next
+// open instead of silently dropping it.
+function definitivePinRefusal(reason: unknown): boolean {
+  if (reason instanceof ProtocolError) {
+    return (
+      reason.certain &&
+      (reason.code === "not_found" ||
+        reason.code === "invalid_argument" ||
+        reason.code === "conflict")
+    );
+  }
+  return (
+    reason instanceof ApiError &&
+    reason.status >= 400 &&
+    reason.status < 500 &&
+    reason.status !== 408 &&
+    reason.status !== 429
+  );
+}
+
 export default function BotLibrary(props: BotLibraryProps) {
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   const [answer, setAnswer] = createSignal<PageLibraryView | null>(null);
   const [status, setStatus] = createSignal<LibraryStatus>("loading");
   const [error, setError] = createSignal<string | null>(null);
   const [filter, setFilter] = createSignal<LibraryFilter>("all");
+  const [query, setQuery] = createSignal("");
+  // The reader's pins as the Space last named them, by item key. A toggle
+  // shows at once and the Space confirms it; a refusal puts the row back.
   const [pins, setPins] = createSignal<ReadonlySet<string>>(new Set());
+  const [pinError, setPinError] = createSignal<string | null>(null);
   // What the shell said about the last File action, when it has something to
   // say: a revealed executable, or a failure it could explain.
   const [fileNotice, setFileNotice] = createSignal<string | null>(null);
@@ -98,8 +128,12 @@ export default function BotLibrary(props: BotLibraryProps) {
   // switch bumps it so a late answer cannot unlock or speak for the next Bot.
   let actionGeneration = 0;
   // The Bot the Library currently shows, so opening another Bot starts from its
-  // own pins and its own rows. The first effect run is what reads the pins.
+  // own rows. The first effect run is also what carries an earlier build's
+  // browser pins over to the Space.
   let shownBot: string | null = null;
+  // Pin writes in flight. While one is, a read that lands keeps the optimistic
+  // pins rather than answering about the state before the write.
+  let pinWrites = 0;
   // Where the row's pin control lives after a pin moves its row to another
   // group, so a keyboard's focus follows the same item.
   let root: HTMLDivElement | undefined;
@@ -107,24 +141,65 @@ export default function BotLibrary(props: BotLibraryProps) {
   createEffect(
     () => ({
       bot: props.bot.id,
+      account: props.account.id,
       pages: props.pageEvents,
       files: props.fileEvents,
       commands: props.commands,
     }),
-    ({ bot, commands }) => {
+    ({ bot, account, commands }) => {
       if (bot !== shownBot) {
         shownBot = bot;
         actionGeneration += 1;
         setOpenPage(null);
         setAnswer(null);
         setFilter("all");
+        setQuery("");
         setFileNotice(null);
         setBusyFile(null);
-        setPins(untrack(() => readPins(pinStorageKey(props.account.id, bot))));
+        setPins(new Set<string>());
+        setPinError(null);
+        // The carry-over runs beside the first read, so the rows land as soon
+        // as ever; a read that answered before the Space received the pins is
+        // repeated, and then names them.
+        void carryOverLegacyPins(bot, commands, account).then((carried) => {
+          if (carried && shownBot === bot) void load(bot, commands);
+        });
       }
       void load(bot, commands);
     },
   );
+
+  // An earlier build kept the reader's pins in this browser alone. The first
+  // open of each Bot hands them to the Space once and forgets the local copy,
+  // silently: a pin the Space refuses (an item it no longer lists) is simply
+  // not carried over, and nothing here ever interrupts the reader. Answers
+  // whether the browser kept anything to carry over.
+  async function carryOverLegacyPins(
+    bot: string,
+    commands: Commands,
+    account: string,
+  ): Promise<boolean> {
+    const key = pinStorageKey(account, bot);
+    const legacy = readLegacyPins(key);
+    if (legacy === null) return false;
+    let complete = true;
+    for (const entry of legacy) {
+      const pin = pinOfKey(entry);
+      if (pin === null) continue;
+      try {
+        await commands.command("library_pin_set", { scope: bot, ...pin, pinned: true });
+      } catch (reason) {
+        // A refused item is not carried over, but a transient transport or
+        // Space failure must keep the local copy for the next open to retry.
+        if (!definitivePinRefusal(reason)) {
+          complete = false;
+          break;
+        }
+      }
+    }
+    if (complete) clearLegacyPins(key);
+    return true;
+  }
 
   async function load(bot = props.bot.id, commands = props.commands) {
     const gen = ++generation;
@@ -138,6 +213,10 @@ export default function BotLibrary(props: BotLibraryProps) {
       const next = await commands.command("page_library", { bot });
       if (gen !== generation || next.bot !== bot) return;
       setAnswer(next);
+      // An answer from before pins existed names none.
+      if (pinWrites === 0) {
+        setPins(new Set((Array.isArray(next.pins) ? next.pins : []).map(pinKey)));
+      }
       setStatus("ready");
     } catch (reason) {
       if (gen !== generation) return;
@@ -150,30 +229,68 @@ export default function BotLibrary(props: BotLibraryProps) {
     props.soloLocal && filter() === "shared" ? "all" : filter();
   const filters = () => LIBRARY_FILTERS.filter((value) => !(props.soloLocal && value === "shared"));
 
-  const items = createMemo(() => {
-    const current = answer();
-    if (current === null) return [];
-    return filterLibrary(
-      libraryItems(current.pages, current.files),
-      activeFilter(),
-      props.account.id,
-    );
-  });
+  // The items the narrowing and the words both keep.
+  const items = createMemo(() =>
+    searchLibrary(
+      filterLibrary(
+        libraryItems(answer()?.pages ?? [], answer()?.files ?? []),
+        activeFilter(),
+        props.account.id,
+      ),
+      query(),
+    ),
+  );
 
   const groups = createMemo(() => groupLibrary(items(), pins()));
+  const hasItems = () => {
+    const current = answer();
+    return current !== null && (current.pages.length > 0 || current.files.length > 0);
+  };
 
-  function togglePin(item: LibraryItem, target: HTMLElement) {
+  async function togglePin(item: LibraryItem, target: HTMLElement) {
     const key = itemKey(item);
     const hadFocus = document.activeElement === target;
-    const next = new Set(pins());
-    if (next.has(key)) next.delete(key);
+    const before = pins();
+    const wasPinned = before.has(key);
+    const next = new Set(before);
+    if (wasPinned) next.delete(key);
     else next.add(key);
-    setPins(next);
-    writePins(pinStorageKey(props.account.id, props.bot.id), next);
-    if (hadFocus) {
+    const bot = props.bot.id;
+    // The row moves to another group at once; the keyboard follows the same
+    // pin, and follows it back if the Space refuses.
+    const followPin = () => {
+      if (!hadFocus) return;
       queueMicrotask(() => {
         root?.querySelector<HTMLElement>(`[data-pin-key="${key}"]`)?.focus();
       });
+    };
+    setPins(next);
+    setPinError(null);
+    followPin();
+    pinWrites += 1;
+    try {
+      await props.commands.command("library_pin_set", {
+        scope: bot,
+        item_kind: item.kind,
+        item_id: item.id,
+        pinned: !wasPinned,
+      });
+    } catch (reason) {
+      // The Space keeps the pin, so its refusal puts the row back where it was.
+      if (props.bot.id === bot) {
+        setPins((current) => {
+          const next = new Set(current);
+          if (next.has(key) === !wasPinned) {
+            if (wasPinned) next.add(key);
+            else next.delete(key);
+          }
+          return next;
+        });
+        setPinError(messageFor(reason));
+        followPin();
+      }
+    } finally {
+      pinWrites -= 1;
     }
   }
 
@@ -374,7 +491,7 @@ export default function BotLibrary(props: BotLibraryProps) {
             name: itemName(item),
           })}
           data-pin-key={itemKey(item)}
-          onClick={(event) => togglePin(item, event.currentTarget)}
+          onClick={(event) => void togglePin(item, event.currentTarget)}
         >
           <Icon name="pin" size="sm" />
         </button>
@@ -385,19 +502,32 @@ export default function BotLibrary(props: BotLibraryProps) {
   return (
     <>
       <div class="bot-library" ref={root}>
-        <SegmentedControl<LibraryFilter>
-          class="bot-library__filters"
-          label={t("bot.library.filters")}
-          value={activeFilter()}
-          items={filters().map((value) => ({
-            value,
-            label: t(`bot.library.filter.${value}`),
-          }))}
-          onChange={setFilter}
-        />
+        <div class="bot-library__tools">
+          <Show when={hasItems()}>
+            <SearchInput
+              class="bot-library__search"
+              size="sm"
+              ariaLabel={t("bot.library.search")}
+              placeholder={t("bot.library.search")}
+              value={query()}
+              onInput={setQuery}
+            />
+          </Show>
+          <SegmentedControl<LibraryFilter>
+            class="bot-library__filters"
+            label={t("bot.library.filters")}
+            value={activeFilter()}
+            items={filters().map((value) => ({
+              value,
+              label: t(`bot.library.filter.${value}`),
+            }))}
+            onChange={setFilter}
+          />
+        </div>
         <Show when={fileNotice()}>
           <Banner tone="info">{fileNotice()}</Banner>
         </Show>
+        <Show when={pinError()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
 
         {/* `answer` is the read that succeeded. Until one lands, a refusal has
             nothing to sit beside, so it takes the whole surface. */}
@@ -429,7 +559,13 @@ export default function BotLibrary(props: BotLibraryProps) {
             when={groups().length > 0}
             fallback={
               <p class="bot-library__empty" role="status">
-                {t(activeFilter() === "all" ? "bot.library.empty" : "bot.library.empty.filter")}
+                {t(
+                  query().trim() !== ""
+                    ? "bot.library.empty.search"
+                    : activeFilter() === "all"
+                      ? "bot.library.empty"
+                      : "bot.library.empty.filter",
+                )}
               </p>
             }
           >

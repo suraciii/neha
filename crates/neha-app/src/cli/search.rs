@@ -1,7 +1,7 @@
 //! The `neha search` command.
 
 use anyhow::{Context as _, Result};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use neha::id::Id;
 use neha::record::Author;
 use neha::surface::{CommandCall, Search, SearchKind, SearchResult, SearchResults};
@@ -13,16 +13,19 @@ use crate::client::{self, Credential};
 pub(super) struct SearchCommand {
     /// The words to look for.
     query: String,
-    /// Only this Chat's Messages and Files.
+    /// Only this kind of match.
+    #[arg(long, value_enum)]
+    kind: Option<SearchKindFilter>,
+    /// Only this Chat's Messages, Files, and Pages.
     #[arg(long)]
     chat: Option<Id>,
-    /// Only this Group's Messages and Files.
+    /// Only this Group's Messages, Files, and Pages.
     #[arg(long, conflicts_with = "chat")]
     group: Option<Id>,
-    /// Only this Board's Messages, Files and Canvas.
+    /// Only this Board's Messages, Files, Pages, and Canvas.
     #[arg(long, conflicts_with_all = ["chat", "group", "bot"])]
     board: Option<Id>,
-    /// Only this Bot's Chat, and the Bot itself.
+    /// Only this Bot's Chat, the Bot itself, and its Pages.
     #[arg(long)]
     bot: Option<Id>,
     /// Only Messages that carry a File.
@@ -39,9 +42,36 @@ pub(super) struct SearchCommand {
     older: bool,
 }
 
+/// The one kind of match `neha search --kind` keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum SearchKindFilter {
+    Message,
+    File,
+    Page,
+    Bot,
+    Group,
+    Board,
+    Canvas,
+}
+
+impl From<SearchKindFilter> for SearchKind {
+    fn from(kind: SearchKindFilter) -> Self {
+        match kind {
+            SearchKindFilter::Message => Self::Message,
+            SearchKindFilter::File => Self::File,
+            SearchKindFilter::Page => Self::Page,
+            SearchKindFilter::Bot => Self::Bot,
+            SearchKindFilter::Group => Self::Group,
+            SearchKindFilter::Board => Self::Board,
+            SearchKindFilter::Canvas => Self::Canvas,
+        }
+    }
+}
+
 pub(super) async fn run(command: SearchCommand) -> Result<()> {
     let SearchCommand {
         query,
+        kind,
         chat,
         group,
         board,
@@ -65,12 +95,19 @@ pub(super) async fn run(command: SearchCommand) -> Result<()> {
         }),
     )
     .await?;
-    if result.groups.is_empty() {
+    // The wire Search asks every kind at once; `--kind` keeps one group of
+    // that answer, so the Space reads once and the output shows one kind.
+    let groups: Vec<_> = result
+        .groups
+        .into_iter()
+        .filter(|group| kind.is_none_or(|kind| group.kind == SearchKind::from(kind)))
+        .collect();
+    if groups.is_empty() {
         println!("No matches.");
         return Ok(());
     }
     let mut more = false;
-    for group in &result.groups {
+    for group in &groups {
         println!("{}", search_heading(group.kind));
         for row in &group.results {
             println!("{}", search_row(group.kind, row));
@@ -102,6 +139,7 @@ fn search_heading(kind: SearchKind) -> &'static str {
     match kind {
         SearchKind::Message => "Messages",
         SearchKind::File => "Files",
+        SearchKind::Page => "Pages",
         SearchKind::Bot => "Bots",
         SearchKind::Group => "Groups",
         SearchKind::Board => "Boards",
@@ -128,6 +166,7 @@ fn search_row(kind: SearchKind, row: &SearchResult) -> String {
     let line = match kind {
         SearchKind::Message => format!("  [{at}] {author} in Chat {place}: {snippet}"),
         SearchKind::File => format!("  {title} (File {id})  {author} in Chat {place}  [{at}]"),
+        SearchKind::Page => format!("  {title} (Page {id})  {author} in Chat {place}  [{at}]"),
         SearchKind::Bot => format!("  {title} (Bot {id})  Chat {place}  created {at}"),
         SearchKind::Group => format!("  {title} (Group {id})  created {at}"),
         SearchKind::Board => format!("  {title} (Board {id})  created {at}"),
@@ -144,8 +183,60 @@ fn search_row(kind: SearchKind, row: &SearchResult) -> String {
 mod tests {
     use clap::Parser as _;
     use neha::id::Id;
+    use neha::time::Timestamp;
+
+    use super::{Author, SearchKind, SearchKindFilter, SearchResult, search_heading, search_row};
 
     use super::super::{Cli, Top};
+
+    #[test]
+    fn search_kind_filter_parses() {
+        for (word, kind) in [
+            ("message", SearchKindFilter::Message),
+            ("file", SearchKindFilter::File),
+            ("page", SearchKindFilter::Page),
+            ("bot", SearchKindFilter::Bot),
+            ("group", SearchKindFilter::Group),
+            ("board", SearchKindFilter::Board),
+            ("canvas", SearchKindFilter::Canvas),
+        ] {
+            let command = Cli::try_parse_from(["neha", "search", "budget", "--kind", word])
+                .unwrap()
+                .command;
+            let Top::Search(command) = command else {
+                panic!("expected search");
+            };
+            assert_eq!(command.kind, Some(kind), "--kind {word}");
+        }
+        let refused = Cli::try_parse_from(["neha", "search", "budget", "--kind", "widget"]);
+        assert!(refused.is_err(), "an unknown kind is refused");
+    }
+
+    #[test]
+    fn a_page_row_names_its_title_place_bot_and_update() {
+        assert_eq!(search_heading(SearchKind::Page), "Pages");
+        let page = Id::new();
+        let chat = Id::new();
+        let bot = Id::new();
+        let at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let row = search_row(
+            SearchKind::Page,
+            &SearchResult {
+                id: page,
+                place: Some(chat),
+                message: None,
+                title: Some("Quarterly Review".to_owned()),
+                snippet: None,
+                author: Some(Author::Bot(bot)),
+                acting: None,
+                at: Some(at),
+            },
+        );
+        assert_eq!(
+            row,
+            format!("  Quarterly Review (Page {page})  bot {bot} in Chat {chat}  [{at}]")
+        );
+    }
 
     #[test]
     fn search_group_filter_parses() {

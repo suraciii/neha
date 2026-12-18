@@ -5,6 +5,8 @@ import type { Account, BoardView, Bot, FileSummary, GroupRole, TaskView } from "
 export interface BoardFocus {
   message?: string | null;
   file?: string | null;
+  // Open one Page of the Board's Library in the Page viewer.
+  page?: string | null;
   task?: string | null;
   // Open the Board's personal-request queue, optionally focusing one request.
   requests?: boolean;

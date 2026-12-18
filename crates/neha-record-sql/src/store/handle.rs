@@ -244,6 +244,23 @@ impl Store {
             .await
     }
 
+    /// Pins or unpins one File or Page in a User's Library scope.
+    ///
+    /// Returns `false` only when a new pin would exceed the per-scope limit.
+    pub async fn set_library_pin(
+        &self,
+        user: Id,
+        scope: Id,
+        item_kind: neha::surface::LibraryPinKind,
+        item_id: Id,
+        pinned: bool,
+        pinned_at: neha::time::Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .set_library_pin(user, scope, item_kind, item_id, pinned, pinned_at)
+            .await
+    }
+
     /// Claims a command identifier before an idempotent effect runs.
     pub async fn claim_command(
         &self,
@@ -1114,6 +1131,18 @@ impl RecordBackend for Store {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         self.backend
             .record_command_result(command, fingerprint, result)
+    }
+    fn set_library_pin(
+        &self,
+        user: Id,
+        scope: Id,
+        item_kind: neha::surface::LibraryPinKind,
+        item_id: Id,
+        pinned: bool,
+        pinned_at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.backend
+            .set_library_pin(user, scope, item_kind, item_id, pinned, pinned_at)
     }
     fn continuation(
         &self,

@@ -1014,6 +1014,7 @@ impl State {
                 | neha::tool::LIST_MEMORIES
                 | neha::tool::SEARCH_HISTORY
                 | neha::tool::READ_HISTORY
+                | neha::tool::LIBRARY_SEARCH
                 | neha::tool::GROUP_READ
                 | neha::tool::GROUP_SEARCH
                 | neha::tool::CANVAS_READ

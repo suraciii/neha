@@ -521,3 +521,118 @@ async fn a_subagent_reads_history_but_cannot_write_memory() {
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_search_finds_the_bots_own_pages_and_files_without_an_approval() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        tool("library_search", json!({"query": "q3"})),
+        tool("library_search", json!({"kind": "file"})),
+        text("The report is in the Library."),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let acting = {
+        let state = running.test_fields().state.read().unwrap();
+        state.bots[&bot].owner
+    };
+    // The Bot delivered a Page and a File to its Chat through its own run
+    // token, as a real Run does.
+    let run = running.queue_run_for_test(bot, chat, acting);
+    let bot_token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let client = crate::server::http_client().clone();
+    let saved: Value = client
+        .post(format!("{}/api/bot/pages", running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Q3 report".to_owned()),
+        ])
+        .bearer_auth(&bot_token)
+        .body("<h1>Q3</h1>")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page: Id = serde_json::from_value(saved["page"].clone()).unwrap();
+    let uploaded: Value = client
+        .post(format!("{}/api/bot/files", running.url()))
+        .query(&[("name", "notes.md"), ("media_type", "text/markdown")])
+        .bearer_auth(&bot_token)
+        .body("notes")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+
+    let sent = send(&mut socket, chat, "find the report").await;
+    assert_eq!(sent["status"], "succeeded", "{sent}");
+    let run: Id = serde_json::from_value(sent["run"].clone()).unwrap();
+    let requests = recorded.lock().unwrap().clone();
+    let names = |request: &Value| -> Vec<String> {
+        request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(
+        names(&requests[0]).contains(&"library_search".to_owned()),
+        "the tool is offered: {:?}",
+        names(&requests[0])
+    );
+    let answers: Vec<Value> = tool_texts(requests.last().unwrap())
+        .iter()
+        .map(|text| serde_json::from_str(text).expect("a library answer is a JSON array"))
+        .collect();
+    assert_eq!(answers.len(), 2, "both calls were answered: {answers:?}");
+
+    // A query matches the Page title and names the Chat it lives in.
+    let found = answers[0].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["id"], json!(page));
+    assert_eq!(found[0]["kind"], "page");
+    assert_eq!(found[0]["title"], "Q3 report");
+    assert_eq!(found[0]["version"], 1);
+    assert_eq!(found[0]["chat_id"], json!(chat));
+    assert_eq!(found[0]["media_type"], "text/html");
+
+    // A kind filter lists the File the Bot delivered.
+    let files = answers[1].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0]["id"], json!(file));
+    assert_eq!(files[0]["kind"], "file");
+    assert_eq!(files[0]["title"], "notes.md");
+    assert!(files[0].get("version").is_none(), "{files:?}");
+
+    // The tool asks nothing and records no Action.
+    let asked = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalList { chat: Some(chat) },
+    )
+    .await;
+    assert!(asked.as_array().unwrap().is_empty(), "{asked}");
+    let shown = show_run(&mut socket, run).await;
+    assert!(
+        shown["actions"].as_array().unwrap().is_empty(),
+        "library_search records no action: {shown}"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

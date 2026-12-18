@@ -4418,6 +4418,8 @@ async fn upgrades_a_version_fifty_four_database_to_schema_fifty_five_and_adds_me
 
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    // The direct upgrade window is N-2: a source older than that keeps its
+    // reader gate so an old build cannot silently read the newer schema.
     assert_eq!(
         min_reader_version(&mut connection).await,
         if 54 >= SCHEMA_VERSION - 2 {
@@ -4654,4 +4656,109 @@ async fn upgrades_a_version_fifty_six_database_to_schema_fifty_seven_backfilling
 
     // Re-running migrate is a clean idempotent no-op.
     migrate(&mut connection).await.unwrap();
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_seven_database_to_schema_fifty_eight_and_adds_library_pins() {
+    async fn pin_shape(
+        connection: &mut SqliteConnection,
+    ) -> (Vec<(String, String, i64, i64)>, String) {
+        let columns: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT name, type, \"notnull\", pk FROM pragma_table_info('library_pins') ORDER BY cid",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let ddl: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'library_pins'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        (
+            columns,
+            ddl.split_whitespace().collect::<Vec<_>>().join(" "),
+        )
+    }
+
+    let mut fresh = connection().await;
+    migrate(&mut fresh).await.unwrap();
+    let (fresh_columns, fresh_ddl) = pin_shape(&mut fresh).await;
+    assert_eq!(
+        fresh_columns,
+        vec![
+            ("user_id".to_owned(), "TEXT".to_owned(), 1, 1),
+            ("scope_id".to_owned(), "TEXT".to_owned(), 1, 2),
+            ("item_kind".to_owned(), "TEXT".to_owned(), 1, 3),
+            ("item_id".to_owned(), "TEXT".to_owned(), 1, 4),
+            ("pinned_at".to_owned(), "INTEGER".to_owned(), 1, 0),
+        ],
+        "a fresh schema carries the library_pins preference table"
+    );
+    assert!(
+        !fresh_ddl.to_ascii_uppercase().contains("WITHOUT ROWID"),
+        "library_pins keeps the standard rowid so the offline migrator can page it: {fresh_ddl}"
+    );
+    let rowid: i64 = sqlx::query_scalar(
+        "INSERT INTO library_pins (user_id, scope_id, item_kind, item_id, pinned_at) \
+         VALUES ('u', 's', 'file', 'f', 1) RETURNING rowid",
+    )
+    .fetch_one(&mut fresh)
+    .await
+    .unwrap();
+    assert_eq!(rowid, 1);
+
+    // Simulate a schema 57 database that predates the pin table, keeping the
+    // pins a User already holds once the table exists again is impossible, so
+    // the upgrade starts it empty.
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+    sqlx::query("DROP TABLE library_pins")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    assert!(
+        !table_exists(&mut legacy, "library_pins").await,
+        "a schema 57 database has no pin table"
+    );
+    sqlx::query("PRAGMA user_version = 57")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '57' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        pin_shape(&mut legacy).await,
+        (fresh_columns.clone(), fresh_ddl.clone()),
+        "the v57 -> v58 upgrade must produce the fresh table shape"
+    );
+
+    // Re-running is idempotent, a pin survives it, and a current-version
+    // database that lost the table is repaired in place.
+    sqlx::query(
+        "INSERT INTO library_pins (user_id, scope_id, item_kind, item_id, pinned_at) \
+         VALUES ('u', 's', 'page', 'p', 2)",
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    let pins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_pins")
+        .fetch_one(&mut legacy)
+        .await
+        .unwrap();
+    assert_eq!(pins, 1, "a repeated migrate keeps the stored pins");
+    sqlx::query("DROP TABLE library_pins")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(pin_shape(&mut legacy).await, (fresh_columns, fresh_ddl));
 }

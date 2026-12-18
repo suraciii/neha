@@ -4,6 +4,10 @@
 //! Each Page has one owner and one author Bot. The client commands change
 //! metadata and access; the Bot shell that writes a Page stays in the parent
 //! module because it is a separate run-token entry point.
+//!
+//! The Library reads and the pin command live here too: a Library is the
+//! readable Pages and Files of one Bot or Board, and a pin is the caller's
+//! own mark on one item of it.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,7 +16,12 @@ use neha::record::{
     Author, EventDraft, EventKind, PageAccess, PageAccessChanged, PageDeleted,
     PagePublicLinkEnabled, PagePublicLinkRevoked, PageRenamed, check_page_title,
 };
-use neha::surface::{PageLibraryView, PagePublicLinkView, PageView};
+use neha::surface::{
+    FileSummary, LibraryPinKey, LibraryPinKind, PageLibraryView, PagePublicLinkView, PageSummary,
+    PageView,
+};
+use neha::time::Timestamp;
+use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
 use rand::Rng as _;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -22,7 +31,8 @@ use crate::identity::Account;
 use crate::state::{HasGrants, StateAccess};
 
 use super::{
-    CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
+    CommandContext, CommandEnvelope, Outcome, append, json_error, recorded_outcome, replay_owned,
+    store_error,
 };
 
 /// The auxiliary-secret name that seals one Page's public-link token.
@@ -621,6 +631,10 @@ pub(crate) async fn board_library(
         .files_page(board, None, neha::surface::MAX_LIBRARY_ITEMS)
         .await
         .map_err(store_error)?;
+    let pins = reader
+        .library_pins(account.id, board)
+        .await
+        .map_err(store_error)?;
     super::read(context.state, |state| {
         state
             .reads_board(board, account.id)
@@ -631,8 +645,53 @@ pub(crate) async fn board_library(
             .take(neha::surface::MAX_LIBRARY_ITEMS)
             .map(|page| crate::store::read::page_summary(page, account.id))
             .collect::<Vec<_>>();
-        Ok(json!(super::responses::BoardLibraryResult { pages, files }))
+        let pins = pins_among(pins, &pages, &files);
+        Ok(json!(super::responses::BoardLibraryResult {
+            pages,
+            files,
+            pins
+        }))
     })
+}
+
+/// Returns whether `account` may read `bot`'s Library.
+///
+/// A Bot's Library is readable to whoever may chat with it, to the readers of
+/// a standalone Board that granted it a role, and to the members of a Group
+/// it belongs to.
+fn bot_library_usable(state: &crate::state::State, bot: Id, account: Id) -> bool {
+    state.can_use_bot(bot, account).is_some()
+        || state.boards.values().any(|board| {
+            board.standalone
+                && board.grants().can_read(account)
+                && board.grants().bot_role(bot).is_some()
+        })
+        || state.groups.values().any(|group| {
+            state.user_in_group(group.id, account)
+                && group
+                    .members
+                    .iter()
+                    .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
+        })
+}
+
+/// Keeps only the pins whose item is in the Library the caller just read.
+///
+/// A pin outlives its item and the caller's access to it, so the stored keys
+/// are filtered against the visible list: a deleted item, one the caller can
+/// no longer read, or one past the list's bound never reaches the client.
+/// The stored order (most recently pinned first) is kept.
+fn pins_among(
+    pins: Vec<LibraryPinKey>,
+    pages: &[PageSummary],
+    files: &[FileSummary],
+) -> Vec<LibraryPinKey> {
+    pins.into_iter()
+        .filter(|pin| match pin.item_kind {
+            LibraryPinKind::Page => pages.iter().any(|page| page.id == pin.item_id),
+            LibraryPinKind::File => files.iter().any(|file| file.id == pin.item_id),
+        })
+        .collect()
 }
 
 /// Lists a Bot's Pages and the Files the caller may read.
@@ -647,24 +706,17 @@ pub(super) async fn page_library(
         .page_library(bot)
         .await
         .map_err(store_error)?;
+    let pins = context
+        .store
+        .reader()
+        .library_pins(account.id, bot)
+        .await
+        .map_err(store_error)?;
     let state = context
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    let usable = state.can_use_bot(bot, account.id).is_some()
-        || state.boards.values().any(|board| {
-            board.standalone
-                && board.grants().can_read(account.id)
-                && board.grants().bot_role(bot).is_some()
-        })
-        || state.groups.values().any(|group| {
-            state.user_in_group(group.id, account.id)
-                && group
-                    .members
-                    .iter()
-                    .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
-        });
-    if !usable {
+    if !bot_library_usable(&state, bot, account.id) {
         return Err(ApiError::not_found("no such Bot"));
     }
     let pages = library
@@ -678,9 +730,164 @@ pub(super) async fn page_library(
         .into_iter()
         .filter(|file| state.reads_container(file.chat, account.id))
         .collect::<Vec<_>>();
+    let pins = pins_among(pins, &pages, &files);
     Ok(Outcome {
         committed: None,
-        result: serde_json::to_value(PageLibraryView { bot, pages, files }).map_err(json_error)?,
+        result: serde_json::to_value(PageLibraryView {
+            bot,
+            pages,
+            files,
+            pins,
+        })
+        .map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// One Library item as the record holds it.
+enum LibraryItem {
+    Page(PageView),
+    File(crate::state::FileView),
+}
+
+/// Checks that `item` is readable right now in the Library `scope` names.
+///
+/// A scope that names a Board is that Board's Library; any other scope is a
+/// Bot's Library and must be usable by the caller (the `page_library` rule).
+/// The item must live in that scope and be readable by the caller: a Page
+/// through its access, a File through the container it was sent to. The
+/// scope settles first, and every refusal answers `not_found`, so a caller
+/// learns neither whether an item exists nor anything about a scope or item
+/// it cannot read.
+async fn check_pinnable(
+    context: &CommandContext<'_>,
+    user: Id,
+    scope: Id,
+    item_kind: LibraryPinKind,
+    item_id: Id,
+) -> Result<(), ApiError> {
+    let board_scope = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.boards.contains_key(&scope) {
+            state
+                .reads_board(scope, user)
+                .ok_or_else(|| ApiError::not_found("no such Board"))?;
+            true
+        } else if bot_library_usable(&state, scope, user) {
+            false
+        } else {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+    };
+    let reader = context.store.reader();
+    let item = match item_kind {
+        LibraryPinKind::Page => reader
+            .page_by_id(item_id)
+            .await
+            .map_err(store_error)?
+            .map(LibraryItem::Page),
+        LibraryPinKind::File => reader
+            .file_by_id(item_id)
+            .await
+            .map_err(store_error)?
+            .map(LibraryItem::File),
+    };
+    let Some(item) = item else {
+        return Err(ApiError::not_found("no such Library item"));
+    };
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let in_scope = match &item {
+        LibraryItem::Page(page) => {
+            if board_scope {
+                page.chat == scope
+            } else {
+                page.bot == scope
+            }
+        }
+        LibraryItem::File(file) => {
+            if board_scope {
+                file.chat == scope
+            } else {
+                file.author == Author::Bot(scope)
+            }
+        }
+    };
+    let readable = match &item {
+        LibraryItem::Page(page) => state.can_read_page(&page.access, page.owner, page.chat, user),
+        LibraryItem::File(file) => state.reads_container(file.chat, user),
+    };
+    if !in_scope || !readable {
+        return Err(ApiError::not_found("no such Library item"));
+    }
+    Ok(())
+}
+
+/// Pins or unpins one File or Page in the caller's own Library scope.
+///
+/// A pin is the caller's own row and appends no event; the command result is
+/// the record's idempotency receipt. Unpinning needs no visibility, so a
+/// User can always drop a pin whose item was deleted or whose access went
+/// away. Pinning checks the scope and the item first. The store refuses a
+/// new pin past [`MAX_LIBRARY_PINS_PER_SCOPE`] for the caller and scope.
+pub(super) async fn library_pin_set(
+    envelope: CommandEnvelope<'_>,
+    scope: Id,
+    item_kind: LibraryPinKind,
+    item_id: Id,
+    pinned: bool,
+) -> Result<Outcome, ApiError> {
+    let CommandEnvelope {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = envelope;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    if pinned {
+        check_pinnable(context, account.id, scope, item_kind, item_id).await?;
+    }
+    let stored = context
+        .store
+        .set_library_pin(
+            account.id,
+            scope,
+            item_kind,
+            item_id,
+            pinned,
+            Timestamp::now(),
+        )
+        .await
+        .map_err(store_error)?;
+    if !stored {
+        return Err(ApiError::invalid_argument(format!(
+            "a User may pin at most {MAX_LIBRARY_PINS_PER_SCOPE} items in one Library"
+        )));
+    }
+    let result = serde_json::to_value(super::responses::LibraryPinSetResult {
+        user: account.id,
+        scope,
+        item_kind,
+        item_id,
+        pinned,
+    })
+    .map_err(json_error)?;
+    context
+        .store
+        .record_command_result(command_id, fingerprint, result.clone())
+        .await
+        .map_err(store_error)?;
+    Ok(Outcome {
+        committed: None,
+        result,
         queued: Vec::new(),
         events: Vec::new(),
     })

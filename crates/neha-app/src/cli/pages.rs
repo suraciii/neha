@@ -3,20 +3,76 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use neha::id::Id;
 use neha::record::PageAccess;
-use neha::surface::{CommandCall, PageLibraryView};
-use neha_space::commands::responses::PageWriteResult;
+use neha::surface::{CommandCall, LibraryPinKind, PageLibraryView};
+use neha_space::commands::responses::{LibraryPinSetResult, PageWriteResult};
 use neha_space::state::PageView;
 
 use crate::client::{self, Credential};
+
+/// The item a pin names and the Library scope it lives in.
+#[derive(Args)]
+pub(super) struct PinTarget {
+    /// The Bot whose Library holds the item.
+    #[arg(long, conflicts_with = "board", required_unless_present = "board")]
+    bot: Option<Id>,
+    /// The Board whose Library holds the item.
+    #[arg(long, conflicts_with = "bot")]
+    board: Option<Id>,
+    /// The Page to pin or unpin.
+    #[arg(long, conflicts_with = "file", required_unless_present = "file")]
+    page: Option<Id>,
+    /// The File to pin or unpin.
+    #[arg(long, conflicts_with = "page")]
+    file: Option<Id>,
+}
+
+impl PinTarget {
+    /// The Bot or Board whose Library holds the item.
+    pub(super) fn scope(&self) -> Result<Id> {
+        self.bot
+            .or(self.board)
+            .context("name the Library with --bot <bot> or --board <board>")
+    }
+
+    /// Whether the scope is a Bot's Library.
+    pub(super) fn bot_scope(&self) -> bool {
+        self.bot.is_some()
+    }
+
+    /// The item the pin names.
+    pub(super) fn item(&self) -> Result<(LibraryPinKind, Id)> {
+        match (self.page, self.file) {
+            (Some(page), None) => Ok((LibraryPinKind::Page, page)),
+            (None, Some(file)) => Ok((LibraryPinKind::File, file)),
+            _ => bail!("name exactly one item with --page <id> or --file <id>"),
+        }
+    }
+}
 
 #[derive(Subcommand)]
 pub(super) enum LibraryCommand {
     /// List readable Pages and Files in this Bot's Conversation or Board Library.
     List {
         /// Print the Library as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pin a Page or File in a Bot's or Board's Library; the pin follows this account to every device.
+    Pin {
+        #[command(flatten)]
+        target: PinTarget,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove this account's pin from a Page or File in a Bot's or Board's Library.
+    Unpin {
+        #[command(flatten)]
+        target: PinTarget,
+        /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -108,13 +164,13 @@ fn source_board_access(source: Id, board: Id) -> Result<PageAccess> {
 }
 
 pub(super) async fn library(command: LibraryCommand) -> Result<()> {
-    let Some(bot) = client::BotSession::from_env()? else {
-        bail!(
-            "use `neha board library list <board>` or `neha page list --bot <bot>`; `neha library list` is for a Bot's shell"
-        );
-    };
     match command {
         LibraryCommand::List { json } => {
+            let Some(bot) = client::BotSession::from_env()? else {
+                bail!(
+                    "use `neha board library list <board>` or `neha page list --bot <bot>`; `neha library list` is for a Bot's shell"
+                );
+            };
             let result = bot.library().await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&result)?);
@@ -143,7 +199,44 @@ pub(super) async fn library(command: LibraryCommand) -> Result<()> {
             }
             Ok(())
         }
+        LibraryCommand::Pin { target, json } => pin(target, true, json).await,
+        LibraryCommand::Unpin { target, json } => pin(target, false, json).await,
     }
+}
+
+/// Pins or unpins one Library item for this account.
+async fn pin(target: PinTarget, pinned: bool, json: bool) -> Result<()> {
+    if client::BotSession::from_env()?.is_some() {
+        bail!("pins belong to a User; run this command with a User's credential");
+    }
+    let credential = Credential::load()?;
+    let scope = target.scope()?;
+    let (item_kind, item_id) = target.item()?;
+    let result: LibraryPinSetResult = client::command_typed(
+        &credential,
+        CommandCall::LibraryPinSet {
+            scope,
+            item_kind,
+            item_id,
+            pinned,
+        },
+    )
+    .await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+    let kind = match item_kind {
+        LibraryPinKind::Page => "Page",
+        LibraryPinKind::File => "File",
+    };
+    let place = if target.bot_scope() { "Bot" } else { "Board" };
+    println!(
+        "{} {kind} {item_id} {} {place} {scope}'s Library.",
+        if pinned { "Pinned" } else { "Unpinned" },
+        if pinned { "in" } else { "from" }
+    );
+    Ok(())
 }
 
 pub(super) async fn run(command: PageCommand) -> Result<()> {

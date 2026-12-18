@@ -34,9 +34,10 @@ use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
-    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, PROJ_TABLES_RENAMED_SCHEMA_VERSION, RETIRED_V39_TABLES,
-    SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
-    V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES,
+    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, LIBRARY_PINS_SCHEMA_VERSION,
+    PROJ_TABLES_RENAMED_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES,
+    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
+    V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES,
     WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use crate::secrets::{self, SecretsError};
@@ -109,6 +110,7 @@ fn optional_source_tables(schema_version: i64) -> impl Iterator<Item = &'static 
         .chain(V51_TABLES)
         .chain(V52_TABLES)
         .chain(V56_TABLES)
+        .chain(V58_TABLES)
         .map(move |table| source_table_name(table, schema_version))
 }
 
@@ -298,6 +300,12 @@ impl SourceSpace {
     /// the target starts that projection empty.
     fn can_copy_v56(&self) -> bool {
         self.schema_version >= crate::schema::PAGE_PUBLIC_LINKS_SCHEMA_VERSION
+    }
+
+    /// A source older than schema 58 has no pin table; the target starts it
+    /// empty, exactly as a rebuild would leave a table no event feeds.
+    fn can_copy_v58(&self) -> bool {
+        self.schema_version >= LIBRARY_PINS_SCHEMA_VERSION
     }
 
     /// Validates that the source Space's database file exists at `root/db/space.db`.
@@ -513,7 +521,7 @@ impl SourceSpace {
                     "cannot read source projection trust metadata: {error}"
                 ))
             })?;
-            // Accepted schema 56 and 57 sources: rebuild when the source
+            // Accepted schema 57 and 58 sources: rebuild when the source
             // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
             // older source predates any additive projection table/column. Fail
             // closed on `Corrupt` (including a pruned source whose markers
@@ -615,6 +623,7 @@ impl SourceSpace {
             self.can_copy_v44(),
             self.can_copy_v45(),
             self.can_copy_v56(),
+            self.can_copy_v58(),
         )
         .await
     }
@@ -891,6 +900,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "channel_run_origins" => &["run_id"],
         "background_processes" => &["computer_id", "session_id"],
         "computer_workspace_archives" => &["computer_id"],
+        "library_pins" => &["user_id", "scope_id", "item_kind", "item_id"],
         other => panic!("no primary key for {other}"),
     }
 }
@@ -1294,6 +1304,7 @@ async fn build_space_plans(
     include_v44: bool,
     include_v45: bool,
     include_v56: bool,
+    include_v58: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let tables: Vec<&str> = SPACE_SOURCE_TABLES
         .into_iter()
@@ -1309,6 +1320,7 @@ async fn build_space_plans(
         .chain(V51_TABLES)
         .chain(V52_TABLES)
         .chain(V56_TABLES)
+        .chain(V58_TABLES)
         .collect();
     let mut columns_by_table = target_columns_map(connection, &tables).await?;
     let mut plans = Vec::with_capacity(tables.len());
@@ -1365,7 +1377,8 @@ async fn build_space_plans(
                 || (!include_projections && V50_TABLES.contains(&table))
                 || (!include_projections && V51_TABLES.contains(&table))
                 || (!include_projections && V52_TABLES.contains(&table))
-                || ((!include_projections || !include_v56) && V56_TABLES.contains(&table)),
+                || ((!include_projections || !include_v56) && V56_TABLES.contains(&table))
+                || (!include_v58 && V58_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1527,7 +1540,7 @@ pub async fn verify_target_space_version(
 }
 
 /// Validates that target Space schema has v37, v38, v40, v42, v44, v45, v46,
-/// v48, v49, v50, v51, v52, v54, v55, v56, and v57 objects present.
+/// v48, v49, v50, v51, v52, v54, v55, v56, v57, and v58 objects present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1549,9 +1562,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v55_schema_present(connection).await?
         || !postgres::v56_schema_present(connection).await?
         || !postgres::v57_schema_present(connection).await?
+        || !postgres::v58_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, or 57 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57, or 58 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1684,6 +1698,7 @@ pub async fn target_spaces_have_data(
         .chain(V51_TABLES)
         .chain(V52_TABLES)
         .chain(V56_TABLES)
+        .chain(V58_TABLES)
         .chain(SPACE_SKIPPED_TABLES)
         .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
         .collect();
@@ -2671,6 +2686,7 @@ async fn verify_space_in_transaction(
             || V51_TABLES.contains(&plan.target.as_str())
             || V52_TABLES.contains(&plan.target.as_str())
             || V56_TABLES.contains(&plan.target.as_str())
+            || V58_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
@@ -3385,7 +3401,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_fifty_six_source_loads_without_finished_at_and_rebuilds_when_public_links_missing()
+    async fn schema_fifty_six_source_is_refused_and_schema_fifty_seven_rebuilds_when_public_links_missing()
      {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
@@ -3397,7 +3413,7 @@ mod tests {
         projected
             .append(crate::store::AppendRequest::new(
                 Id::new(),
-                "v56-source-boundary".to_owned(),
+                "v57-source-boundary".to_owned(),
                 vec![neha::record::EventDraft::new(
                     neha::record::EventKind::UserJoined,
                     neha::record::Author::User(owner),
@@ -3414,36 +3430,33 @@ mod tests {
             .await
             .unwrap();
 
-        // 1. A schema 55 source is now older than N-1 (56) and must be refused.
+        // 1. A schema 56 source is now older than N-1 (57) and must be refused.
         for sql in [
-            "PRAGMA user_version = 55",
-            "UPDATE meta SET value = '55' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 56",
+            "UPDATE meta SET value = '56' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
         let refused = match SourceSpace::load(dir.path(), None).await {
-            Ok(_) => panic!("a schema 55 source must be refused once N-1 is 56"),
+            Ok(_) => panic!("a schema 56 source must be refused once N-1 is 57"),
             Err(error) => error.to_string(),
         };
         assert!(
-            refused.contains("schema version 55"),
-            "unexpected schema 55 refusal: {refused}"
+            refused.contains("schema version 56"),
+            "unexpected schema 56 refusal: {refused}"
         );
 
-        // 2. An authentic N-1 schema 56 source (lacking `runs.finished_at` and
-        //    the v57 indexes, keeping `page_public_links`) loads cleanly without
+        // 2. An authentic N-1 schema 57 source (keeping `runs.finished_at`,
+        //    the v57 indexes, and `page_public_links`) loads cleanly without
         //    rebuilding projections.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
-            "DROP INDEX IF EXISTS messages_bot_chat",
-            "DROP INDEX IF EXISTS messages_handoff_chat",
-            "DROP INDEX IF EXISTS file_scopes_author_chat",
-            "ALTER TABLE runs DROP COLUMN finished_at",
-            "PRAGMA user_version = 56",
-            "UPDATE meta SET value = '56' WHERE key = 'min_reader_version'",
+            "DROP TABLE IF EXISTS library_pins",
+            "PRAGMA user_version = 57",
+            "UPDATE meta SET value = '57' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3451,22 +3464,22 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a certified N-1 schema 56 source without runs.finished_at loads");
-        assert_eq!(source.schema_version, 56);
+            .expect("a certified N-1 schema 57 source without library_pins loads");
+        assert_eq!(source.schema_version, 57);
         assert!(
             !source.rebuild_projections,
-            "certified N-1 schema 56 source copies directly without rebuild"
+            "certified N-1 schema 57 source copies directly without rebuild"
         );
         assert!(source.can_copy_v56());
         assert!(
-            !source
+            source
                 .columns
                 .get("runs")
                 .is_some_and(|cols| cols.contains("finished_at")),
-            "v56 source lacks runs.finished_at"
+            "v57 source keeps runs.finished_at"
         );
 
-        // 3. A schema 56 source missing `page_public_links` triggers projection
+        // 3. A schema 57 source missing `page_public_links` triggers projection
         //    rebuild cleanly instead of failing plan validation.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
@@ -3479,10 +3492,10 @@ mod tests {
 
         let rebuilt = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 56 source missing page_public_links falls back to rebuild");
+            .expect("a schema 57 source missing page_public_links falls back to rebuild");
         assert!(
             rebuilt.rebuild_projections,
-            "missing page_public_links on schema 56+ must trigger projection rebuild"
+            "missing page_public_links on schema 57 must trigger projection rebuild"
         );
         assert!(
             !rebuilt.columns.contains_key("page_public_links"),
@@ -3493,6 +3506,64 @@ mod tests {
         assert!(
             report.contains("page_public_links: 0 -> -"),
             "the dry run lists the missing table: {report}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_schema_fifty_seven_source_without_the_pin_table_loads_as_optional() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = crate::store::Store::open(&home).await.unwrap();
+        let owner = Id::new();
+        store
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "library-pins-optional".to_owned(),
+                vec![neha::record::EventDraft::new(
+                    neha::record::EventKind::UserJoined,
+                    neha::record::Author::User(owner),
+                    serde_json::json!({"display_name": "Owner", "is_admin": true}),
+                )],
+            ))
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+
+        // A stopped N-1 Space predates the schema 58 pin table: the target
+        // starts it empty, so the missing table is not damage.
+        let db_path = dir.path().join("db").join(DATABASE_FILE);
+        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
+            .await
+            .unwrap();
+        for sql in [
+            "DROP TABLE library_pins".to_owned(),
+            "PRAGMA user_version = 57".to_owned(),
+            "UPDATE meta SET value = '57' WHERE key = 'min_reader_version'".to_owned(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        conn.close().await.unwrap();
+
+        let source = SourceSpace::load(dir.path(), None)
+            .await
+            .expect("a schema 57 source without library_pins loads");
+        assert_eq!(source.schema_version, 57);
+        assert!(
+            !source.columns.contains_key("library_pins"),
+            "the absent table is not inspected"
+        );
+        assert!(
+            !source.can_copy_v58(),
+            "a source that predates schema 58 has no pins to copy"
+        );
+        let mut report = String::new();
+        source.render_source_only(&mut report);
+        assert!(
+            report.contains("library_pins: 0 -> -"),
+            "the dry run lists the optional table: {report}"
         );
     }
 }

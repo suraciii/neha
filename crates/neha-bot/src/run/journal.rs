@@ -3614,15 +3614,16 @@ impl Recorder for RunRecorder<'_> {
         if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
             return crate::run::canvas::answer(&self.log, step, call, request).await;
         }
-        // The history and Group tools read the record instead of writing
-        // memory, and their answer needs the record reader, not the write
-        // lock.
+        // The history, Group, and Library tools read the record instead of
+        // writing memory, and their answer needs the record reader, not the
+        // write lock.
         if matches!(
             request,
             MemoryCall::SearchHistory(_)
                 | MemoryCall::ReadHistory(_)
                 | MemoryCall::GroupRead(_)
                 | MemoryCall::GroupSearch(_)
+                | MemoryCall::LibrarySearch(_)
         ) {
             // A Group or Board read stays inside the Space's trusted circle,
             // so it taints nothing. Only an external result taints.
@@ -4582,7 +4583,8 @@ impl RunRecorder<'_> {
     /// The query runs no lock and no write: it reads the Run's Conversation
     /// through the history reader, and the answer is then recorded like any
     /// other memory answer so a replay reads the same text. The history tools
-    /// read at the Run's start cursor and the Group tools at the latest one.
+    /// read at the Run's start cursor, the Group tools at the latest one, and
+    /// the Library tool the Bot's Library under the acting User's boundary.
     async fn history(
         &mut self,
         step: u32,

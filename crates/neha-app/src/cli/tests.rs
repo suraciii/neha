@@ -3205,6 +3205,73 @@ fn page_save_names_the_html_file_once_as_positional_or_option() {
 }
 
 #[test]
+fn library_pin_and_unpin_name_one_scope_and_one_item() {
+    use super::pages::LibraryCommand;
+    use neha::surface::LibraryPinKind;
+
+    let (bot_id, board_id, page_id, file_id) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (bot, board, page, file) = (
+        bot_id.to_string(),
+        board_id.to_string(),
+        page_id.to_string(),
+        file_id.to_string(),
+    );
+
+    let Top::Library {
+        command: LibraryCommand::Pin { target, json },
+    } = parse(&["library", "pin", "--bot", &bot, "--page", &page, "--json"])
+    else {
+        panic!("expected library pin");
+    };
+    assert!(target.bot_scope());
+    assert_eq!(target.scope().unwrap(), bot_id);
+    assert_eq!(target.item().unwrap(), (LibraryPinKind::Page, page_id));
+    assert!(json);
+
+    let Top::Library {
+        command: LibraryCommand::Unpin { target, json },
+    } = parse(&["library", "unpin", "--board", &board, "--file", &file])
+    else {
+        panic!("expected library unpin");
+    };
+    assert!(!target.bot_scope());
+    assert_eq!(target.scope().unwrap(), board_id);
+    assert_eq!(target.item().unwrap(), (LibraryPinKind::File, file_id));
+    assert!(!json);
+
+    // Exactly one scope and exactly one item, or clap refuses the line.
+    for line in [
+        &["library", "pin", "--page", &page][..],
+        &["library", "pin", "--board", &board][..],
+        &[
+            "library", "pin", "--bot", &bot, "--board", &board, "--page", &page,
+        ][..],
+        &[
+            "library", "unpin", "--bot", &bot, "--page", &page, "--file", &file,
+        ][..],
+    ] {
+        let error = Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied()))
+            .err()
+            .unwrap_or_else(|| panic!("{line:?} must be refused"));
+        assert!(
+            error.to_string().contains("cannot be used with")
+                || error
+                    .to_string()
+                    .contains("required arguments were not provided"),
+            "{line:?}: {error}"
+        );
+    }
+
+    // The Bot shell's list still parses on its own.
+    assert!(matches!(
+        parse(&["library", "list", "--json"]),
+        Top::Library {
+            command: LibraryCommand::List { json: true }
+        }
+    ));
+}
+
+#[test]
 fn chat_send_accepts_repeated_files_in_order() {
     let chat = Id::new();
     let Top::Chat {

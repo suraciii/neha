@@ -180,7 +180,7 @@ describe("the Bot's Library tab", () => {
     expect(element(view, '[data-library-file="lf1"]')).toBeTruthy();
   });
 
-  it("pins an item into its own group without repeating it in a time group", async () => {
+  it("pins an item into its own group through the Space without repeating it in a time group", async () => {
     space.pages = [page({ id: "pg1", title: "Q3 report" })];
     space.files = [fileOf({ id: "lf1", name: "report.html" })];
     const view = await openLibrary();
@@ -191,7 +191,13 @@ describe("the Bot's Library tab", () => {
     pin.focus();
     flush(() => fireEvent.click(pin));
 
+    // The row moves at once, and the Space is asked to keep the pin.
     await waitFor(() => expect(groupTitles(view)[0]).toBe("Pinned"));
+    await waitFor(() =>
+      expect(space.libraryPinSets).toEqual([
+        { scope: "b1", item_kind: "page", item_id: "pg1", pinned: true },
+      ]),
+    );
     // The row moves to another group; the keyboard follows the same pin.
     await waitFor(() =>
       expect(document.activeElement?.getAttribute("aria-label")).toBe("Unpin Q3 report"),
@@ -205,15 +211,132 @@ describe("the Bot's Library tab", () => {
         .querySelector<HTMLButtonElement>('button[aria-label="Unpin Q3 report"]')
         ?.getAttribute("aria-pressed"),
     ).toBe("true");
-    // The pin is this viewer's preference, kept outside the record.
-    expect(localStorage.getItem(pinStorageKey("u1", "b1"))).toContain("page:pg1");
+    // The Space keeps the pin; this browser keeps nothing of its own.
+    expect(localStorage.getItem(pinStorageKey("u1", "b1"))).toBeNull();
 
     // Pressing it again returns the row to its time group.
     flush(() =>
       fireEvent.click(element<HTMLButtonElement>(view, 'button[aria-label="Unpin Q3 report"]')),
     );
     await waitFor(() => expect(groupTitles(view)).not.toContain("Pinned"));
+    await waitFor(() =>
+      expect(space.libraryPinSets.at(-1)).toEqual({
+        scope: "b1",
+        item_kind: "page",
+        item_id: "pg1",
+        pinned: false,
+      }),
+    );
     expect(groupKeys(view, "Today")).toContain("page:pg1");
+  });
+
+  it("shows the pins the Space keeps for this reader, from whatever device they were set", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" }), page({ id: "pg2", title: "Notes" })];
+    space.files = [fileOf({ id: "lf1", name: "report.html" })];
+    // A pin set on another device, and one for an item this Library no longer
+    // lists, which the Space does not name.
+    space.libraryPins["u1:b1"] = [
+      { item_kind: "file", item_id: "lf1" },
+      { item_kind: "page", item_id: "gone" },
+    ];
+    const view = await openLibrary();
+    await waitFor(() => expect(groupTitles(view)[0]).toBe("Pinned"));
+    expect(groupKeys(view, "Pinned")).toEqual(["file:lf1"]);
+    expect(groupKeys(view, "Today")).toEqual(["page:pg1", "page:pg2"]);
+    expect(space.libraryPinSets).toEqual([]);
+  });
+
+  it("puts a pin back when the Space refuses it, and says so", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" })];
+    space.refuse.library_pin_set = new Error("the Space is busy");
+    const view = await openLibrary();
+    await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(view, 'button[aria-label="Pin Q3 report"]')),
+    );
+    // The row moved at once, then returned with the refusal.
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("The Space cannot complete this request."),
+    );
+    await waitFor(() => expect(groupTitles(view)).not.toContain("Pinned"));
+    expect(
+      element<HTMLButtonElement>(view, 'button[aria-label="Pin Q3 report"]').getAttribute(
+        "aria-pressed",
+      ),
+    ).toBe("false");
+  });
+
+  it("hands an earlier build's browser pins to the Space once, then forgets them", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" }), page({ id: "pg2", title: "Notes" })];
+    space.files = [fileOf({ id: "lf1", name: "report.html" })];
+    localStorage.setItem(
+      pinStorageKey("u1", "b1"),
+      JSON.stringify(["page:pg1", "file:lf1", "page:gone", "note:x1"]),
+    );
+    const view = await openLibrary();
+    await waitFor(() => expect(groupTitles(view)[0]).toBe("Pinned"));
+    // Every kind the Space knows is handed over, the gone Page included; the
+    // Space refuses that one and the odd key is never asked for.
+    await waitFor(() =>
+      expect(space.libraryPinSets).toEqual([
+        { scope: "b1", item_kind: "page", item_id: "pg1", pinned: true },
+        { scope: "b1", item_kind: "file", item_id: "lf1", pinned: true },
+        { scope: "b1", item_kind: "page", item_id: "gone", pinned: true },
+      ]),
+    );
+    // The read that follows the carry-over names both pins.
+    await waitFor(() => expect(groupKeys(view, "Pinned")).toEqual(["file:lf1", "page:pg1"]));
+    expect(localStorage.getItem(pinStorageKey("u1", "b1"))).toBeNull();
+    // The next open asks for nothing: the Space already keeps them.
+    await waitFor(() => expect(view.container.textContent).not.toContain("Loading Library"));
+    expect(space.libraryPinSets).toHaveLength(3);
+  });
+
+  it("keeps an earlier build's pins in the browser when the Space cannot answer the carry-over", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" })];
+    localStorage.setItem(pinStorageKey("u1", "b1"), JSON.stringify(["page:pg1"]));
+    space.refuse.library_pin_set = new Error("the Space is busy");
+    await openLibrary();
+    await waitFor(() => expect(space.asked).toContain("library_pin_set"));
+    expect(localStorage.getItem(pinStorageKey("u1", "b1"))).toBe(JSON.stringify(["page:pg1"]));
+  });
+
+  it("finds rows by their Page title or File name as the reader types, and hides the search when empty", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" }), page({ id: "pg2", title: "Notes" })];
+    space.files = [fileOf({ id: "lf1", name: "report.html" })];
+    const view = await openLibrary();
+    await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+
+    const search = element<HTMLInputElement>(view, ".bot-library__search .search-input__field");
+    flush(() => fireEvent.input(search, { target: { value: "REP" } }));
+    expect(view.container.querySelector('[data-library-page="pg1"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-library-page="pg2"]')).toBeNull();
+    expect(view.container.querySelector('[data-library-file="lf1"]')).toBeTruthy();
+    expect(groupTitles(view)).toEqual(["Today"]);
+
+    // The kind narrowing stays on: Files keeps the matching File alone.
+    flush(() => fireEvent.click(button(view, "Files")));
+    expect(view.container.querySelector('[data-library-page="pg1"]')).toBeNull();
+    expect(view.container.querySelector('[data-library-file="lf1"]')).toBeTruthy();
+    flush(() => fireEvent.input(search, { target: { value: "notes" } }));
+    expect(element(view, ".bot-library__empty").textContent).toBe(
+      "Nothing here matches your search.",
+    );
+
+    // Clearing the words restores the groups for the narrowing in force.
+    flush(() => fireEvent.input(search, { target: { value: "" } }));
+    expect(view.container.querySelector('[data-library-file="lf1"]')).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "All")));
+    expect(element(view, '[data-library-page="pg2"]')).toBeTruthy();
+  });
+
+  it("keeps the search out of an empty Library", async () => {
+    const view = await openLibrary();
+    await waitFor(() =>
+      expect(element(view, ".bot-library__empty").textContent).toBe("This Library is empty."),
+    );
+    expect(view.container.querySelector(".bot-library__search")).toBeNull();
   });
 
   it("groups the remaining rows into Today, This week, and Older", async () => {

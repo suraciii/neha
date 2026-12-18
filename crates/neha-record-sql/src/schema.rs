@@ -12,11 +12,11 @@ pub use neha::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
     CORE_ENTITIES_SOT_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
-    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, PAGE_PUBLIC_LINKS_SCHEMA_VERSION,
-    PROJ_TABLES_RENAMED_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION,
-    RUN_FINISHED_AT_SCHEMA_VERSION, SCHEMA_VERSION, SPACE_ENTITIES_RETIRED_SCHEMA_VERSION,
-    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, LIBRARY_PINS_SCHEMA_VERSION,
+    PAGE_PUBLIC_LINKS_SCHEMA_VERSION, PROJ_TABLES_RENAMED_SCHEMA_VERSION,
+    RUN_ACTIONS_SOT_SCHEMA_VERSION, RUN_FINISHED_AT_SCHEMA_VERSION, SCHEMA_VERSION,
+    SPACE_ENTITIES_RETIRED_SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -198,6 +198,13 @@ pub const V52_TABLES: [&str; 18] = [
 /// it. It is projected from `neha.page.public_link_enabled` and
 /// `neha.page.public_link_revoked` alone, so replay rebuilds it identically.
 pub const V56_TABLES: [&str; 1] = ["page_public_links"];
+
+/// The auxiliary table added by the additive schema 58 expansion.
+///
+/// `library_pins` holds each User's pinned Files and Pages per Library scope.
+/// It is a preference written and read directly, never an event projection:
+/// replay and projection resets leave it untouched.
+pub const V58_TABLES: [&str; 1] = ["library_pins"];
 
 /// The projection table added by the additive schema 38 expansion.
 ///
@@ -1215,6 +1222,20 @@ pub const V57_FILE_SCOPES_AUTHOR_CHAT_INDEX: &str =
 /// Applied idempotently inside [`ensure_v57_schema`] from [`ensure_v37_columns`]
 /// after [`ensure_v56_schema`], so partial synthetic restore fixtures are safe.
 const VERSION_FIFTY_SEVEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 58 adds the `library_pins` preference table: one row per pinned
+/// File or Page for a User in one Library scope (a Bot or Board).
+///
+/// A standard rowid table (no `WITHOUT ROWID`) so the offline migrator can
+/// page it, and every column is a portable type.
+///
+/// Applied idempotently inside `ensure_v58_schema` from `ensure_v37_columns`
+/// after `ensure_v56_schema`, so partial synthetic restore fixtures are safe.
+pub const VERSION_FIFTY_EIGHT_STATEMENTS: &[&str] = &["CREATE TABLE IF NOT EXISTS library_pins (\
+        user_id TEXT NOT NULL, scope_id TEXT NOT NULL, item_kind TEXT NOT NULL, \
+        item_id TEXT NOT NULL, pinned_at INTEGER NOT NULL, \
+        PRIMARY KEY (user_id, scope_id, item_kind, item_id))"];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -1280,6 +1301,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FIFTY_FIVE_STATEMENTS,
     VERSION_FIFTY_SIX_STATEMENTS,
     &VERSION_FIFTY_SEVEN_STATEMENTS,
+    VERSION_FIFTY_EIGHT_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1476,6 +1498,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v55_schema(connection).await?;
     ensure_v56_schema(connection).await?;
     ensure_v57_schema(connection).await?;
+    ensure_v58_schema(connection).await?;
     // A restored or partially-created database may predate the runs
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -3067,6 +3090,31 @@ async fn ensure_v57_schema(connection: &mut SqliteConnection) -> Result<(), Sche
 
     Ok(())
 }
+
+/// Creates the schema 58 `library_pins` preference table once the `pages`
+/// table exists.
+///
+/// Pins are written directly beside the record, never projected from events,
+/// so an upgraded Space needs no rebuild: the empty table is already correct.
+async fn ensure_v58_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_pages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pages'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_pages == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FIFTY_EIGHT_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(*statement))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
 /// Migrates all remaining 31 entity kinds from `space_entities` into their
 /// canonical schema 52 tables (and `proj_questions`), then deletes the retired
 /// entity rows.
