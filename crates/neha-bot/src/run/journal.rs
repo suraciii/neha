@@ -70,7 +70,7 @@ pub use answers::{
     snapshot_subagent_list_answer, subagent_latest_run, target_computer_executes_without_asking,
 };
 use answers::{
-    management_review_stale, queued_subagent, select_subagent_record, space_management_summary,
+    management_review_fallback, queued_subagent, select_subagent_record, space_management_summary,
     subagent_catalog_answer,
 };
 #[doc(hidden)]
@@ -4451,8 +4451,16 @@ impl RunRecorder<'_> {
                 created_bots,
             )
         };
-        let (run, bot, lasting_scope, rule, summary, reviewable, approval_mode, created_bots) =
-            plan;
+        let (
+            run,
+            bot,
+            mut lasting_scope,
+            mut rule,
+            mut summary,
+            reviewable,
+            approval_mode,
+            created_bots,
+        ) = plan;
         let mut review_reason = None;
         // Auto review judges a routine management write when the User chose
         // Auto. Minimal prompts has no reviewer of its own, but a tainted Run
@@ -4495,8 +4503,8 @@ impl RunRecorder<'_> {
             )
             .await?;
             if decision.allows() {
-                let stale = self.log.state().read().map_or(true, |state| {
-                    management_review_stale(
+                let checked = self.log.state().read().map(|state| {
+                    management_review_fallback(
                         &state,
                         self.log.acting,
                         &run,
@@ -4507,12 +4515,23 @@ impl RunRecorder<'_> {
                         self.tainted,
                         self.log.cwd.as_deref(),
                         approval_mode,
+                        ssh_plan.as_ref(),
                     )
                 });
-                if !stale {
-                    return Ok(neha_loop::Authorization::Allow(
-                        neha_loop::Dispatched::default(),
-                    ));
+                match checked {
+                    Ok(None) => {
+                        return Ok(neha_loop::Authorization::Allow(
+                            neha_loop::Dispatched::default(),
+                        ));
+                    }
+                    Ok(Some(fresh)) => {
+                        summary = fresh.summary;
+                        rule = fresh.rule;
+                        lasting_scope = fresh.lasting_scope;
+                    }
+                    // The State is unreadable, so the review cannot be
+                    // accepted; the card still waits for the User.
+                    Err(_) => {}
                 }
             } else {
                 review_reason = decision.reason().map(str::to_owned);

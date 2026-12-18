@@ -12,9 +12,25 @@
     border-top: 1px solid var(--line);
   }
 
-  .approvals-model .select--inline,
-  .approvals-computer .select--inline {
-    max-width: 100%;
+  /* A wide row bounds the picker's column to a share of the row: the shared
+     inline row's auto column grows to the widest option, and one orphan model
+     id can outgrow the row and squeeze the label to nothing. The select fills
+     the bounded column and truncates a long name instead. A Member's row has
+     no picker, so its empty value stays hidden and the note keeps the width. */
+  @media (width > 900px) {
+    .approvals-model.detail-row--inline:has(.detail-row__value:not(:empty)) {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 55%);
+    }
+
+    .approvals-model .detail-row__value {
+      justify-self: stretch;
+    }
+
+    .approvals-model .select--inline {
+      min-width: 0;
+      width: 100%;
+      max-width: 100%;
+    }
   }
 
   .approvals-rules {
@@ -52,5 +68,6 @@
 
   .approvals-computer .select--inline {
     flex: none;
+    max-width: 100%;
   }
 }
