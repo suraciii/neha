@@ -146,8 +146,14 @@ fn anonymous_pipe() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), Stri
     use std::os::fd::FromRawFd as _;
 
     let mut fds = [0i32; 2];
-    // SAFETY: `fds` is a valid two-element array and `pipe2` only writes it.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    // Linux and Android can create both ends atomically close-on-exec. Other
+    // Unix systems (macOS, the BSDs, iOS) have no `pipe2`, so create the pipe
+    // and set `FD_CLOEXEC` on each end below.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let created = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let created = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    if created != 0 {
         return Err(format!(
             "the browser DevTools pipe could not be built: {}",
             std::io::Error::last_os_error()
@@ -156,7 +162,38 @@ fn anonymous_pipe() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), Stri
     // SAFETY: both descriptors were just created and are owned here.
     let read = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) };
     let write = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[1]) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        set_cloexec(&read).map_err(|error| {
+            format!("the browser DevTools pipe could not be marked close-on-exec: {error}")
+        })?;
+        set_cloexec(&write).map_err(|error| {
+            format!("the browser DevTools pipe could not be marked close-on-exec: {error}")
+        })?;
+    }
     Ok((read, write))
+}
+
+/// Marks one owned descriptor close-on-exec on Unix systems without `pipe2`.
+///
+/// The caller still owns `fd`; if this returns an error the descriptor is
+/// closed by its [`std::os::fd::OwnedFd`] when the caller returns.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn set_cloexec(fd: &std::os::fd::OwnedFd) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    let raw = fd.as_raw_fd();
+    // SAFETY: `raw` is an open descriptor owned by `fd`; F_GETFD only reads
+    // its descriptor flags.
+    let flags = unsafe { libc::fcntl(raw, libc::F_GETFD) };
+    if flags == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: F_SETFD updates only the descriptor flags of this open fd.
+    if unsafe { libc::fcntl(raw, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 impl BrowserPipes {
