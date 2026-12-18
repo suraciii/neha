@@ -920,6 +920,9 @@ async fn resolve_icons_within(
     if paths.is_empty() {
         return;
     }
+    let Ok(icon_client) = build_fetch_client(&security, icon_timeout) else {
+        return;
+    };
     let deadline = tokio::time::Instant::now() + stage_budget;
     let mut retained = 0_usize;
     for chunk in paths.chunks(ICON_FETCH_CONCURRENCY) {
@@ -930,30 +933,24 @@ async fn resolve_icons_within(
         if remaining.is_zero() {
             return;
         }
-        // An icon in the last chunk cannot outlive the stage budget: the
-        // per-icon timeout shrinks to whatever budget is left, so the icons
-        // that did answer in time still keep their image.
+        // An icon in the last chunk cannot outlive the stage budget: each
+        // icon's timeout shrinks to whatever budget is left, and we do not wrap
+        // `join_all` in an identical outer timeout that could race and discard
+        // icons in the same chunk that already answered in time.
         let per_icon = icon_timeout.min(remaining);
-        let answers = tokio::time::timeout(
-            remaining,
-            join_all(chunk.iter().map(|(_, path)| {
-                let security = security.clone();
-                let base = base.to_owned();
-                let path = path.clone();
-                async move {
-                    tokio::time::timeout(per_icon, resolve_icon(&base, &path, security))
-                        .await
-                        .ok()
-                        .flatten()
-                }
-            })),
-        )
+        let answers = join_all(chunk.iter().map(|(_, path)| {
+            let client = icon_client.clone();
+            let security = security.clone();
+            let base = base.to_owned();
+            let path = path.clone();
+            async move {
+                tokio::time::timeout(per_icon, resolve_icon(&client, &base, &path, &security))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        }))
         .await;
-        // The stage budget ran out: the icons that did not answer in time are
-        // skipped and the index keeps the icons it already has.
-        let Ok(answers) = answers else {
-            return;
-        };
         for ((position, _), icon) in chunk.iter().zip(answers) {
             let Some(icon) = icon else {
                 continue;
@@ -969,13 +966,14 @@ async fn resolve_icons_within(
 
 /// Fetches and reads one relative icon below an index base.
 async fn resolve_icon(
+    client: &reqwest::Client,
     base: &str,
     path: &str,
-    security: crate::SecurityPolicy,
+    security: &crate::SecurityPolicy,
 ) -> Option<IndexIcon> {
     let media_type = asset_media_type_of(path)?;
     let address = resolve_below_base(base, path, "icon").ok()?;
-    let bytes = fetch_bytes(&address, MAX_ICON_BYTES, "the icon", security)
+    let bytes = fetch_bytes_with_client(client, &address, MAX_ICON_BYTES, "the icon", security)
         .await
         .ok()?;
     (safe_icon(&bytes) == Some(media_type)).then_some(IndexIcon { media_type, bytes })
@@ -1003,6 +1001,23 @@ pub async fn fetch_index_archive(
     Ok(bytes)
 }
 
+/// Builds one index HTTP client obeying the deployment's outbound policy.
+fn build_fetch_client(
+    security: &crate::SecurityPolicy,
+    timeout: Duration,
+) -> Result<reqwest::Client, reqwest::Error> {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(timeout.min(CONNECT_TIMEOUT))
+        .timeout(timeout)
+        // Ambient proxy environment variables never steer an index fetch; the
+        // deployment's configured proxy is applied below.
+        .no_proxy()
+        // An index names exact addresses, and a redirect would move the request
+        // outside the base the caller checked.
+        .redirect(reqwest::redirect::Policy::none());
+    apply_outbound_policy(builder, security, false).and_then(reqwest::ClientBuilder::build)
+}
+
 /// Fetches one URL with the limits every index request shares.
 async fn fetch_bytes(
     address: &Url,
@@ -1010,21 +1025,23 @@ async fn fetch_bytes(
     what: &str,
     security: crate::SecurityPolicy,
 ) -> Result<Vec<u8>, String> {
+    let client = build_fetch_client(&security, REQUEST_TIMEOUT)
+        .map_err(|_| format!("{what} fetch client could not be built"))?;
+    fetch_bytes_with_client(&client, address, limit, what, &security).await
+}
+
+/// Fetches one URL using a prepared client and the deployment's outbound policy.
+async fn fetch_bytes_with_client(
+    client: &reqwest::Client,
+    address: &Url,
+    limit: u64,
+    what: &str,
+    security: &crate::SecurityPolicy,
+) -> Result<Vec<u8>, String> {
     // reqwest connects IP literals without calling the DNS resolver.
-    if !endpoint_is_allowed(&security, address.host_str().unwrap_or_default(), false) {
+    if !endpoint_is_allowed(security, address.host_str().unwrap_or_default(), false) {
         return Err(format!("{what} names an address the Space will not reach"));
     }
-    let builder = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        // One index or archive is one answer; a slow server cannot hold the
-        // request open past this.
-        .timeout(REQUEST_TIMEOUT)
-        // An index names exact addresses, and a redirect would move the request
-        // outside the base the caller checked.
-        .redirect(reqwest::redirect::Policy::none());
-    let client = apply_outbound_policy(builder, &security, false)
-        .and_then(reqwest::ClientBuilder::build)
-        .map_err(|_| format!("{what} fetch client could not be built"))?;
     let response = client.get(address.clone()).send().await.map_err(|error| {
         if find_policy_error(&error).is_some() {
             format!("{what} names an address the Space will not reach")

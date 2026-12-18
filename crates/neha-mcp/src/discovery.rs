@@ -218,29 +218,22 @@ async fn read_details_within(
         .map_err(|_| DiscoveryError::InvalidUrl)?
         .with_timeout(timeout);
 
-    // The protocol probe and the server card are independent; both answer
-    // within the stage budget. The original trimmed text is what the
-    // canonical resource identifier is computed from, so a root URL without a
-    // trailing slash keeps the spelling its caller wrote.
+    // The protocol probe and the server card target the same origin the caller
+    // explicitly entered, which already passed `endpoint_is_allowed` and the
+    // MCP client's outbound policy. They therefore share `http` (public-only
+    // DNS when `!allow_private_endpoints`, and private LAN access when the
+    // deployment explicitly allows private endpoints). Derived addresses
+    // returned by the server (icons, homepages, redirects) still use
+    // `derived_http` / `public_http` so a remote server cannot pivot to
+    // loopback or private services.
     let (probe, card) = futures_util::future::join(
-        probe_mcp(
-            &mut client,
-            derived_http,
-            &address,
-            text,
-            security,
-            timeout,
-            derived_public,
-        ),
-        // The card is an enrichment stage of its own, so its public-resolution
-        // preflight and request share the same stage budget as the handshake.
+        probe_mcp(&mut client, &http, &address, text, security, timeout),
+        // The card is an enrichment stage of its own, so its request shares
+        // the same stage budget as the handshake.
         async {
-            tokio::time::timeout(
-                timeout,
-                probe_server_card(derived_http, &address, security, derived_public),
-            )
-            .await
-            .unwrap_or(None)
+            tokio::time::timeout(timeout, probe_server_card(&http, &address, security))
+                .await
+                .unwrap_or(None)
         },
     )
     .await;
@@ -385,7 +378,6 @@ async fn probe_mcp(
     endpoint_text: &str,
     security: &SecurityPolicy,
     timeout: Duration,
-    require_public: bool,
 ) -> McpProbe {
     let mut probe = McpProbe::default();
     let stage = async {
@@ -413,7 +405,7 @@ async fn probe_mcp(
     if probe.auth_required
         && let Ok(Some(metadata)) = tokio::time::timeout(
             timeout,
-            read_protected_resource(http, address, endpoint_text, security, require_public),
+            read_protected_resource(http, address, endpoint_text, security),
         )
         .await
     {
@@ -497,7 +489,6 @@ async fn read_protected_resource(
     endpoint: &Url,
     endpoint_text: &str,
     security: &SecurityPolicy,
-    require_public: bool,
 ) -> Option<ProtectedResource> {
     let metadata_urls = protected_resource_metadata_urls(endpoint).ok()?;
     let resource = canonical_identifier(endpoint_text, endpoint);
@@ -508,7 +499,7 @@ async fn read_protected_resource(
             metadata_url,
             MAX_PROTECTED_RESOURCE_BYTES,
             security,
-            require_public,
+            false,
         )
         .await
         {
@@ -562,21 +553,14 @@ async fn probe_server_card(
     client: &reqwest::Client,
     endpoint: &Url,
     security: &SecurityPolicy,
-    require_public: bool,
 ) -> Option<Enrichment> {
     let mut card_url = endpoint.clone();
     card_url.set_path("/.well-known/mcp/server-card.json");
     card_url.set_query(None);
     card_url.set_fragment(None);
-    let fetched = fetch(
-        client,
-        &card_url,
-        MAX_SERVER_CARD_BYTES,
-        security,
-        require_public,
-    )
-    .await
-    .ok()?;
+    let fetched = fetch(client, &card_url, MAX_SERVER_CARD_BYTES, security, false)
+        .await
+        .ok()?;
     let document: Value = serde_json::from_slice(&fetched.body).ok()?;
     let object = document.as_object()?;
 
@@ -1297,15 +1281,29 @@ fn discovery_public_client(
 }
 
 /// Whether a hostname used by a public document resolves only to public
-/// addresses. This pre-flight closes the proxy path and gives a precise
-/// refusal; the public client's resolver pins the same rule for the connection.
-async fn public_resolution_allowed(address: &Url) -> bool {
+/// addresses.
+///
+/// IP literals and local/single-label hostnames are checked statically even
+/// when an outbound proxy is configured. When no outbound proxy is set, local
+/// DNS resolution pins the same public-only rule ahead of the connection;
+/// when an outbound proxy is configured, direct external DNS may be absent in
+/// the container so name resolution is delegated to the proxy.
+async fn public_resolution_allowed(address: &Url, security: &SecurityPolicy) -> bool {
     let Some(host) = address.host_str() else {
         return false;
     };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
     if let Ok(ip) = host.parse::<IpAddr>() {
         return public_address(ip);
+    }
+    if !valid_domain(host) {
+        return false;
+    }
+    if security.outbound_proxy.is_some() {
+        return true;
     }
     let port = address.port_or_known_default().unwrap_or(443);
     let Ok(Ok(addresses)) = tokio::time::timeout(
@@ -1343,7 +1341,7 @@ async fn fetch(
     if !endpoint_is_allowed(security, address.host_str().unwrap_or_default(), false) {
         return Err(FetchFailure::Policy);
     }
-    if require_public && !public_resolution_allowed(address).await {
+    if require_public && !public_resolution_allowed(address, security).await {
         return Err(FetchFailure::Policy);
     }
     let response = client.get(address.clone()).send().await.map_err(|error| {

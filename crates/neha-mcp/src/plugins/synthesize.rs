@@ -728,4 +728,35 @@ mod tests {
         assert_eq!(manifest.get("homepage"), None);
         assert_eq!(manifest["$schema"], PLUGIN_SCHEMA);
     }
+
+    #[test]
+    fn synthesis_enforces_the_record_url_contract() {
+        for bad_url in [
+            format!("https://mcp.example.com/{}", "a".repeat(2040)),
+            "HTTPS://mcp.example.com/mcp".to_owned(),
+            "http://example.com/mcp".to_owned(),
+            "http://127.0.0.2:8080/mcp".to_owned(),
+            "http://LOCALHOST:8080/mcp".to_owned(),
+            "http://[0::1]:8080/mcp".to_owned(),
+        ] {
+            let mut one = spec();
+            one.url = bad_url.clone();
+            assert!(
+                synthesize_mcp_plugin(&one).is_err(),
+                "must reject URL that McpServerAdded::valid_url refuses: {bad_url}"
+            );
+        }
+        for ok_url in [
+            "http://127.0.0.1:8080/mcp",
+            "http://localhost:8080/mcp",
+            "http://[::1]:8080/mcp",
+        ] {
+            let mut one = spec();
+            one.url = ok_url.to_owned();
+            assert!(
+                synthesize_mcp_plugin(&one).is_ok(),
+                "canonical loopback spelling accepted by record contract must synthesize: {ok_url}"
+            );
+        }
+    }
 }

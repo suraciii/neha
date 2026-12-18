@@ -1359,7 +1359,7 @@ async fn a_public_document_cannot_resolve_a_loopback_hostname_even_with_private_
         ..SecurityPolicy::default()
     };
     let address = reqwest::Url::parse("https://localhost/icon.png").unwrap();
-    assert!(!public_resolution_allowed(&address).await);
+    assert!(!public_resolution_allowed(&address, &security).await);
 
     // The public-only resolver pins the answer at connection time; the same
     // hostname is refused even without the pre-flight check.
@@ -1373,5 +1373,37 @@ async fn a_public_document_cannot_resolve_a_loopback_hostname_even_with_private_
     assert!(
         matches!(failure, Err(FetchFailure::Policy)),
         "the derived-fetch pre-flight refuses it too"
+    );
+
+    // Behind an outbound proxy (where local container DNS may not exist),
+    // public_resolution_allowed still rejects local/private/single-label hosts
+    // statically without running local DNS lookups on public hostnames.
+    let proxied = SecurityPolicy {
+        allow_private_endpoints: true,
+        outbound_proxy: Some(Arc::from("http://proxy.internal:3128")),
+        ..SecurityPolicy::default()
+    };
+    for refused_url in [
+        "https://localhost/icon.png",
+        "https://localhost./icon.png",
+        "https://sub.localhost/icon.png",
+        "https://svc.internal/icon.png",
+        "https://printer.local/icon.png",
+        "https://intranet/icon.png",
+        "https://intranet./icon.png",
+        "https://./icon.png",
+        "https://127.0.0.1/icon.png",
+        "https://192.168.1.50/icon.png",
+    ] {
+        let url = reqwest::Url::parse(refused_url).unwrap();
+        assert!(
+            !public_resolution_allowed(&url, &proxied).await,
+            "proxied pre-flight must still refuse {refused_url}"
+        );
+    }
+    let public_unresolvable = reqwest::Url::parse("https://mcp.example.invalid/icon.png").unwrap();
+    assert!(
+        public_resolution_allowed(&public_unresolvable, &proxied).await,
+        "proxied pre-flight delegates public hostname resolution to the proxy"
     );
 }

@@ -5,7 +5,7 @@ import Button from "@/shared/ui/Button";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
 import type { createInstallFlow } from "../model/installFlow";
-import type { ServerOAuthInfo } from "../model/library";
+import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
 
@@ -21,6 +21,8 @@ export interface AddFlowViewProps {
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
+    authMethod: OAuthAuthMethod,
+    sendResource: boolean,
   ) => Promise<boolean>;
   onOAuthClientClear: (server: string) => Promise<boolean>;
   onViewDetails: (plugin: string) => void;

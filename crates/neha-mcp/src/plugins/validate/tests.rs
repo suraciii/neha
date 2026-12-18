@@ -1961,3 +1961,52 @@ fn reports_a_malformed_auth_required_servers_list() {
         loaded.skipped
     );
 }
+
+#[test]
+fn safe_svg_hardening_rejects_mismatched_encodings_css_image_functions_and_depth_65_leaves() {
+    use crate::plugins::svg::safe_svg;
+    for ok in [
+        r#"<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>"#,
+        r#"<?xml version="1.0" encoding="us-ascii" standalone="no"?><svg xmlns="http://www.w3.org/2000/svg" aria-label="Logo image (dark)"><path d="M0 0"/></svg>"#,
+    ] {
+        assert!(safe_svg(ok.as_bytes()), "valid static svg refused: {ok}");
+    }
+    let mut deep_ok = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+    for _ in 0..62 {
+        deep_ok.push_str("<g>");
+    }
+    deep_ok.push_str("<path/>");
+    for _ in 0..62 {
+        deep_ok.push_str("</g>");
+    }
+    deep_ok.push_str("</svg>");
+    assert!(
+        safe_svg(deep_ok.as_bytes()),
+        "depth 64 leaf must be allowed"
+    );
+
+    let mut deep_over = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+    for _ in 0..63 {
+        deep_over.push_str("<g>");
+    }
+    deep_over.push_str("<path/>");
+    for _ in 0..63 {
+        deep_over.push_str("</g>");
+    }
+    deep_over.push_str("</svg>");
+
+    for bad in [
+        r#"<?xml version="1.0" encoding="Shift_JIS"?><svg xmlns="http://www.w3.org/2000/svg"/>"#,
+        r#"<?xml version="1.0" encoding="UTF-16"?><svg xmlns="http://www.w3.org/2000/svg"/>"#,
+        r#"<?xml version="1.0"encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg"/>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><rect style="background-image: image-set('/api/secret' 1x)"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><rect style="background-image: image('/api/secret')"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><rect style="background-image: src('/api/secret')"/></svg>"#,
+        deep_over.as_str(),
+    ] {
+        assert!(
+            !safe_svg(bad.as_bytes()),
+            "unsafe/invalid svg accepted: {bad}"
+        );
+    }
+}
