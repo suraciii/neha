@@ -8,13 +8,13 @@ The first public preview is a Beta. Read the release notes for the version you i
 
 | Path | Use it for | Status |
 | --- | --- | --- |
-| [Docker Compose](#docker-compose) | A Linux server, with Caddy in front and one Worker per Hosted Computer | Tier 1 |
-| [Linux archive](#linux-archive) | A Linux server without Docker, or a first look with a single binary | Tier 1 |
-| [Android APK](#android-apk) | A phone or tablet that connects to a Space you run or join | Tier 1 |
+| [Docker Compose](#docker-compose) | A Linux server, with Caddy in front and one Worker per Hosted Computer | Supported |
+| [Linux archive](#linux-archive) | A Linux server without Docker, or a first look with a single binary | Supported |
+| [Android APK](#android-apk) | A phone or tablet that connects to a Space you run or join | Supported |
 | [Windows installer](#windows-installer-experimental) | A Windows desktop that hosts a Local Space and a Local Computer | Experimental |
 | [From source](#from-source) | Development, an unsupported platform, or a build you must audit | — |
 
-[Platforms](../README.md#platforms) states what each status means. A macOS desktop build is also Experimental; [Building and verification](building.md#package-the-desktop-app-for-macos) covers it, and the preview Releases do not ship it as a Tier 1 path.
+[Platforms](../README.md#platforms) states what each status means. A macOS desktop build is also Experimental; [Building and verification](building.md#package-the-desktop-app-for-macos) covers it, and the preview Releases do not ship it as a Supported path.
 
 ## Release channels
 
