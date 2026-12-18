@@ -947,7 +947,7 @@ async fn handle_computer_socket(
                                 supports_local_viewing,
                                 supports_local_control,
                                 supports_app_control,
-                                !app_control_driver.is_none(),
+                                !app_control_driver.is_some_and(|driver| driver.is_none()),
                                 supports_text_input,
                                 supports_horizontal_wheel,
                                 supports_app_scroll_target,

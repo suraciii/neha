@@ -659,7 +659,7 @@ pub(super) async fn connect_and_serve(
         supports_local_viewing: !worker && supports_screen,
         supports_local_control: local_control,
         supports_app_control: apps,
-        app_control_driver,
+        app_control_driver: Some(app_control_driver),
         // A Hosted desktop types text through the X keyboard map; a Local one
         // only when control is actually available, so a read-only Local screen
         // never advertises text input (or a Vault fill gated on it). On Local
