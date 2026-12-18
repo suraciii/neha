@@ -558,6 +558,7 @@ fn validate_binding_map(
     map: &std::collections::BTreeMap<String, String>,
     flags: bool,
 ) -> Result<(), String> {
+    let mut targets = std::collections::BTreeSet::new();
     for (field, target) in map {
         if !OUTGOING_DRAFT_FIELDS.contains(&field.as_str()) {
             return Err(format!(
@@ -567,6 +568,11 @@ fn validate_binding_map(
         if target.is_empty() || target.chars().any(|character| character.is_control()) {
             return Err(format!(
                 "the outgoing draft field {field:?} names no target"
+            ));
+        }
+        if !targets.insert(target.as_str()) {
+            return Err(format!(
+                "the outgoing draft fields map to duplicate target {target:?}"
             ));
         }
         if flags {
@@ -1819,6 +1825,37 @@ mod tests {
         };
         assert!(spec.validate_script().is_ok());
         assert!(spec.validate_mcp().is_err());
+        let duplicate_flags = OutgoingDraftSpec {
+            flags: BTreeMap::from([
+                ("to".to_owned(), "--to".to_owned()),
+                ("subject".to_owned(), "--to".to_owned()),
+                ("body".to_owned(), "--body".to_owned()),
+            ]),
+            ..spec.clone()
+        };
+        assert!(duplicate_flags.validate_script().is_err());
+        assert!(
+            duplicate_flags
+                .draft_from_arguments(&serde_json::json!({
+                    "arguments": ["--to", "old@example.com", "--body", "body"],
+                }))
+                .is_none()
+        );
+        let duplicate_keys = OutgoingDraftSpec {
+            kind: OutgoingDraftKind::Message,
+            flags: BTreeMap::new(),
+            keys: BTreeMap::from([
+                ("to".to_owned(), "target".to_owned()),
+                ("body".to_owned(), "target".to_owned()),
+            ]),
+            ..spec.clone()
+        };
+        assert!(duplicate_keys.validate_mcp().is_err());
+        assert!(
+            duplicate_keys
+                .draft_from_arguments(&serde_json::json!({"target": "general"}))
+                .is_none()
+        );
         let original = serde_json::json!({
             "skill": "email",
             "script": "mail-send.sh",

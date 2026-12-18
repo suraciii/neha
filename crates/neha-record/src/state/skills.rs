@@ -17,6 +17,28 @@ pub(crate) fn script_safety_key(name: &str, sha256: &str) -> String {
     format!("{name}\u{0}{sha256}")
 }
 
+/// Ranks an outgoing draft declaration by how many canonical fields it makes
+/// visible, preferring body over subject over recipient on ties.
+fn outgoing_draft_strength(spec: &neha::record::OutgoingDraftSpec) -> u32 {
+    let fields: BTreeSet<&str> = spec
+        .flags
+        .keys()
+        .chain(spec.keys.keys())
+        .map(String::as_str)
+        .collect();
+    let mut score = u32::try_from(fields.len()).unwrap_or(0) * 8;
+    if fields.contains("to") {
+        score += 1;
+    }
+    if fields.contains("subject") {
+        score += 2;
+    }
+    if fields.contains("body") {
+        score += 4;
+    }
+    score
+}
+
 /// Records every protective script declaration without ever weakening an
 /// earlier one for the same script name and digest.
 ///
@@ -35,8 +57,12 @@ pub fn record_script_safety_history(
             .or_default();
         entry.external_read |= script.external_read;
         entry.always_ask |= script.always_ask;
-        if entry.outgoing_draft.is_none() {
-            entry.outgoing_draft = script.outgoing_draft.clone();
+        if let Some(incoming) = &script.outgoing_draft
+            && entry.outgoing_draft.as_ref().is_none_or(|existing| {
+                outgoing_draft_strength(incoming) > outgoing_draft_strength(existing)
+            })
+        {
+            entry.outgoing_draft = Some(incoming.clone());
         }
     }
 }
@@ -53,7 +79,11 @@ pub fn apply_script_safety_history(
         };
         script.external_read |= record.external_read;
         script.always_ask |= record.always_ask;
-        if let Some(spec) = &record.outgoing_draft {
+        if let Some(spec) = &record.outgoing_draft
+            && script.outgoing_draft.as_ref().is_none_or(|current| {
+                outgoing_draft_strength(spec) >= outgoing_draft_strength(current)
+            })
+        {
             script.outgoing_draft = Some(spec.clone());
         }
     }

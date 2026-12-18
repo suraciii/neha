@@ -357,6 +357,9 @@ pub(super) async fn skill_update(
         &view.script_safety_history,
         &mut scripts,
     );
+    let safety_metadata = scripts
+        .iter()
+        .any(|script| script.external_read || script.always_ask || script.outgoing_draft.is_some());
     let result = json!({
         "skill": view.id,
         "name": view.name,
@@ -364,7 +367,7 @@ pub(super) async fn skill_update(
         "scripts": scripts.iter().map(|script| script.name.as_str()).collect::<Vec<_>>(),
         "user": account.id,
     });
-    let draft = EventDraft::new(
+    let mut draft = EventDraft::new(
         EventKind::SkillUpdated,
         Author::User(account.id),
         json!({
@@ -380,6 +383,9 @@ pub(super) async fn skill_update(
             "plugin": view.plugin,
         }),
     );
+    if safety_metadata {
+        draft = draft.at_version(3);
+    }
     let appended = append(
         context.store,
         command_id,

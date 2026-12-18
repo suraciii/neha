@@ -321,3 +321,69 @@ fn script_external_read_history_survives_restoring_the_same_bytes() {
         "restoring the earlier bytes must not erase their external-read history"
     );
 }
+
+#[test]
+fn script_outgoing_draft_history_keeps_the_strongest_declaration() {
+    let owner = Id::new();
+    let skill = Id::new();
+    let sha = "c".repeat(64);
+    let mut state = State::default();
+    let apply = |state: &mut State, kind: EventKind, fields: &[(&str, &str)], seq: i64| {
+        let flags: serde_json::Map<String, serde_json::Value> = fields
+            .iter()
+            .map(|(field, flag)| ((*field).to_owned(), serde_json::json!(flag)))
+            .collect();
+        state
+            .apply(&event(
+                kind,
+                Author::User(owner),
+                serde_json::json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "email",
+                    "description": "Mail",
+                    "body": "Mail",
+                    "scripts": [{
+                        "name": "mail-send.sh",
+                        "sha256": sha,
+                        "outgoing_draft": {
+                            "source": "email",
+                            "kind": "email",
+                            "flags": flags,
+                        },
+                    }],
+                }),
+                seq,
+            ))
+            .unwrap();
+    };
+    apply(
+        &mut state,
+        EventKind::SkillAdded,
+        &[("to", "--to"), ("subject", "--subject")],
+        1,
+    );
+    apply(
+        &mut state,
+        EventKind::SkillUpdated,
+        &[("to", "--to"), ("subject", "--subject"), ("body", "--body")],
+        2,
+    );
+    let strong = state.skills[0].scripts[0]
+        .outgoing_draft
+        .as_ref()
+        .expect("a stronger declaration is kept");
+    assert!(strong.flags.contains_key("body"));
+
+    apply(
+        &mut state,
+        EventKind::SkillUpdated,
+        &[("to", "--to"), ("subject", "--subject")],
+        3,
+    );
+    let current = state.skills[0].scripts[0]
+        .outgoing_draft
+        .as_ref()
+        .expect("a weaker declaration cannot downgrade the recorded one");
+    assert!(current.flags.contains_key("body"));
+}
