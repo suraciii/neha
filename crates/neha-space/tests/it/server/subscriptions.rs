@@ -37,7 +37,10 @@ async fn the_socket_requires_a_token_and_answers_hello() {
         frame,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
-            capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+            capabilities: vec![
+                neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
+                neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
+            ],
             release: None,
         }
     );
@@ -438,7 +441,10 @@ async fn the_socket_checks_the_protocol_window() {
         next_frame(&mut current, None).await,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
-            capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
+            capabilities: vec![
+                neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
+                neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
+            ],
             release: None,
         }
     );
