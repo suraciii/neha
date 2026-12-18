@@ -205,9 +205,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // Whether the action belongs to an MCP server rather than a built-in tool.
   const server = () => Boolean(props.approval.server);
   // The first use of a Local Computer has one compact confirmation with three
-  // shapes: the machine owner's own Chat offers allowing every Bot of theirs
-  // first, a shared container keeps that answer secondary and one-time first,
-  // and a card that offers no lasting answer only allows once.
+  // shapes: the machine owner's own Chat allows that Bot first and every Bot
+  // of theirs second, a shared container keeps the one-time answer first and
+  // that lasting answer second, and a card offering no lasting answer only
+  // allows once.
   const firstUse = () => props.approval.reason === "first_use_local";
 
   // The action's summary, in the Space's own words and with its own bound: a
@@ -386,11 +387,14 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     return null;
   };
 
-  // Which first-use answer is primary: the owner's own Chat opens with the
-  // lasting choice that covers every Bot there; a shared container opens with
-  // the conservative one-time answer.
-  const allowAllBotsPrimary = () => firstUse() && !props.group && lastingOffered();
-  const allowAllBotsQuiet = () => firstUse() && props.group === true && lastingOffered();
+  // The first-use primary answer always sends lasting=false. In the owner's
+  // own Chat that records the Bot-level first use, while a shared container
+  // or a card with no lasting answer covers only this once. The lasting answer
+  // covering every Bot of the owner's is always secondary.
+  const firstUsePrimaryLabel = () =>
+    !props.group && lastingOffered()
+      ? t("chat.approval.firstUseAllow")
+      : t("chat.approval.firstUseAllowOnce");
 
   // What the outcome's mark says: a check for an allow, an x for a deny, and a
   // clock for an offer that ended. The word beside it carries the meaning.
@@ -530,20 +534,16 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               <Button
                 variant="primary"
                 disabled={props.pending || !isAnswerable(props.approval)}
-                onClick={() => props.onDecide(props.approval, true, allowAllBotsPrimary())}
+                onClick={() => props.onDecide(props.approval, true, false)}
               >
-                {allowAllBotsPrimary()
-                  ? t("chat.approval.allowAllBots")
-                  : t("chat.approval.firstUseAllowOnce")}
+                {firstUsePrimaryLabel()}
               </Button>
               <Show when={lastingOffered()}>
                 <Button
                   disabled={props.pending || !isAnswerable(props.approval)}
-                  onClick={() => props.onDecide(props.approval, true, allowAllBotsQuiet())}
+                  onClick={() => props.onDecide(props.approval, true, true)}
                 >
-                  {allowAllBotsQuiet()
-                    ? t("chat.approval.allowAllBots")
-                    : t("chat.approval.onlyThisBot")}
+                  {t("chat.approval.allowAllBots")}
                 </Button>
               </Show>
             </Show>
