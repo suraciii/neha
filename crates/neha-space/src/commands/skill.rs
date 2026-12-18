@@ -171,6 +171,9 @@ async fn store_scripts(
         stored.push(SkillScript {
             name: script.name,
             sha256,
+            external_read: false,
+            always_ask: false,
+            outgoing_draft: None,
         });
     }
 

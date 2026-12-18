@@ -10,6 +10,7 @@ import type {
   Commands,
   Computer,
   Group,
+  OutgoingDraft,
   QuestionDecision,
   QuestionView,
   TakeoverDecision,
@@ -18,16 +19,18 @@ import type {
 } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { isAudienceApproval } from "@/shared/lib/approvals";
+import { isAudienceApproval, outgoingDraftSourceLabel } from "@/shared/lib/approvals";
 import { computerCanControl } from "@/shared/lib/computerControl";
 import { attentionId } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import { escapeControls } from "@/shared/lib/format";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
 import {
   ApprovalCard,
   CredentialCard,
   GroupApprovalCard,
+  OutgoingDraftCard,
   QuestionCard,
   TakeoverCard,
 } from "@/shared/ui/AnswerCards";
@@ -74,6 +77,9 @@ interface BoardRequestsSheetProps {
   onOpenApprovalsSettings?: () => void;
   // Opens one Board request in its authoritative Task Thread.
   onOpen: (board: string, request: string) => void;
+  // Opens the Conversation that holds a Chat or Group request, so the reader
+  // can edit an outgoing draft there.
+  onOpenConversation?: (entry: AttentionEntry) => void;
   // Opens a finished Task's Board Thread.
   onOpenOutcome: (outcome: BoardTaskOutcome) => void;
   // Asks the page to reread the authoritative attention list.
@@ -534,6 +540,21 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     return entry.conversation !== null && !("members" in entry.conversation);
   }
 
+  function draftOf(entry: AttentionEntry): OutgoingDraft | null {
+    return entry.kind === "approval" ? (entry.approval.outgoing_draft ?? null) : null;
+  }
+
+  // The action that opens the request where its outgoing draft can be edited:
+  // a Board Task Thread, or the Chat or Group that holds the approval.
+  function openConversationAction(entry: AttentionEntry): (() => void) | null {
+    if (entry.conversation !== null) {
+      if (!props.onOpenConversation) return null;
+      return () => props.onOpenConversation?.(entry);
+    }
+    const boardId = boardIdOf(entry);
+    return boardId === null ? null : () => props.onOpen(boardId, attentionId(entry));
+  }
+
   function canControlTakeover(entry: AttentionEntry): boolean {
     const bot = props.bots?.find((known) => known.id === entry.bot) ?? null;
     const computer = computers()?.find((known) => known.id === bot?.computer) ?? null;
@@ -650,7 +671,15 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                               <div class="board-requests-sheet__item-head">
                                 <span class="board-requests-sheet__meta">
                                   <strong>{entry.botName || t("group.member")}</strong>
-                                  <span>{kindLabel(entry.kind)}</span>
+                                  <span>
+                                    {draftOf(entry) === null
+                                      ? kindLabel(entry.kind)
+                                      : t("outgoingDraft.headline", {
+                                          source: escapeControls(
+                                            outgoingDraftSourceLabel(draftOf(entry)!.source),
+                                          ),
+                                        })}
+                                  </span>
                                 </span>
                                 <Show when={board()}>
                                   {(boardId) => (
@@ -689,44 +718,104 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                               <Show when={entry.kind === "approval" ? entry.approval : null}>
                                 {(approval) => (
                                   <Show
-                                    when={isAudienceApproval(approval())}
+                                    when={approval().outgoing_draft}
                                     fallback={
-                                      <ApprovalCard
-                                        approval={approval() as Approval}
-                                        botName={entry.botName || t("group.member")}
-                                        botPicture={botPicture(entry)}
-                                        computers={computers()}
-                                        group={approvalIsShared(entry)}
-                                        machineOwnerFirstUse={machineOwnerFirstUse(
-                                          approval() as Approval,
-                                        )}
-                                        homeComputer={
-                                          props.bots?.find(
-                                            (bot) => bot.id === (approval() as Approval).bot,
-                                          )?.computer ?? null
+                                      <Show
+                                        when={isAudienceApproval(approval())}
+                                        fallback={
+                                          <ApprovalCard
+                                            approval={approval() as Approval}
+                                            botName={entry.botName || t("group.member")}
+                                            botPicture={botPicture(entry)}
+                                            computers={computers()}
+                                            group={approvalIsShared(entry)}
+                                            machineOwnerFirstUse={machineOwnerFirstUse(
+                                              approval() as Approval,
+                                            )}
+                                            homeComputer={
+                                              props.bots?.find(
+                                                (bot) => bot.id === (approval() as Approval).bot,
+                                              )?.computer ?? null
+                                            }
+                                            onOpenApprovalsSettings={props.onOpenApprovalsSettings}
+                                            canLasting={cardLasting(entry, approval() as Approval)}
+                                            pending={pending()}
+                                            onDecide={(card, allow, lasting) =>
+                                              void decideApproval(entry, card, allow, lasting)
+                                            }
+                                          />
                                         }
-                                        onOpenApprovalsSettings={props.onOpenApprovalsSettings}
-                                        canLasting={cardLasting(entry, approval() as Approval)}
-                                        pending={pending()}
-                                        onDecide={(card, allow, lasting) =>
-                                          void decideApproval(entry, card, allow, lasting)
-                                        }
-                                      />
+                                      >
+                                        <GroupApprovalCard
+                                          approval={approval() as ApprovalAudienceView}
+                                          botName={entry.botName || t("group.member")}
+                                          botPicture={botPicture(entry)}
+                                          waitingName={
+                                            userName(entry.waitingOn) ?? t("group.member")
+                                          }
+                                          canAnswer={
+                                            (approval() as ApprovalAudienceView).can_answer !==
+                                            false
+                                          }
+                                          pending={pending()}
+                                          onDecide={(card, allow) =>
+                                            void decideAudience(entry, card, allow)
+                                          }
+                                        />
+                                      </Show>
                                     }
                                   >
-                                    <GroupApprovalCard
-                                      approval={approval() as ApprovalAudienceView}
-                                      botName={entry.botName || t("group.member")}
-                                      botPicture={botPicture(entry)}
-                                      waitingName={userName(entry.waitingOn) ?? t("group.member")}
-                                      canAnswer={
-                                        (approval() as ApprovalAudienceView).can_answer !== false
-                                      }
-                                      pending={pending()}
-                                      onDecide={(card, allow) =>
-                                        void decideAudience(entry, card, allow)
-                                      }
-                                    />
+                                    {(draft) => {
+                                      const audience = () =>
+                                        isAudienceApproval(approval())
+                                          ? (approval() as ApprovalAudienceView)
+                                          : null;
+                                      const answerable = () =>
+                                        approval().expired !== true &&
+                                        (approval().decided === undefined ||
+                                          approval().decided === null) &&
+                                        (audience() === null || audience()?.can_answer !== false);
+                                      const open = openConversationAction(entry);
+                                      return (
+                                        <OutgoingDraftCard
+                                          embedded
+                                          draft={draft()}
+                                          cardKey={approval().approval}
+                                          decided={approval().decided}
+                                          decidedValues={approval().decided_outgoing_draft}
+                                          expired={approval().expired}
+                                          pending={pending()}
+                                          editable={false}
+                                          canAnswer={answerable()}
+                                          waitingName={
+                                            userName(entry.waitingOn) ?? t("group.member")
+                                          }
+                                          onSend={() => {
+                                            if (audience() !== null)
+                                              void decideAudience(entry, audience()!, true);
+                                            else
+                                              void decideApproval(
+                                                entry,
+                                                approval() as Approval,
+                                                true,
+                                                false,
+                                              );
+                                          }}
+                                          onDecline={() => {
+                                            if (audience() !== null)
+                                              void decideAudience(entry, audience()!, false);
+                                            else
+                                              void decideApproval(
+                                                entry,
+                                                approval() as Approval,
+                                                false,
+                                                false,
+                                              );
+                                          }}
+                                          onOpenConversation={open ?? undefined}
+                                        />
+                                      );
+                                    }}
                                   </Show>
                                 )}
                               </Show>

@@ -650,7 +650,7 @@ fn call_result(
         // Computer action: the record keeps its refusal and the failed Action
         // the loop started. Consume that action so the step's results still
         // line up; the answer stays the failure.
-        if let Some(text) = historical_refusal(call, actions, mcp) {
+        if let Some(text) = historical_refusal(state, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -673,7 +673,7 @@ fn call_result(
         }));
     }
     if is_plan_call(call) {
-        if let Some(text) = historical_refusal(call, actions, mcp) {
+        if let Some(text) = historical_refusal(state, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -700,7 +700,7 @@ fn call_result(
     // A Vault call that finished has its recorded answer; a call without one
     // is the call the resumed step continues at.
     if is_vault_call(call) {
-        if let Some(text) = historical_refusal(call, actions, mcp) {
+        if let Some(text) = historical_refusal(state, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -723,7 +723,7 @@ fn call_result(
         }));
     }
     if is_question_call(call) {
-        if let Some(text) = historical_refusal(call, actions, mcp) {
+        if let Some(text) = historical_refusal(state, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = question_answer(state, snapshot, run, step, &call.call)
@@ -744,7 +744,7 @@ fn call_result(
         }));
     }
     if is_subagent_call(call) {
-        if let Some(text) = historical_refusal(call, actions, mcp) {
+        if let Some(text) = historical_refusal(state, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -776,7 +776,7 @@ fn call_result(
     }
     if is_load_tools_call(call) {
         // A refused load kept the failed Action the loop ran for it.
-        if let Some(text) = historical_refusal(call, actions, mcp) {
+        if let Some(text) = historical_refusal(state, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -792,7 +792,7 @@ fn call_result(
     let Some(action) = actions.next() else {
         return Ok(None);
     };
-    if !call_matches_action(action, call, mcp) {
+    if !call_matches_action(state, action, call, mcp) {
         return Err(format!("step {step}'s calls do not match its results"));
     }
     if probe && !action.finished {
@@ -818,13 +818,14 @@ fn call_result(
 /// Consumes the failed Action an old record kept for a record-operation call
 /// it did not know, and returns the text the Model read.
 fn historical_refusal(
+    state: &State,
     call: &neha::record::RecordedCall,
     actions: &mut std::slice::Iter<'_, &neha_record::state::ActionView>,
     mcp: &McpCatalog,
 ) -> Option<RecordedCallResult> {
     let historical = call.refused.is_some()
         && actions.as_slice().first().is_some_and(|action| {
-            call_matches_action(action, call, mcp)
+            call_matches_action(state, action, call, mcp)
                 && action.finished
                 && action.status == RecordedActionStatus::Failed
         });
@@ -890,13 +891,51 @@ pub fn recorded_model_name(mcp: &McpCatalog, call: &neha::record::RecordedCall) 
 /// A call that ran names the server and the tool's original name; a call that
 /// never ran names the tool the Model used.
 fn call_matches_action(
+    state: &State,
     action: &neha_record::state::ActionView,
     call: &neha::record::RecordedCall,
     mcp: &McpCatalog,
 ) -> bool {
-    if neha::tool::identity_arguments_for_tool(&call.tool, action.server, &action.arguments)
-        != neha::tool::identity_arguments_for_tool(&call.tool, call.server, &call.arguments)
-    {
+    let action_identity =
+        neha::tool::identity_arguments_for_tool(&call.tool, action.server, &action.arguments);
+    let call_identity =
+        neha::tool::identity_arguments_for_tool(&call.tool, call.server, &call.arguments);
+    let matched = if action_identity == call_identity {
+        true
+    } else {
+        // A User's edited outgoing draft replaces the recorded call's values
+        // when the action starts. The same step can wait a second time or
+        // crash and resume, so the edited arguments still pair with the
+        // original recorded call when applying its final approval draft
+        // reproduces the action's identity.
+        state
+            .approvals
+            .iter()
+            .find(|approval| approval.action == action.id)
+            .and_then(|approval| {
+                let draft = approval.outgoing_draft.as_ref()?;
+                let values = approval
+                    .decided_outgoing_draft
+                    .as_ref()
+                    .unwrap_or(&draft.values);
+                let effective =
+                    neha::record::apply_outgoing_draft_override(&call.arguments, draft, values)
+                        .ok()?;
+                Some(
+                    neha::tool::identity_arguments_for_tool(
+                        &call.tool,
+                        action.server,
+                        &action.arguments,
+                    ) == neha::tool::identity_arguments_for_tool(
+                        &call.tool,
+                        call.server,
+                        &effective,
+                    ),
+                )
+            })
+            .unwrap_or(false)
+    };
+    if !matched {
         return false;
     }
     if action.server.is_some() {
@@ -1067,7 +1106,7 @@ pub fn prepare_resume_with(
                 // up with its results.
                 let historical = call.refused.is_some()
                     && remaining_actions.as_slice().first().is_some_and(|action| {
-                        call_matches_action(action, call, mcp)
+                        call_matches_action(state, action, call, mcp)
                             && action.finished
                             && action.status == RecordedActionStatus::Failed
                     });
@@ -1163,7 +1202,7 @@ pub fn prepare_resume_with(
                 // consume that action so the step's calls still line up.
                 let historical = call.refused.is_some()
                     && remaining_actions.as_slice().first().is_some_and(|action| {
-                        call_matches_action(action, call, mcp)
+                        call_matches_action(state, action, call, mcp)
                             && action.finished
                             && action.status == RecordedActionStatus::Failed
                     });
@@ -1184,7 +1223,7 @@ pub fn prepare_resume_with(
                 from = index;
                 break;
             } else if let Some(action) = remaining_actions.next() {
-                if !call_matches_action(action, call, mcp) {
+                if !call_matches_action(state, action, call, mcp) {
                     return Err(BotError::internal(
                         "a step's calls do not match its results",
                     ));
@@ -1574,7 +1613,7 @@ pub fn prepare_recovery(
             // up, and the refusal it kept answers the call.
             let historical = call.refused.is_some()
                 && action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
+                    call_matches_action(state, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1598,7 +1637,7 @@ pub fn prepare_recovery(
                 // Action it ran as. Consume that action when the record holds
                 // it, so the step's calls still line up with its results.
                 let historical = action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
+                    call_matches_action(state, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1625,7 +1664,7 @@ pub fn prepare_recovery(
                 // failed Action it ran as. Consume that action when the record
                 // holds it, so the step's calls still line up with its results.
                 let historical = action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
+                    call_matches_action(state, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1645,7 +1684,7 @@ pub fn prepare_recovery(
         if is_question_call(call) {
             if call.refused.is_some() {
                 let historical = action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
+                    call_matches_action(state, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1675,7 +1714,7 @@ pub fn prepare_recovery(
             // consume that action so the step's calls still line up.
             let historical = call.refused.is_some()
                 && action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(action, call, mcp)
+                    call_matches_action(state, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1695,7 +1734,7 @@ pub fn prepare_recovery(
             from = index;
             break;
         };
-        if !call_matches_action(action, call, mcp) {
+        if !call_matches_action(state, action, call, mcp) {
             return Err(format!(
                 "step {next_step}'s actions do not line up with its calls"
             ));
@@ -2242,20 +2281,40 @@ mod tests {
         let mut call = recorded_call("call-0", "shell", None);
         call.arguments = serde_json::json!({"command": "pwd"});
         assert!(
-            call_matches_action(&shell_action, &call, &mcp),
+            call_matches_action(
+                &neha_record::state::State::default(),
+                &shell_action,
+                &call,
+                &mcp
+            ),
             "a summary dropped from one event copy still names the same call"
         );
         call.arguments = serde_json::json!({"command": "pwd", "summary": "another"});
-        assert!(call_matches_action(&shell_action, &call, &mcp));
+        assert!(call_matches_action(
+            &neha_record::state::State::default(),
+            &shell_action,
+            &call,
+            &mcp
+        ));
         call.arguments = serde_json::json!({"command": "ls", "summary": "checking"});
-        assert!(!call_matches_action(&shell_action, &call, &mcp));
+        assert!(!call_matches_action(
+            &neha_record::state::State::default(),
+            &shell_action,
+            &call,
+            &mcp
+        ));
 
         // process_start's label is display-only like a summary.
         let mut start_action = action("process_start", true, ActionStatusRecorded::Succeeded, "ok");
         start_action.arguments = serde_json::json!({"command": "sleep 1", "label": "waiting"});
         let mut call = recorded_call("call-0", "process_start", None);
         call.arguments = serde_json::json!({"command": "sleep 1"});
-        assert!(call_matches_action(&start_action, &call, &mcp));
+        assert!(call_matches_action(
+            &neha_record::state::State::default(),
+            &start_action,
+            &call,
+            &mcp
+        ));
 
         // An MCP server's summary is a semantic argument, not display text.
         let server = Id::new();
@@ -2265,9 +2324,19 @@ mod tests {
         call.server = Some(server);
         call.tool = "search".to_owned();
         call.arguments = serde_json::json!({"query": "docs", "summary": "two"});
-        assert!(!call_matches_action(&start_action, &call, &mcp));
+        assert!(!call_matches_action(
+            &neha_record::state::State::default(),
+            &start_action,
+            &call,
+            &mcp
+        ));
         call.arguments = serde_json::json!({"query": "docs", "summary": "one"});
-        assert!(call_matches_action(&start_action, &call, &mcp));
+        assert!(call_matches_action(
+            &neha_record::state::State::default(),
+            &start_action,
+            &call,
+            &mcp
+        ));
     }
 
     #[test]
@@ -2379,5 +2448,116 @@ mod tests {
             .is_err(),
             "an MCP summary is part of the approved arguments"
         );
+    }
+
+    #[test]
+    fn an_edited_outgoing_draft_action_matches_its_original_recorded_call() {
+        let mcp = McpCatalog::build(Vec::new());
+        let action_id = Id::new();
+        let mut edited = action(
+            "run_skill_script",
+            true,
+            ActionStatusRecorded::Succeeded,
+            "sent",
+        );
+        edited.id = action_id;
+        edited.skill = Some(Id::new());
+        edited.script = Some("mail-send.sh".to_owned());
+        edited.script_sha256 = Some("a".repeat(64));
+        edited.arguments = serde_json::json!({
+            "skill": "email",
+            "script": "mail-send.sh",
+            "arguments": [
+                "--reply-to", "message-1",
+                "--to", "new@example.com",
+                "--subject", "New",
+                "--body", "Edited body",
+            ],
+        });
+        let mut call = recorded_call("call-0", "run_skill_script", None);
+        call.arguments = serde_json::json!({
+            "skill": "email",
+            "script": "mail-send.sh",
+            "arguments": [
+                "--to", "old@example.com",
+                "--subject", "Old",
+                "--body", "Old body",
+                "--reply-to", "message-1",
+            ],
+        });
+        let approval: neha_record::state::ApprovalView =
+            serde_json::from_value(serde_json::json!({
+                "approval": Id::new(),
+                "run": Id::new(),
+                "bot": Id::new(),
+                "computer": Id::new(),
+                "chat": Id::new(),
+                "acting": Id::new(),
+                "action": action_id,
+                "index": 0,
+                "step": 1,
+                "call": "call-0",
+                "tool": "run_skill_script",
+                "arguments": call.arguments,
+                "summary": "email: mail-send.sh",
+                "reason": "rule",
+                "ambiguous": false,
+                "rule": null,
+                "lasting_scope": null,
+                "server": null,
+                "skill": edited.skill,
+                "script": "mail-send.sh",
+                "script_sha256": "a".repeat(64),
+                "grant_folder": null,
+                "cwd": null,
+                "cautions": [],
+                "decided": true,
+                "expires_at": null,
+                "outgoing_draft": {
+                    "source": "email",
+                    "kind": "email",
+                    "values": {
+                        "to": "old@example.com",
+                        "subject": "Old",
+                        "body": "Old body",
+                    },
+                    "binding": {
+                        "flags": {
+                            "to": "--to",
+                            "subject": "--subject",
+                            "body": "--body",
+                        }
+                    }
+                },
+                "decided_outgoing_draft": {
+                    "to": "new@example.com",
+                    "subject": "New",
+                    "body": "Edited body",
+                },
+                "seq": "0",
+            }))
+            .expect("a decided outgoing draft approval");
+        let mut state = neha_record::state::State::default();
+        state.approvals.push(approval);
+        assert!(
+            call_matches_action(&state, &edited, &call, &mcp),
+            "the edited action matches its original call through the final draft"
+        );
+        // Any argument the binding did not declare still keeps strict matching.
+        edited.arguments["arguments"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("--unexpected"));
+        assert!(!call_matches_action(&state, &edited, &call, &mcp));
+        let mut unedited = action(
+            "run_skill_script",
+            true,
+            ActionStatusRecorded::Succeeded,
+            "sent",
+        );
+        unedited.skill = edited.skill;
+        unedited.script = edited.script.clone();
+        unedited.arguments = call.arguments.clone();
+        assert!(call_matches_action(&state, &unedited, &call, &mcp));
     }
 }

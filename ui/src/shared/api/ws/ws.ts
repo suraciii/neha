@@ -19,6 +19,11 @@ const BACKGROUND_PROCESSES_VERSION = 35;
 // handshake first, which keeps the static copy in place.
 const CHAT_SUGGESTIONS_VERSION = 40;
 
+// The protocol that first carried outgoing draft edits in `approval_decide`.
+// An older Space would drop the edited values, so the card stays read-only
+// until the hello names this version.
+const OUTGOING_DRAFT_VERSION = 43;
+
 export class ProtocolError extends Error {
   readonly code: string;
   /**
@@ -516,6 +521,20 @@ export class Commands {
     );
   }
 
+  /** The protocol version the Space answered with, when its hello has landed. */
+  serverProtocolVersion(): number | null {
+    return this.serverVersion;
+  }
+
+  /**
+   * Whether this Space can accept edited outgoing draft values. Before the
+   * hello the answer is false so the card degrades to read-only; an older
+   * Space keeps the read-only fallback and can still send the original draft.
+   */
+  supportsOutgoingDraftEdits(): boolean {
+    return this.serverVersion !== null && this.serverVersion >= OUTGOING_DRAFT_VERSION;
+  }
+
   /**
    * Whether this Space can carry several Files in one Message. Before the
    * greeting the answer is false: a client that sends `files` to an older
@@ -895,6 +914,7 @@ export class Commands {
             "run_working_dir",
             "message_pagination_v1",
             "message_files_v1",
+            "outgoing_draft_v1",
           ],
         };
         const release = pageRelease();

@@ -2626,6 +2626,8 @@ mod tests {
             decided: Some(true),
             expires_at: None,
             review_reason: None,
+            outgoing_draft: None,
+            decided_outgoing_draft: None,
             expired: false,
             handoff: false,
             seq: Seq::from_i64(2).unwrap(),

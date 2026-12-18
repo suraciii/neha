@@ -1910,6 +1910,26 @@ export default function App() {
                               boardInbox.dismiss();
                               openBoardRequest(id, request, { replace: true });
                             }}
+                            onOpenConversation={(entry) => {
+                              boardInbox.dismiss();
+                              const conversation = entry.conversation;
+                              if (conversation === null) return;
+                              setView("chats");
+                              remember({
+                                chat: conversation.id,
+                                view: "chats",
+                                settings: false,
+                                search: false,
+                                section: null,
+                                bot: null,
+                              });
+                              const waiting = entry.kind !== "takeover" ? attentionId(entry) : null;
+                              if ("members" in conversation) {
+                                void selectGroup(conversation, waiting);
+                              } else {
+                                void selectChat(conversation, waiting);
+                              }
+                            }}
                             onOpenOutcome={(outcome) => {
                               boardInbox.dismiss();
                               void openTaskTarget(outcome.board, outcome.task, outcome.thread, {

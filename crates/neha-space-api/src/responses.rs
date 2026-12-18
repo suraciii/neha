@@ -1667,6 +1667,14 @@ pub struct ApprovalCardFull {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub review_reason: Option<String>,
+    /// The editable outgoing draft, when this card asks to send externally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub outgoing_draft: Option<neha::record::OutgoingDraft>,
+    /// The final edited draft values the User sent, when answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub decided_outgoing_draft: Option<neha::record::OutgoingDraftValues>,
     /// The cursor of `approval.requested`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

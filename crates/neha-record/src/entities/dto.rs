@@ -914,6 +914,8 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     decided: Option<bool> = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",
     review_reason: Option<String> = "Default::default",
+    outgoing_draft: Option<neha::record::OutgoingDraft> = "Default::default",
+    decided_outgoing_draft: Option<neha::record::OutgoingDraftValues> = "Default::default",
     expired: bool = "Default::default",
     handoff: bool = "Default::default",
     seq: Seq = "seq_zero",

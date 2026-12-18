@@ -15,7 +15,7 @@ use neha::memory::MemoryKind;
 use neha::record::{
     ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalScope, Author, CardData, Caution,
     Compacted, Event, EventDraft, EventKind, LocalExecutionPolicy, MemoryAnswered,
-    QUESTION_CARD_KIND, QuestionRequested, RuleEffect, RunFinished, RunPlanned,
+    OutgoingDraftSpec, QUESTION_CARD_KIND, QuestionRequested, RuleEffect, RunFinished, RunPlanned,
 };
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
@@ -57,6 +57,69 @@ use neha_record::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite,
     VaultValueWrite,
 };
+
+/// Reads the MCP outgoing-draft declarations of one stored Plugin package.
+///
+/// The declaration lives in `plugin.json` inside the installed archive; a
+/// missing, unreadable, or invalid archive yields no mapping, so the call keeps
+/// its ordinary approval card instead of breaking.
+fn archive_mcp_outgoing_drafts(
+    bytes: &[u8],
+) -> Option<std::collections::BTreeMap<String, OutgoingDraftSpec>> {
+    use std::io::Read as _;
+
+    let decoder = flate2::read::GzDecoder::new(bytes);
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive.entries().ok()? {
+        let mut entry = entry.ok()?;
+        let path = entry.path().ok()?;
+        if path != std::path::Path::new("package/plugin.json") {
+            continue;
+        }
+        if entry.size() > 256 * 1024 {
+            return None;
+        }
+        let mut manifest = String::new();
+        entry.read_to_string(&mut manifest).ok()?;
+        let value: serde_json::Value = serde_json::from_str(&manifest).ok()?;
+        let declared = value
+            .get("extensions")?
+            .get("ai.neha")?
+            .get("mcpOutgoingDrafts")?
+            .clone();
+        let drafts: std::collections::BTreeMap<String, OutgoingDraftSpec> =
+            serde_json::from_value(declared).ok()?;
+        if drafts.iter().any(|(tool, spec)| {
+            tool.is_empty()
+                || tool.len() > 128
+                || tool.chars().any(char::is_control)
+                || spec.validate_mcp().is_err()
+        }) {
+            return None;
+        }
+        return (!drafts.is_empty()).then_some(drafts);
+    }
+    None
+}
+
+/// Finds the declaration for one MCP tool, accepting its bare name, a
+/// server-qualified name, or a plugin-qualified name.
+fn lookup_mcp_outgoing_draft(
+    drafts: &std::collections::BTreeMap<String, OutgoingDraftSpec>,
+    server_name: &str,
+    plugin_name: &str,
+    tool: &str,
+) -> Option<OutgoingDraftSpec> {
+    [
+        tool.to_owned(),
+        format!("{server_name}/{tool}"),
+        format!("{server_name}.{tool}"),
+        format!("{plugin_name}/{tool}"),
+        format!("{plugin_name}.{tool}"),
+    ]
+    .into_iter()
+    .find_map(|key| drafts.get(&key).cloned())
+}
 
 mod answers;
 mod approval;
@@ -859,7 +922,20 @@ impl<'a> RunLog<'a> {
 
     /// Returns an event the Bot writes for the User it acts for.
     pub fn bot_draft(&self, kind: EventKind, data: Value) -> EventDraft {
-        EventDraft::new(kind, Author::Bot(self.bot), data).acting(self.acting)
+        let draft = EventDraft::new(kind, Author::Bot(self.bot), data).acting(self.acting);
+        if matches!(
+            kind,
+            EventKind::ApprovalRequested | EventKind::ApprovalDecided
+        ) && draft
+            .data
+            .as_object()
+            .and_then(|object| object.get("outgoing_draft"))
+            .is_some_and(|draft| !draft.is_null())
+        {
+            draft.at_version(2)
+        } else {
+            draft
+        }
     }
 
     /// Keeps the events of a Card until the action that made it finishes.
@@ -1257,6 +1333,8 @@ pub struct ActionIdentity {
     /// The `from_computer` argument a `transfer_file` call named, so finishing
     /// the copy can tell whether its source was outside this Computer.
     transfer_from_named: Option<String>,
+    /// Whether this script's installed metadata declares `externalRead`.
+    script_external_read: bool,
 }
 
 /// Records the steps and actions of one run.
@@ -1428,6 +1506,29 @@ fn add_approval_skips(
     }
 }
 
+/// Returns one approved action with its edited outgoing draft applied.
+///
+/// The recorded approval carries the final draft values after the User's
+/// answer; applying them to the original recorded call yields the effective
+/// arguments the action starts and records with. A draft that no longer
+/// matches its own tool call is refused instead of running unedited.
+fn allow_for_approval(
+    approval: &neha_record::state::ApprovalView,
+    call: &neha_loop::RecordedCall,
+    mut dispatched: neha_loop::Dispatched,
+) -> Result<neha_loop::Authorization, LoopError> {
+    if let Some(draft) = &approval.outgoing_draft {
+        let values = approval
+            .decided_outgoing_draft
+            .as_ref()
+            .unwrap_or(&draft.values);
+        let arguments = neha::record::apply_outgoing_draft_override(&call.arguments, draft, values)
+            .map_err(LoopError::Record)?;
+        dispatched.effective_arguments = Some(arguments);
+    }
+    Ok(neha_loop::Authorization::Allow(dispatched))
+}
+
 /// Decides one call of a tool an MCP server gives the Bot.
 ///
 /// A read-only tool runs without a card unless an explicit Ask rule names it.
@@ -1453,8 +1554,19 @@ async fn approve_mcp(
         script: None,
         mcp: Some(identity),
         computer: None,
+        effective_arguments: None,
     };
-    let (bot, chat, server_name, matching, cross_allow, read_only, approval_mode, may_skip) = {
+    let (
+        bot,
+        chat,
+        server_name,
+        plugin_meta,
+        matching,
+        cross_allow,
+        read_only,
+        approval_mode,
+        may_skip,
+    ) = {
         let state = recorder
             .log
             .state()
@@ -1527,10 +1639,18 @@ async fn approve_mcp(
             mcp_tool_is_read_only(&tool.tool, tool.read_only_hint, tool.destructive_hint);
         let approval_mode = state.approval_mode(recorder.log.acting);
         let may_skip = approval::minimal_prompts_may_skip(&state, run);
+        let plugin_meta = server.plugin.and_then(|plugin| {
+            state
+                .plugins
+                .iter()
+                .find(|view| view.plugin == plugin)
+                .map(|view| (view.digest.clone(), view.name.clone()))
+        });
         (
             run.bot,
             run.chat,
             server.name.clone(),
+            plugin_meta,
             matching,
             cross_allow,
             read_only,
@@ -1538,6 +1658,21 @@ async fn approve_mcp(
             may_skip,
         )
     };
+    let outgoing_spec = match plugin_meta {
+        Some((digest, plugin_name)) => recorder
+            .log
+            .blobs()
+            .get_plugin_archive(&digest)
+            .await
+            .ok()
+            .and_then(|bytes| archive_mcp_outgoing_drafts(&bytes))
+            .and_then(|drafts| {
+                lookup_mcp_outgoing_draft(&drafts, &server_name, &plugin_name, &tool.tool)
+            }),
+        None => None,
+    };
+    let outgoing_declared = outgoing_spec.is_some();
+    let outgoing_draft = outgoing_spec.and_then(|spec| spec.draft_from_arguments(&call.arguments));
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
     let ask_rule = matching
         .iter()
@@ -1579,13 +1714,17 @@ async fn approve_mcp(
         // Bot with no rule at all falls back to its User's other Bots.
         trusted
     };
+    if outgoing_declared {
+        allowed = false;
+    }
     let mut review_reason = None;
     let mut review_card = false;
     let would_ask = !allowed;
     let tainted_untrusted = recorder.tainted && !trusted;
     // An Ask rule the User wrote stays their decision: neither a routine
     // review nor a tainted Run's review may answer it.
-    let review_due = (approval_mode == neha::record::ApprovalMode::Auto || tainted_review)
+    let review_due = !outgoing_declared
+        && (approval_mode == neha::record::ApprovalMode::Auto || tainted_review)
         && ask_rule.is_none()
         && !server_trusted
         && (would_ask || tainted_untrusted);
@@ -1668,6 +1807,8 @@ async fn approve_mcp(
     };
     let index = recorder.call_index(step, call)?;
     let approval = Id::new();
+    let lasting_scope = (!review_card && !outgoing_declared)
+        .then(|| json!({ "server": { "server": server_name } }));
     let mut data = json!({
         "approval": approval,
         "run": recorder.log.run,
@@ -1689,9 +1830,8 @@ async fn approve_mcp(
         "script": null,
         "script_sha256": null,
         "rule": rule,
-        "lasting_scope": (!review_card).then(|| json!({ "server": { "server": server_name } })),
-        "lasting_scope_display": (!review_card)
-            .then(|| json!({ "server": { "server": server_name } })),
+        "lasting_scope": lasting_scope,
+        "lasting_scope_display": lasting_scope,
         "grant_folder": null,
         "cwd": null,
         "path_style": neha::folder::PathStyle::Posix,
@@ -1705,6 +1845,9 @@ async fn approve_mcp(
     if let Some(reason) = review_reason {
         data["review_reason"] = json!(reason);
     }
+    if let Some(draft) = outgoing_draft {
+        data["outgoing_draft"] = json!(draft);
+    }
     add_approval_skips(&mut data, skipped, handoff);
     let drafts = vec![recorder.log.bot_draft(EventKind::ApprovalRequested, data)];
     recorder.log.append(drafts).await?;
@@ -1716,6 +1859,7 @@ async fn approve_mcp(
             tool: tool.tool.clone(),
         }),
         computer: None,
+        effective_arguments: None,
     }))
 }
 
@@ -1753,6 +1897,7 @@ async fn approve_computer_mcp(
         script: None,
         mcp: Some(identity),
         computer: Some(source.computer),
+        effective_arguments: None,
     };
     // Resolve cold external-taint evidence (evicted Subagent parent/turns or
     // consumed deliveries) outside the State lock before checking the boundary.
@@ -2948,6 +3093,9 @@ impl Recorder for RunRecorder<'_> {
                 if let Some(settings) = card.transfer_from_settings {
                     data["transfer_from_settings"] = json!(settings);
                 }
+                if let Some(draft) = &card.outgoing_draft {
+                    data["outgoing_draft"] = json!(draft);
+                }
                 add_approval_skips(&mut data, skipped, handoff);
                 let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
                 self.log.append(drafts).await?;
@@ -3073,14 +3221,19 @@ impl Recorder for RunRecorder<'_> {
             ) {
                 return Ok(neha_loop::Authorization::Refuse(reason));
             }
-            return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
-                script: None,
-                mcp: Some(neha_loop::McpIdentity {
-                    server: tool.server,
-                    tool: tool.tool.clone(),
-                }),
-                computer: Some(source),
-            }));
+            return allow_for_approval(
+                &approval,
+                call,
+                neha_loop::Dispatched {
+                    script: None,
+                    mcp: Some(neha_loop::McpIdentity {
+                        server: tool.server,
+                        tool: tool.tool.clone(),
+                    }),
+                    computer: Some(source),
+                    effective_arguments: None,
+                },
+            );
         }
         let dispatched_computer = (approval.computer != home).then_some(approval.computer);
         if let Some(server) = approval.server {
@@ -3111,14 +3264,19 @@ impl Recorder for RunRecorder<'_> {
                     "the MCP server's tool is no longer the one the answer named".to_owned(),
                 ));
             }
-            return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
-                script: None,
-                mcp: Some(neha_loop::McpIdentity {
-                    server,
-                    tool: approval.tool.clone(),
-                }),
-                computer: None,
-            }));
+            return allow_for_approval(
+                &approval,
+                call,
+                neha_loop::Dispatched {
+                    script: None,
+                    mcp: Some(neha_loop::McpIdentity {
+                        server,
+                        tool: approval.tool.clone(),
+                    }),
+                    computer: None,
+                    effective_arguments: None,
+                },
+            );
         }
         let Some(skill) = approval.skill else {
             // A card for a Computer action carries no identity: the recorded
@@ -3140,11 +3298,16 @@ impl Recorder for RunRecorder<'_> {
                     .mcp_tool(&call.tool)
                     .and_then(|tool| tool.computer.as_ref().map(|source| source.computer))
             });
-            return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
-                script: None,
-                mcp,
-                computer: computer.or(dispatched_computer),
-            }));
+            return allow_for_approval(
+                &approval,
+                call,
+                neha_loop::Dispatched {
+                    script: None,
+                    mcp,
+                    computer: computer.or(dispatched_computer),
+                    effective_arguments: None,
+                },
+            );
         };
         let trusted = |value: Option<&String>, what: &'static str| {
             value
@@ -3152,15 +3315,20 @@ impl Recorder for RunRecorder<'_> {
                 .ok_or_else(|| LoopError::Record(format!("the card names no {what}")))
         };
 
-        Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
-            script: Some(neha_loop::ScriptIdentity {
-                skill,
-                name: trusted(approval.script.as_ref(), "script")?,
-                sha256: trusted(approval.script_sha256.as_ref(), "digest")?,
-            }),
-            mcp: None,
-            computer: dispatched_computer,
-        }))
+        allow_for_approval(
+            &approval,
+            call,
+            neha_loop::Dispatched {
+                script: Some(neha_loop::ScriptIdentity {
+                    skill,
+                    name: trusted(approval.script.as_ref(), "script")?,
+                    sha256: trusted(approval.script_sha256.as_ref(), "digest")?,
+                }),
+                mcp: None,
+                computer: dispatched_computer,
+                effective_arguments: None,
+            },
+        )
     }
 
     async fn action_started(
@@ -3222,6 +3390,18 @@ impl Recorder for RunRecorder<'_> {
                 tool: tool.clone(),
                 server,
                 computer: dispatched.computer,
+                script_external_read: dispatched.script.as_ref().is_some_and(|script| {
+                    let Ok(state) = self.log.state().read() else {
+                        // A locked state fails closed: an unread metadata
+                        // declaration stays external.
+                        return true;
+                    };
+                    neha_record::state::taint::skill_script_external_read(
+                        &state,
+                        Some(script.skill),
+                        Some(&script.name),
+                    )
+                }),
             },
         );
         let recorded_arguments =
@@ -3292,49 +3472,65 @@ impl Recorder for RunRecorder<'_> {
         // A Computer MCP answer is the machine's own only when it ran on the
         // Run's Home Computer. Read the Run's Home from the record (a missing
         // state or Home fails closed in `action_taints`).
-        let (source_computer, home, transfer_outside) =
-            self.log
-                .state()
-                .read()
-                .map_or((None, None, false), |state| {
-                    let run = state.runs.get(&self.log.run);
-                    let source = self
-                        .identities
-                        .get(&action)
-                        .and_then(|identity| identity.computer)
-                        .or_else(|| {
-                            run.and_then(|run| {
-                                run.actions
-                                    .iter()
-                                    .find(|recorded| recorded.id == action)
-                                    .and_then(|recorded| recorded.computer)
-                            })
-                        });
-                    let home = run.and_then(|run| {
-                        state
-                            .bots
-                            .get(&run.bot)
-                            .map(|bot| crate::computer_access::home_computer(run, bot))
+        let identity_script_external = self
+            .identities
+            .get(&action)
+            .is_some_and(|identity| identity.script_external_read);
+        let (source_computer, home, transfer_outside, script_external) = self
+            .log
+            .state()
+            .read()
+            .map_or((None, None, false, identity_script_external), |state| {
+                let run = state.runs.get(&self.log.run);
+                let source = self
+                    .identities
+                    .get(&action)
+                    .and_then(|identity| identity.computer)
+                    .or_else(|| {
+                        run.and_then(|run| {
+                            run.actions
+                                .iter()
+                                .find(|recorded| recorded.id == action)
+                                .and_then(|recorded| recorded.computer)
+                        })
                     });
-                    let transfer_outside = tool == neha_loop::tools::TRANSFER_FILE
-                        && neha_record::state::taint::transfer_source_outside(
-                            &state,
-                            action,
-                            transfer_from_named.as_deref(),
-                            home,
-                        );
-                    (source, home, transfer_outside)
+                let home = run.and_then(|run| {
+                    state
+                        .bots
+                        .get(&run.bot)
+                        .map(|bot| crate::computer_access::home_computer(run, bot))
                 });
+                let transfer_outside = tool == neha_loop::tools::TRANSFER_FILE
+                    && neha_record::state::taint::transfer_source_outside(
+                        &state,
+                        action,
+                        transfer_from_named.as_deref(),
+                        home,
+                    );
+                let script_external = identity_script_external
+                    || run
+                        .and_then(|run| run.actions.iter().find(|recorded| recorded.id == action))
+                        .is_some_and(|recorded| {
+                            neha_record::state::taint::skill_script_external_read(
+                                &state,
+                                recorded.skill,
+                                recorded.script.as_deref(),
+                            )
+                        });
+                (source, home, transfer_outside, script_external)
+            });
         let reads_external = reads_page && status == RecordedActionStatus::Succeeded;
         if crate::run::auto_review::action_taints(&tool, server, source_computer, home)
             || reads_external
             || transfer_outside
+            || script_external
         {
             self.tainted = true;
         }
         if crate::run::auto_review::external_read_taints(&tool, server, source_computer, home)
             || reads_external
             || transfer_outside
+            || script_external
         {
             self.external_taint = true;
         }
@@ -5544,6 +5740,64 @@ pub fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
             call.as_bytes(),
         ],
     )
+}
+
+#[cfg(test)]
+mod mcp_outgoing_archive_tests {
+    use super::{archive_mcp_outgoing_drafts, lookup_mcp_outgoing_draft};
+
+    /// Builds the deterministic stored archive shape the File store uses.
+    fn stored_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+
+        let mut tar = tar::Builder::new(Vec::new());
+        for (path, bytes) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o600);
+            header.set_mtime(0);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("package/{path}"), *bytes)
+                .unwrap();
+        }
+        let tar = tar.into_inner().unwrap();
+        let mut gzip = flate2::GzBuilder::new().write(Vec::new(), flate2::Compression::default());
+        gzip.write_all(&tar).unwrap();
+        gzip.finish().unwrap()
+    }
+
+    #[test]
+    fn an_installed_archive_declares_mcp_outgoing_drafts_by_tool_name() {
+        let manifest = r#"{
+            "name": "fastmail",
+            "extensions": {
+                "ai.neha": {
+                    "mcpOutgoingDrafts": {
+                        "send_email": {
+                            "source": "fastmail",
+                            "kind": "email",
+                            "keys": {"to": "to", "subject": "subject", "body": "body"}
+                        }
+                    }
+                }
+            }
+        }"#;
+        let archive = stored_archive(&[("plugin.json", manifest.as_bytes())]);
+        let drafts = archive_mcp_outgoing_drafts(&archive).unwrap();
+        let spec =
+            lookup_mcp_outgoing_draft(&drafts, "fastmail", "fastmail", "send_email").unwrap();
+        assert_eq!(spec.source, "fastmail");
+        assert!(lookup_mcp_outgoing_draft(&drafts, "fastmail", "fastmail", "list_email").is_none());
+
+        let malformed = r#"{
+            "extensions": {"ai.neha": {"mcpOutgoingDrafts": {
+                "send_email": {"source": "fastmail", "kind": "email", "keys": {"to": "to"}}
+            }}}
+        }"#;
+        let archive = stored_archive(&[("plugin.json", malformed.as_bytes())]);
+        assert!(archive_mcp_outgoing_drafts(&archive).is_none());
+        assert!(archive_mcp_outgoing_drafts(b"not an archive").is_none());
+    }
 }
 
 #[cfg(test)]

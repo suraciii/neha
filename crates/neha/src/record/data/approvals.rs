@@ -8,6 +8,520 @@ use crate::id::Id;
 use crate::record::{EventDataError, SkippedCall, decode};
 use crate::time::Timestamp;
 
+/// The largest recipient or target one outgoing draft may name.
+pub const MAX_OUTGOING_DRAFT_TO_BYTES: usize = 254;
+/// The largest subject one outgoing draft may carry.
+pub const MAX_OUTGOING_DRAFT_SUBJECT_BYTES: usize = 998;
+/// The largest body one outgoing draft may carry.
+pub const MAX_OUTGOING_DRAFT_BODY_BYTES: usize = 16_000;
+/// The largest reply link one outgoing draft may carry.
+pub const MAX_OUTGOING_DRAFT_LINK_BYTES: usize = 2048;
+
+/// What kind of outgoing message a draft sends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum OutgoingDraftKind {
+    /// An email message.
+    #[default]
+    Email,
+    /// A chat or direct message.
+    Message,
+    /// A public post or comment.
+    Post,
+}
+
+impl OutgoingDraftKind {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::Message => "message",
+            Self::Post => "post",
+        }
+    }
+
+    /// Reads a wire name.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "email" => Some(Self::Email),
+            "message" => Some(Self::Message),
+            "post" => Some(Self::Post),
+            _ => None,
+        }
+    }
+}
+
+/// The mapping from canonical draft fields to the tool's arguments.
+///
+/// A skill script passes each canonical field as a `--flag value` pair; an
+/// MCP tool passes it as a JSON key. The map never names a field outside
+/// `to`, `subject`, and `body`, and the dispatch whitelist refuses the
+/// protected tool arguments (`computer`, `server`, `skill`, `script`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct OutgoingDraftSpec {
+    /// The provider or tool the outgoing message belongs to.
+    pub source: String,
+    /// What kind of outgoing message this is.
+    pub kind: OutgoingDraftKind,
+    /// Canonical field -> script `--flag` spelling.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub flags: std::collections::BTreeMap<String, String>,
+    /// Canonical field -> MCP tool JSON key spelling.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keys: std::collections::BTreeMap<String, String>,
+    /// An optional HTTPS link to the provider's reply view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply_link: Option<String>,
+}
+
+/// One concrete outgoing message a User may edit before sending.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct OutgoingDraftValues {
+    /// The recipient, address, or single-line target.
+    pub to: String,
+    /// The optional subject line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subject: Option<String>,
+    /// The message body.
+    #[serde(default)]
+    pub body: String,
+}
+
+impl OutgoingDraftValues {
+    /// Checks one edited draft against its kind and the bounded wire fields.
+    pub fn validate(&self, kind: OutgoingDraftKind) -> Result<(), String> {
+        let to = self.to.trim();
+        if to.is_empty() || self.to.len() > MAX_OUTGOING_DRAFT_TO_BYTES {
+            return Err(format!(
+                "the recipient is 1 to {MAX_OUTGOING_DRAFT_TO_BYTES} bytes"
+            ));
+        }
+        if self
+            .to
+            .chars()
+            .any(|character| character.is_control() || character == '\r' || character == '\n')
+        {
+            return Err("the recipient is one single line".to_owned());
+        }
+        if kind == OutgoingDraftKind::Email && !valid_email_target(to) {
+            return Err("an email draft needs a valid recipient address".to_owned());
+        }
+        if let Some(subject) = &self.subject {
+            if subject.len() > MAX_OUTGOING_DRAFT_SUBJECT_BYTES {
+                return Err(format!(
+                    "the subject is at most {MAX_OUTGOING_DRAFT_SUBJECT_BYTES} bytes"
+                ));
+            }
+            if subject
+                .chars()
+                .any(|character| character.is_control() || character == '\r' || character == '\n')
+            {
+                return Err("the subject is one line without control characters".to_owned());
+            }
+        }
+        if self.body.len() > MAX_OUTGOING_DRAFT_BODY_BYTES {
+            return Err(format!(
+                "the body is at most {MAX_OUTGOING_DRAFT_BODY_BYTES} bytes"
+            ));
+        }
+        let subject_present = self
+            .subject
+            .as_deref()
+            .is_some_and(|subject| !subject.trim().is_empty());
+        let body_present = !self.body.trim().is_empty();
+        match kind {
+            OutgoingDraftKind::Email => {
+                if !subject_present && !body_present {
+                    return Err("an email draft needs a subject or a body".to_owned());
+                }
+            }
+            OutgoingDraftKind::Message | OutgoingDraftKind::Post => {
+                if !body_present {
+                    return Err("a message or post draft needs a body".to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns whether an email draft target names at least one bare address.
+fn valid_email_target(value: &str) -> bool {
+    let mut any = false;
+    for part in value.split(',') {
+        let address = part.trim();
+        if address.is_empty() || address.len() > MAX_OUTGOING_DRAFT_TO_BYTES {
+            return false;
+        }
+        let Some((local, domain)) = address.split_once('@') else {
+            return false;
+        };
+        if local.is_empty()
+            || domain.is_empty()
+            || domain.contains('@')
+            || !domain.contains('.')
+            || domain.starts_with('.')
+            || domain.ends_with('.')
+            || address
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// The concrete draft a card carries and the mapping that applies edits.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct OutgoingDraft {
+    /// The provider or tool the message belongs to.
+    pub source: String,
+    /// What kind of outgoing message this is.
+    pub kind: OutgoingDraftKind,
+    /// The values the User sees and may edit.
+    pub values: OutgoingDraftValues,
+    /// The declared canonical field mapping.
+    pub binding: OutgoingDraftBinding,
+    /// An optional HTTPS link to the provider's reply view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply_link: Option<String>,
+}
+
+/// How edited canonical fields reach the tool's original arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct OutgoingDraftBinding {
+    /// Canonical field -> script `--flag` spelling.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub flags: std::collections::BTreeMap<String, String>,
+    /// Canonical field -> MCP JSON key spelling.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keys: std::collections::BTreeMap<String, String>,
+}
+
+/// The canonical draft fields a binding may name.
+pub const OUTGOING_DRAFT_FIELDS: [&str; 3] = ["to", "subject", "body"];
+
+/// The original tool arguments a binding must never rewrite.
+pub const PROTECTED_OUTGOING_DRAFT_KEYS: [&str; 4] = ["computer", "server", "skill", "script"];
+
+impl OutgoingDraftSpec {
+    /// Checks this declaration and derives its concrete binding.
+    pub fn binding(&self) -> Result<OutgoingDraftBinding, String> {
+        if self.source.trim().is_empty()
+            || self.source.len() > 64
+            || self.source.chars().any(|character| character.is_control())
+        {
+            return Err("an outgoing draft source is 1 to 64 printable bytes".to_owned());
+        }
+        if let Some(link) = &self.reply_link {
+            validate_draft_link(link)?;
+        }
+        if !self.flags.is_empty() && !self.keys.is_empty() {
+            return Err("an outgoing draft binding uses flags or keys, not both".to_owned());
+        }
+        if !self.flags.is_empty() {
+            validate_binding_map(&self.flags, true)?;
+            Ok(OutgoingDraftBinding {
+                flags: self.flags.clone(),
+                keys: Default::default(),
+            })
+        } else if !self.keys.is_empty() {
+            validate_binding_map(&self.keys, false)?;
+            Ok(OutgoingDraftBinding {
+                flags: Default::default(),
+                keys: self.keys.clone(),
+            })
+        } else {
+            Err("an outgoing draft binding needs a flags or keys map".to_owned())
+        }
+    }
+
+    /// Validates a script's declaration: it maps canonical fields to flags.
+    pub fn validate_script(&self) -> Result<(), String> {
+        if !self.keys.is_empty() {
+            return Err("a script outgoing draft maps flags, not JSON keys".to_owned());
+        }
+        if self.flags.is_empty() {
+            return Err("a script outgoing draft needs a flags map".to_owned());
+        }
+        self.binding().map(|_| ())
+    }
+
+    /// Validates an MCP tool declaration: it maps canonical fields to keys.
+    pub fn validate_mcp(&self) -> Result<(), String> {
+        if !self.flags.is_empty() {
+            return Err("an MCP outgoing draft maps JSON keys, not flags".to_owned());
+        }
+        if self.keys.is_empty() {
+            return Err("an MCP outgoing draft needs a keys map".to_owned());
+        }
+        self.binding().map(|_| ())
+    }
+
+    /// Builds the concrete draft a call carries, when its arguments hold valid
+    /// values for every canonical field this declaration maps.
+    #[must_use]
+    pub fn draft_from_arguments(&self, arguments: &serde_json::Value) -> Option<OutgoingDraft> {
+        let binding = self.binding().ok()?;
+        let object = arguments.as_object()?;
+        let (to, subject, body) = if !binding.flags.is_empty() {
+            let tokens = object.get("arguments")?.as_array()?;
+            let tokens: Vec<&str> = tokens
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            let read = |field: &str| -> Option<String> {
+                let flag = binding.flags.get(field)?;
+                tokens
+                    .windows(2)
+                    .rev()
+                    .find(|pair| pair[0] == flag)
+                    .map(|pair| pair[1].to_owned())
+            };
+            (
+                read("to").unwrap_or_default(),
+                read("subject").filter(|value| !value.trim().is_empty()),
+                read("body").unwrap_or_default(),
+            )
+        } else {
+            let read = |field: &str| -> Option<String> {
+                let key = binding.keys.get(field)?;
+                object
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+            };
+            (
+                read("to").unwrap_or_default(),
+                read("subject").filter(|value| !value.trim().is_empty()),
+                read("body").unwrap_or_default(),
+            )
+        };
+        let values = OutgoingDraftValues { to, subject, body };
+        values.validate(self.kind).ok()?;
+        Some(OutgoingDraft {
+            source: self.source.clone(),
+            kind: self.kind,
+            values,
+            binding,
+            reply_link: self.reply_link.clone(),
+        })
+    }
+}
+
+impl OutgoingDraftBinding {
+    /// Checks the binding maps only canonical draft fields to safe targets.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.flags.is_empty() && !self.keys.is_empty() {
+            return Err("an outgoing draft binding uses flags or keys, not both".to_owned());
+        }
+        if !self.flags.is_empty() {
+            validate_binding_map(&self.flags, true)
+        } else if !self.keys.is_empty() {
+            validate_binding_map(&self.keys, false)
+        } else {
+            Err("an outgoing draft binding needs a flags or keys map".to_owned())
+        }
+    }
+}
+
+impl OutgoingDraft {
+    /// Validates the draft's source, kind, values, and binding.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.source.trim().is_empty()
+            || self.source.len() > 64
+            || self.source.chars().any(char::is_control)
+        {
+            return Err("an outgoing draft source is 1 to 64 printable bytes".to_owned());
+        }
+        if let Some(link) = &self.reply_link {
+            validate_draft_link(link)?;
+        }
+        self.values.validate(self.kind)?;
+        self.binding.validate()
+    }
+}
+
+fn validate_draft_link(link: &str) -> Result<(), String> {
+    if link.len() > MAX_OUTGOING_DRAFT_LINK_BYTES
+        || !link.starts_with("https://")
+        || link
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err("a reply link is an https URL without whitespace".to_owned());
+    }
+    let rest = link.trim_start_matches("https://");
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || host.starts_with(':') {
+        return Err("a reply link names a host".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_binding_map(
+    map: &std::collections::BTreeMap<String, String>,
+    flags: bool,
+) -> Result<(), String> {
+    for (field, target) in map {
+        if !OUTGOING_DRAFT_FIELDS.contains(&field.as_str()) {
+            return Err(format!(
+                "an outgoing draft binding names unknown field {field:?}"
+            ));
+        }
+        if target.is_empty() || target.chars().any(|character| character.is_control()) {
+            return Err(format!(
+                "the outgoing draft field {field:?} names no target"
+            ));
+        }
+        if flags {
+            if !target.starts_with("--")
+                || target.chars().any(|character| character.is_whitespace())
+                || PROTECTED_OUTGOING_DRAFT_KEYS
+                    .iter()
+                    .any(|protected| target == &format!("--{protected}"))
+            {
+                return Err(format!(
+                    "the outgoing draft field {field:?} names an unsafe flag"
+                ));
+            }
+        } else if target.chars().any(char::is_whitespace)
+            || PROTECTED_OUTGOING_DRAFT_KEYS.contains(&target.as_str())
+        {
+            return Err(format!(
+                "the outgoing draft field {field:?} names a protected JSON key"
+            ));
+        }
+    }
+    if !map.contains_key("to") {
+        return Err("an outgoing draft binding maps the recipient field".to_owned());
+    }
+    if !map.contains_key("subject") && !map.contains_key("body") {
+        return Err("an outgoing draft binding maps a subject or body field".to_owned());
+    }
+    Ok(())
+}
+
+/// Applies a User's edited draft values to one tool call's original arguments.
+///
+/// Only fields the draft binding declares are rewritten: script flags replace
+/// the declared `--flag value` pairs inside `arguments`, and MCP keys replace
+/// the declared JSON keys. Protected tool identity keys (`computer`, `server`,
+/// `skill`, `script`) and every undeclared argument stay byte-for-byte as the
+/// Bot wrote them. An empty subject omits its flag pair (or removes its JSON
+/// key), so `run_skill_script` never receives an empty argument.
+pub fn apply_outgoing_draft_override(
+    original_args: &serde_json::Value,
+    draft: &OutgoingDraft,
+    edited: &OutgoingDraftValues,
+) -> Result<serde_json::Value, String> {
+    draft.validate()?;
+    edited.validate(draft.kind)?;
+    let mut object = original_args
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "the outgoing action arguments are not a JSON object".to_owned())?;
+    if !draft.binding.flags.is_empty() {
+        let declared = draft
+            .binding
+            .flags
+            .values()
+            .map(String::as_str)
+            .collect::<std::collections::HashSet<_>>();
+        let original = object
+            .get("arguments")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "a script outgoing action names no arguments list".to_owned())?;
+        let mut tokens: Vec<String> = Vec::with_capacity(original.len());
+        let mut index = 0;
+        while index < original.len() {
+            let token = original[index]
+                .as_str()
+                .ok_or_else(|| "a script outgoing argument is not text".to_owned())?;
+            if declared.contains(token) {
+                index += 1;
+                if index < original.len() {
+                    let next = original[index].as_str().unwrap_or_default();
+                    if !declared.contains(next) {
+                        index += 1;
+                    }
+                }
+                continue;
+            }
+            tokens.push(token.to_owned());
+            index += 1;
+        }
+        let mut push_pair = |field: &str, value: &str| {
+            if let Some(flag) = draft.binding.flags.get(field)
+                && !value.is_empty()
+            {
+                tokens.push(flag.clone());
+                tokens.push(value.to_owned());
+            }
+        };
+        push_pair("to", &edited.to);
+        if let Some(subject) = &edited.subject
+            && !subject.trim().is_empty()
+        {
+            push_pair("subject", subject);
+        }
+        push_pair("body", &edited.body);
+        object.insert(
+            "arguments".to_owned(),
+            serde_json::Value::Array(tokens.into_iter().map(serde_json::Value::String).collect()),
+        );
+        return Ok(serde_json::Value::Object(object));
+    }
+    let mut set = |field: &str, value: Option<&str>| -> Result<(), String> {
+        let Some(key) = draft.binding.keys.get(field) else {
+            return Ok(());
+        };
+        if PROTECTED_OUTGOING_DRAFT_KEYS.contains(&key.as_str()) {
+            return Err(format!("the outgoing draft cannot rewrite the {key:?} key"));
+        }
+        match value {
+            Some(value) if !value.is_empty() => {
+                object.insert(key.clone(), serde_json::Value::String(value.to_owned()));
+            }
+            _ => {
+                object.remove(key);
+            }
+        }
+        Ok(())
+    };
+    set("to", Some(edited.to.as_str()))?;
+    set(
+        "subject",
+        edited
+            .subject
+            .as_deref()
+            .filter(|subject| !subject.trim().is_empty()),
+    )?;
+    if let Some(key) = draft.binding.keys.get("body") {
+        if PROTECTED_OUTGOING_DRAFT_KEYS.contains(&key.as_str()) {
+            return Err(format!("the outgoing draft cannot rewrite the {key:?} key"));
+        }
+        object.insert(key.clone(), serde_json::Value::String(edited.body.clone()));
+    }
+    Ok(serde_json::Value::Object(object))
+}
+
 /// Decodes `neha.approval.requested`.
 ///
 /// The cautions list replaced `undoable` in schema version 12, and
@@ -424,6 +938,10 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_reason: Option<String>,
+    /// The editable outgoing draft, when this card asks to send externally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outgoing_draft: Option<OutgoingDraft>,
 }
 
 /// The wire shape of `neha.approval.requested`.
@@ -537,6 +1055,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// The sentence Auto review gave for asking, when it raised the card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_reason: Option<String>,
+    /// The editable outgoing draft, when this card asks to send externally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outgoing_draft: Option<OutgoingDraft>,
     /// The undoability a record written before version 12 stated.
     #[serde(default)]
     pub undoable: Option<LegacyUndoability>,
@@ -567,6 +1088,9 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             (None, Some(LegacyUndoability::No)) => vec![Caution::NotUndoable],
             (None, Some(LegacyUndoability::Unknown)) | (None, None) => Vec::new(),
         };
+        if let Some(draft) = &wire.outgoing_draft {
+            draft.validate()?;
+        }
         Ok(Self {
             approval: wire.approval,
             run: wire.run,
@@ -604,6 +1128,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             expires_at: wire.expires_at,
             cautions,
             review_reason: wire.review_reason,
+            outgoing_draft: wire.outgoing_draft,
         })
     }
 }
@@ -640,6 +1165,10 @@ pub struct ApprovalDecided {
     /// screen tool and names none of them here.
     #[serde(default)]
     pub rule: Option<Id>,
+    /// The final edited values the User sent, when this answer carried one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outgoing_draft: Option<OutgoingDraftValues>,
 }
 
 #[cfg(test)]
@@ -1036,6 +1565,306 @@ mod tests {
         assert!(decided.lasting);
         assert_eq!(decided.user, user);
         assert_eq!(decided.rule, Some(rule));
+    }
+
+    #[test]
+    fn outgoing_draft_values_enforce_bounds_and_kind_rules() {
+        use super::{OutgoingDraftKind, OutgoingDraftValues};
+
+        let email = OutgoingDraftValues {
+            to: "ada@example.com".to_owned(),
+            subject: Some("Weekly report".to_owned()),
+            body: "All green.".to_owned(),
+        };
+        assert!(email.validate(OutgoingDraftKind::Email).is_ok());
+        for bad in [
+            OutgoingDraftValues {
+                to: "".to_owned(),
+                subject: Some("s".to_owned()),
+                body: "b".to_owned(),
+            },
+            OutgoingDraftValues {
+                to: "ada@example.com\nbcc: x@example.com".to_owned(),
+                subject: Some("s".to_owned()),
+                body: "b".to_owned(),
+            },
+            OutgoingDraftValues {
+                to: "not-an-email".to_owned(),
+                subject: Some("s".to_owned()),
+                body: "b".to_owned(),
+            },
+            OutgoingDraftValues {
+                to: "ada@example.com".to_owned(),
+                subject: Some("two\nlines".to_owned()),
+                body: "b".to_owned(),
+            },
+            OutgoingDraftValues {
+                to: "ada@example.com".to_owned(),
+                subject: None,
+                body: "".to_owned(),
+            },
+            OutgoingDraftValues {
+                to: "ada@example.com".to_owned(),
+                subject: Some("s".to_owned()),
+                body: "x".repeat(super::MAX_OUTGOING_DRAFT_BODY_BYTES + 1),
+            },
+        ] {
+            assert!(bad.validate(OutgoingDraftKind::Email).is_err(), "{bad:?}");
+        }
+        let subject_only = OutgoingDraftValues {
+            to: "ada@example.com".to_owned(),
+            subject: Some("s".to_owned()),
+            body: "".to_owned(),
+        };
+        assert!(subject_only.validate(OutgoingDraftKind::Email).is_ok());
+        assert!(subject_only.validate(OutgoingDraftKind::Message).is_err());
+        assert!(subject_only.validate(OutgoingDraftKind::Post).is_err());
+        let post = OutgoingDraftValues {
+            to: "thread-1".to_owned(),
+            subject: None,
+            body: "A post".to_owned(),
+        };
+        assert!(post.validate(OutgoingDraftKind::Post).is_ok());
+    }
+
+    #[test]
+    fn an_outgoing_draft_override_rewrites_only_declared_fields() {
+        use super::{
+            OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues,
+            apply_outgoing_draft_override,
+        };
+        use std::collections::BTreeMap;
+
+        let spec = OutgoingDraftSpec {
+            source: "email".to_owned(),
+            kind: OutgoingDraftKind::Email,
+            flags: BTreeMap::from([
+                ("to".to_owned(), "--to".to_owned()),
+                ("subject".to_owned(), "--subject".to_owned()),
+                ("body".to_owned(), "--body".to_owned()),
+            ]),
+            keys: BTreeMap::new(),
+            reply_link: Some("https://mail.example.com/inbox".to_owned()),
+        };
+        assert!(spec.validate_script().is_ok());
+        assert!(spec.validate_mcp().is_err());
+        let original = serde_json::json!({
+            "skill": "email",
+            "script": "mail-send.sh",
+            "arguments": [
+                "--to", "old@example.com",
+                "--subject", "Old subject",
+                "--body", "old body",
+                "--reply-to", "message-1",
+                "--keep", "yes",
+            ],
+        });
+        let draft = spec.draft_from_arguments(&original).unwrap();
+        assert_eq!(draft.values.to, "old@example.com");
+        assert_eq!(draft.values.subject.as_deref(), Some("Old subject"));
+        assert_eq!(draft.values.body, "old body");
+        let edited = OutgoingDraftValues {
+            to: "new@example.com".to_owned(),
+            subject: Some("New subject".to_owned()),
+            body: "new body".to_owned(),
+        };
+        let effective = apply_outgoing_draft_override(&original, &draft, &edited).unwrap();
+        assert_eq!(effective["skill"], "email");
+        assert_eq!(effective["script"], "mail-send.sh");
+        assert_eq!(
+            effective["arguments"],
+            serde_json::json!([
+                "--reply-to",
+                "message-1",
+                "--keep",
+                "yes",
+                "--to",
+                "new@example.com",
+                "--subject",
+                "New subject",
+                "--body",
+                "new body",
+            ])
+        );
+        // An empty subject omits its pair instead of passing an empty string.
+        let no_subject = OutgoingDraftValues {
+            to: "new@example.com".to_owned(),
+            subject: None,
+            body: "new body".to_owned(),
+        };
+        let effective = apply_outgoing_draft_override(&original, &draft, &no_subject).unwrap();
+        assert!(
+            !effective["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|token| token == "--subject")
+        );
+        // A message/post draft with no body is refused, not sent empty.
+        let bad = OutgoingDraftValues {
+            to: "new@example.com".to_owned(),
+            subject: Some("only".to_owned()),
+            body: "".to_owned(),
+        };
+        assert!(apply_outgoing_draft_override(&original, &draft, &bad).is_ok());
+
+        // MCP JSON keys rewrite only their declared keys and preserve an
+        // undeclared reply target.
+        let mcp_spec = OutgoingDraftSpec {
+            source: "fastmail".to_owned(),
+            kind: OutgoingDraftKind::Email,
+            flags: BTreeMap::new(),
+            keys: BTreeMap::from([
+                ("to".to_owned(), "to".to_owned()),
+                ("subject".to_owned(), "subject".to_owned()),
+                ("body".to_owned(), "body".to_owned()),
+            ]),
+            reply_link: None,
+        };
+        let mcp_original = serde_json::json!({
+            "to": "old@example.com",
+            "subject": "Old",
+            "body": "old",
+            "reply_to": "message-1",
+            "extra": 7,
+        });
+        let mcp_draft = mcp_spec.draft_from_arguments(&mcp_original).unwrap();
+        let mcp_edited = OutgoingDraftValues {
+            to: "new@example.com".to_owned(),
+            subject: Some("New".to_owned()),
+            body: "new".to_owned(),
+        };
+        let effective =
+            apply_outgoing_draft_override(&mcp_original, &mcp_draft, &mcp_edited).unwrap();
+        assert_eq!(effective["to"], "new@example.com");
+        assert_eq!(effective["subject"], "New");
+        assert_eq!(effective["body"], "new");
+        assert_eq!(effective["reply_to"], "message-1");
+        assert_eq!(effective["extra"], 7);
+        let no_subject = OutgoingDraftValues {
+            to: "new@example.com".to_owned(),
+            subject: None,
+            body: "new".to_owned(),
+        };
+        let effective =
+            apply_outgoing_draft_override(&mcp_original, &mcp_draft, &no_subject).unwrap();
+        assert!(effective.get("subject").is_none());
+        let subject_only = OutgoingDraftValues {
+            to: "new@example.com".to_owned(),
+            subject: Some("Only a subject".to_owned()),
+            body: "".to_owned(),
+        };
+        let effective =
+            apply_outgoing_draft_override(&mcp_original, &mcp_draft, &subject_only).unwrap();
+        assert_eq!(effective["body"], "");
+        assert_eq!(effective["subject"], "Only a subject");
+        let invalid = OutgoingDraftValues {
+            to: "not-an-email".to_owned(),
+            subject: Some("s".to_owned()),
+            body: "b".to_owned(),
+        };
+        assert!(apply_outgoing_draft_override(&mcp_original, &mcp_draft, &invalid).is_err());
+        assert!(
+            mcp_spec
+                .draft_from_arguments(&serde_json::json!({"subject": "s", "body": "b"}))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn outgoing_draft_events_respect_version_two_and_validate_the_draft() {
+        use super::OutgoingDraftKind;
+        let ids: Vec<Id> = (0..8).map(|_| Id::new()).collect();
+        let mut value = serde_json::json!({
+            "approval": ids[0],
+            "run": ids[1],
+            "bot": ids[2],
+            "computer": ids[6],
+            "transfer_from": ids[7],
+            "chat": ids[3],
+            "acting": ids[4],
+            "action": ids[5],
+            "index": 0,
+            "step": 1,
+            "call": "call-1-0",
+            "tool": "run_skill_script",
+            "arguments": {"skill": "email", "script": "mail-send.sh"},
+            "summary": "Send email",
+            "reason": "rule",
+            "ambiguous": false,
+            "lasting_scope": null,
+            "cautions": [],
+            "outgoing_draft": {
+                "source": "email",
+                "kind": "email",
+                "values": {
+                    "to": "ada@example.com",
+                    "subject": "Hi",
+                    "body": "Hello",
+                },
+                "binding": {
+                    "flags": {"to": "--to", "subject": "--subject", "body": "--body"}
+                },
+            },
+        });
+        assert_eq!(EventKind::ApprovalRequested.supported_version(), 2);
+        assert_eq!(EventKind::ApprovalDecided.supported_version(), 2);
+        assert!(
+            EventKind::ApprovalRequested
+                .check_version(1, &value)
+                .is_err()
+        );
+        assert!(
+            EventKind::ApprovalRequested
+                .check_version(2, &value)
+                .is_ok()
+        );
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an outgoing approval decodes");
+        };
+        let draft = requested.outgoing_draft.unwrap();
+        assert_eq!(draft.kind, OutgoingDraftKind::Email);
+        assert_eq!(draft.values.to, "ada@example.com");
+        // A malformed draft is refused at the record wire seam.
+        value["outgoing_draft"]["values"]["to"] = serde_json::json!("not-an-email");
+        assert!(EventKind::ApprovalRequested.decode(&value).is_err());
+
+        let decided = serde_json::json!({
+            "approval": ids[0],
+            "run": ids[1],
+            "allow": true,
+            "lasting": false,
+            "user": ids[4],
+            "outgoing_draft": {"to": "new@example.com", "subject": "New", "body": "Edited"},
+        });
+        assert_eq!(
+            EventKind::ApprovalDecided.decode(&decided).unwrap(),
+            EventData::ApprovalDecided(super::ApprovalDecided {
+                approval: ids[0],
+                run: ids[1],
+                allow: true,
+                lasting: false,
+                user: ids[4],
+                rule: None,
+                outgoing_draft: Some(super::OutgoingDraftValues {
+                    to: "new@example.com".to_owned(),
+                    subject: Some("New".to_owned()),
+                    body: "Edited".to_owned(),
+                }),
+            })
+        );
+        assert!(
+            EventKind::ApprovalDecided
+                .check_version(1, &decided)
+                .is_err()
+        );
+        assert!(
+            EventKind::ApprovalDecided
+                .check_version(2, &decided)
+                .is_ok()
+        );
     }
 }
 

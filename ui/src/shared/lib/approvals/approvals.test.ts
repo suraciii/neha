@@ -83,6 +83,86 @@ describe("approvals", () => {
     }
   });
 
+  it("carries an outgoing draft through the request and audience projections", () => {
+    const outgoingDraft = {
+      source: "email",
+      kind: "email",
+      values: {
+        to: "ada@example.com",
+        subject: "Weekly update",
+        body: "Hello.",
+      },
+      binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+    };
+    const event = {
+      seq: "10",
+      kind: "neha.approval.requested",
+      version: 2,
+      at: "2026-01-01T00:00:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        approval: "a1",
+        run: "r1",
+        bot: "b1",
+        chat: "h1",
+        action: "act1",
+        tool: "run_skill_script",
+        summary: "run_skill_script: mail-send",
+        reason: "rule",
+        outgoing_draft: outgoingDraft,
+      },
+    } as unknown as RecordEvent;
+    expect(approvalRequested(event)).toMatchObject({
+      approval: "a1",
+      outgoing_draft: outgoingDraft,
+    });
+
+    // The old event version strips the field; the card keeps the ordinary
+    // shape and never invents a draft.
+    const legacy = {
+      ...event,
+      version: 1,
+      data: { ...(event.data as Record<string, unknown>) },
+    } as unknown as RecordEvent;
+    delete (legacy.data as Record<string, unknown>).outgoing_draft;
+    expect(approvalRequested(legacy)?.outgoing_draft).toBeUndefined();
+
+    const audience = {
+      ...event,
+      data: {
+        approval: "a1",
+        conversation: "g1",
+        bot: "b1",
+        tool: "run_skill_script",
+        cautions: [],
+        waiting_on: "u1",
+        decided: true,
+        can_answer: false,
+        outgoing_draft: outgoingDraft,
+        decided_outgoing_draft: {
+          to: "final@example.com",
+          subject: "Final",
+          body: "Sent.",
+        },
+      },
+    } as unknown as RecordEvent;
+    expect(approvalAudience(audience)).toMatchObject({
+      outgoing_draft: outgoingDraft,
+      decided_outgoing_draft: {
+        to: "final@example.com",
+        subject: "Final",
+        body: "Sent.",
+      },
+    });
+
+    // A malformed draft is ignored rather than rendered half-read.
+    const malformed = {
+      ...event,
+      data: { ...(event.data as Record<string, unknown>), outgoing_draft: { source: "email" } },
+    } as unknown as RecordEvent;
+    expect(approvalRequested(malformed)?.outgoing_draft).toBeUndefined();
+  });
+
   it("shows the cautions the Space names, and invents none", () => {
     expect(cautionsOf({ ...shell, cautions: ["not_undoable", "shares_data"] })).toEqual([
       "not_undoable",

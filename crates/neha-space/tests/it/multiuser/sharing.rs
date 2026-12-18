@@ -1506,6 +1506,7 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
                 approval: approval_id,
                 allow: true,
                 lasting: false,
+                outgoing_draft: None,
             },
         )
         .await
@@ -1793,6 +1794,7 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
                         approval: serde_json::from_value(approval["approval"].clone()).unwrap(),
                         allow: true,
                         lasting: false,
+                        outgoing_draft: None,
                     },
                 )
                 .await;

@@ -18,6 +18,7 @@ const DESCRIPTION_KEYS: Record<string, MessageKey> = {
   coding: "package.description.coding",
   context7: "package.description.context7",
   drawio: "package.description.drawio",
+  email: "package.description.email",
   excalidraw: "package.description.excalidraw",
   fastmail: "package.description.fastmail",
   gmail: "package.description.gmail",
@@ -32,6 +33,7 @@ const KEYWORDS_KEYS: Record<string, MessageKey> = {
   coding: "package.keywords.coding",
   context7: "package.keywords.context7",
   drawio: "package.keywords.drawio",
+  email: "package.keywords.email",
   excalidraw: "package.keywords.excalidraw",
   fastmail: "package.keywords.fastmail",
   gmail: "package.keywords.gmail",
@@ -44,6 +46,7 @@ const KEYWORDS_KEYS: Record<string, MessageKey> = {
 // fixed spelling.
 const NAME_KEYS: Record<string, MessageKey> = {
   coding: "package.name.coding",
+  email: "package.name.email",
 };
 
 // Built-in packages carry one official spelling. Every other source keeps the

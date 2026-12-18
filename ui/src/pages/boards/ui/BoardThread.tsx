@@ -10,6 +10,7 @@ import type {
   FileSummary,
   GroupApproval,
   Message,
+  OutgoingDraftValues,
   QuestionDecision,
   QuestionView,
   RunWait,
@@ -21,7 +22,12 @@ import type {
 import { unpackMessagePage } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
-import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
+import {
+  isAudienceApproval,
+  mergeApprovals,
+  mergeGroupApprovals,
+  normalizeOutgoingDraftValues,
+} from "@/shared/lib/approvals";
 import { computerCanControl } from "@/shared/lib/computerControl";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
 import {
@@ -78,7 +84,10 @@ interface BoardThreadProps {
   // The latest answer another client reported for an Approval, by approval.
   // A Board's waiting list stops naming an answered Card, so this Thread
   // updates the Card it still shows instead of dropping it.
-  approvalDecisions?: () => Record<string, { decided: boolean; lasting?: boolean }>;
+  approvalDecisions?: () => Record<
+    string,
+    { decided: boolean; lasting?: boolean; outgoingDraft?: OutgoingDraftValues }
+  >;
   vaultEntries: VaultEntry[];
   // Re-reads the User's Vault after a saved or granted entry.
   onVaultChanged: () => void;
@@ -523,24 +532,44 @@ export default function BoardThread(props: BoardThreadProps) {
     approval: Approval | ApprovalAudienceView,
     allow: boolean,
     lasting: boolean,
+    outgoingDraft?: OutgoingDraftValues,
   ): Promise<void> {
     if (busyApproval() !== null) return;
     setBusyApproval(approval.approval);
     setCardError(null);
     try {
-      const sentLasting = (soloBoard() || machineOwnerFirstUse(approval)) && lasting;
+      const carriesDraft =
+        approval.outgoing_draft !== undefined && approval.outgoing_draft !== null;
+      // An outgoing draft is sent one time and never creates a lasting rule.
+      const sentLasting =
+        !carriesDraft && (soloBoard() || machineOwnerFirstUse(approval)) && lasting;
+      const values =
+        allow && carriesDraft && outgoingDraft !== undefined
+          ? normalizeOutgoingDraftValues(outgoingDraft)
+          : undefined;
       await props.commands.command("approval_decide", {
         approval: approval.approval,
         allow,
         // Only a solo Board offers a lasting answer, plus the machine owner's
         // own first-use answer, which sets that machine's policy.
         lasting: sentLasting,
+        ...(values !== undefined ? { outgoing_draft: values } : {}),
       });
       setApprovals((cards) =>
         cards.map((card) => {
           if (card.approval !== approval.approval) return card;
-          if (isAudienceApproval(card)) return { ...card, decided: allow };
-          return { ...card, decided: allow, decidedLasting: sentLasting };
+          if (isAudienceApproval(card))
+            return {
+              ...card,
+              decided: allow,
+              ...(values !== undefined ? { decided_outgoing_draft: values } : {}),
+            };
+          return {
+            ...card,
+            decided: allow,
+            decidedLasting: sentLasting,
+            ...(values !== undefined ? { decided_outgoing_draft: values } : {}),
+          };
         }),
       );
       await loadCards();
@@ -797,6 +826,13 @@ export default function BoardThread(props: BoardThreadProps) {
     }
   }
 
+  // The draft edit gate follows the hello: an older Space keeps the draft
+  // read-only, and a reconnect re-reads the negotiated protocol.
+  const draftEditable = () => {
+    props.commands.connectionRevision?.();
+    return props.commands.supportsOutgoingDraftEdits?.() ?? false;
+  };
+
   return (
     <section class="board-thread" aria-label={t("boards.taskThread")}>
       <PageHeader
@@ -980,7 +1016,10 @@ export default function BoardThread(props: BoardThreadProps) {
                       waitingName={userName(approval.waiting_on)}
                       canAnswer={canPost() && approval.can_answer === true}
                       pending={busyApproval() === approval.approval}
-                      onDecide={(card, allow) => void decideApproval(card, allow, false)}
+                      draftEditable={draftEditable()}
+                      onDecide={(card, allow, outgoingDraft) =>
+                        void decideApproval(card, allow, false, outgoingDraft)
+                      }
                     />
                   ) : (
                     <ApprovalCard
@@ -992,12 +1031,15 @@ export default function BoardThread(props: BoardThreadProps) {
                       machineOwnerFirstUse={machineOwnerFirstUse(approval)}
                       allowAllOffered={false}
                       canLasting={soloBoard()}
+                      draftEditable={draftEditable()}
                       computers={props.computers}
                       onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                       homeComputer={
                         props.bots.find((bot) => bot.id === approval.bot)?.computer ?? null
                       }
-                      onDecide={(card, allow, lasting) => void decideApproval(card, allow, lasting)}
+                      onDecide={(card, allow, lasting, outgoingDraft) =>
+                        void decideApproval(card, allow, lasting, outgoingDraft)
+                      }
                     />
                   )
                 }
@@ -1283,16 +1325,30 @@ function mergeBoardApprovals(
 // shows, keeping a known lasting outcome when the decision names one.
 function withApprovalDecision(
   card: Approval | ApprovalAudienceView,
-  decision: { decided: boolean; lasting?: boolean } | undefined,
+  decision:
+    | { decided: boolean; lasting?: boolean; outgoingDraft?: OutgoingDraftValues }
+    | undefined,
 ): Approval | ApprovalAudienceView {
   if (!decision) return card;
+  const outgoingDraft = decision.outgoingDraft;
   if (isAudienceApproval(card)) {
-    return card.decided === decision.decided ? card : { ...card, decided: decision.decided };
+    if (
+      card.decided === decision.decided &&
+      (outgoingDraft === undefined || card.decided_outgoing_draft === outgoingDraft)
+    ) {
+      return card;
+    }
+    return {
+      ...card,
+      decided: decision.decided,
+      ...(outgoingDraft === undefined ? {} : { decided_outgoing_draft: outgoingDraft }),
+    };
   }
   const lasting = decision.lasting;
   if (
     card.decided === decision.decided &&
-    (lasting === undefined || card.decidedLasting === lasting)
+    (lasting === undefined || card.decidedLasting === lasting) &&
+    (outgoingDraft === undefined || card.decided_outgoing_draft === outgoingDraft)
   ) {
     return card;
   }
@@ -1300,5 +1356,6 @@ function withApprovalDecision(
     ...card,
     decided: decision.decided,
     ...(lasting === undefined ? {} : { decidedLasting: lasting }),
+    ...(outgoingDraft === undefined ? {} : { decided_outgoing_draft: outgoingDraft }),
   };
 }

@@ -2400,6 +2400,9 @@ async fn publish_package(
             scripts.push(SkillScript {
                 name: script.name.clone(),
                 sha256,
+                external_read: script.external_read,
+                always_ask: script.always_ask,
+                outgoing_draft: script.outgoing_draft.clone(),
             });
         }
         let mut references = Vec::with_capacity(skill.references.len());

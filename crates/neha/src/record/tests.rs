@@ -468,6 +468,9 @@ fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
         scripts: vec![SkillScript {
             name: "collect.sh".to_owned(),
             sha256: "a".repeat(64),
+            external_read: false,
+            always_ask: false,
+            outgoing_draft: None,
         }],
         references: vec![SkillFile {
             name: "runbook.md".to_owned(),

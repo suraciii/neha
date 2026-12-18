@@ -250,6 +250,7 @@ async fn delivery_space_mute_silences_every_device_and_leaves_waiting_state_alon
             approval: approval_id,
             allow: false,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -459,6 +460,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
             approval: approval_id,
             allow: false,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -502,6 +504,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
             approval: approval_id,
             allow: false,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -552,6 +555,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
             approval: approval_id,
             allow: false,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -591,6 +595,7 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
             approval: approval_id,
             allow: false,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;

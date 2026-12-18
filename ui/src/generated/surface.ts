@@ -3,7 +3,7 @@ import type { ProcessSessionStatus } from "./ProcessSessionStatus";
 import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
-import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
+import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
 /**
@@ -955,7 +955,11 @@ allow: boolean,
 /**
  * Whether the answer also makes a lasting rule.
  */
-lasting: boolean, } } | { "name": "question_decide", "args": {
+lasting: boolean,
+/**
+ * The User's edited outgoing draft values, when this card carries one.
+ */
+outgoing_draft?: OutgoingDraftValues, } } | { "name": "question_decide", "args": {
 /**
  * The Question.
  */
@@ -4170,4 +4174,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 42;
+export const PROTOCOL_VERSION = 43;

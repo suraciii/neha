@@ -834,6 +834,7 @@ fn negotiate_hello(
         capabilities: vec![
             SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
             MESSAGE_FILES_CAPABILITY.to_owned(),
+            neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
         ],
         release,
     })

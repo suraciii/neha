@@ -1937,6 +1937,20 @@ pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event 
     let Some(data) = event.data.as_object_mut() else {
         return event;
     };
+    // A client that did not declare the outgoing-draft capability reads the
+    // approval event shape written before the draft field existed: the key is
+    // removed and the version falls back to 1 for that reader alone. The
+    // recorded event keeps the draft and version 2 either way.
+    if matches!(
+        kind,
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided
+    ) && !capabilities.contains(neha::surface::OUTGOING_DRAFT_CAPABILITY)
+    {
+        data.remove("outgoing_draft");
+        if event.version > 1 {
+            event.version = 1;
+        }
+    }
     // A Run a background process woke is a value an older client's closed
     // `RunOrigin` cannot decode. It reads the older vocabulary's ordinary
     // unattended Run instead: the record and a capable client keep the real

@@ -9,6 +9,7 @@ import type {
   GroupApproval,
   GroupPrincipal,
   GroupRole,
+  OutgoingDraftValues,
   QuestionView,
   RunActivity,
   Usage,
@@ -53,7 +54,7 @@ export interface GroupRuntime {
   refreshGroupApprovals(group: string): Promise<void>;
   refreshGroupQuestions(group: string): Promise<void>;
   showGroupApproval(card: GroupApproval): void;
-  answerGroupApproval(approval: string, allow: boolean): void;
+  answerGroupApproval(approval: string, allow: boolean, outgoingDraft?: OutgoingDraftValues): void;
   expireGroupApproval(approval: string, conversation: string): void;
   createGroup(
     name: string,
@@ -164,11 +165,21 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     });
   }
 
-  function answerGroupApproval(approval: string, allow: boolean): void {
+  function answerGroupApproval(
+    approval: string,
+    allow: boolean,
+    outgoingDraft?: OutgoingDraftValues,
+  ): void {
     deps.setChatState((draft) => {
       for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
         draft.groupApprovals[conversation] = cards.map((card) =>
-          card.approval === approval ? { ...card, decided: allow } : card,
+          card.approval === approval
+            ? {
+                ...card,
+                decided: allow,
+                ...(outgoingDraft !== undefined ? { decided_outgoing_draft: outgoingDraft } : {}),
+              }
+            : card,
         );
       }
     });

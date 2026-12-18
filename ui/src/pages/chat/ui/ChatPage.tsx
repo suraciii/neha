@@ -686,8 +686,8 @@ export default function ChatPage(props: ChatPageProps) {
                 notificationBusy={notificationBusy}
                 notificationMuted={notificationMuted}
                 onNotificationMute={onNotificationMute}
-                onDecide={(approval, allow, lasting) => {
-                  if (!retiring()) decideApproval(approval, allow, lasting);
+                onDecide={(approval, allow, lasting, outgoingDraft) => {
+                  if (!retiring()) decideApproval(approval, allow, lasting, outgoingDraft);
                 }}
                 onDecideQuestion={(question, decision) => {
                   if (!retiring()) void decideQuestion(question, decision);

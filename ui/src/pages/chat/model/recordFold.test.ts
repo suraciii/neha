@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Bot, RecordEvent } from "@/shared/api";
+import { createAttentionRuntime } from "./attentionRuntime";
 import { handleRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
-import type { ChatState } from "./store";
+import { type ChatState, emptyChatState } from "./store";
 
 function bot(description: string): Bot {
   return {
@@ -530,5 +531,195 @@ describe("Settings events", () => {
     expect(world.setRuleEvents).toHaveBeenCalledTimes(1);
     const update = world.setRuleEvents.mock.calls[0]?.[0] as (count: number) => number;
     expect(update(4)).toBe(5);
+  });
+});
+
+describe("Outgoing draft approvals", () => {
+  const outgoingDraft = {
+    source: "email",
+    kind: "email",
+    values: {
+      to: "ada@example.com",
+      subject: "Weekly update",
+      body: "Hello from Neha.",
+    },
+    binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+  };
+
+  function requestedEvent(version = 2, withDraft = true): RecordEvent {
+    return {
+      seq: "10",
+      kind: "neha.approval.requested",
+      version,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        approval: "a1",
+        run: "r1",
+        bot: "b1",
+        computer: "c1",
+        chat: "h1",
+        acting: "u1",
+        action: "act1",
+        index: 0,
+        step: 1,
+        call: "call1",
+        tool: "run_skill_script",
+        arguments: { skill: "email", script: "mail-send.sh", arguments: ["send"] },
+        summary: "run_skill_script: email/mail-send.sh",
+        reason: "rule",
+        ambiguous: false,
+        rule: null,
+        lasting_scope: null,
+        lasting_scope_display: null,
+        cwd: null,
+        path_style: "posix",
+        cautions: [],
+        handoff: false,
+        expires_at: null,
+        ...(withDraft ? { outgoing_draft: outgoingDraft } : {}),
+      },
+    } as unknown as RecordEvent;
+  }
+
+  function decidedEvent(data: Record<string, unknown>, version = 2): RecordEvent {
+    return {
+      seq: "11",
+      kind: "neha.approval.decided",
+      version,
+      at: "2026-01-02T10:01:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        approval: "a1",
+        run: "r1",
+        allow: true,
+        lasting: false,
+        user: "u1",
+        rule: null,
+        ...data,
+      },
+    } as unknown as RecordEvent;
+  }
+
+  function draftHost() {
+    const state = emptyChatState();
+    const setChatState = ((update: unknown) => {
+      if (typeof update === "function") (update as (draft: ChatState) => void)(state);
+      else if (update && typeof update === "object") Object.assign(state, update);
+    }) as unknown as RecordHost["setChatState"];
+    const attention = createAttentionRuntime({
+      commands: {} as never,
+      epochs: { run: () => 1 } as never,
+      chat: state,
+      setChatState,
+      updateChat: () => undefined,
+      updateShell: () => undefined,
+      isGroupConversation: () => false,
+      lastingAllowed: () => false,
+      answerGroupApproval: vi.fn(),
+      isFollowing: () => false,
+      resumeRun: vi.fn(),
+    });
+    const host = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      standingWork: { applyEvent: () => false },
+      attention,
+      accountId: () => "u1",
+      chat: state,
+      setChatState,
+      updateChat: vi.fn(),
+      updateShell: vi.fn(),
+      rememberAnswerable: vi.fn(),
+      forgetAnswerable: vi.fn(),
+      isBoardConversation: () => false,
+      isGroupConversation: () => false,
+      activeId: () => "h1",
+      registry: {
+        isSubagent: () => false,
+        titleOf: () => null,
+        noteRun: vi.fn(),
+        chatOf: (run: string) => (run === "r1" ? "h1" : undefined),
+      },
+      background: {
+        isBackgroundRun: () => false,
+        setBackgroundStatus: vi.fn(),
+        holdChatRun: vi.fn(),
+      },
+      run: {
+        isQuiet: () => true,
+        isFollowing: () => false,
+        followed: () => null,
+        followRun: vi.fn(),
+        advanceRun: vi.fn(),
+        refreshRunPlace: vi.fn(),
+      },
+      groups: {
+        showGroupApproval: vi.fn(),
+        answerGroupApproval: vi.fn(),
+        expireGroupApproval: vi.fn(),
+        refreshGroups: vi.fn(),
+      },
+      scheduler: { queueRefresh: vi.fn(), queueAttentionRefresh: vi.fn() },
+    } as unknown as RecordHost;
+    return { host, state };
+  }
+
+  it("folds a version 2 requested draft and freezes the final decided values", () => {
+    const world = draftHost();
+    handleRecordEvent(world.host, requestedEvent());
+    expect(world.state.approvals).toHaveLength(1);
+    expect(world.state.approvals[0]?.outgoing_draft).toEqual(outgoingDraft);
+    expect(world.state.approvals[0]?.decided_outgoing_draft).toBeUndefined();
+
+    const finalValues = {
+      to: "final@example.com",
+      subject: "Final subject",
+      body: "Final body.",
+    };
+    handleRecordEvent(world.host, decidedEvent({ outgoing_draft: finalValues }));
+    const card = world.state.approvals[0];
+    expect(card?.decided).toBe(true);
+    expect(card?.outgoing_draft).toEqual(outgoingDraft);
+    expect(card?.decided_outgoing_draft).toEqual(finalValues);
+    expect(world.state.approvalDecisions.a1?.outgoingDraft).toEqual(finalValues);
+    // The decided card no longer waits for attention.
+    expect(world.state.pending.a1).toBeUndefined();
+  });
+
+  it("keeps the request and original draft readable after an older version 1 decision", () => {
+    const world = draftHost();
+    handleRecordEvent(world.host, requestedEvent());
+    handleRecordEvent(world.host, decidedEvent({ allow: false }, 1));
+    const card = world.state.approvals[0];
+    expect(card?.decided).toBe(false);
+    expect(card?.outgoing_draft).toEqual(outgoingDraft);
+    expect(card?.decided_outgoing_draft).toBeUndefined();
+  });
+
+  it("keeps a version 1 request without a draft as an ordinary approval", () => {
+    const world = draftHost();
+    handleRecordEvent(world.host, requestedEvent(1, false));
+    expect(world.state.approvals).toHaveLength(1);
+    expect(world.state.approvals[0]?.outgoing_draft).toBeUndefined();
+    expect(world.state.approvals[0]?.decided_outgoing_draft).toBeUndefined();
+  });
+
+  it("preserves the original draft when the request expires without sending", () => {
+    const world = draftHost();
+    handleRecordEvent(world.host, requestedEvent());
+    handleRecordEvent(world.host, {
+      seq: "11",
+      kind: "neha.approval.expired",
+      version: 1,
+      at: "2026-01-02T10:01:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { approval: "a1", run: "r1" },
+    } as unknown as RecordEvent);
+    const card = world.state.approvals[0];
+    expect(card?.expired).toBe(true);
+    expect(card?.decided).toBeUndefined();
+    expect(card?.outgoing_draft).toEqual(outgoingDraft);
+    expect(card?.decided_outgoing_draft).toBeUndefined();
   });
 });

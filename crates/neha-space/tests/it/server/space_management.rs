@@ -1495,6 +1495,7 @@ async fn a_shared_board_grant_update_asks_once_and_a_tool_wide_rule_cannot_cover
             approval: id,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -1560,6 +1561,7 @@ async fn a_shared_board_grant_update_asks_once_and_a_tool_wide_rule_cannot_cover
             approval: id,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -1899,6 +1901,7 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
                     approval: id,
                     allow: true,
                     lasting: false,
+                    outgoing_draft: None,
                 },
             )
             .await;
@@ -2517,6 +2520,7 @@ async fn a_group_with_people_always_asks_and_a_rule_cannot_cover_it() {
             approval: id,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -2578,6 +2582,7 @@ async fn a_group_with_people_always_asks_and_a_rule_cannot_cover_it() {
             approval: id,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -2839,6 +2844,7 @@ async fn a_tainted_group_management_card_answers_only_its_acting_user() {
             approval: id,
             allow: true,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;

@@ -9,7 +9,18 @@
   "extensions": {
     "ai.neha": {
       "icon": "assets/icon.svg",
-      "engines": { "neha": ">=2026.12.0" }
+      "engines": { "neha": ">=2026.12.0" },
+      "mcpOutgoingDrafts": {
+        "send_email": {
+          "source": "fastmail",
+          "kind": "email",
+          "keys": {
+            "to": "to",
+            "subject": "subject",
+            "body": "body"
+          }
+        }
+      }
     }
   }
 }

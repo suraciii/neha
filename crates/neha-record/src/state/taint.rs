@@ -56,6 +56,31 @@ pub fn own_computer_read(tool: &str) -> bool {
         || (neha::tool::is_screen(tool) && !neha::tool::is_browser(tool))
 }
 
+/// Returns whether a script's installed metadata declares `externalRead`.
+///
+/// A skill script reading outside mail or another external source must taint
+/// the Run at both levels even though it runs as an own-Computer action.
+#[must_use]
+pub fn skill_script_external_read(
+    state: &crate::state::State,
+    skill: Option<Id>,
+    script: Option<&str>,
+) -> bool {
+    let (Some(skill), Some(script)) = (skill, script) else {
+        return false;
+    };
+    state
+        .skills
+        .iter()
+        .find(|view| view.id == skill)
+        .and_then(|view| {
+            view.scripts
+                .iter()
+                .find(|candidate| candidate.name == script)
+        })
+        .is_some_and(|script| script.external_read)
+}
+
 /// Returns whether one built-in tool reads the open web.
 ///
 /// The browser tools drive a Hosted Computer's visible browser, and every
@@ -352,11 +377,21 @@ impl Axis {
     }
 
     /// Whether one finished action taints this level.
-    fn action_taints(self, action: &ActionView, home: Option<Id>) -> bool {
+    fn action_taints(
+        self,
+        state: &crate::state::State,
+        action: &ActionView,
+        home: Option<Id>,
+    ) -> bool {
+        let external_script =
+            skill_script_external_read(state, action.skill, action.script.as_deref());
         match self {
-            Self::Tainted => action_taints(&action.tool, action.server, action.computer, home),
+            Self::Tainted => {
+                external_script || action_taints(&action.tool, action.server, action.computer, home)
+            }
             Self::External => {
-                external_read_taints(&action.tool, action.server, action.computer, home)
+                external_script
+                    || external_read_taints(&action.tool, action.server, action.computer, home)
             }
         }
     }
@@ -613,7 +648,7 @@ fn scan_hot_taint_inner(
         .get(&run.bot)
         .map(|bot| run.computer.unwrap_or(bot.computer));
     for action in run.actions.iter().filter(|action| action.finished) {
-        if axis.action_taints(action, home)
+        if axis.action_taints(state, action, home)
             || (action.status == neha::record::ActionStatus::Succeeded
                 && reads_library_page(&action.tool, &action.arguments))
         {
@@ -905,7 +940,66 @@ pub fn subagent_detail_external_taint(answer: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_projection, encode_projection};
+    use super::{Axis, decode_projection, encode_projection};
+    use crate::state::{ActionView, SkillView, State};
+    use neha::id::Id;
+    use neha::seq::Seq;
+
+    #[test]
+    fn a_script_declared_external_read_taints_externally_on_its_home_computer() {
+        let home = Id::new();
+        let skill = Id::new();
+        let script = "mail-read.sh";
+        let action: ActionView = serde_json::from_value(serde_json::json!({
+            "id": Id::new(),
+            "step": 1,
+            "tool": "run_skill_script",
+            "arguments": {},
+            "computer": home,
+            "skill": skill,
+            "script": script,
+            "status": "succeeded",
+            "output": "mail body",
+            "truncated": false,
+            "omitted_bytes": 0,
+        }))
+        .expect("an action view");
+        let mut state = State::default();
+        state.skills.push(SkillView {
+            id: skill,
+            library: neha::record::SkillLibrary::Space,
+            bot: None,
+            name: "email".to_owned(),
+            description: "Mail".to_owned(),
+            body: "Mail".to_owned(),
+            scripts: vec![neha::record::SkillScript {
+                name: script.to_owned(),
+                sha256: "a".repeat(64),
+                external_read: false,
+                always_ask: false,
+                outgoing_draft: None,
+            }],
+            references: Vec::new(),
+            assets: Vec::new(),
+            by: Id::new(),
+            plugin: None,
+            seq: Seq::ZERO,
+        });
+        assert!(
+            !Axis::External.action_taints(&state, &action, Some(home)),
+            "an ordinary own-Computer script is not external on its Home"
+        );
+        assert!(
+            Axis::Tainted.action_taints(&state, &action, Some(home)),
+            "a skill script answer is still untrusted text"
+        );
+        state.skills[0].scripts[0].external_read = true;
+        assert!(
+            Axis::External.action_taints(&state, &action, Some(home)),
+            "a declared external-read script is external even on its Home"
+        );
+        assert!(Axis::Tainted.action_taints(&state, &action, Some(home)));
+    }
 
     #[test]
     fn the_projection_codec_keeps_legacy_rows_fail_closed_and_round_trips_new_ones() {

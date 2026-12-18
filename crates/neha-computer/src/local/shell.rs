@@ -9,6 +9,9 @@
 //! the resolved PowerShell or `cmd` under a suspended-process Job Object, and
 //! Unix starts `sh -c` (Linux adds the subreaper wrapper that reaps the whole
 //! tree). A Hosted Computer's shell keeps its minimal bubblewrap rootfs.
+//! A Worker container mounts its `/tmp` with `noexec`, so a skill script
+//! there runs through the interpreter its `#!` line names instead of being
+//! executed as a file.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -43,7 +46,11 @@ pub(super) const MAX_SCRIPT_NAME_BYTES: usize = 255;
 /// How many arguments one skill script may take.
 pub(super) const MAX_SCRIPT_ARGUMENTS: usize = 64;
 /// How large one skill script argument may be.
-pub(super) const MAX_SCRIPT_ARGUMENT_BYTES: usize = 4 * 1024;
+///
+/// A script that sends a message takes its whole body as one argument, and
+/// an outgoing draft's body may be 16 KiB, so a smaller limit would refuse
+/// the very text the User approved.
+pub(super) const MAX_SCRIPT_ARGUMENT_BYTES: usize = 16 * 1024;
 /// Scripts are readable and executable only by their owner.
 #[cfg(unix)]
 const SCRIPT_MODE: u32 = 0o500;
@@ -407,6 +414,12 @@ impl LocalRuntime {
     /// immutable object to offer: the file lives under the same machine user,
     /// so a process with that user's rights could change it before the shell
     /// opens it. That matches a Local shell's own rights.
+    ///
+    /// A Worker container mounts its temporary directory with `noexec`, so the
+    /// kernel would refuse to execute that file. There the shell starts the
+    /// interpreter the script's `#!` line names and hands it the file to read,
+    /// which needs no execute permission; everywhere else the file is executed
+    /// as it is.
     #[cfg(unix)]
     async fn run_private_script(
         &self,
@@ -418,7 +431,16 @@ impl LocalRuntime {
         let Some(shown) = path.to_str() else {
             return ActionResult::failed("the private script path is not valid UTF-8");
         };
-        let command = script_command(shown, arguments);
+        // The command is settled before the file exists, so a script the
+        // container cannot run leaves nothing behind.
+        let command = if self.container {
+            match container_script_command(name, shown, content, arguments) {
+                Ok(command) => command,
+                Err(message) => return ActionResult::failed(message),
+            }
+        } else {
+            script_command(shown, arguments)
+        };
         if let Err(result) = check_shell_command(&command) {
             return result;
         }
@@ -2478,6 +2500,110 @@ fn script_command(path: &str, arguments: &[String]) -> String {
     command
 }
 
+/// The interpreters a Worker container starts a skill script with, each by
+/// its exact spelling.
+///
+/// Each sits in the Worker image's read-only root filesystem, so the `noexec`
+/// temporary directory never stops it. The list is closed: a `#!` line is
+/// text the script's author wrote, and no other word from it may name a
+/// program.
+#[cfg(unix)]
+const CONTAINER_INTERPRETERS: [&str; 12] = [
+    "/bin/sh",
+    "/usr/bin/sh",
+    "sh",
+    "/bin/bash",
+    "/usr/bin/bash",
+    "bash",
+    "/usr/bin/python3",
+    "/usr/local/bin/python3",
+    "python3",
+    "/usr/bin/node",
+    "/usr/local/bin/node",
+    "node",
+];
+
+/// The programs `#!/usr/bin/env` may look up for a Worker container's script.
+#[cfg(unix)]
+const CONTAINER_ENV_INTERPRETERS: [&str; 4] = ["sh", "bash", "python3", "node"];
+
+/// The one program that resolves an interpreter by name.
+#[cfg(unix)]
+const CONTAINER_ENV: &str = "/usr/bin/env";
+
+/// Builds the shell command a Worker container runs one skill script with.
+///
+/// The Worker mounts `/tmp` with `noexec`, so executing the private script
+/// file fails with `EACCES`. The command instead starts the interpreter the
+/// script's `#!` line names and hands it the file to read, which needs no
+/// execute permission. Only an interpreter the Worker image ships is
+/// accepted, by its exact spelling and with no argument of its own: the
+/// `#!` line never reaches a shell as written. A script without a `#!` line
+/// runs under `sh` when its name ends in `.sh`; any other script is refused,
+/// because nothing names the program that should read it. Every word is
+/// single-quoted, so a path or an argument can never become shell syntax.
+#[cfg(unix)]
+fn container_script_command(
+    name: &str,
+    path: &str,
+    content: &str,
+    arguments: &[String],
+) -> Result<String, String> {
+    let mut words: Vec<&str> = Vec::new();
+    words.extend(container_script_interpreter(name, content)?);
+    words.push(path);
+    words.extend(arguments.iter().map(String::as_str));
+
+    Ok(words
+        .iter()
+        .map(|word| single_quoted(word))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// Names the words that start `content` inside a Worker container.
+///
+/// The result is the interpreter alone, or `env` and the program it looks up.
+/// The `#!` line ends at the first newline and drops a trailing `\r`, and it
+/// holds no control character other than the separating tab: the kernel would
+/// stop at a NUL, and anything else could hide a second word or line.
+#[cfg(unix)]
+fn container_script_interpreter(name: &str, content: &str) -> Result<Vec<&'static str>, String> {
+    let first = content.lines().next().unwrap_or("");
+    let Some(program) = first.strip_prefix("#!") else {
+        if !name.ends_with(".sh") {
+            return Err(format!(
+                "{name:?} has no #! line and is not a .sh script, so this Computer cannot tell which interpreter runs it"
+            ));
+        }
+        return Ok(vec!["/bin/sh"]);
+    };
+    if program
+        .chars()
+        .any(|character| character != '\t' && character.is_control())
+    {
+        return Err("the script's #! line holds a control character".to_owned());
+    }
+    let refused =
+        "the script's #! line names an interpreter this Computer cannot run a skill script with";
+    let mut words = program.split([' ', '\t']).filter(|word| !word.is_empty());
+    match (words.next(), words.next(), words.next()) {
+        (Some(interpreter), None, None) => CONTAINER_INTERPRETERS
+            .iter()
+            .copied()
+            .find(|allowed| *allowed == interpreter)
+            .map(|interpreter| vec![interpreter])
+            .ok_or_else(|| refused.to_owned()),
+        (Some(env), Some(lookup), None) if env == CONTAINER_ENV => CONTAINER_ENV_INTERPRETERS
+            .iter()
+            .copied()
+            .find(|allowed| *allowed == lookup)
+            .map(|lookup| vec![CONTAINER_ENV, lookup])
+            .ok_or_else(|| refused.to_owned()),
+        _ => Err(refused.to_owned()),
+    }
+}
+
 /// Quotes one word for the POSIX shell a runtime starts.
 #[cfg(not(windows))]
 fn single_quoted(word: &str) -> String {
@@ -4462,5 +4588,256 @@ mod container_shell_tests {
                 "{key:?} leaked a daemon variable into the shell environment"
             );
         }
+    }
+}
+
+/// A Worker container's `/tmp` is `noexec`: a skill script there runs through
+/// the interpreter its `#!` line names, and only through a known one.
+#[cfg(all(test, unix))]
+mod script_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    use super::{LocalRuntime, MAX_SCRIPT_ARGUMENT_BYTES, container_script_command};
+    use crate::action::ActionStatus;
+
+    /// A private script path, as the temporary directory and the unique
+    /// suffix leave it.
+    const PATH: &str = "/tmp/mail-read.sh.7-4242-1700000000000000000";
+    /// A script that prints each argument in brackets, then its own path.
+    const ECHO: &str = "#!/bin/sh\nprintf '[%s]' \"$@\"\nprintf '\\n%s' \"$0\"\n";
+
+    #[test]
+    fn a_container_script_runs_through_the_interpreter_its_shebang_names() {
+        for (line, start) in [
+            ("#!/bin/sh", "'/bin/sh'"),
+            ("#!/usr/bin/sh", "'/usr/bin/sh'"),
+            ("#!/bin/bash", "'/bin/bash'"),
+            ("#!/usr/bin/bash", "'/usr/bin/bash'"),
+            ("#!/usr/bin/python3", "'/usr/bin/python3'"),
+            ("#!/usr/local/bin/python3", "'/usr/local/bin/python3'"),
+            ("#!/usr/bin/node", "'/usr/bin/node'"),
+            ("#!/usr/local/bin/node", "'/usr/local/bin/node'"),
+            ("#!sh", "'sh'"),
+            ("#!bash", "'bash'"),
+            ("#!python3", "'python3'"),
+            ("#!node", "'node'"),
+            ("#!/usr/bin/env sh", "'/usr/bin/env' 'sh'"),
+            ("#!/usr/bin/env bash", "'/usr/bin/env' 'bash'"),
+            ("#!/usr/bin/env python3", "'/usr/bin/env' 'python3'"),
+            ("#!/usr/bin/env node", "'/usr/bin/env' 'node'"),
+            // What the kernel reads the same way: a blank after the `#!`,
+            // a tab between `env` and its lookup, and a Windows line ending.
+            ("#! /bin/sh", "'/bin/sh'"),
+            ("#!/bin/sh  ", "'/bin/sh'"),
+            ("#!/usr/bin/env\tsh", "'/usr/bin/env' 'sh'"),
+            ("#!/bin/sh\r", "'/bin/sh'"),
+        ] {
+            let content = format!("{line}\nexit 0\n");
+            let command = container_script_command("mail-read.sh", PATH, &content, &[])
+                .unwrap_or_else(|error| panic!("{line:?} must be accepted: {error}"));
+            assert_eq!(command, format!("{start} '{PATH}'"), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_container_script_refuses_every_other_shebang() {
+        for line in [
+            "#!/bin/sh; rm -rf /",
+            "#!/bin/sh $(id)",
+            "#!/bin/sh -c",
+            "#!/bin/sh -x",
+            "#!/bin/rm",
+            "#!/usr/bin/perl",
+            "#!/bin/busybox sh",
+            "#!/usr/local/bin/python3 -I",
+            "#!/usr/bin/env",
+            "#!/usr/bin/env -S sh -c",
+            "#!/usr/bin/env sh -c",
+            "#!/usr/bin/env python",
+            "#!/usr/bin/env perl",
+            "#!/bin/env sh",
+            "#! /bin/sh extra",
+            "#!",
+            "#!   ",
+            "#!/bin/sh\u{0}",
+            "#!/bin/sh\u{0} rm -rf /",
+            "#!/bin/sh\r rm -rf /",
+            "#!/bin/sh\u{b}",
+            "#!/bin/sh\u{7f}",
+        ] {
+            let content = format!("{line}\nexit 0\n");
+            assert!(
+                container_script_command("mail-read.sh", PATH, &content, &[]).is_err(),
+                "{line:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_container_script_without_a_shebang_needs_a_sh_name() {
+        // A `#!` that is not the very first line is no shebang at all.
+        for content in ["exit 0\n", "", "\n#!/bin/sh\nexit 0\n"] {
+            let command = container_script_command("mail-send.sh", PATH, content, &[]).unwrap();
+            assert_eq!(command, format!("'/bin/sh' '{PATH}'"), "{content:?}");
+        }
+        for name in [
+            "mail-send",
+            "mail-send.py",
+            "mail-send.ps1",
+            "mail-send.SH",
+            "mail-send.sh.txt",
+            "sh",
+        ] {
+            assert!(
+                container_script_command(name, PATH, "exit 0\n", &[]).is_err(),
+                "{name:?} has no #! line and is not a .sh script"
+            );
+        }
+    }
+
+    #[test]
+    fn container_script_arguments_arrive_unchanged_without_the_execute_bit() {
+        let arguments = [
+            "two words",
+            "it's",
+            "a\"b",
+            "$HOME",
+            "`id`",
+            "$(id)",
+            "; rm -rf /",
+            "--body=first\nsecond",
+            "中文 参数",
+            "-label:",
+        ]
+        .map(String::from);
+        // The Worker's `/tmp` is `noexec`, so the script is only ever read:
+        // a file without its execute bit reproduces that here.
+        let fixture = tempfile::tempdir().unwrap();
+        let script = fixture.path().join("mail-send.sh");
+        let path = script.to_str().unwrap();
+        let expected: String = arguments
+            .iter()
+            .map(|argument| format!("[{argument}]"))
+            .collect();
+        for content in [
+            ECHO,
+            "#!/usr/bin/env sh\nprintf '[%s]' \"$@\"\nprintf '\\n%s' \"$0\"\n",
+        ] {
+            std::fs::write(&script, content).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let command =
+                container_script_command("mail-send.sh", path, content, &arguments).unwrap();
+            let output = Command::new("sh")
+                .arg("-c")
+                .arg(&command)
+                .current_dir(fixture.path())
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(
+                output.status.success(),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(stdout, format!("{expected}\n{path}"));
+        }
+
+        // An apostrophe is the one character a single-quoted word cannot hold:
+        // it leaves the quotes, is escaped, and returns.
+        assert!(
+            container_script_command("mail-send.sh", PATH, ECHO, &["it's".to_owned()])
+                .unwrap()
+                .contains("'it'\\''s'")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worker_container_runs_a_skill_script_through_its_interpreter() {
+        let fixture = tempfile::tempdir().unwrap();
+        let runtime = LocalRuntime::worker(fixture.path()).expect("a worker runtime");
+        let result = runtime
+            .run_script(
+                "mail-read.sh",
+                ECHO,
+                &["two words".to_owned(), "it's".to_owned()],
+            )
+            .await;
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        let stdout = &result.output.shell.as_ref().expect("a shell result").stdout;
+        let (arguments, path) = stdout
+            .split_once('\n')
+            .expect("the script printed its arguments and its path");
+        assert_eq!(arguments, "[two words][it's]");
+        let path = Path::new(path.trim_end());
+        assert!(
+            path.starts_with(std::env::temp_dir()),
+            "the script stays in the temporary directory: {}",
+            path.display()
+        );
+        assert!(
+            !path.exists(),
+            "the finished run removes its private script: {}",
+            path.display()
+        );
+
+        let result = runtime
+            .run_script("exit.sh", "#!/bin/sh\nexit 3\n", &[])
+            .await;
+        assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+
+        // A `#!` line the container cannot trust refuses the script before
+        // any file is written.
+        let result = runtime
+            .run_script("refused.sh", "#!/bin/sh; rm -rf /\n", &[])
+            .await;
+        assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+        let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().starts_with("refused.sh."))
+            .collect();
+        assert!(
+            left.is_empty(),
+            "a refused script leaves no private file: {left:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_script_argument_holds_a_whole_outgoing_draft_body() {
+        assert_eq!(MAX_SCRIPT_ARGUMENT_BYTES, 16 * 1024);
+        let fixture = tempfile::tempdir().unwrap();
+        let runtime = LocalRuntime::new(fixture.path()).unwrap();
+        // Multi-byte characters prove the limit counts bytes, not characters.
+        let body = format!(
+            "{}{}",
+            "正".repeat(4_000),
+            "x".repeat(MAX_SCRIPT_ARGUMENT_BYTES - 12_000)
+        );
+        assert_eq!(body.len(), MAX_SCRIPT_ARGUMENT_BYTES);
+        let script = "#!/bin/sh\nprintf '%s' \"$1\"\n";
+
+        let result = runtime
+            .run_script("mail-send.sh", script, std::slice::from_ref(&body))
+            .await;
+        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+        assert_eq!(
+            result.output.shell.as_ref().expect("a shell result").stdout,
+            body
+        );
+
+        let result = runtime
+            .run_script("mail-send.sh", script, &[format!("{body}x")])
+            .await;
+        assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+        let error = result.error.unwrap_or_default();
+        assert!(
+            error.contains(&format!("larger than {MAX_SCRIPT_ARGUMENT_BYTES} bytes")),
+            "the refusal names the limit: {error}"
+        );
     }
 }

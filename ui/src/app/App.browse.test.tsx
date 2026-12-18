@@ -331,6 +331,31 @@ describe("Plugins Discover", () => {
     expect(detail?.textContent).toContain("https://api.fastmail.com/mcp");
   });
 
+  it("shows the built-in Email package in Chinese and finds it by 收件箱 and IMAP", async () => {
+    space.browse.packages.push(
+      indexEntry({
+        index: 0,
+        name: "email",
+        version: "1.0.0",
+        description: "Read, search, and send mail from your mailbox.",
+        category: "communication",
+        keywords: ["email", "mail", "imap", "smtp"],
+      }),
+    );
+    const view = await boot();
+    flush(() => setLocale("zh-CN"));
+
+    expect(row(view, "email").textContent).toContain("邮箱");
+    const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
+    for (const query of ["收件箱", "IMAP", "发信"]) {
+      type(search, query);
+      expect(row(view, "email")).toBeTruthy();
+    }
+    type(search, "");
+    const first = view.baseElement.querySelector<HTMLElement>("[data-browse-name]");
+    expect(first?.getAttribute("data-browse-name")).toBe("email");
+  });
+
   it("previews a remote package before installing it, then continues to connection", async () => {
     const view = await boot();
 

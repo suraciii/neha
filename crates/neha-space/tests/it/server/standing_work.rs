@@ -211,6 +211,7 @@ async fn answer_group_creation(fixture: &Fixture, socket: &mut Socket, group: Id
                         approval: serde_json::from_value(approval["approval"].clone()).unwrap(),
                         allow: true,
                         lasting: false,
+                        outgoing_draft: None,
                     },
                 )
                 .await;

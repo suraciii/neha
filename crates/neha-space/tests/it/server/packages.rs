@@ -467,6 +467,7 @@ async fn a_pending_approval_cannot_outlive_its_removed_server() {
             approval,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await

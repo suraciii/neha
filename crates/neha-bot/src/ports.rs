@@ -42,6 +42,14 @@ pub trait BotBlobPort: Send + Sync {
     fn get<'a>(&'a self, digest: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>>;
     /// Stores bytes under their SHA-256 digest and returns that digest.
     fn put_slice<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<String, String>>;
+    /// Reads the stored archive of one installed Plugin package by its digest.
+    ///
+    /// Implementations that do not keep package archives answer an error; callers
+    /// fall back to an ordinary approval card rather than failing the Run.
+    fn get_plugin_archive<'a>(&'a self, digest: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>> {
+        let _ = digest;
+        Box::pin(async { Err("plugin archives are not available".to_owned()) })
+    }
     /// Returns the standard vision picture for the bytes stored under one
     /// SHA-256 digest, or `None` when the bytes are not a supported image or
     /// could not be standardized. A missing picture never fails a Run.

@@ -27,7 +27,11 @@ mod data {
 
     pub(crate) use approvals::decode_approval_requested;
     pub use approvals::{
-        ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope, Caution,
+        ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope,
+        Caution, MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES,
+        MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES, OUTGOING_DRAFT_FIELDS,
+        OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind, OutgoingDraftSpec,
+        OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, apply_outgoing_draft_override,
     };
     pub use board::{
         BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
@@ -72,19 +76,23 @@ pub use data::{
     GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated, GroupDeleted,
     GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
     GroupPrincipal, GroupRole, GroupStateChanged, GroupUpdated, MAX_BOARD_CANVAS_BYTES,
-    MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
-    MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES,
-    MIN_STANDING_INTERVAL_SECONDS, PlanEntry, PlanState, QuestionDecided, QuestionDecision,
-    QuestionExpired, QuestionInput, QuestionRequested, RecordedCall, RunAccess, RunComputerAccess,
-    RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason,
-    RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting,
-    ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, StandingDaily, StandingMonthly,
-    StandingOutcome, StandingSchedule, StandingSkipReason, StandingTrigger, StandingWatch,
-    StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
-    StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkStopped,
-    StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged,
-    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
-    VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
+    MAX_GROUP_CANVAS_BYTES, MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES,
+    MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES,
+    MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
+    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
+    OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind,
+    OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PlanEntry, PlanState,
+    QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested,
+    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
+    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
+    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
+    StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
+    StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
+    StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
+    StandingWorkStopped, StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated,
+    TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    apply_outgoing_draft_override, parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -400,6 +408,10 @@ impl EventKind {
             // Version 5 adds the ordered `files` list for a Message carrying
             // several Files; `file` stays the first of them.
             Self::MessageAdded => 5,
+            // Version 2 carries the editable outgoing draft of an approval
+            // that sends externally; a reader that predates it refuses the
+            // event instead of silently dropping the User's edits.
+            Self::ApprovalRequested | Self::ApprovalDecided => 2,
             // Version 2 added the schema-shaped fields to the three Vault
             // events: a template, a custom schema, non-secret values, a card's
             // defaults, and the one-off run an entry belongs to. A reader that
@@ -505,6 +517,17 @@ impl EventKind {
                         .to_owned(),
                 ));
             }
+        }
+        if matches!(self, Self::ApprovalRequested | Self::ApprovalDecided)
+            && version < 2
+            && data
+                .as_object()
+                .and_then(|object| object.get("outgoing_draft"))
+                .is_some_and(|draft| !draft.is_null())
+        {
+            return Err(EventDataError::Data(
+                "an outgoing draft approval requires event version 2".to_owned(),
+            ));
         }
         if self == Self::RunContext
             && version < 2
@@ -3119,6 +3142,17 @@ pub struct SkillScript {
     pub name: String,
     /// The digest of its bytes in the File store.
     pub sha256: String,
+    /// Whether running this script reads content from outside the Computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external_read: bool,
+    /// Whether every run of this script must ask the User, with no lasting
+    /// allow rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_ask: bool,
+    /// The editable outgoing draft this script sends, when it sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outgoing_draft: Option<OutgoingDraftSpec>,
 }
 
 /// A reference or asset a skill carries, stored in the File store by digest.
@@ -3220,6 +3254,9 @@ impl SkillAdded {
                 return Err(EventDataError::Data(
                     "a script is named by the digest of its bytes".to_owned(),
                 ));
+            }
+            if let Some(draft) = &script.outgoing_draft {
+                draft.validate_script().map_err(EventDataError::Data)?;
             }
             if !seen.insert(&script.name) {
                 return Err(EventDataError::Data(

@@ -422,6 +422,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   function endedApproval(approval: GroupApproval) {
     const bot = () => props.identity.botOf(approval.bot);
+    const draftEditable = () => {
+      // Read the hello revision so a reconnect re-evaluates the protocol gate.
+      props.commands.connectionRevision?.();
+      return props.commands.supportsOutgoingDraftEdits?.() ?? false;
+    };
     if (isAudienceApproval(approval)) {
       return (
         <GroupApprovalCard
@@ -429,6 +434,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           botName={bot()?.name ?? t("group.member")}
           botPicture={bot()?.picture ?? undefined}
           waitingName={props.identity.userNameOf(approval.waiting_on)}
+          draftEditable={draftEditable()}
         />
       );
     }
@@ -443,6 +449,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         group={!soloGroup() && !!props.group}
         pending={false}
         readOnly={unavailable()}
+        draftEditable={draftEditable()}
         onOpenApprovalsSettings={props.onOpenApprovalsSettings}
         onDecide={props.onDecide}
       />
@@ -604,6 +611,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   function currentApproval(approval: Accessor<GroupApproval>) {
     const bot = () => props.identity.botOf(approval().bot);
+    const draftEditable = () => {
+      props.commands.connectionRevision?.();
+      return props.commands.supportsOutgoingDraftEdits?.() ?? false;
+    };
     return (
       <Show
         when={isAudienceApproval(approval()) ? (approval() as ApprovalAudienceView) : null}
@@ -625,10 +636,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               (soloGroup() || !props.group) &&
               props.status
                 .waiting()
-                .every((card) => !("reason" in card) || card.reason !== "cross_computer_pivot")
+                .every(
+                  (card) =>
+                    (!("reason" in card) || card.reason !== "cross_computer_pivot") &&
+                    !("outgoing_draft" in card && card.outgoing_draft != null),
+                )
             }
             pending={props.deciding === approval().approval}
             readOnly={unavailable()}
+            draftEditable={draftEditable()}
             onOpenApprovalsSettings={props.onOpenApprovalsSettings}
             stack={props.status.waiting()}
             position={props.timeline.position()}
@@ -641,7 +657,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     props.onAllowAll(
                       props.status
                         .waiting()
-                        .filter((card): card is Approval => !isAudienceApproval(card)),
+                        .filter(
+                          (card): card is Approval =>
+                            !isAudienceApproval(card) &&
+                            (card.outgoing_draft === undefined || card.outgoing_draft === null),
+                        ),
                     )
             }
           />
@@ -658,7 +678,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             onNavigate={(step) => props.timeline.show(step)}
             canAnswer={card().can_answer && canPostGroup(props.group, props.account)}
             pending={props.deciding === card().approval}
-            onDecide={(approval, allow) => props.onDecide(approval, allow, false)}
+            draftEditable={draftEditable()}
+            onDecide={(approval, allow, outgoingDraft) =>
+              props.onDecide(approval, allow, false, outgoingDraft)
+            }
           />
         )}
       </Show>

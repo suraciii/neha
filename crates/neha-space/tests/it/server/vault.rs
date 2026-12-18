@@ -3392,6 +3392,7 @@ async fn blind_screen_autofill_of_preexisting_entry_requires_one_time_approval_a
             approval: approval_id,
             allow: true,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -3431,6 +3432,7 @@ async fn blind_screen_autofill_of_preexisting_entry_requires_one_time_approval_a
             approval: second_approval,
             allow: false,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -3563,6 +3565,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
             approval: first_approval,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -3605,6 +3608,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
             approval: second_approval,
             allow: true,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;

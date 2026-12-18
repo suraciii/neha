@@ -126,6 +126,102 @@ function requested(approval: Approval) {
 useView();
 
 describe("App with approvals", () => {
+  it("edits and sends an outgoing draft in Chat, then freezes on the final text", async () => {
+    const draftApproval: Approval = {
+      ...firstUse,
+      approval: "a-draft",
+      tool: "run_skill_script",
+      summary: "run_skill_script: email/mail-send.sh",
+      reason: "rule",
+      outgoing_draft: {
+        source: "email",
+        kind: "email",
+        values: {
+          to: "ada@example.com",
+          subject: "Weekly update",
+          body: "Original body.",
+        },
+        binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+      },
+    };
+    space.messages.push({
+      id: "m1",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "send the email",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: "r1",
+      file: null,
+    });
+    space.runs.r1 = { status: "waiting", approval: "a-draft" };
+    space.approvals.push(draftApproval);
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelector(".approval--draft")).toBeTruthy());
+
+    const body = view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]');
+    if (!body) throw new Error("no draft body");
+    flush(() => fireEvent.input(body, { target: { value: "Edited in Chat." } }));
+    flush(() =>
+      fireEvent.input(element(view, '[name="outgoing_draft_subject"]'), {
+        target: { value: "" },
+      }),
+    );
+    flush(() => press(view, "Send"));
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({
+      approval: "a-draft",
+      allow: true,
+      lasting: false,
+      outgoing_draft: { to: "ada@example.com", body: "Edited in Chat." },
+    });
+    await waitFor(() => expect(element(view, ".approval__outcome").textContent).toBe("Sent"));
+    expect(
+      view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]')?.value,
+    ).toBe("Edited in Chat.");
+    expect(
+      view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]')?.readOnly,
+    ).toBe(true);
+    expect(buttons(view).map((button) => button.textContent)).toEqual(["Copy"]);
+  });
+
+  it("keeps a draft read-only on a Space without draft edit support and sends the original", async () => {
+    space.outgoingDraftEditsSupported = false;
+    const draftApproval: Approval = {
+      ...firstUse,
+      approval: "a-draft",
+      tool: "run_skill_script",
+      summary: "run_skill_script: email/mail-send.sh",
+      reason: "rule",
+      outgoing_draft: {
+        source: "email",
+        kind: "email",
+        values: {
+          to: "ada@example.com",
+          subject: "Weekly update",
+          body: "Original body.",
+        },
+        binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+      },
+    };
+    space.approvals.push(draftApproval);
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelector(".approval--draft")).toBeTruthy());
+    expect(view.container.textContent).toContain(
+      "This Space is older and can only send the draft as written.",
+    );
+    const body = view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]');
+    expect(body?.readOnly).toBe(true);
+    flush(() => press(view, "Send"));
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({
+      approval: "a-draft",
+      allow: true,
+      lasting: false,
+    });
+  });
+
   it("opens Settings → Approvals from a waiting card without answering it", async () => {
     waitingRun();
     const view = await openChat();
