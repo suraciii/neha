@@ -209,7 +209,10 @@ export default function RulesTab(props: RulesTabProps) {
 
   // The rules grouped into the same display items the Approvals pane uses: a
   // first-use consent is one screen or app family and removes as one batch.
-  const displayedRules = () => groupRulesForDisplay(props.rules());
+  const displayedRules = () => {
+    const bot = props.bot();
+    return groupRulesForDisplay(props.rules(), bot ? [bot] : []);
+  };
   const itemKey = (item: DisplayedRuleItem) => item.ruleIds.join("|");
   const presentationOf = (item: DisplayedRuleItem) =>
     presentRuleItem(item, { bots: [props.bot()], computers: props.computers() });

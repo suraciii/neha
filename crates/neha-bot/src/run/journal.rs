@@ -70,7 +70,8 @@ pub use answers::{
     snapshot_subagent_list_answer, subagent_latest_run, target_computer_executes_without_asking,
 };
 use answers::{
-    queued_subagent, select_subagent_record, space_management_summary, subagent_catalog_answer,
+    management_review_stale, queued_subagent, select_subagent_record, space_management_summary,
+    subagent_catalog_answer,
 };
 #[doc(hidden)]
 pub use approval::{
@@ -4447,9 +4448,11 @@ impl RunRecorder<'_> {
                 space_management_summary(&state, self.log.acting, &management, ssh_plan.as_ref()),
                 card.reviewable,
                 card.approval_mode,
+                created_bots,
             )
         };
-        let (run, bot, lasting_scope, rule, summary, reviewable, approval_mode) = plan;
+        let (run, bot, lasting_scope, rule, summary, reviewable, approval_mode, created_bots) =
+            plan;
         let mut review_reason = None;
         // Auto review judges a routine management write when the User chose
         // Auto. Minimal prompts has no reviewer of its own, but a tainted Run
@@ -4493,12 +4496,18 @@ impl RunRecorder<'_> {
             .await?;
             if decision.allows() {
                 let stale = self.log.state().read().map_or(true, |state| {
-                    state.approval_mode(self.log.acting) != approval_mode
-                        || state.rules_of(bot.id).iter().any(|rule| {
-                            rule.user == self.log.acting
-                                && rule.tool == call.tool
-                                && rule.effect == RuleEffect::Ask
-                        })
+                    management_review_stale(
+                        &state,
+                        self.log.acting,
+                        &run,
+                        &bot,
+                        call,
+                        &management,
+                        &created_bots,
+                        self.tainted,
+                        self.log.cwd.as_deref(),
+                        approval_mode,
+                    )
                 });
                 if !stale {
                     return Ok(neha_loop::Authorization::Allow(

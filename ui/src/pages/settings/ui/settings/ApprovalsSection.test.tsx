@@ -672,6 +672,39 @@ describe("ApprovalsSection saved rules", () => {
       expect(view.getByRole("alert").textContent).toBe("The rule was not removed."),
     );
     expect(view.getByText("Screen control")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Remove rules" })).toBeNull();
+    expect(view.getByRole("button", { name: "Remove the rules for Screen control" })).toBeTruthy();
+  });
+
+  it("folds an unbound screen rule with the same Bot's Home-bound screen rule", () => {
+    const view = renderSection({
+      account: owner,
+      bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
+      computers: [computer({ id: "p1", name: "Workstation" })],
+      rules: [
+        rule({
+          rule: "r1",
+          bot: "b1",
+          tool: "left_click",
+          command_prefix: null,
+          computer: null,
+        }),
+        rule({
+          rule: "r2",
+          bot: "b1",
+          tool: "screenshot",
+          command_prefix: null,
+          screen: true,
+          computer: "p1",
+        }),
+      ],
+    });
+
+    expect(
+      [...view.container.querySelectorAll(".approvals-rules .row__name")].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(["Screen control"]);
   });
 
   it("shows the empty state when no rule is saved and reports a refused removal", async () => {

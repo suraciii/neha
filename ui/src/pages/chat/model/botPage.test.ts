@@ -390,7 +390,7 @@ describe("Bot page reads and writes", () => {
     const { page, state, settings } = harness(commands);
     await page.selectPageBot(bot);
 
-    await page.removeRule("r1");
+    await expect(page.removeRules(["r1"])).resolves.toBe(true);
 
     expect(commands.write).toHaveBeenCalledWith("rule_remove", { rule: "r1" });
     expect(commands.readRules).toHaveBeenCalledWith("b1");
@@ -448,6 +448,133 @@ describe("Bot page reads and writes", () => {
     expect(state.rules).toEqual([]);
     expect(settings.managing).toBe(false);
     expect(settings.manageError).toBeTruthy();
+  });
+
+  it("does not reread the rules between the removals of a batch", async () => {
+    const remaining: Rule = {
+      rule: "r3",
+      bot: "b1",
+      user: "u1",
+      effect: "allow",
+      tool: "shell",
+      command_prefix: "cargo",
+      path_prefix: null,
+      screen: false,
+      seq: "3",
+    };
+    const during: { rules: string[]; managing: boolean | undefined }[] = [];
+    let page!: ReturnType<typeof createBotPage>;
+    let h!: ReturnType<typeof harness>;
+    const commands = {
+      write: vi.fn(async (name: unknown) => {
+        if (name === "rule_remove") {
+          // Every removal raises neha.rule.removed, which reaches the page.
+          void page.refreshRules();
+          await Promise.resolve();
+          during.push({
+            rules: h.state.rules.map((rule) => rule.rule),
+            managing: h.settings.managing,
+          });
+        }
+        return {};
+      }),
+      readRules: vi.fn(async () => [remaining]),
+    };
+    h = harness(commands);
+    page = h.page;
+    await page.selectPageBot(bot);
+
+    await expect(page.removeRules(["r1", "r2", "r3"])).resolves.toBe(true);
+
+    expect(during).toEqual([
+      { rules: [], managing: true },
+      { rules: [], managing: true },
+      { rules: [], managing: true },
+    ]);
+    expect(commands.write.mock.calls).toEqual([
+      ["rule_remove", { rule: "r1" }],
+      ["rule_remove", { rule: "r2" }],
+      ["rule_remove", { rule: "r3" }],
+    ]);
+    expect(commands.readRules).toHaveBeenCalledTimes(1);
+    expect(h.state.rules).toEqual([remaining]);
+    expect(h.settings.managing).toBe(false);
+  });
+
+  it("drops a slow earlier rules read that lands after the batch read", async () => {
+    const slow = deferred<Rule[]>();
+    const latest: Rule = {
+      rule: "r2",
+      bot: "b1",
+      user: "u1",
+      effect: "allow",
+      tool: "shell",
+      command_prefix: "cargo",
+      path_prefix: null,
+      screen: false,
+      seq: "2",
+    };
+    const stale: Rule = { ...latest, rule: "r1", seq: "1" };
+    const commands = {
+      write: vi.fn(async () => ({})),
+      readRules: vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValueOnce([latest]),
+    };
+    const { page, state } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const early = page.refreshRules();
+    await expect(page.removeRules(["r1"])).resolves.toBe(true);
+    expect(state.rules).toEqual([latest]);
+    slow.resolve([stale]);
+    await early;
+
+    expect(state.rules).toEqual([latest]);
+  });
+
+  it("drops the post-write rules read when a rule event's read lands first", async () => {
+    const written = deferred<unknown>();
+    const writeRead = deferred<Rule[]>();
+    const eventRead = deferred<Rule[]>();
+    const latest: Rule = {
+      rule: "r2",
+      bot: "b1",
+      user: "u1",
+      effect: "allow",
+      tool: "shell",
+      command_prefix: "cargo",
+      path_prefix: null,
+      screen: false,
+      seq: "2",
+    };
+    const stale: Rule = { ...latest, rule: "r1", seq: "1" };
+    const commands = {
+      write: vi.fn(() => written.promise),
+      readRules: vi
+        .fn()
+        .mockReturnValueOnce(writeRead.promise)
+        .mockReturnValueOnce(eventRead.promise),
+    };
+    const { page, state, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    const adding = page.addRule({
+      effect: "allow",
+      tool: "shell",
+      command_prefix: "git",
+      path_prefix: null,
+      computer: "c1",
+    });
+    written.resolve({});
+    await Promise.resolve();
+    const refreshing = page.refreshRules();
+    eventRead.resolve([latest]);
+    await refreshing;
+    expect(state.rules).toEqual([latest]);
+    writeRead.resolve([stale]);
+    await expect(adding).resolves.toBe(true);
+
+    expect(state.rules).toEqual([latest]);
+    expect(settings.managing).toBe(false);
   });
 
   it("passes the Computer a new rule names to rule_add", async () => {

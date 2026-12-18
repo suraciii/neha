@@ -261,6 +261,32 @@ pub fn target_computer_executes_without_asking(state: &State, acting: Id, comput
         && state.effective_local_execution_policy(computer) == LocalExecutionPolicy::Allow
 }
 
+/// Returns whether a binding target already lets one Bot run without asking.
+///
+/// This is the execution boundary a Grant or Move reads for its target Bot:
+/// an owned Local Computer set to Allow, or one set to Ask first that already
+/// allowed this Bot (or all its owner's Bots). A new Bot has no such history.
+fn binding_target_executes_without_asking(
+    state: &State,
+    acting: Id,
+    computer_id: Id,
+    bot_id: Option<Id>,
+) -> bool {
+    let Some(computer) = state.computers.get(&computer_id) else {
+        return false;
+    };
+    if computer.owner != acting || computer.kind != "local" {
+        return false;
+    }
+    match state.effective_local_execution_policy(computer) {
+        LocalExecutionPolicy::Allow => true,
+        LocalExecutionPolicy::AskFirst => {
+            bot_id.is_some_and(|bot| state.first_use_allowed(bot, acting, computer_id))
+        }
+        _ => false,
+    }
+}
+
 /// Returns the Local Computer the acting User owns, when one exists.
 fn local_computer_id(state: &State, acting: Id) -> Option<Id> {
     state
@@ -349,9 +375,10 @@ pub fn new_bot_initial_instructions(
         && created_bots.contains(&arguments.bot)
         && created_bot_without_instructions_in_run(run, arguments.bot)
         && !instruction_written_in_run(run, arguments.bot)
-        && state
-            .owned_bot(arguments.bot, acting)
-            .is_some_and(|bot| bot.instructions.is_none())
+        && state.owned_bot(arguments.bot, acting).is_some_and(|bot| {
+            bot.instructions.is_none()
+                && !target_computer_executes_without_asking(state, acting, bot.computer)
+        })
 }
 
 /// Returns whether one recorded successful action can establish Bot state.
@@ -429,15 +456,22 @@ pub fn management_approval(
     tainted: bool,
 ) -> SpaceManagementApproval {
     let target = management_target_computer(state, acting, call);
+    let target_executes_without_asking = target.is_some_and(|computer| match call {
+        SpaceManagementCall::GrantComputer(arguments) => {
+            binding_target_executes_without_asking(state, acting, computer, Some(arguments.bot))
+        }
+        SpaceManagementCall::MoveBot(arguments) => {
+            binding_target_executes_without_asking(state, acting, computer, Some(arguments.bot))
+        }
+        _ => target_computer_executes_without_asking(state, acting, computer),
+    });
     SpaceManagementApproval {
         attended,
         private_chat,
         tainted,
         all_named_bots_owned: named_bots_owned(state, acting, call),
         all_named_computers_owned: named_computers_owned(state, acting, call),
-        target_executes_without_asking: target.is_some_and(|computer| {
-            target_computer_executes_without_asking(state, acting, computer)
-        }),
+        target_executes_without_asking,
         new_bot_initial_instructions: new_bot_initial_instructions(
             state,
             acting,
@@ -559,6 +593,69 @@ pub fn management_gate(
         reviewable,
         approval_mode,
     })
+}
+
+/// Returns whether an Auto review that allowed a management write is stale.
+///
+/// The review runs outside the state lock, so the record is read again before
+/// its answer is accepted. A changed approval mode, an explicit Ask rule, or a
+/// management boundary that no longer raises the same reviewable card (for
+/// example a target Local Computer switched to Allow while review was in
+/// flight, or the call became a hard boundary) sends the write back to the
+/// User. The fresh gate is computed from the latest State by the same pure
+/// helpers the first decision used.
+#[allow(clippy::too_many_arguments)]
+pub fn management_review_stale(
+    state: &State,
+    acting: Id,
+    run: &RunView,
+    bot: &BotView,
+    call: &LoopCall,
+    management: &SpaceManagementCall,
+    created_bots: &HashSet<Id>,
+    tainted: bool,
+    cwd: Option<&str>,
+    approval_mode: ApprovalMode,
+) -> bool {
+    if state.approval_mode(acting) != approval_mode {
+        return true;
+    }
+    if state
+        .rules_of(bot.id)
+        .iter()
+        .any(|rule| rule.user == acting && rule.tool == call.tool && rule.effect == RuleEffect::Ask)
+    {
+        return true;
+    }
+    let attended = state.attended_for_management(run);
+    let private_chat = StateAccess::container_kind(state, run.chat) == Some(ContainerKind::Chat);
+    let approval = management_approval(
+        state,
+        acting,
+        management,
+        created_bots,
+        run,
+        attended,
+        private_chat,
+        tainted,
+    );
+    if space_management_always_asks(management, approval) {
+        return true;
+    }
+    !matches!(
+        management_gate(
+            state,
+            acting,
+            run,
+            bot,
+            call,
+            management,
+            created_bots,
+            tainted,
+            cwd,
+        ),
+        ManagementGate::Ask(card) if card.reviewable
+    )
 }
 
 /// Returns the Bots one Run created through its successful `space_create_bot`

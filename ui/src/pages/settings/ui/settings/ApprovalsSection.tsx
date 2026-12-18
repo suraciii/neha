@@ -160,10 +160,6 @@ export default function ApprovalsSection(props: {
 
   let approvalGroup: HTMLDivElement | undefined;
 
-  // Auto review has no usable review model right now; the option says what
-  // runs instead, before the User can choose it.
-  const autoUnavailable = () =>
-    props.approvalMode === "auto" && props.autoReviewAvailable === false;
   const hintOf = (mode: ApprovalMode) =>
     mode === "auto" && props.autoReviewAvailable === false
       ? t("settings.approvals.unavailable")
@@ -241,10 +237,7 @@ export default function ApprovalsSection(props: {
   // reader chose a Model, or the effective Model needs an explanation. A
   // default Standard reader keeps the whole row out of the first screen.
   const showModel = () =>
-    props.approvalMode === "auto" ||
-    props.reviewModelConfigured !== null ||
-    effectiveUnavailable() ||
-    autoUnavailable();
+    props.approvalMode === "auto" || props.reviewModelConfigured !== null || effectiveUnavailable();
 
   const currentLine = (): string | null => {
     const current = props.reviewModelEffective;
@@ -358,7 +351,7 @@ export default function ApprovalsSection(props: {
     return order.map((id) => ({
       id,
       name: props.bots.find((known) => known.id === id)?.name ?? id,
-      items: groupRulesForDisplay(byBot.get(id) ?? []),
+      items: groupRulesForDisplay(byBot.get(id) ?? [], props.bots),
     }));
   });
 
@@ -395,8 +388,8 @@ export default function ApprovalsSection(props: {
     } finally {
       setRemovingRule(null);
     }
-    if (removed) setArmedRule(null);
-    else setRuleError("settings.approvals.rules.removeError");
+    setArmedRule(null);
+    if (!removed) setRuleError("settings.approvals.rules.removeError");
   }
 
   const removeConfirmLabel = (item: DisplayedRuleItem) =>

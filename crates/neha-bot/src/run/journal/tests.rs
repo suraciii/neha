@@ -550,7 +550,7 @@ mod space_management_boundaries {
     use std::collections::HashSet;
 
     use neha::id::Id;
-    use neha::record::{ActionStatus, LocalExecutionPolicy, RuleEffect};
+    use neha::record::{ActionStatus, ApprovalMode, LocalExecutionPolicy, RuleEffect};
     use neha_loop::RecordedCall as LoopCall;
     use neha_loop::tools::{
         SPACE_CREATE_BOT, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER, SPACE_MOVE_BOT, SPACE_UPDATE_BOT,
@@ -558,10 +558,11 @@ mod space_management_boundaries {
     };
     use neha_record::state::{
         ActionView, BotView, ChatView, ComputerView, GroupView, RuleView, RunView, State,
+        StateCollections,
     };
     use serde_json::{Value, json};
 
-    use super::super::answers::space_management_summary;
+    use super::super::answers::{management_review_stale, space_management_summary};
     use super::super::{
         ManagementGate, created_bots_in_run, management_gate, new_bot_initial_instructions,
         target_computer_executes_without_asking,
@@ -1187,6 +1188,44 @@ mod space_management_boundaries {
     }
 
     #[test]
+    fn create_bot_with_instructions_is_a_hard_boundary_outside_a_clean_private_chat() {
+        let mut fixture = new_fixture(true);
+        let created = HashSet::new();
+        let arguments = json!({"name": "Bob", "instructions": "Watch disk usage."});
+        assert_eq!(
+            fixture.gate(SPACE_CREATE_BOT, arguments.clone(), &created),
+            ManagementGate::Allow,
+            "a clean private Chat still allows a new Bot's initial instructions"
+        );
+
+        let mut group = new_fixture(false);
+        group.add_rule(RuleEffect::Allow, SPACE_CREATE_BOT);
+        let ManagementGate::Ask(card) = group.gate(SPACE_CREATE_BOT, arguments.clone(), &created)
+        else {
+            panic!("a Group create with instructions asks even under a tool-wide Allow rule");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(card.rule.is_none());
+        assert!(!card.reviewable);
+
+        let ManagementGate::Ask(tainted) =
+            fixture.gate_tainted(SPACE_CREATE_BOT, arguments.clone(), &created, true)
+        else {
+            panic!("a tainted create with instructions asks");
+        };
+        assert!(tainted.lasting_scope.is_none());
+        assert!(!tainted.reviewable);
+
+        fixture.state.attended_runs.clear();
+        let ManagementGate::Ask(unattended) = fixture.gate(SPACE_CREATE_BOT, arguments, &created)
+        else {
+            panic!("an unattended create with instructions asks");
+        };
+        assert!(unattended.lasting_scope.is_none());
+        assert!(!unattended.reviewable);
+    }
+
+    #[test]
     fn creating_a_bot_without_a_computer_checks_the_local_space_computer() {
         let mut fixture = new_fixture(true);
         let created = HashSet::new();
@@ -1307,6 +1346,84 @@ mod space_management_boundaries {
     }
 
     #[test]
+    fn an_ask_first_first_use_allowance_keeps_grant_and_move_guarded() {
+        let mut fixture = new_fixture(true);
+        let created = HashSet::new();
+        let grant = json!({"computer": fixture.computer, "bot": fixture.bot});
+        let move_bot = json!({"bot": fixture.bot, "computer": fixture.computer});
+        // Without a first-use allowance the Ask first target keeps the clean
+        // private-Chat shortcut.
+        assert_eq!(
+            fixture.gate(SPACE_GRANT_COMPUTER, grant.clone(), &created),
+            ManagementGate::Allow
+        );
+        assert_eq!(
+            fixture.gate(SPACE_MOVE_BOT, move_bot.clone(), &created),
+            ManagementGate::Allow
+        );
+
+        fixture
+            .state
+            .first_use_allowed
+            .insert((fixture.bot, fixture.acting, fixture.computer));
+        for (tool, arguments) in [
+            (SPACE_GRANT_COMPUTER, grant.clone()),
+            (SPACE_MOVE_BOT, move_bot.clone()),
+        ] {
+            let call = space_management_call(tool, &arguments).unwrap();
+            let ManagementGate::Ask(card) = fixture.gate(tool, arguments.clone(), &created) else {
+                panic!("{tool} must ask when the Bot already runs on this Ask first Computer");
+            };
+            assert!(card.lasting_scope.is_none(), "{tool}");
+            assert!(!card.reviewable, "{tool}");
+            let summary = space_management_summary(&fixture.state, fixture.acting, &call, None);
+            assert!(
+                !summary.contains("set to run your Bots directly"),
+                "an Ask first allowance must not read as Allow: {summary}"
+            );
+
+            let ManagementGate::Ask(tainted) =
+                fixture.gate_tainted(tool, arguments.clone(), &created, true)
+            else {
+                panic!("{tool} in a tainted Run still asks");
+            };
+            assert!(tainted.lasting_scope.is_none(), "{tool}");
+            assert!(!tainted.reviewable, "{tool}");
+
+            let mut group = new_fixture(false);
+            group
+                .state
+                .first_use_allowed
+                .insert((group.bot, group.acting, group.computer));
+            let ManagementGate::Ask(group_card) = group.gate(tool, arguments.clone(), &created)
+            else {
+                panic!("{tool} in a Group still asks");
+            };
+            assert!(group_card.lasting_scope.is_none(), "{tool}");
+            assert!(!group_card.reviewable, "{tool}");
+
+            fixture.state.attended_runs.clear();
+            let ManagementGate::Ask(unattended) = fixture.gate(tool, arguments.clone(), &created)
+            else {
+                panic!("{tool} unattended still asks");
+            };
+            assert!(unattended.lasting_scope.is_none(), "{tool}");
+            assert!(!unattended.reviewable, "{tool}");
+            fixture.state.attended_runs.insert(fixture.run.id);
+        }
+
+        // An Allow Local target still keeps its own confirmation card.
+        fixture.set_policy(LocalExecutionPolicy::Allow);
+        for (tool, arguments) in [(SPACE_GRANT_COMPUTER, grant), (SPACE_MOVE_BOT, move_bot)] {
+            let ManagementGate::Ask(card) = fixture.gate(tool, arguments, &created) else {
+                panic!("{tool} onto an Allow Local target asks");
+            };
+            assert!(card.lasting_scope.is_none(), "{tool}");
+            assert!(!card.reviewable, "{tool}");
+        }
+    }
+
+    #[test]
     fn a_new_bots_initial_instructions_run_unasked_only_on_a_clean_private_chat() {
         let mut fixture = new_fixture(true);
         let new_bot = fixture.add_bot(fixture.owner, None);
@@ -1371,6 +1488,117 @@ mod space_management_boundaries {
             fixture.gate(SPACE_UPDATE_BOT, update.clone(), &created),
             ManagementGate::Ask(_)
         ));
+    }
+
+    #[test]
+    fn new_bot_initial_instructions_on_an_allow_local_computer_still_ask() {
+        let mut fixture = new_fixture(true);
+        let new_bot = fixture.add_bot(fixture.owner, None);
+        fixture.state.bots.get_mut(&new_bot).unwrap().computer = fixture.computer;
+        fixture.run.actions = vec![create_action(new_bot)];
+        let created = created_bots_in_run(&fixture.run);
+        let update = json!({"bot": new_bot, "instructions": "Watch disk usage."});
+        let call = space_management_call(SPACE_UPDATE_BOT, &update).unwrap();
+        assert!(new_bot_initial_instructions(
+            &fixture.state,
+            fixture.acting,
+            &created,
+            &fixture.run,
+            &call
+        ));
+        assert_eq!(
+            fixture.gate(SPACE_UPDATE_BOT, update.clone(), &created),
+            ManagementGate::Allow,
+            "a new Bot on an Ask first Computer still sets its instructions unasked"
+        );
+
+        fixture.set_policy(LocalExecutionPolicy::Allow);
+        assert!(!new_bot_initial_instructions(
+            &fixture.state,
+            fixture.acting,
+            &created,
+            &fixture.run,
+            &call
+        ));
+        let ManagementGate::Ask(card) = fixture.gate(SPACE_UPDATE_BOT, update, &created) else {
+            panic!("a new Bot on an Allow Local Computer still previews its first instructions");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(!card.reviewable);
+    }
+
+    #[test]
+    fn auto_review_is_stale_when_the_management_boundary_hardens_in_flight() {
+        let mut fixture = new_fixture(true);
+        fixture
+            .state
+            .insert_approval_mode(fixture.acting, ApprovalMode::Auto);
+        let created = HashSet::new();
+        let arguments = json!({"name": "Bob", "computer": fixture.computer});
+        let call = loop_call(SPACE_CREATE_BOT, arguments.clone());
+        let management = space_management_call(SPACE_CREATE_BOT, &arguments).unwrap();
+        let stale = |fixture: &Fixture, approval_mode| {
+            management_review_stale(
+                &fixture.state,
+                fixture.acting,
+                &fixture.run,
+                &fixture.bot_view,
+                &call,
+                &management,
+                &created,
+                true,
+                None,
+                approval_mode,
+            )
+        };
+        assert!(
+            !stale(&fixture, ApprovalMode::Auto),
+            "an unchanged tainted create is still reviewable"
+        );
+
+        fixture.set_policy(LocalExecutionPolicy::Allow);
+        assert!(
+            stale(&fixture, ApprovalMode::Auto),
+            "the target turning Allow is a hard boundary"
+        );
+        fixture.set_policy(LocalExecutionPolicy::AskFirst);
+        assert!(!stale(&fixture, ApprovalMode::Auto));
+
+        assert!(
+            stale(&fixture, ApprovalMode::Standard),
+            "an approval mode change invalidates the review"
+        );
+        fixture.add_rule(RuleEffect::Ask, SPACE_CREATE_BOT);
+        assert!(
+            stale(&fixture, ApprovalMode::Auto),
+            "a new explicit Ask rule invalidates the review"
+        );
+
+        let mut foreign = new_fixture(true);
+        foreign
+            .state
+            .insert_approval_mode(foreign.acting, ApprovalMode::Auto);
+        foreign
+            .state
+            .computers
+            .get_mut(&foreign.computer)
+            .unwrap()
+            .owner = Id::new();
+        assert!(
+            management_review_stale(
+                &foreign.state,
+                foreign.acting,
+                &foreign.run,
+                &foreign.bot_view,
+                &call,
+                &management,
+                &created,
+                true,
+                None,
+                ApprovalMode::Auto,
+            ),
+            "a Computer that stops belonging to the acting User is a hard boundary"
+        );
     }
 
     #[test]

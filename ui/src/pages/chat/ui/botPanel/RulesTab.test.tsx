@@ -409,6 +409,19 @@ describe("RulesTab Computers", () => {
 });
 
 describe("RulesTab rule families", () => {
+  it("folds an unbound screen rule with the Bot's Home-bound screen rule", () => {
+    const view = renderTab(
+      [
+        rule({ rule: "r1", tool: "left_click", computer: null }),
+        rule({ rule: "r2", tool: "screenshot", screen: true, computer: "p1" }),
+      ],
+      { bot, computers: [home] },
+    );
+    expect(
+      [...view.container.querySelectorAll(".row__name")].map((node) => node.textContent),
+    ).toEqual(["Screen control"]);
+  });
+
   it("folds a screen consent family and removes it in one batch", async () => {
     let finish!: () => void;
     const onRulesRemove = vi.fn(
@@ -451,5 +464,52 @@ describe("RulesTab rule families", () => {
     );
     expect(view.container.querySelectorAll(".row__warning")).toHaveLength(1);
     expect(view.container.textContent).toContain("Computer access revoked · not in effect");
+  });
+});
+
+describe("RulesTab historical screen rules", () => {
+  it("warns when a single historical screen rule's Computer is gone, revoked, or unpaired", () => {
+    const gone = renderTab([rule({ rule: "r1", tool: "left_click", computer: "p9" })], {
+      bot,
+      computers: [home],
+    });
+    expect(gone.container.textContent).toContain("Target Computer removed · not in effect");
+    cleanup();
+
+    const revoked = renderTab([rule({ rule: "r1", tool: "left_click", computer: "p2" })], {
+      bot,
+      computers: [home, laptop],
+    });
+    expect(revoked.container.textContent).toContain("Computer access revoked · not in effect");
+    cleanup();
+
+    const unpaired = { ...laptop, paired: false } as Computer;
+    const lost = renderTab([rule({ rule: "r1", tool: "left_mouse_up", computer: "p2" })], {
+      bot: grantedBot,
+      computers: [home, unpaired],
+    });
+    expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
+  });
+
+  it("warns when a historical screen rule family's Computer is gone, revoked, or unpaired", () => {
+    const family = (computer: string) => [
+      rule({ rule: "r1", tool: "left_click", computer }),
+      rule({ rule: "r2", tool: "double_click", computer }),
+    ];
+
+    const gone = renderTab(family("p9"), { bot, computers: [home] });
+    expect(gone.container.querySelector(".row__name")?.textContent).toBe(
+      "Screen control · Removed Computer",
+    );
+    expect(gone.container.textContent).toContain("Target Computer removed · not in effect");
+    cleanup();
+
+    const revoked = renderTab(family("p2"), { bot, computers: [home, laptop] });
+    expect(revoked.container.textContent).toContain("Computer access revoked · not in effect");
+    cleanup();
+
+    const unpaired = { ...laptop, paired: false } as Computer;
+    const lost = renderTab(family("p2"), { bot: grantedBot, computers: [home, unpaired] });
+    expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
   });
 });
