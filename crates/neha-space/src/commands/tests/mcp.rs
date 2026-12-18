@@ -9012,6 +9012,7 @@ async fn computer_mcp_always_allow_isolates_server_rules_from_builtins_and_other
         shell_card.approval,
         true,
         true,
+        None,
     )
     .await
     .expect("Always allow on a Computer MCP tool named shell writes a server rule");
@@ -9079,6 +9080,7 @@ async fn computer_mcp_always_allow_isolates_server_rules_from_builtins_and_other
         app_card.approval,
         true,
         true,
+        None,
     )
     .await
     .expect("Always allow on a Computer MCP app_act writes a server rule");
@@ -9192,6 +9194,7 @@ async fn always_allow_legacy(
         approval,
         true,
         true,
+        None,
     )
     .await
     .map(|_| ())
