@@ -97,7 +97,11 @@ pub fn bot_runtime(
     if ensure_shared {
         // The shared folder is created only after the workspace root opened
         // and validated: an unmounted volume or a symlinked root must be
-        // refused without leaving a ghost `shared/` directory behind.
+        // refused without leaving a ghost `shared/` directory behind. This
+        // runs even when the runtime was cached, because the root could have
+        // been swapped for a symlink since the cache entry was made.
+        let root = LocalRuntime::open_workspace(workspace).map_err(|error| error.to_string())?;
+        drop(root);
         crate::local::workspace_is_reachable(workspace)?;
         let shared = workspace.join("shared");
         std::fs::create_dir_all(&shared)
@@ -527,6 +531,56 @@ mod tests {
             !workspace.join("shared").exists(),
             "the worker keeps its own shared folder"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_shared_refuses_a_symlink_swapped_after_the_runtime_is_cached() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let bot = Id::new().to_string();
+        bot_runtime(
+            &workspace,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            None,
+            &AccessFrame::default(),
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect("the first runtime opens the ordinary workspace");
+
+        // Swap the cached root for a symlink to another directory.
+        let real = temp.path().join("real");
+        std::fs::rename(&workspace, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &workspace).unwrap();
+        let error = bot_runtime(
+            &workspace,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            None,
+            &AccessFrame::default(),
+            None,
+            false,
+            true,
+            false,
+        )
+        .err()
+        .expect("cached runtime still validates the root before shared");
+        assert!(!error.is_empty(), "{error}");
+        assert!(
+            !real.join("shared").exists(),
+            "no shared ghost directory is created through a swapped symlink"
+        );
+        assert!(!workspace.join("shared").exists());
     }
 
     #[cfg(target_os = "linux")]

@@ -143,7 +143,13 @@ function pairingFor(controller) {
 function computerWorkspaceFor(controller) {
   const origin = ctx.spaceOriginFor(controller.key);
   const saved = origin === null ? null : pairingWorkspace(ctx.binaryPath(), controller.configFile, origin);
-  return saved ?? controller.workspace;
+  if (saved !== null) return saved;
+  // A Local controller may be created before the Local Space's origin is
+  // known. Its fallback can depend on other Spaces' pairings, so derive it
+  // again instead of caching the unoccupied default from controller creation.
+  return controller.key === selection.LOCAL_KEY
+    ? ctx.localComputerWorkspace()
+    : controller.workspace;
 }
 
 function controllerDaemonLive(controller) {

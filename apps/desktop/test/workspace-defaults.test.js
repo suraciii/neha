@@ -134,6 +134,30 @@ test("the Local Space default degrades when another paired Space holds ~/.neha/l
   );
 });
 
+test("a Local controller created before the origin uses the current fallback", (t) => {
+  const main = loadMain(t);
+  const base = path.join(main.home, "workspaces");
+  // The Local controller is created while the Local Space's origin is still
+  // unknown, which caches the unoccupied default in `controller.workspace`.
+  assert.equal(
+    vm.runInContext('computerController("local").workspace', main.context),
+    path.join(base, "local"),
+  );
+  assert.equal(
+    vm.runInContext('computerWorkspaceFor(computerController("local"))', main.context),
+    path.join(base, "local"),
+  );
+
+  // Once the origin is known and a paired Space occupies ~/.neha/local, the
+  // Local controller must report the fallback, not the cached default.
+  vm.runInContext(`localOrigin = ${JSON.stringify(LOCAL_ORIGIN)};`, main.context);
+  savePairing(main, ACME, path.join(base, "local"));
+  assert.equal(
+    vm.runInContext('computerWorkspaceFor(computerController("local"))', main.context),
+    path.join(base, "local-6c8b85a532fcf796"),
+  );
+});
+
 test("an idle unpaired Space does not block another Space's Workspace", (t) => {
   const main = loadMain(t);
   vm.runInContext(`model = selection.withRemote(model, ${JSON.stringify(ACME)});`, main.context);

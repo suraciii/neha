@@ -91,6 +91,9 @@ export default function BotLibrary(props: BotLibraryProps) {
   // The newest read this Library asked for. A read that answers about a Bot or
   // a record the Library has moved past is dropped.
   let generation = 0;
+  // The File action whose shell answer may still write this Library. A Bot
+  // switch bumps it so a late answer cannot unlock or speak for the next Bot.
+  let actionGeneration = 0;
   // The Bot the Library currently shows, so opening another Bot starts from its
   // own pins and its own rows. The first effect run is what reads the pins.
   let shownBot: string | null = null;
@@ -108,6 +111,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     ({ bot, commands }) => {
       if (bot !== shownBot) {
         shownBot = bot;
+        actionGeneration += 1;
         setOpenPage(null);
         setAnswer(null);
         setFilter("all");
@@ -257,10 +261,12 @@ export default function BotLibrary(props: BotLibraryProps) {
   // leaves the Library as it was.
   async function openFile(file: FileSummary) {
     if (!desktopFiles() || busyFile() !== null) return;
+    const generation = ++actionGeneration;
     setBusyFile(file.id);
     setFileNotice(null);
     try {
       const answer = await openSpaceFileInDesktop(file.id, file.name);
+      if (generation !== actionGeneration) return;
       if (answer.ok === false) {
         setFileNotice(
           answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
@@ -269,23 +275,25 @@ export default function BotLibrary(props: BotLibraryProps) {
         setFileNotice(t("file.revealed"));
       }
     } finally {
-      setBusyFile(null);
+      if (generation === actionGeneration) setBusyFile(null);
     }
   }
 
   async function saveFileAs(file: FileSummary) {
     if (!desktopFiles() || busyFile() !== null) return;
+    const generation = ++actionGeneration;
     setBusyFile(file.id);
     setFileNotice(null);
     try {
       const answer = await saveSpaceFileAsInDesktop(file.id, file.name);
+      if (generation !== actionGeneration) return;
       if (answer.ok === false && !answer.canceled) {
         setFileNotice(
           answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
         );
       }
     } finally {
-      setBusyFile(null);
+      if (generation === actionGeneration) setBusyFile(null);
     }
   }
 

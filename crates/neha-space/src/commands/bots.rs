@@ -308,10 +308,14 @@ fn workspace_folder_visible(
     links: &crate::computer_link::ComputerLinks,
 ) -> bool {
     !state.computers.get(&computer).is_some_and(|view| {
-        view.kind == "local"
-            && links
-                .channel_version(computer)
-                .is_some_and(|version| version < neha::computer::WORKSPACE_MANAGEMENT_VERSION)
+        // An SSH Computer runs on another machine and has no reachable local
+        // folder name to show; a Local daemon that predates workspace
+        // management serves the Bot's identifier folder instead.
+        view.kind == "ssh"
+            || (view.kind == "local"
+                && links
+                    .channel_version(computer)
+                    .is_some_and(|version| version < neha::computer::WORKSPACE_MANAGEMENT_VERSION))
     })
 }
 
@@ -4053,6 +4057,27 @@ mod tests {
             "another reader never sees the folder: {shared_view}"
         );
     }
+    #[tokio::test]
+    async fn an_ssh_computer_never_shows_a_local_locked_folder() {
+        let (space, _account, computer, ..) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let view = space.plane.state.read().unwrap().computers[&computer].clone();
+        let links = crate::computer_link::ComputerLinks::new();
+
+        let mut hosted = State::default();
+        hosted.computers.insert(computer, view.clone());
+        assert!(workspace_folder_visible(&hosted, computer, &links));
+
+        let mut ssh = view;
+        ssh.kind = "ssh".to_owned();
+        let mut state = State::default();
+        state.computers.insert(computer, ssh);
+        assert!(
+            !workspace_folder_visible(&state, computer, &links),
+            "an SSH Computer has no readable local folder to advertise"
+        );
+    }
+
     /// A Local daemon that predates workspace management always opens the
     /// Bot's identifier folder, so Bot views hide the locked name until the
     /// daemon speaks the newer channel.

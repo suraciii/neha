@@ -55,10 +55,14 @@ export default function FileCard(props: FileCardProps) {
   // cannot stack a second dialog on the first.
   const [busy, setBusy] = createSignal(false);
   let previewButton: HTMLButtonElement | undefined;
+  // The action whose answer may still write this card. Switching Files bumps
+  // it so a late answer can neither unlock nor speak for the new File.
+  let actionGeneration = 0;
   // Another File takes the card over, so it also takes over the note.
   createEffect(
     () => props.id,
     () => {
+      actionGeneration += 1;
       setNotice(null);
       setBusy(false);
     },
@@ -80,10 +84,12 @@ export default function FileCard(props: FileCardProps) {
   // says what went wrong in the shell's own words.
   async function openFile() {
     if (!desktopFiles() || busy()) return;
+    const generation = ++actionGeneration;
     setBusy(true);
     setNotice(null);
     try {
       const answer = await openSpaceFileInDesktop(props.id, name());
+      if (generation !== actionGeneration) return;
       if (answer.ok === false) {
         setNotice(
           answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
@@ -92,7 +98,7 @@ export default function FileCard(props: FileCardProps) {
         setNotice(t("file.revealed"));
       }
     } finally {
-      setBusy(false);
+      if (generation === actionGeneration) setBusy(false);
     }
   }
 
@@ -100,17 +106,19 @@ export default function FileCard(props: FileCardProps) {
   // failure; a refused save says what went wrong.
   async function saveFileAs() {
     if (!desktopFiles() || busy()) return;
+    const generation = ++actionGeneration;
     setBusy(true);
     setNotice(null);
     try {
       const answer = await saveSpaceFileAsInDesktop(props.id, name());
+      if (generation !== actionGeneration) return;
       if (answer.ok === false && !answer.canceled) {
         setNotice(
           answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
         );
       }
     } finally {
-      setBusy(false);
+      if (generation === actionGeneration) setBusy(false);
     }
   }
 

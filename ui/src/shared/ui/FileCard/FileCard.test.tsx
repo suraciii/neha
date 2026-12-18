@@ -259,6 +259,109 @@ describe("FileCard on the desktop shell", () => {
     expect(view.container.querySelector('[role="status"]')).toBeNull();
   });
 
+  it("a late answer from the previous File cannot unlock or speak for the next one", async () => {
+    let releaseOld: (() => void) | undefined;
+    let releaseNext: (() => void) | undefined;
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseOld = () => resolve({ ok: false, error: "the old file failed" });
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseNext = () => resolve({ ok: true });
+            }),
+        ),
+      saveSpaceFileAs: vi.fn(async () => ({ ok: true })),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    const first = fileOf({ id: "f1", name: "tool.sh", media_type: "application/x-sh" });
+    const second = fileOf({ id: "f2", name: "next.pdf", media_type: "application/pdf" });
+    const [shown, setShown] = createSignal(first);
+    const view = render(() => <FileCard id={shown().id} file={shown()} />);
+
+    fireEvent.click(view.getByRole("button", { name: "Open tool.sh" }));
+    await waitFor(() =>
+      expect(
+        (view.getByRole("button", { name: "Open tool.sh" }) as HTMLButtonElement).disabled,
+      ).toBe(true),
+    );
+    setShown(second);
+    const next = () => view.getByRole("button", { name: "Open next.pdf" }) as HTMLButtonElement;
+    await waitFor(() => expect(next().disabled).toBe(false));
+    fireEvent.click(next());
+    await waitFor(() => expect(next().disabled).toBe(true));
+
+    releaseOld?.();
+    await flush();
+    expect(next().disabled, "the old answer must not unlock the next action").toBe(true);
+    expect(view.container.textContent).not.toContain("the old file failed");
+
+    releaseNext?.();
+    await waitFor(() => expect(next().disabled).toBe(false));
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("a late answer from the previous File cannot unlock the lightbox's next File", async () => {
+    let releaseOld: (() => void) | undefined;
+    let releaseNext: (() => void) | undefined;
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseOld = () => resolve({ ok: false, error: "the old lightbox failed" });
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseNext = () => resolve({ ok: true });
+            }),
+        ),
+      saveSpaceFileAs: vi.fn(async () => ({ ok: true })),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    const first = image();
+    const second = fileOf({ id: "f2", name: "next.png", media_type: "image/png", size: 100 });
+    const [shown, setShown] = createSignal(first);
+    const view = render(() => <FileCard id={shown().id} file={shown()} />);
+    openLightbox(view);
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open photo.png" }));
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole("button", { name: "Open photo.png" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true),
+    );
+    setShown(second);
+    const next = () =>
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Open next.png",
+      }) as HTMLButtonElement;
+    await waitFor(() => expect(next().disabled).toBe(false));
+    fireEvent.click(next());
+    await waitFor(() => expect(next().disabled).toBe(true));
+
+    releaseOld?.();
+    await flush();
+    expect(next().disabled, "the old lightbox answer must not unlock the next action").toBe(true);
+    expect(screen.getByRole("dialog").textContent).not.toContain("the old lightbox failed");
+
+    releaseNext?.();
+    await waitFor(() => expect(next().disabled).toBe(false));
+    expect(screen.getByRole("dialog").textContent).not.toContain("the old lightbox failed");
+  });
+
   it("a second press while the shell works cannot stack a second action", async () => {
     let release: (() => void) | undefined;
     const shell = desktopShell({

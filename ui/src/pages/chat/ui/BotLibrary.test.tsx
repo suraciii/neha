@@ -174,6 +174,54 @@ describe("the Bot Library's File rows", () => {
     expect(shell.saveSpaceFileAs).not.toHaveBeenCalled();
   });
 
+  it("a late answer from the previous Bot cannot unlock or speak for the next one", async () => {
+    let releaseOld: (() => void) | undefined;
+    let releaseNext: (() => void) | undefined;
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseOld = () => resolve({ ok: false, error: "the old bot failed" });
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseNext = () => resolve({ ok: true });
+            }),
+        ),
+      saveSpaceFileAs: vi.fn(async () => ({ ok: true })),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    const { view, setCurrent } = renderLibrary();
+    await waitFor(() => expect(view.container.querySelector("[data-library-file]")).toBeTruthy());
+    const first = rowControls({ container: view.container });
+    fireEvent.click(first.open);
+    await waitFor(() => expect(first.open.disabled).toBe(true));
+
+    setCurrent(otherBot);
+    await waitFor(() =>
+      expect(commands.command).toHaveBeenCalledWith("page_library", { bot: "b2" }),
+    );
+    await waitFor(() => expect(view.container.querySelector("[data-library-file]")).toBeTruthy());
+    const next = rowControls({ container: view.container });
+    await waitFor(() => expect(next.open.disabled).toBe(false));
+    fireEvent.click(next.open);
+    await waitFor(() => expect(next.open.disabled).toBe(true));
+
+    releaseOld?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(next.open.disabled, "the old answer must not unlock the next Bot").toBe(true);
+    expect(view.container.textContent).not.toContain("the old bot failed");
+
+    releaseNext?.();
+    await waitFor(() => expect(next.open.disabled).toBe(false));
+    expect(view.container.textContent).not.toContain("the old bot failed");
+  });
+
   it("another Bot's Library starts without the last one's note", async () => {
     desktopShell({ open: { ok: true, revealed: true } });
     const { view, setCurrent } = renderLibrary();

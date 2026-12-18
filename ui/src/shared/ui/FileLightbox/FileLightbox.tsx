@@ -39,9 +39,13 @@ export default function FileLightbox(props: FileLightboxProps) {
   // A shell action in flight keeps both controls off, so a second press
   // cannot stack a second dialog on the first.
   const [busy, setBusy] = createSignal(false);
+  // A late answer from the previous File can neither unlock nor speak for the
+  // File now in the lightbox.
+  let actionGeneration = 0;
   createEffect(
     () => props.id,
     () => {
+      actionGeneration += 1;
       setNotice(null);
       setBusy(false);
     },
@@ -53,10 +57,12 @@ export default function FileLightbox(props: FileLightboxProps) {
   // went wrong, and a dismissed save dialog leaves the viewer as it was.
   async function openFile(id: string) {
     if (!desktopFiles() || busy()) return;
+    const generation = ++actionGeneration;
     setBusy(true);
     setNotice(null);
     try {
       const answer = await openSpaceFileInDesktop(id, props.name);
+      if (generation !== actionGeneration) return;
       if (answer.ok === false) {
         setNotice(
           answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
@@ -65,23 +71,25 @@ export default function FileLightbox(props: FileLightboxProps) {
         setNotice(t("file.revealed"));
       }
     } finally {
-      setBusy(false);
+      if (generation === actionGeneration) setBusy(false);
     }
   }
 
   async function saveFileAs(id: string) {
     if (!desktopFiles() || busy()) return;
+    const generation = ++actionGeneration;
     setBusy(true);
     setNotice(null);
     try {
       const answer = await saveSpaceFileAsInDesktop(id, props.name);
+      if (generation !== actionGeneration) return;
       if (answer.ok === false && !answer.canceled) {
         setNotice(
           answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
         );
       }
     } finally {
-      setBusy(false);
+      if (generation === actionGeneration) setBusy(false);
     }
   }
 
