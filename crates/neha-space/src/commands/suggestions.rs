@@ -535,8 +535,7 @@ pub(crate) async fn chat_suggestions(
         let bot_view = state
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-        let solo_local = context.deployment == crate::config::DeploymentMode::Local
-            && super::accounts::members(&state).len() <= 1;
+        let solo_local = super::space_info::is_solo_local(context.deployment, &state);
         build_context(&state, account, bot_view, locale, solo_local)
     };
     let input = serialize_within_budget(&mut suggestion_context)?;

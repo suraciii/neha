@@ -706,7 +706,9 @@ export default function ChatPage(props: ChatPageProps) {
             <ComputerPanel
               bot={bot()}
               schedule={{
-                soloLocal: soloLocal(),
+                get soloLocal() {
+                  return soloLocal();
+                },
                 get standing() {
                   return chat.standing;
                 },

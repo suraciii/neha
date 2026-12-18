@@ -1045,8 +1045,14 @@ pub fn prompt_for_with_previews_and_memories(
             prompt.push_str(instructions);
         }
         // A Subagent never receives the Space-management tools, so its
-        // instructions must not promise them.
-        prompt.push_str(&skills.replace(SPACE_MANAGEMENT_PROMPT, ""));
+        // instructions must not promise them. The personal-Local note rides on
+        // the same anchor and points at the same `primary-bot` guide, so strip
+        // both.
+        prompt.push_str(
+            &skills
+                .replace(SPACE_MANAGEMENT_PROMPT, "")
+                .replace(SOLO_LOCAL_SPACE_PROMPT, ""),
+        );
         if group {
             prompt.push_str(SUBAGENT_GROUP_CONTEXT_PROMPT);
         }
@@ -2631,47 +2637,62 @@ mod tests {
             .insert(fixture.owner, fixture.bot);
         fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
         let state = neha_record::state::SharedState::from_state(fixture.state.clone());
-        let (tools, skills) = run_tools_and_skills(
-            &state,
-            fixture.bot,
-            fixture.owner,
-            false,
-            false,
-            crate::run::ScreenOffer::None,
-            Some(fixture.run),
-            Some(fixture.chat),
-            None,
-        );
-        assert!(
-            tools
-                .iter()
-                .any(|tool| tool.name == neha_loop::tools::SKILL),
-            "the Subagent still gets the skill tool for its visible guide"
-        );
-        assert!(skills.contains("- neha:doc:"), "{skills}");
-        assert!(
-            skills.contains(SPACE_MANAGEMENT_PROMPT),
-            "the shared skills text carries the anchor before the Subagent filter"
-        );
-        let prompt = prompt_for_with_previews(
-            &state,
-            "Scout",
-            fixture.bot,
-            fixture.chat,
-            fixture.run,
-            fixture.owner,
-            &skills,
-            "",
-            &[],
-            None,
-        );
-        assert!(prompt.contains("- neha:doc:"), "{prompt}");
-        assert!(!prompt.contains(SPACE_MANAGEMENT_PROMPT), "{prompt}");
-        assert!(!prompt.contains("Space management:"), "{prompt}");
-        assert!(
-            !prompt.contains("primary-bot"),
-            "a Subagent reads no management reference: {prompt}"
-        );
+        for solo_local in [false, true] {
+            let (tools, skills) = run_tools_and_skills(
+                &state,
+                fixture.bot,
+                fixture.owner,
+                false,
+                solo_local,
+                crate::run::ScreenOffer::None,
+                Some(fixture.run),
+                Some(fixture.chat),
+                None,
+            );
+            assert!(
+                tools
+                    .iter()
+                    .any(|tool| tool.name == neha_loop::tools::SKILL),
+                "the Subagent still gets the skill tool for its visible guide"
+            );
+            assert!(skills.contains("- neha:doc:"), "{skills}");
+            assert!(
+                skills.contains(SPACE_MANAGEMENT_PROMPT),
+                "the shared skills text carries the anchor before the Subagent filter"
+            );
+            assert_eq!(
+                skills.contains(SOLO_LOCAL_SPACE_PROMPT),
+                solo_local,
+                "the personal-Local note reaches the Subagent filter only in a personal Space"
+            );
+            let prompt = prompt_for_with_previews(
+                &state,
+                "Scout",
+                fixture.bot,
+                fixture.chat,
+                fixture.run,
+                fixture.owner,
+                &skills,
+                "",
+                &[],
+                None,
+            );
+            assert!(prompt.contains("- neha:doc:"), "{prompt}");
+            assert!(!prompt.contains(SPACE_MANAGEMENT_PROMPT), "{prompt}");
+            assert!(!prompt.contains("Space management:"), "{prompt}");
+            assert!(
+                !prompt.contains(SOLO_LOCAL_SPACE_PROMPT),
+                "a Subagent reads no personal-Local note: {prompt}"
+            );
+            assert!(
+                !prompt.contains("personal Local Space"),
+                "the personal-Local note leaves no fragment behind: {prompt}"
+            );
+            assert!(
+                !prompt.contains("primary-bot"),
+                "a Subagent reads no management reference: {prompt}"
+            );
+        }
     }
 
     #[test]

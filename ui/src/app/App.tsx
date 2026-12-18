@@ -340,15 +340,26 @@ export default function App() {
       hasPasskey: hostIdentity()?.has_passkey,
     });
   let hostIdentityRead = 0;
+  // The non-reactive in-flight guard stays out of effect callbacks; the signal
+  // exists so the Account-pane retry effect can observe a read settling.
+  let hostIdentityInFlight = false;
+  const [hostIdentityReading, setHostIdentityReading] = createSignal(false);
   async function readHostIdentity(): Promise<void> {
+    if (hostIdentityInFlight) return;
     const read = ++hostIdentityRead;
+    hostIdentityInFlight = true;
+    setHostIdentityReading(true);
     try {
       const identity = await api.hostMe();
       if (read !== hostIdentityRead) return;
       setHostIdentity(identity);
     } catch {
-      if (read !== hostIdentityRead) return;
-      setHostIdentity(null);
+      // A transient read failure keeps the identity already known: clearing it
+      // would re-arm the fail-closed lockout and drop controls that worked a
+      // moment ago. Only signing out clears the identity.
+    } finally {
+      hostIdentityInFlight = false;
+      setHostIdentityReading(false);
     }
   }
   // The root fallback loads the Console lazily on demand, keeping it out
@@ -1048,6 +1059,37 @@ export default function App() {
         return;
       }
       void readHostedSpace();
+      void readHostIdentity();
+    },
+  );
+
+  // Opening the Account pane with no identity yet retries the read once: a
+  // transient failure at cold start must not leave the fail-closed lockout and
+  // the credential controls hidden for the whole visit. A cold read that is
+  // still in flight when the pane opens answers on its own; if it fails, the
+  // reactive reading state brings the effect back and the pane still retries
+  // once. One retry per pane visit, reset by closing the pane or learning an
+  // identity, so a repeatedly failing read never loops.
+  let hostIdentityRetryForPane = false;
+  createEffect(
+    () =>
+      [
+        settingsOpen() && settingsSection() === "account" && isLocalDeployment(deployment()),
+        shellState.account?.id ?? null,
+        hostIdentity(),
+        hostIdentityReading(),
+      ] as const,
+    ([paneOpen, account, identity, reading]) => {
+      if (!paneOpen || account === null) {
+        hostIdentityRetryForPane = false;
+        return;
+      }
+      if (identity !== null) {
+        hostIdentityRetryForPane = false;
+        return;
+      }
+      if (reading || hostIdentityRetryForPane) return;
+      hostIdentityRetryForPane = true;
       void readHostIdentity();
     },
   );
@@ -2110,7 +2152,16 @@ export default function App() {
                             soloLocal={soloLocal()}
                             memberCount={memberCount()}
                             hostIdentity={hostIdentity()}
-                            onHostIdentityChange={(identity) => setHostIdentity(identity)}
+                            onHostIdentityChange={(identity) => {
+                              // A credential change is the newest word on the
+                              // Account: invalidate any read still in flight so
+                              // a slow cold-start answer cannot overwrite it.
+                              // The lockout state never clears to an unknown
+                              // identity; signing out is the one reset.
+                              if (identity === null) return;
+                              hostIdentityRead += 1;
+                              setHostIdentity(identity);
+                            }}
                             lockedOutIfSignedOut={lockedOutIfSignedOut()}
                           />
                         </FaultBoundary>

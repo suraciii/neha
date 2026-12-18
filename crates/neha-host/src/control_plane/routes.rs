@@ -1120,12 +1120,12 @@ pub fn require_admin_origin(
     headers: &HeaderMap,
     hosting: &ControlPlane,
 ) -> Result<(), HostApiError> {
-    let Some(resolved) = hosting.request_origin(headers) else {
+    let Some(origin) = single_origin(headers)? else {
         return Err(HostApiError::forbidden(
             "the request did not come from this deployment",
         ));
     };
-    let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
+    let Some(resolved) = hosting.request_origin(headers) else {
         return Err(HostApiError::forbidden(
             "the request did not come from this deployment",
         ));
@@ -1139,22 +1139,9 @@ pub fn require_admin_origin(
 }
 
 pub fn require_origin(headers: &HeaderMap, hosting: &ControlPlane) -> Result<(), HostApiError> {
-    let mut origins = headers.get_all(ORIGIN).iter();
-    let Some(first) = origins.next() else {
+    let Some(origin) = single_origin(headers)? else {
         return Ok(());
     };
-    // A malformed or repeated Origin is never treated as absent: failing
-    // closed keeps a proxy from smuggling an unreadable value past the check.
-    let Ok(origin) = first.to_str() else {
-        return Err(HostApiError::forbidden(
-            "the request did not come from this deployment",
-        ));
-    };
-    if origins.next().is_some() {
-        return Err(HostApiError::forbidden(
-            "the request did not come from this deployment",
-        ));
-    }
     // The Host decides which origin this request should have come from; a
     // Local Space accepts its loopback origin and its external HTTPS origin,
     // and nothing else.
@@ -1169,6 +1156,28 @@ pub fn require_origin(headers: &HeaderMap, hosting: &ControlPlane) -> Result<(),
     Err(HostApiError::forbidden(
         "the request did not come from this deployment",
     ))
+}
+
+/// Reads the one `Origin` header a request carries, if any.
+///
+/// A malformed or repeated `Origin` is never treated as absent: failing closed
+/// keeps a proxy from smuggling an unreadable value past the check.
+fn single_origin(headers: &HeaderMap) -> Result<Option<&str>, HostApiError> {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    let Some(first) = origins.next() else {
+        return Ok(None);
+    };
+    let Ok(origin) = first.to_str() else {
+        return Err(HostApiError::forbidden(
+            "the request did not come from this deployment",
+        ));
+    };
+    if origins.next().is_some() {
+        return Err(HostApiError::forbidden(
+            "the request did not come from this deployment",
+        ));
+    }
+    Ok(Some(origin))
 }
 
 /// Reads the language an Account email should be written in.

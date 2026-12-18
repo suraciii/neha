@@ -53,45 +53,49 @@ export default function StandingWorkPauseRow(props: {
   }
 
   return (
-    <CheckRow
-      // The record stores a pause flag, but the row reads the positive choice:
-      // on means Automations run, off means the Space paused them.
-      label={t("bot.standing.title")}
-      name="automations_running"
-      checked={!props.standingWorkPaused}
-      status={statusText()}
-      disabled={props.busy}
-      inputRef={(element) => {
-        input = element;
-      }}
-      onChange={
-        canWrite()
-          ? (value) => (value ? void props.onStandingWorkPaused(false) : askPause())
-          : undefined
-      }
-    >
+    <>
+      <CheckRow
+        // The record stores a pause flag, but the row reads the positive choice:
+        // on means Automations run, off means the Space paused them.
+        label={t("bot.standing.title")}
+        name="automations_running"
+        checked={!props.standingWorkPaused}
+        status={statusText()}
+        disabled={props.busy}
+        inputRef={(element) => {
+          input = element;
+        }}
+        onChange={
+          canWrite()
+            ? (value) => (value ? void props.onStandingWorkPaused(false) : askPause())
+            : undefined
+        }
+      >
+        <InlineConfirm
+          armed={confirming()}
+          label={confirmLabel()}
+          confirmLabel={confirmLabel()}
+          hint={hint()}
+          tone="neutral"
+          hiddenTrigger
+          disabled={props.busy}
+          onArm={askPause}
+          onCancel={() => setConfirming(false)}
+          onConfirm={confirmPause}
+          fallback={() => input ?? null}
+        />
+      </CheckRow>
+      {/* The error banner sits below the row at full width: inside the row's
+          value column it would squeeze the Automations label on a phone. */}
       <Show when={props.status === "error"}>
         <Banner
           tone="error"
           retryLabel={t("common.retry")}
-          onRetry={() => void props.onRefresh?.()}
+          onRetry={props.onRefresh ? () => void props.onRefresh?.() : undefined}
         >
           {t("settings.read.error")}
         </Banner>
       </Show>
-      <InlineConfirm
-        armed={confirming()}
-        label={confirmLabel()}
-        confirmLabel={confirmLabel()}
-        hint={hint()}
-        tone="neutral"
-        hiddenTrigger
-        disabled={props.busy}
-        onArm={askPause}
-        onCancel={() => setConfirming(false)}
-        onConfirm={confirmPause}
-        fallback={() => input ?? null}
-      />
-    </CheckRow>
+    </>
   );
 }

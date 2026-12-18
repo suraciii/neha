@@ -5,7 +5,10 @@ export type ReadStatus = SessionsStatus;
 
 // Whether signing out this client would lock the User out of a personal Local
 // Space. Only the bundled Desktop Space page has no other browser entry to
-// recover through, and signing out is safe once a password or passkey exists.
+// recover through, and signing out is safe only once the Space has confirmed a
+// password or passkey exists. An identity that has not loaded yet — or whose
+// read failed — fails closed, so the sign-out controls never flash in before
+// the Space answers.
 export function lockedOutIfSignedOut(input: {
   soloLocal: boolean;
   isDesktopClient: boolean;
@@ -15,8 +18,8 @@ export function lockedOutIfSignedOut(input: {
   return (
     input.soloLocal &&
     input.isDesktopClient &&
-    input.hasPassword === false &&
-    input.hasPasskey === false
+    input.hasPassword !== true &&
+    input.hasPasskey !== true
   );
 }
 
