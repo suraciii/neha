@@ -71,6 +71,32 @@ describe("ChatView stylesheet", () => {
     expect(input.get("box-shadow")).toBe("none");
   });
 
+  it("lifts the narrow identity pill with the shared elevation and a forced-colors edge", () => {
+    const identity = declarationsOf(
+      ruleFor(
+        (candidate) =>
+          candidate.selectors.includes(".chat__identity") &&
+          candidate.parent?.type === "atrule" &&
+          /max-width:\s*900px/.test(candidate.parent.params) &&
+          declarationsOf(candidate).has("box-shadow"),
+      ),
+    );
+    expect(identity.get("border")).toBe("0");
+    expect(identity.get("box-shadow")).toBe("var(--elev-composer)");
+    // A shadow is stripped in Windows High Contrast, so the narrow floating
+    // pill still needs an outline to keep its control edge visible there.
+    const forced = declarationsOf(
+      ruleFor(
+        (candidate) =>
+          candidate.selectors.includes(".chat__identity") &&
+          candidate.parent?.type === "atrule" &&
+          /forced-colors:\s*active/.test(candidate.parent.params) &&
+          /max-width:\s*900px/.test(candidate.parent.params),
+      ),
+    );
+    expect(forced.get("outline")).toBe("1px solid CanvasText");
+  });
+
   it("leaves the composer hint's hidden shape to the shared .sr-only class", () => {
     const rules = rulesWhere((rule) =>
       rule.selectors.some((selector) => selector.includes(".composer__hint")),
