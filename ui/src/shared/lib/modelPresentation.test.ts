@@ -256,5 +256,16 @@ describe("Bot model readiness", () => {
     expect(botModelReadiness({ model: null }, [personalModel], [enabledProvider])).toBe(
       "model_unavailable",
     );
+    // A Personal Model flagged as default never answers a default-following
+    // Bot when the Space has no shared default.
+    const personalDefault = model({
+      id: "m4",
+      provider: "p1",
+      is_default: true,
+      scope: "personal",
+    });
+    expect(botModelReadiness({ model: null }, [personalDefault], [enabledProvider])).toBe(
+      "model_unavailable",
+    );
   });
 });

@@ -920,6 +920,46 @@ impl SpaceBackend for PgSpaceBackend {
         })
     }
 
+    fn landing_title(
+        &self,
+        space_id: Id,
+        kind: &str,
+        landing_id: Id,
+    ) -> BoxFuture<'static, Result<Option<String>, SpaceBackendError>> {
+        let pool = self.pool.clone();
+        let kind = kind.to_owned();
+        Box::pin(async move {
+            let (table, id_column, archived_filter) = match kind.as_str() {
+                "board" => ("boards", "board_id", " AND archived = 0"),
+                "group" => ("groups", "group_id", ""),
+                _ => return Ok(None),
+            };
+            let mut tx = ScopedPgTx::begin_read(&pool, space_id)
+                .await
+                .map_err(crate::space_backend::database)?;
+            let present = existing_tables(tx.conn_mut(), &[table])
+                .await
+                .map_err(|error| {
+                    crate::space_backend::database(sqlx::Error::Protocol(error.to_string()))
+                })?;
+            if !present.iter().any(|name| name == table) {
+                let _ = tx.rollback().await;
+                return Ok(None);
+            }
+            let sql = format!(
+                "SELECT name FROM {table} WHERE space_id = $1 AND {id_column} = $2{archived_filter}"
+            );
+            let name: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(*space_id.as_uuid())
+                .bind(landing_id.to_string())
+                .fetch_optional(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+            tx.commit().await.map_err(crate::space_backend::database)?;
+            Ok(name)
+        })
+    }
+
     fn roster_watermark(
         &self,
         space_id: Id,
@@ -2688,5 +2728,93 @@ mod tests {
         crate::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_landing_title_reads_canonical_board_and_group_names() {
+        let Some(fixture) = fixture().await else {
+            return;
+        };
+        let board = Id::new();
+        let archived_board = Id::new();
+        let group = Id::new();
+        fixture
+            .projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "landing-title".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::BoardCreated,
+                        Author::User(fixture.owner),
+                        json!({
+                            "board": board,
+                            "owner": fixture.owner,
+                            "name": "Roadmap",
+                            "standalone": true,
+                            "claimants": [],
+                            "tags": [],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardCreated,
+                        Author::User(fixture.owner),
+                        json!({
+                            "board": archived_board,
+                            "owner": fixture.owner,
+                            "name": "Archive",
+                            "standalone": true,
+                            "claimants": [],
+                            "tags": [],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardArchived,
+                        Author::User(fixture.owner),
+                        json!({"board": archived_board, "archived": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(fixture.owner),
+                        json!({"group": group, "owner": fixture.owner, "name": "Research"}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture
+                .backend
+                .landing_title(fixture.space, "board", board)
+                .await
+                .unwrap(),
+            Some("Roadmap".to_owned())
+        );
+        assert_eq!(
+            fixture
+                .backend
+                .landing_title(fixture.space, "board", archived_board)
+                .await
+                .unwrap(),
+            None,
+            "an archived Board is not a readable landing target"
+        );
+        assert_eq!(
+            fixture
+                .backend
+                .landing_title(fixture.space, "group", group)
+                .await
+                .unwrap(),
+            Some("Research".to_owned())
+        );
+        assert_eq!(
+            fixture
+                .backend
+                .landing_title(fixture.space, "board", Id::new())
+                .await
+                .unwrap(),
+            None
+        );
+        fixture.close().await;
     }
 }

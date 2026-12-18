@@ -1023,7 +1023,34 @@ fn space_router(space: Spaced) -> Router {
             "/api/space/invitations",
             get(space_list_invitations).post(space_create_invitation),
         )
+        .route("/api/space/invitations/{id}/url", get(space_invitation_url))
         .with_state(space)
+}
+
+/// Re-derives a link invitation's link; a direct invitation has none.
+async fn space_invitation_url(
+    State(space): State<Spaced>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let direct =
+        space.invitations.lock().await.iter().any(|invitation| {
+            invitation["id"] == id.as_str() && invitation["kind"] == json!("direct")
+        });
+    if direct {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "code": "invitation_not_link",
+                "message": "a direct invitation has no shareable link",
+            })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({"url": format!("{}/space-invite#one-time", space.base)})),
+    )
+        .into_response()
 }
 
 async fn space_list_invitations(State(space): State<Spaced>) -> Json<Value> {
@@ -4052,7 +4079,25 @@ fn space_invitation_refusal_router(host: SpaceInvitationRefusalHost) -> Router {
             "/api/space/invitations/{id}/revoke",
             post(space_invitation_refusal),
         )
+        .route(
+            "/api/space/invitations/{id}/url",
+            get(space_invitation_refusal_without_body),
+        )
         .with_state(host)
+}
+
+/// Answers a bodiless invitation request with the host's refusal.
+async fn space_invitation_refusal_without_body(
+    State(host): State<SpaceInvitationRefusalHost>,
+) -> Response {
+    (
+        host.status,
+        Json(json!({
+            "code": host.code,
+            "message": host.message,
+        })),
+    )
+        .into_response()
 }
 
 #[derive(Clone)]
@@ -4158,6 +4203,17 @@ async fn invitation_refusals_wire_through_sent_and_received_commands() {
         vec![json!({})]
     );
 
+    let refused = cli(&credential, &["invitation", "link", &invitation_id], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("invitation_not_pending"), "{stderr}");
+    assert!(stderr.contains("run `neha invitation list`"), "{stderr}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        take_space_invitation_requests(&requests).await.is_empty(),
+        "a link fetch sends no body"
+    );
+
     let (received_server, received, _accept_requests) = received_host(vec![pending_received(
         &invitation_id,
         &Id::new().to_string(),
@@ -4179,6 +4235,91 @@ async fn invitation_refusals_wire_through_sent_and_received_commands() {
         1,
         "an unverified Account cannot consume the invitation"
     );
+}
+
+/// A pending link invitation's link prints again on request, once, and a
+/// direct invitation's request explains itself without a link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_invitation_link_prints_again_and_a_direct_one_explains() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Space listener");
+    let address = listener.local_addr().expect("an address");
+    let base = format!("http://{address}");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(
+        axum::serve(
+            listener,
+            space_router(Spaced {
+                spaces: Arc::new(Mutex::new(Vec::new())),
+                base: base.clone(),
+                requests: Arc::clone(&requests),
+                invitations: Arc::new(Mutex::new(Vec::new())),
+            }),
+        )
+        .into_future(),
+    );
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    saved_deployment_with_token(&credential, &base, "host-token", true);
+
+    let created = cli(
+        &credential,
+        &["invitation", "create", "--for", "Teammate", "--json"],
+        None,
+    );
+    assert!(created.status.success(), "{created:?}");
+    let link_id = serde_json::from_slice::<Value>(&created.stdout).expect("the link JSON")
+        ["invitation"]["id"]
+        .as_str()
+        .expect("the link invitation id")
+        .to_owned();
+
+    let linked = cli(&credential, &["invitation", "link", &link_id], None);
+    assert!(linked.status.success(), "{linked:?}");
+    let stdout = String::from_utf8_lossy(&linked.stdout);
+    assert_eq!(
+        stdout.lines().next(),
+        Some(format!("Invitation: {base}/space-invite#one-time").as_str()),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("space-invite#").count(), 1, "{stdout}");
+
+    let created = cli(
+        &credential,
+        &[
+            "invitation",
+            "create",
+            "--to",
+            "teammate@example.com",
+            "--json",
+        ],
+        None,
+    );
+    assert!(created.status.success(), "{created:?}");
+    let direct_id = serde_json::from_slice::<Value>(&created.stdout).expect("the direct JSON")
+        ["invitation"]["id"]
+        .as_str()
+        .expect("the direct invitation id")
+        .to_owned();
+    let refused = cli(&credential, &["invitation", "link", &direct_id], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("invitation_not_link"), "{stderr}");
+    assert!(
+        stderr.contains("make a link invitation with `neha invitation create`"),
+        "{stderr}"
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(!stderr.contains("space-invite#"), "{stderr}");
+
+    let malformed = cli(&credential, &["invitation", "link", "not-an-id"], None);
+    assert!(!malformed.status.success());
+    assert!(
+        String::from_utf8_lossy(&malformed.stderr).contains("looks like an Id"),
+        "{malformed:?}"
+    );
+    take_space_invitation_requests(&requests).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -236,6 +236,13 @@ pub struct HostSpaceInvitation {
     /// Whether it is a reusable link or a direct invitation.
     #[serde(default)]
     pub kind: SpaceInvitationKind,
+    /// The kind of container a link invitation lands its recipient in
+    /// (`board` or `group`), when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_kind: Option<String>,
+    /// The container a link invitation lands its recipient in, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_id: Option<Id>,
 }
 
 /// The lifecycle of one Space invitation.
@@ -286,6 +293,13 @@ pub struct HostSpaceInvitationSummary {
     /// Whether it is a reusable link or a direct invitation.
     #[serde(default)]
     pub kind: SpaceInvitationKind,
+    /// The kind of container a link invitation lands its recipient in
+    /// (`board` or `group`), when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_kind: Option<String>,
+    /// The container a link invitation lands its recipient in, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_id: Option<Id>,
 }
 
 impl HostSpaceInvitation {

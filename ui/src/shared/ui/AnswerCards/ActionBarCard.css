@@ -1,0 +1,64 @@
+@layer pages {
+  .action-bar {
+    width: min(100%, 520px);
+    max-width: 100%;
+    min-width: 0;
+    padding: 10px 12px;
+  }
+
+  .action-bar__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .action-bar__icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .action-bar__summary {
+    display: grid;
+    flex: 1 1 auto;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .action-bar__label {
+    color: var(--ink);
+    font-size: var(--text-base);
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .action-bar__description {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .action-bar__notice {
+    margin: var(--gap-cluster) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+}
+
+@layer primitives {
+  .action-bar {
+    border-radius: var(--r-lg);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .action-bar {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

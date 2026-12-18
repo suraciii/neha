@@ -1,6 +1,17 @@
-import { render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Account, Approval, BoardView, Commands, TaskView, User } from "@/shared/api";
+import type {
+  Account,
+  Approval,
+  BoardView,
+  Card,
+  Commands,
+  Message,
+  TaskView,
+  User,
+} from "@/shared/api";
+import { api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { element, useView } from "@/test/view";
 import BoardThread from "./BoardThread";
@@ -127,6 +138,120 @@ describe("BoardThread expired outgoing drafts", () => {
     ).toBe("Unsent body");
     expect(view.view.container.textContent).toContain(t("outgoingDraft.expired"));
     view.view.unmount();
+  });
+});
+
+const invitationId = "0190a5b0-0000-7000-8000-000000000010";
+const createdBy = "0190a5b0-0000-7000-8000-000000000011";
+const groupId = "0190a5b0-0000-7000-8000-000000000012";
+
+function threadMessage(id: string, card: Card | undefined): Message {
+  return {
+    id,
+    chat: "board1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text: "Here it is.",
+    at: "2026-01-01T09:00:00.000Z",
+    seq: id,
+    run: null,
+    file: null,
+    ...(card === undefined ? {} : { card }),
+  };
+}
+
+describe("BoardThread Cards", () => {
+  it("renders invitation and action Cards and opens the action target", async () => {
+    vi.spyOn(api, "spaceInvitationStatus").mockResolvedValue({
+      id: invitationId,
+      created_at: 1,
+      expires_at: 2,
+      status: "pending",
+      label: null,
+      max_uses: 1,
+      use_count: 0,
+      kind: "link",
+      can_manage: true,
+    });
+    const onOpenAction = vi.fn(async () => null);
+    const messages = [
+      threadMessage("m-invite", {
+        kind: "invitation",
+        input: {
+          invitation_id: invitationId,
+          created_by: createdBy,
+          max_uses: 1,
+          expires_at: 1_800_000_000_000_000,
+          landing_kind: "group",
+          landing_id: groupId,
+          landing_title: "Design",
+        },
+      }),
+      threadMessage("m-action", {
+        kind: "action",
+        input: {
+          target: { kind: "group", group_id: groupId, open: "members" },
+          label: "Open Members",
+        },
+      }),
+      threadMessage("m-bad", { kind: "invitation", input: { token: "never-shown" } }),
+    ];
+    const command = vi.fn(async (name: string) => {
+      switch (name) {
+        case "conversation_read":
+          return { messages, has_more: false };
+        case "approval_list":
+          return [];
+        case "question_list":
+          return [];
+        default:
+          return null;
+      }
+    });
+    const view = render(() => (
+      <BoardThread
+        board={board}
+        boards={[board]}
+        task={task}
+        title="Print hello"
+        account={account}
+        users={[userOf(account), userOf(other)]}
+        bots={[]}
+        computers={[]}
+        files={{}}
+        credentials={[]}
+        vaultEntries={[]}
+        tasks={[task]}
+        titles={{ m1: "Print hello" }}
+        commands={{ command } as unknown as Commands}
+        events={() => 0}
+        pageEvents={0}
+        peopleEvents={0}
+        onOpenAction={onOpenAction}
+        onVaultChanged={() => {}}
+        onOpenBotChat={() => {}}
+        onClose={() => {}}
+        onTaskChanged={() => {}}
+      />
+    ));
+
+    await waitFor(() => expect(element(view, ".invitation-card")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".action-bar")).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, ".invitation-card__status").textContent).toBe("Pending"),
+    );
+    expect(view.container.textContent).toContain("Invite to collaborate in the Group “Design”");
+    expect(element(view, ".card-placeholder").textContent).toContain("This card cannot be shown.");
+    expect(view.container.textContent).not.toContain("never-shown");
+
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".action-bar button")));
+    await waitFor(() =>
+      expect(onOpenAction).toHaveBeenCalledWith({
+        kind: "group",
+        group_id: groupId,
+        open: "members",
+      }),
+    );
   });
 });
 

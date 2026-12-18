@@ -40,6 +40,7 @@ import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
+import CopyButton from "@/shared/ui/CopyButton";
 import DetailRow from "@/shared/ui/DetailRow";
 import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -51,6 +52,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
+import { computerAddRequest, consumeComputerAdd } from "../../model/settings";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import type { SectionProps } from "./SectionProps";
@@ -1082,6 +1084,17 @@ export default function ComputersSection(
     setAddOpen(true);
     focusAddBack();
   }
+
+  // A navigation target asked for the add flow. The request is consumed the
+  // moment this section shows it, so closing the flow never reopens it.
+  createEffect(
+    () => [props.shown, computerAddRequest()] as const,
+    ([shown, requested]) => {
+      if (!shown) return;
+      if (!consumeComputerAdd(requested)) return;
+      openAdd();
+    },
+  );
 
   function leaveAdd() {
     editReturnTo = null;
@@ -2978,6 +2991,16 @@ export default function ComputersSection(
               command={`neha computer pair --space ${location.origin}`}
               description="settings.computers.pair.commandHint"
             />
+            <div class="computers-add__address">
+              <span class="field__label">{t("settings.computers.pair.address")}</span>
+              <code class="mono computers-add__address-value">{location.origin}</code>
+              <CopyButton
+                value={location.origin}
+                label={t("settings.computers.pair.copyAddress")}
+                copiedLabel={t("settings.computers.pair.addressCopied")}
+                failedLabel={t("settings.computers.pair.addressCopyFailed")}
+              />
+            </div>
             <p class="field__hint">{onlineCommands(t("settings.computers.pair.next.before"))}</p>
             <div class="settings-inline-add">
               <Field label={t("settings.computers.add.code")} forId="computer-pairing-code">

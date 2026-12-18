@@ -214,16 +214,22 @@ invitation for the selected Space, and `neha invitation create --to <email>`
 with an optional `--for <label>` makes a direct invitation on a Hosted
 Deployment that sends email or offers external sign-in; a direct invitation
 admits one Account, so `--to` cannot be combined with `--max-uses`, and a Local
-Deployment refuses `--to`. `neha invitation list` and
-`neha invitation revoke <id>` cover both kinds through `/api/space/*`; `list`
-reports each invitation's kind, recipient, and status. On a Hosted Deployment,
+Deployment refuses `--to`. `neha invitation list`,
+`neha invitation link <id>` (a pending link invitation's link again, for its
+creator or a Space Owner or Admin), and `neha invitation revoke <id>` cover
+both kinds through `/api/space/*`; `list` reports each invitation's kind,
+recipient, and status. On a Hosted Deployment,
 `neha invitation received [--json]`, `neha invitation accept <id>` (with
 optional `--display-name <name>`), and `neha invitation decline <id>` read and
 answer the signed-in Account's received invitations; accepting selects the
 joined Space. `neha invitation create --json` includes the one-time link in
-link mode. `neha user list|role|transfer|remove` manages its Members.
+link mode. `neha space invite [--board <id> | --group <id>] [--max-uses <n>]
+[--label <text>]` makes a link invitation for the selected Space that lands the
+new Member on the Board or Group it names, which you must manage; `--max-uses`
+is 1 to 10 and the link prints once. `neha user list|role|transfer|remove`
+manages its Members.
 `neha logout [--all]` ends the Host Session and removes the unified credential;
-every Space it admitted loses access. The retired `neha space invite`, `members`,
+every Space it admitted loses access. The retired `neha space members`,
 `member`, `accept`, `register`, and `logout` commands are not offered.
 
 ## Data layout
@@ -621,7 +627,8 @@ direct invitations with their recipient and whether they are pending or
 declined. The list never shows the token. An Admin can revoke a pending
 invitation; a link stops working immediately, and a direct invitation stops
 being offered. `neha invitation list` reports each invitation's kind,
-recipient, and status, and `neha invitation revoke <id>` withdraws a pending
+recipient, and status, `neha invitation link <id>` prints a pending link
+invitation's link again, and `neha invitation revoke <id>` withdraws a pending
 one. An expired but unused invitation can also be marked revoked; a used or
 already revoked invitation is refused, and a declined invitation stays
 declined.

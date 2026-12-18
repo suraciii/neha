@@ -1106,6 +1106,56 @@ async fn enter_hands_off_to_the_space_root_or_to_its_settings_page() {
         Some("/?auth=ok")
     );
 
+    // A valid `<kind>:<uuid>` landing is forwarded to the Space page, while a
+    // malformed one is dropped without failing the sign-in.
+    let landing_id = Id::new();
+    for (landing, expected) in [
+        (
+            format!("board%3A{landing_id}"),
+            format!("/?auth=ok&landing=board%3A{landing_id}"),
+        ),
+        (
+            format!("group%3A{landing_id}"),
+            format!("/?auth=ok&landing=group%3A{landing_id}"),
+        ),
+        (format!("chat%3A{landing_id}"), "/?auth=ok".to_owned()),
+        ("board%3Anot-a-uuid".to_owned(), "/?auth=ok".to_owned()),
+        ("board".to_owned(), "/?auth=ok".to_owned()),
+    ] {
+        let entered = fixture
+            .post(&enter, DOMAIN, Some(&root_cookie), json!({}))
+            .await;
+        let entered = entered.json::<Value>().await.expect("a handoff");
+        let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+        let code = handoff
+            .query_pairs()
+            .find(|(name, _)| name == "code")
+            .map(|(_, value)| value.into_owned())
+            .expect("a code");
+        let auth = fixture
+            .get(
+                &format!("/__auth?code={code}&landing={landing}"),
+                &space_host,
+                None,
+            )
+            .await;
+        assert_eq!(
+            auth.headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some(expected.as_str()),
+            "landing={landing}"
+        );
+        assert!(
+            auth.headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .any(|value| value.starts_with("__Host-neha_space_")),
+            "the landing handoff still signs the browser in"
+        );
+    }
+
     // Settings asks for the one extra closed parameter.
     let entered = fixture
         .post(
@@ -1153,6 +1203,37 @@ async fn enter_hands_off_to_the_space_root_or_to_its_settings_page() {
         "the settings handoff still signs the browser in"
     );
 
+    // A settings handoff keeps its settings destination even when a landing is
+    // also present, because invitations never land on settings.
+    let entered = fixture
+        .post(
+            &enter,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"destination": "settings"}),
+        )
+        .await;
+    let entered = entered.json::<Value>().await.expect("a handoff");
+    let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+    let code = handoff
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .expect("a code");
+    let auth = fixture
+        .get(
+            &format!("/__auth?code={code}&to=settings&landing=board%3A{landing_id}"),
+            &space_host,
+            None,
+        )
+        .await;
+    assert_eq!(
+        auth.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/settings/general?auth=ok")
+    );
+
     // Any other destination is ignored rather than interpreted.
     let entered = fixture
         .post(&enter, DOMAIN, Some(&root_cookie), json!({}))
@@ -1176,7 +1257,11 @@ async fn enter_hands_off_to_the_space_root_or_to_its_settings_page() {
 
     // A failed exchange still lands at the root, whatever was asked for.
     let failed = fixture
-        .get("/__auth?code=missing&to=settings", &space_host, None)
+        .get(
+            &format!("/__auth?code=missing&to=settings&landing=board%3A{landing_id}"),
+            &space_host,
+            None,
+        )
         .await;
     assert_eq!(
         failed

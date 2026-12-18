@@ -67,8 +67,8 @@ pub(crate) use crate::commit::{
 };
 pub(crate) use board::{
     BoardRun, BoardWrite, board_archive, board_canvas_save, board_create, board_delete,
-    board_grant, board_update, create_from_bot, list_from_bot, schedule_container, settle_from_bot,
-    task_create,
+    board_grant, board_grant_landing, board_update, create_from_bot, list_from_bot,
+    schedule_container, settle_from_bot, task_create,
 };
 pub(crate) use page::board_library;
 
@@ -90,6 +90,7 @@ pub mod channel_outbound;
 mod chats;
 pub(crate) mod computers;
 pub(crate) mod expiry_loop;
+pub(crate) mod landing;
 pub(crate) mod management;
 mod mcp;
 mod mcp_app;

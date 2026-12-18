@@ -15,10 +15,11 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{
-    ApprovalReason, ApprovalRequested, ApprovalScope, Author, Caution, Event, EventKind,
-    NotificationScope, PAGE_CARD_KIND, PageCardReference, QuestionRequested, RunFinished,
-    RunOrigin, RunStatus, RunWaitReason, RunWaiting, StandingTrigger, TaskState, TaskStateChanged,
-    VaultRequested,
+    ACTION_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason, ApprovalRequested,
+    ApprovalScope, Author, BoardOpen, Caution, Event, EventKind, GroupOpen, INVITATION_CARD_KIND,
+    InvitationCardReference, NotificationScope, PAGE_CARD_KIND, PageCardReference, PluginsTab,
+    QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason, RunWaiting,
+    SettingsSection, StandingTrigger, TaskState, TaskStateChanged, VaultRequested,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -975,6 +976,10 @@ struct FinishedRun {
     reply_file: Option<FileView>,
     /// The last Page Card the Run's reply Messages carried, when one did.
     page: Option<FinishedRunPage>,
+    /// The last action Card the Run's reply Messages carried, when one did.
+    action: Option<ActionCardInput>,
+    /// The last invitation Card the Run's reply Messages carried, when one did.
+    invitation: Option<Id>,
 }
 
 /// One Page Card a finished Run's reply showed.
@@ -1059,6 +1064,7 @@ struct ResultDelivery {
     text: String,
     file: Option<FileView>,
     page: Option<FinishedRunPage>,
+    invitation: Option<Id>,
 }
 
 /// Returns the connection when its cached row is still the same live binding.
@@ -1142,7 +1148,7 @@ async fn result_connection(
 async fn deliver_result_task(
     server: &Arc<SpaceServer>,
     expected: &ChannelConnection,
-    delivery: ResultDelivery,
+    mut delivery: ResultDelivery,
 ) {
     // One result's text, File, and Page image stay one contiguous run in the
     // WeChat conversation, serialized against every other message to this
@@ -1159,6 +1165,7 @@ async fn deliver_result_task(
             error = %error,
             "a finished Run result could not be sent"
         );
+        deliver_invitation(server, &connection, &mut delivery).await;
         return;
     }
     tracing::debug!(
@@ -1175,6 +1182,7 @@ async fn deliver_result_task(
     if let Some(page) = &delivery.page {
         deliver_page(server, &connection, page, &delivery).await;
     }
+    deliver_invitation(server, &connection, &mut delivery).await;
 }
 
 /// Delivers one finished Run's result, when the delivery matrix admits it.
@@ -1308,6 +1316,15 @@ async fn deliver_finished_result(
     } else {
         text
     };
+    // A navigation-only action Card appends its Hosted link or an honest
+    // Local path hint to the reply the phone reads.
+    let text = match &run.action {
+        Some(action) => {
+            let hint = action_delivery_text(deep_link_origin(server).as_deref(), &action.target);
+            format!("{text}\n\n{hint}")
+        }
+        None => text,
+    };
     // The WeChat send, File upload, and Page preview can each take seconds, so
     // the whole delivery leaves the outbound loop. The task revalidates the
     // connection and matrix before every part it sends.
@@ -1321,6 +1338,7 @@ async fn deliver_finished_result(
         text,
         file: run.reply_file,
         page: run.page,
+        invitation: run.invitation,
     };
     let server = Arc::clone(server);
     let connection = connection.clone();
@@ -1378,7 +1396,7 @@ async fn finished_run(
         Some(file) => reader.file_by_id(file).await.ok().flatten(),
         None => None,
     };
-    let page = finished_run_page(server, &run, upper).await;
+    let (page, action, invitation) = finished_run_cards(server, &run, upper).await;
     Some(FinishedRun {
         chat: run.chat,
         bot: run.bot,
@@ -1388,6 +1406,8 @@ async fn finished_run(
         reply_text: message.map(|message| message.text),
         reply_file,
         page,
+        action,
+        invitation,
     })
 }
 
@@ -1517,43 +1537,89 @@ async fn send_media_message(
     }
 }
 
-/// Returns the Page Card reference of one Message, when it carries one.
-fn page_card_reference(message: &MessageView) -> Option<PageCardReference> {
+/// Reads one strictly-typed Card input of a kind from a Message.
+fn card_input<T: serde::de::DeserializeOwned>(message: &MessageView, kind: &str) -> Option<T> {
     let card = message.card.as_ref()?;
-    if card.kind != PAGE_CARD_KIND {
+    if card.kind != kind {
         return None;
     }
     serde_json::from_value(card.input.clone()?).ok()
 }
 
-/// Finds the last Page Card one finished Run's Messages carried.
+/// Returns the Page Card reference of one Message, when it carries one.
+fn page_card_reference(message: &MessageView) -> Option<PageCardReference> {
+    card_input(message, PAGE_CARD_KIND)
+}
+
+/// Returns the action Card input of one Message, when it carries one.
+fn action_card_input(message: &MessageView) -> Option<ActionCardInput> {
+    card_input(message, ACTION_CARD_KIND)
+}
+
+/// Returns the invitation Card reference of one Message, when it carries one.
+fn invitation_card_reference(message: &MessageView) -> Option<InvitationCardReference> {
+    card_input(message, INVITATION_CARD_KIND)
+}
+
+/// The latest Card of each kind one Run's Messages carried.
+#[derive(Default)]
+struct RunCardScan {
+    page: Option<(Seq, PageCardReference)>,
+    action: Option<(Seq, ActionCardInput)>,
+    invitation: Option<(Seq, InvitationCardReference)>,
+}
+
+impl RunCardScan {
+    /// Records the Cards one Message of the Run carries when it is newer.
+    fn observe(&mut self, message: &MessageView, run: Id) {
+        if message.run != Some(run) {
+            return;
+        }
+        if let Some(card) = page_card_reference(message)
+            && self.page.as_ref().is_none_or(|(seq, _)| message.seq > *seq)
+        {
+            self.page = Some((message.seq, card));
+        }
+        if let Some(card) = action_card_input(message)
+            && self
+                .action
+                .as_ref()
+                .is_none_or(|(seq, _)| message.seq > *seq)
+        {
+            self.action = Some((message.seq, card));
+        }
+        if let Some(card) = invitation_card_reference(message)
+            && self
+                .invitation
+                .as_ref()
+                .is_none_or(|(seq, _)| message.seq > *seq)
+        {
+            self.invitation = Some((message.seq, card));
+        }
+    }
+}
+
+/// Finds the last Page, action, and invitation Card one finished Run carried.
 ///
 /// The hot collection is read first; when it was evicted at commit, the
 /// projection is paged after the Run's queue cursor up to the terminal event.
-async fn finished_run_page(
+async fn finished_run_cards(
     server: &SpaceServer,
     run: &RunView,
     upper: Option<Seq>,
-) -> Option<FinishedRunPage> {
-    let mut reference = None;
+) -> (Option<FinishedRunPage>, Option<ActionCardInput>, Option<Id>) {
+    let mut scan = RunCardScan::default();
     {
         let Ok(state) = server.state.read() else {
-            return None;
+            return (None, None, None);
         };
         if let Ok(messages) = state.messages.try_iter() {
-            let mut latest: Option<(Seq, PageCardReference)> = None;
             for message in messages {
-                if message.run == Some(run.id)
-                    && let Some(card) = page_card_reference(message)
-                    && latest.as_ref().is_none_or(|(seq, _)| message.seq > *seq)
-                {
-                    latest = Some((message.seq, card));
-                }
+                scan.observe(message, run.id);
             }
-            reference = latest.map(|(_, card)| card);
         }
     }
-    if reference.is_none() {
+    if scan.page.is_none() || scan.action.is_none() || scan.invitation.is_none() {
         let reader = server.store.reader();
         let mut cursor = run.seq;
         'pages: loop {
@@ -1580,11 +1646,7 @@ async fn finished_run_page(
                     break 'pages;
                 }
                 last = message.seq;
-                if message.run == Some(run.id)
-                    && let Some(card) = page_card_reference(message)
-                {
-                    reference = Some(card);
-                }
+                scan.observe(message, run.id);
             }
             if !page.has_more || last <= cursor {
                 break;
@@ -1592,7 +1654,11 @@ async fn finished_run_page(
             cursor = last;
         }
     }
-    let reference = reference?;
+    let action = scan.action.map(|(_, card)| card);
+    let invitation = scan.invitation.map(|(_, card)| card.invitation_id);
+    let Some((_, reference)) = scan.page else {
+        return (None, action, invitation);
+    };
     let title = {
         let from_state = server.state.read().ok().and_then(|state| {
             state
@@ -1612,13 +1678,14 @@ async fn finished_run_page(
                 .map(|view| view.title),
         }
     };
-    Some(FinishedRunPage {
+    let page = FinishedRunPage {
         page: reference.page,
         title: title
             .and_then(|title| short_field(&title, PAGE_TITLE_LIMIT))
             .unwrap_or_else(|| "页面".to_owned()),
         version: reference.version,
-    })
+    };
+    (Some(page), action, invitation)
 }
 
 /// Delivers one Run Page Card after its text and File.
@@ -1733,6 +1800,183 @@ pub(crate) fn page_fallback_text(title: &str, summary: Option<&str>) -> String {
     match summary.map(str::trim).filter(|summary| !summary.is_empty()) {
         Some(summary) => format!("已生成页面：{title}（{summary}），请打开 Neha 客户端查看。"),
         None => format!("已生成页面：{title}，请打开 Neha 客户端查看。"),
+    }
+}
+
+/// Returns the text one directly delivered invitation link carries.
+pub(crate) fn invitation_delivery_text(url: &str) -> String {
+    format!("空间邀请链接：{url}")
+}
+
+/// Resolves one invitation's derived link for the acting User's subject.
+///
+/// The subject comes from the delegated identity bound to the acting User;
+/// every failure only warns and returns no link so a channel delivery never
+/// feeds a URL back into the Model or the record.
+pub(crate) async fn resolve_invitation_url(
+    identity: &crate::identity::Identity,
+    directory: &dyn crate::seam::SpaceDirectory,
+    space_id: &str,
+    acting: Id,
+    invitation_id: Id,
+) -> Option<String> {
+    let subject = match identity.delegated_subject(acting).await {
+        Ok(Some(subject)) => subject,
+        Ok(None) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivery_failed",
+                notice = "invitation",
+                error_kind = "subject",
+                "the acting User has no delegated subject for an invitation link"
+            );
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivery_failed",
+                notice = "invitation",
+                error_kind = "identity",
+                error = %error,
+                "the acting User's delegated subject could not be read"
+            );
+            return None;
+        }
+    };
+    match directory
+        .invitation_url_for_subject(space_id, &subject, invitation_id)
+        .await
+    {
+        Ok(url) => Some(url),
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivery_failed",
+                notice = "invitation",
+                error = %error.message,
+                "an invitation link could not be derived for the phone"
+            );
+            None
+        }
+    }
+}
+
+/// Sends one invitation Card's derived link once to the acting admin's WeChat.
+fn take_invitation_id(delivery: &mut ResultDelivery) -> Option<Id> {
+    delivery.invitation.take()
+}
+
+async fn deliver_invitation(
+    server: &Arc<SpaceServer>,
+    expected: &ChannelConnection,
+    delivery: &mut ResultDelivery,
+) {
+    let Some(invitation_id) = take_invitation_id(delivery) else {
+        return;
+    };
+    let Some(_connection) = result_connection(server, expected, delivery).await else {
+        return;
+    };
+    let Some(url) = resolve_invitation_url(
+        &server.identity,
+        server.directory.as_ref(),
+        &server.space_id,
+        delivery.acting,
+        invitation_id,
+    )
+    .await
+    else {
+        return;
+    };
+    let Some(current) = result_connection(server, expected, delivery).await else {
+        return;
+    };
+    let text = invitation_delivery_text(&url);
+    if let Err(error) = send_text_inner(server, &current, &text).await {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.delivery_failed",
+            notice = "invitation",
+            error = %error,
+            "an invitation link could not be sent to the phone"
+        );
+    }
+}
+
+/// Returns the honest Local path guidance for one action target.
+pub(crate) fn action_guidance_text(target: &ActionTarget) -> String {
+    let path = match target {
+        ActionTarget::Settings { section, add } => {
+            let label = match section {
+                SettingsSection::Preferences => "偏好设置",
+                SettingsSection::Models => "模型",
+                SettingsSection::Computers => "个人电脑",
+                SettingsSection::Channels => "消息通道",
+                SettingsSection::Approvals => "审批",
+                SettingsSection::Usage => "我的用量",
+                SettingsSection::Vault => "凭证库",
+                SettingsSection::Account => "账号与安全",
+                SettingsSection::General => "常规",
+                SettingsSection::Members => "成员",
+            };
+            if *section == SettingsSection::Computers && *add {
+                format!("设置 → {label} → 添加电脑")
+            } else {
+                format!("设置 → {label}")
+            }
+        }
+        ActionTarget::RemoteAccess => {
+            return "请在电脑上的 Neha 桌面端中打开「远程访问」设置".to_owned();
+        }
+        ActionTarget::PluginsTab { tab } => format!(
+            "插件 → {}",
+            match tab {
+                PluginsTab::Discover => "发现",
+                PluginsTab::Added => "已添加",
+            }
+        ),
+        ActionTarget::Plugin { plugin } => format!("插件 → {plugin}"),
+        ActionTarget::Automations => "自动化".to_owned(),
+        ActionTarget::Board { board_id, open } => match open {
+            BoardOpen::View => format!("看板 {board_id}"),
+            BoardOpen::Share => format!("看板 {board_id} 的看板设置"),
+        },
+        ActionTarget::Group { group_id, open } => match open {
+            GroupOpen::View => format!("群聊 {group_id}"),
+            GroupOpen::Members => format!("群聊 {group_id} 的成员"),
+        },
+    };
+    format!("请在电脑上的 Neha 中打开「{path}」")
+}
+
+/// Percent-encodes one query value, keeping only RFC 3986 unreserved bytes.
+fn encode_query_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Returns the Hosted link line for one action target.
+pub(crate) fn action_link_text(origin: &str, target: &ActionTarget) -> String {
+    format!(
+        "点开可在 Neha 中打开对应入口：{}/?action={}",
+        origin.trim_end_matches('/'),
+        encode_query_value(&target.dsl())
+    )
+}
+
+/// Returns the channel line appended for one finished Run's action Card.
+pub(crate) fn action_delivery_text(origin: Option<&str>, target: &ActionTarget) -> String {
+    match origin {
+        Some(origin) => action_link_text(origin, target),
+        None => action_guidance_text(target),
     }
 }
 
@@ -5935,6 +6179,294 @@ mod tests {
         assert_eq!(
             page_card_reference(&message(PAGE_CARD_KIND, serde_json::json!({"page": page}))),
             None
+        );
+    }
+
+    #[test]
+    fn an_action_card_renders_a_hosted_link_or_an_honest_local_hint() {
+        let models = ActionTarget::Settings {
+            section: SettingsSection::Models,
+            add: false,
+        };
+        assert_eq!(
+            action_delivery_text(Some("https://neha.example.com/"), &models),
+            "点开可在 Neha 中打开对应入口：https://neha.example.com/?action=settings%3Amodels"
+        );
+        assert_eq!(
+            action_guidance_text(&models),
+            "请在电脑上的 Neha 中打开「设置 → 模型」"
+        );
+        assert_eq!(
+            action_delivery_text(None, &models),
+            "请在电脑上的 Neha 中打开「设置 → 模型」",
+            "without a public HTTPS origin the phone never claims a direct link"
+        );
+        assert_eq!(
+            action_guidance_text(&ActionTarget::Settings {
+                section: SettingsSection::Computers,
+                add: true,
+            }),
+            "请在电脑上的 Neha 中打开「设置 → 个人电脑 → 添加电脑」"
+        );
+        assert_eq!(
+            action_guidance_text(&ActionTarget::Settings {
+                section: SettingsSection::Account,
+                add: false,
+            }),
+            "请在电脑上的 Neha 中打开「设置 → 账号与安全」"
+        );
+        assert_eq!(
+            action_guidance_text(&ActionTarget::RemoteAccess),
+            "请在电脑上的 Neha 桌面端中打开「远程访问」设置"
+        );
+        assert_eq!(
+            action_guidance_text(&ActionTarget::PluginsTab {
+                tab: PluginsTab::Discover,
+            }),
+            "请在电脑上的 Neha 中打开「插件 → 发现」"
+        );
+        assert_eq!(
+            action_guidance_text(&ActionTarget::Plugin {
+                plugin: "linear".to_owned(),
+            }),
+            "请在电脑上的 Neha 中打开「插件 → linear」"
+        );
+        assert_eq!(
+            action_guidance_text(&ActionTarget::Automations),
+            "请在电脑上的 Neha 中打开「自动化」"
+        );
+        let board = Id::new();
+        let group = Id::new();
+        assert!(
+            action_guidance_text(&ActionTarget::Board {
+                board_id: board,
+                open: BoardOpen::Share,
+            })
+            .contains("看板设置")
+        );
+        assert!(
+            action_guidance_text(&ActionTarget::Group {
+                group_id: group,
+                open: GroupOpen::Members,
+            })
+            .contains("成员")
+        );
+        let link = action_link_text(
+            "https://origin.example/",
+            &ActionTarget::Board {
+                board_id: board,
+                open: BoardOpen::Share,
+            },
+        );
+        assert!(
+            link.contains(&format!(
+                "https://origin.example/?action=board%3A{board}%3Ashare"
+            )),
+            "{link}"
+        );
+        let plugin = action_link_text(
+            "https://origin.example",
+            &ActionTarget::Plugin {
+                plugin: "linear".to_owned(),
+            },
+        );
+        assert!(plugin.ends_with("/?action=plugin%3Alinear"), "{plugin}");
+    }
+
+    #[test]
+    fn an_invitation_link_is_sent_once_and_formats_without_extra_fields() {
+        let invitation = Id::new();
+        let mut delivery = ResultDelivery {
+            origin: None,
+            acting: Id::new(),
+            bot: Id::new(),
+            chat: Id::new(),
+            long_run: false,
+            automation: false,
+            text: String::new(),
+            file: None,
+            page: None,
+            invitation: Some(invitation),
+        };
+        assert_eq!(take_invitation_id(&mut delivery), Some(invitation));
+        assert_eq!(
+            take_invitation_id(&mut delivery),
+            None,
+            "one finished Run's delivery sends its invitation link at most once"
+        );
+        assert_eq!(
+            invitation_delivery_text("https://neha.example/space-invite#secret"),
+            "空间邀请链接：https://neha.example/space-invite#secret"
+        );
+    }
+
+    /// A minimal directory seam returning one fixed invitation link.
+    struct LinkDirectory {
+        url: String,
+    }
+
+    impl crate::seam::SpaceDirectory for LinkDirectory {
+        fn space_members<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_session: Id,
+        ) -> crate::seam::BoxFuture<
+            'a,
+            Result<
+                Vec<neha_space_api::directory::SpaceDirectoryMember>,
+                crate::seam::SpaceDirectoryError,
+            >,
+        > {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn remove_impact<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_session: Id,
+            _local_user_id: Id,
+        ) -> crate::seam::BoxFuture<
+            'a,
+            Result<neha_space_api::directory::DepartureImpact, crate::seam::SpaceDirectoryError>,
+        > {
+            Box::pin(async { Err(crate::seam::SpaceDirectoryError::not_found("unused")) })
+        }
+
+        fn remove_member<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_session: Id,
+            _local_user_id: Id,
+        ) -> crate::seam::BoxFuture<'a, Result<(), crate::seam::SpaceDirectoryError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn leave_impact<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_session: Id,
+        ) -> crate::seam::BoxFuture<
+            'a,
+            Result<neha_space_api::directory::DepartureImpact, crate::seam::SpaceDirectoryError>,
+        > {
+            Box::pin(async { Err(crate::seam::SpaceDirectoryError::not_found("unused")) })
+        }
+
+        fn leave_space<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_session: Id,
+        ) -> crate::seam::BoxFuture<'a, Result<(), crate::seam::SpaceDirectoryError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn invitations<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_session: Id,
+        ) -> crate::seam::BoxFuture<
+            'a,
+            Result<
+                Vec<neha_space_api::directory::SpaceDirectoryInvitation>,
+                crate::seam::SpaceDirectoryError,
+            >,
+        > {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn create_invitation<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_session: Id,
+            _label: Option<&'a str>,
+            _max_uses: u32,
+            _recipient: Option<&'a str>,
+            _landing_kind: Option<&'a str>,
+            _landing_id: Option<Id>,
+            _request_id: Option<&'a str>,
+        ) -> crate::seam::BoxFuture<
+            'a,
+            Result<
+                neha_space_api::directory::SpaceDirectoryInvitationCreated,
+                crate::seam::SpaceDirectoryError,
+            >,
+        > {
+            Box::pin(async { Err(crate::seam::SpaceDirectoryError::not_found("unused")) })
+        }
+
+        fn invitation_url_for_subject<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_subject: &'a str,
+            _invitation_id: Id,
+        ) -> crate::seam::BoxFuture<'a, Result<String, crate::seam::SpaceDirectoryError>> {
+            let url = self.url.clone();
+            Box::pin(async move {
+                if _caller_subject == "subject-1" {
+                    Ok(url)
+                } else {
+                    Err(crate::seam::SpaceDirectoryError::forbidden(
+                        "unexpected subject",
+                    ))
+                }
+            })
+        }
+
+        fn revoke_invitation<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _caller_session: Id,
+            _invitation_id: Id,
+        ) -> crate::seam::BoxFuture<'a, Result<(), crate::seam::SpaceDirectoryError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn sync_record_directory<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> crate::seam::BoxFuture<'a, Result<(), crate::seam::SpaceDirectoryError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invitation_url_resolves_through_the_acting_subject() {
+        use neha::role::Role;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let identity = crate::identity::Identity::open(&home).await.unwrap();
+        let account = identity
+            .create_delegated_account(
+                crate::seam::DELEGATED_ISSUER,
+                "subject-1",
+                "Ada",
+                Role::Owner,
+            )
+            .await
+            .unwrap();
+        let directory_seam = LinkDirectory {
+            url: "https://neha.example/space-invite#secret".to_owned(),
+        };
+        let invitation = Id::new();
+        assert_eq!(
+            resolve_invitation_url(
+                &identity,
+                &directory_seam,
+                "space-1",
+                account.id,
+                invitation,
+            )
+            .await
+            .as_deref(),
+            Some("https://neha.example/space-invite#secret")
+        );
+        assert!(
+            resolve_invitation_url(&identity, &directory_seam, "space-1", Id::new(), invitation,)
+                .await
+                .is_none(),
+            "an acting User with no delegated subject resolves no link"
         );
     }
 }

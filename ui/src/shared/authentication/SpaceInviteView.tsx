@@ -337,6 +337,21 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     }
   }
 
+  // The container this invitation lands the new Member in, when the Space
+  // reports one. A deleted target omits the landing fields entirely.
+  function landingLabel(value: SpaceInvitationLookup): string | null {
+    if (value.landing_kind !== "board" && value.landing_kind !== "group") return null;
+    const title = value.landing_title?.trim() ?? "";
+    if (value.landing_kind === "board") {
+      return title === ""
+        ? t("auth.spaceInvite.landing.boardUntitled")
+        : t("auth.spaceInvite.landing.board", { title });
+    }
+    return title === ""
+      ? t("auth.spaceInvite.landing.groupUntitled")
+      : t("auth.spaceInvite.landing.group", { title });
+  }
+
   const failureText = () => {
     const value = failure();
     if (value === "used") return t("auth.spaceInvite.used");
@@ -400,6 +415,14 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                 <dt>{t("auth.spaceInvite.role")}</dt>
                 <dd>{t("auth.spaceInvite.role.member")}</dd>
               </div>
+              <Show when={landingLabel(known())}>
+                {(landing) => (
+                  <div>
+                    <dt>{t("auth.spaceInvite.landing")}</dt>
+                    <dd>{landing()}</dd>
+                  </div>
+                )}
+              </Show>
             </dl>
             <Show when={props.config?.account && !nameTaken() ? props.config.account : null}>
               {(account) => (

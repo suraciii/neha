@@ -25,6 +25,7 @@ import type {
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
+import type { ActionTarget } from "@/shared/lib/actionTarget";
 import { isAudienceApproval } from "@/shared/lib/approvals";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
@@ -35,10 +36,14 @@ import { isSoloOwnerGroup } from "@/shared/lib/soloContainer";
 import { createMediaQuery, NARROW_QUERY } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
+  ACTION_CARD_KIND,
+  ActionBarCard,
   ApprovalCard,
   CredentialCard,
   CredentialDialog,
   GroupApprovalCard,
+  INVITATION_CARD_KIND,
+  InvitationCard,
   QuestionCard,
   TakeoverCard,
 } from "@/shared/ui/AnswerCards";
@@ -151,6 +156,8 @@ type MessageTimelineProps = Pick<
   onTaskChanged?: () => void;
   threadDrafts?: Record<string, string>;
   activeThread?: string | null;
+  peopleEvents?: number;
+  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
 };
 
 // A pointer gets one-click actions on hover. A finger gets a single menu
@@ -1383,6 +1390,18 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               />
                             </Match>
                             <Match when={card().kind === "task"}>{null}</Match>
+                            <Match when={card().kind === INVITATION_CARD_KIND}>
+                              <InvitationCard
+                                card={card()}
+                                peopleEvents={props.peopleEvents ?? 0}
+                              />
+                            </Match>
+                            <Match when={card().kind === ACTION_CARD_KIND}>
+                              <ActionBarCard
+                                card={card()}
+                                onOpen={(target) => props.onOpenAction?.(target) ?? null}
+                              />
+                            </Match>
                             <Match
                               when={card().kind === "question" ? (card().question ?? null) : null}
                             >

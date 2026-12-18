@@ -637,7 +637,7 @@ impl SourceHost {
 /// absent from the source, PostgreSQL supplies `NULL` or the mutable column's
 /// default and backfills lazily on demand; when present, migration copies them
 /// faithfully.
-const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 9] = [
+const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 11] = [
     ("host_spaces", "directory_synced_seq"),
     ("host_spaces", "compute_pool"),
     ("space_members", "subject"),
@@ -650,6 +650,8 @@ const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 9] = [
     ("host_space_credits", "compute_spent_micro_usd"),
     ("space_invitations", "recipient_identifier"),
     ("space_invitations", "declined_at"),
+    ("space_invitations", "landing_kind"),
+    ("space_invitations", "landing_id"),
 ];
 
 async fn build_host_plans(
@@ -707,7 +709,8 @@ async fn verify_target_versions(
         && crate::postgres::host_v13_schema_present(connection).await?
         && crate::postgres::host_v14_schema_present(connection).await?
         && crate::postgres::host_v15_schema_present(connection).await?
-        && crate::postgres::host_v16_schema_present(connection).await?;
+        && crate::postgres::host_v16_schema_present(connection).await?
+        && crate::postgres::host_v17_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -716,7 +719,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 45 and 46 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, 14, 15, and 16 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 45 and 46 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, 14, 15, 16, and 17 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -1892,6 +1895,7 @@ mod tests {
             "missing-v14",
             "missing-v15",
             "missing-v16",
+            "missing-v17",
             "stale-minimum",
         ] {
             let mut connection = target.admin.acquire().await.unwrap();
@@ -2050,6 +2054,16 @@ mod tests {
                         .await
                         .unwrap();
                 }
+                "missing-v17" => {
+                    sqlx::query("ALTER TABLE space_invitations DROP COLUMN landing_kind")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE space_invitations DROP COLUMN landing_id")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
                 "stale-minimum" => {
                     sqlx::query("UPDATE neha_schema SET min_reader_version = 39")
                         .execute(&mut *transaction)
@@ -2161,6 +2175,8 @@ mod tests {
                 "DROP INDEX IF EXISTS space_invitations_recipient",
                 "ALTER TABLE space_invitations DROP COLUMN recipient_identifier",
                 "ALTER TABLE space_invitations DROP COLUMN declined_at",
+                "ALTER TABLE space_invitations DROP COLUMN landing_kind",
+                "ALTER TABLE space_invitations DROP COLUMN landing_id",
                 "ALTER TABLE host_spaces DROP COLUMN compute_pool",
             ] {
                 sqlx::query(statement).execute(&mut source).await.unwrap();
@@ -2182,16 +2198,17 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(host_version, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
-        let invitation: (Option<String>, Option<i64>) = sqlx::query_as(
-            "SELECT recipient_identifier, declined_at FROM space_invitations \
-             WHERE id = 'previous-invitation'",
-        )
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
+        let invitation: (Option<String>, Option<i64>, Option<String>, Option<String>) =
+            sqlx::query_as(
+                "SELECT recipient_identifier, declined_at, landing_kind, landing_id \
+                 FROM space_invitations WHERE id = 'previous-invitation'",
+            )
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
         assert_eq!(
             invitation,
-            (None, None),
+            (None, None, None, None),
             "the target supplies the added invitation columns as NULL"
         );
         let compute_pool: String =

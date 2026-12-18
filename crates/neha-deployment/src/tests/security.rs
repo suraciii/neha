@@ -1768,7 +1768,7 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
     let (url, invitation) = fixture
         .hosting
         .cp
-        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None)
+        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None, None, None)
         .await
         .expect("the Space invitation");
     let created = json!({"url": url, "invitation": invitation});

@@ -138,6 +138,10 @@ export default function ChatPage(props: ChatPageProps) {
     onOpenPlugins,
     onOpenModelsSettings,
     onOpenApprovalsSettings,
+    peopleEvents,
+    onOpenAction,
+    groupMembersRequest,
+    clearGroupMembersRequest,
   } = props.shell.navigate;
   const [pairing, setPairing] = createSignal<{ computer: string; localId: string | null }>();
   const localComputerId = () => {
@@ -576,6 +580,10 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenPlugins={onOpenPlugins}
                 onOpenModelsSettings={onOpenModelsSettings}
                 onOpenApprovalsSettings={onOpenApprovalsSettings}
+                peopleEvents={peopleEvents()}
+                onOpenAction={onOpenAction}
+                groupMembersRequest={groupMembersRequest()}
+                onClearGroupMembersRequest={clearGroupMembersRequest}
                 digest={!group() && pane.id === primaryChat() ? digest.card() : null}
                 digestOutcomes={digest.outcomes()}
                 onDigestToggle={digest.toggle}

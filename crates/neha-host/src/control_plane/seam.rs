@@ -81,6 +81,35 @@ pub trait SpaceControl: Send + Sync {
         display_name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<String, HostingError>>;
 
+    /// Enters one Space through an accepted invitation, carrying its landing
+    /// target and inviter so the target authority can be granted once the
+    /// Membership is provisioned.
+    #[allow(clippy::too_many_arguments)]
+    fn enter_space_from_invitation<'a>(
+        &'a self,
+        account: &'a HostAccount,
+        session: &'a HostSession,
+        space_id: Id,
+        display_name: Option<&'a str>,
+        _invitation_id: Option<Id>,
+        _landing_kind: Option<&'a str>,
+        _landing_id: Option<Id>,
+        _inviter_subject: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<String, HostingError>> {
+        self.enter_space_named(account, session, space_id, display_name)
+    }
+
+    /// Reads the readable title of one Board or Group landing target in a cold
+    /// or warm Space, returning `None` when it was deleted or is unreadable.
+    fn invitation_landing_title<'a>(
+        &'a self,
+        _space_id: Id,
+        _landing_kind: &'a str,
+        _landing_id: Id,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
     /// Opens one Space by address so a committed Membership can enter it.
     fn ensure_space_open<'a>(&'a self, address: &'a str)
     -> BoxFuture<'a, Result<(), HostingError>>;

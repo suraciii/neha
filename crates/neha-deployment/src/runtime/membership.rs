@@ -23,6 +23,32 @@ const HANDOFF_SETTINGS_QUERY: &str = "to=settings";
 /// The Space page a settings handoff lands on.
 const SETTINGS_PATH: &str = "/settings/general";
 
+/// The invitation facts one acceptance carries into the Space entry path.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InvitationEntry<'a> {
+    pub(crate) invitation_id: Option<Id>,
+    pub(crate) landing_kind: Option<&'a str>,
+    pub(crate) landing_id: Option<Id>,
+    pub(crate) inviter_subject: Option<&'a str>,
+}
+
+/// Returns the validated `(kind, id)` landing pair an entry carries, if any.
+fn invitation_landing(invitation: Option<InvitationEntry<'_>>) -> Option<(&'static str, Id)> {
+    let entry = invitation?;
+    let kind = match entry.landing_kind? {
+        "board" => "board",
+        "group" => "group",
+        _ => return None,
+    };
+    Some((kind, entry.landing_id?))
+}
+
+fn invitation_landing_error(error: neha_space::server::ApiError) -> HostingError {
+    HostingError::Unavailable(format!(
+        "the invitation landing could not be applied: {error}"
+    ))
+}
+
 impl Hosting {
     /// Lets a non-Owner Member leave one Space and disposes of that Space's
     /// copy of the Member's resources. The root Account and its other Spaces
@@ -712,6 +738,7 @@ impl Hosting {
         space_id: Id,
         account_id: Id,
         display_name: &str,
+        invitation: Option<InvitationEntry<'_>>,
     ) -> Result<control::ControlDelivery, HostingError> {
         #[cfg(feature = "postgres")]
         {
@@ -721,7 +748,7 @@ impl Hosting {
             let deadline = tokio::time::Instant::now() + self.member_provision_wait;
             let provision = match tokio::time::timeout_at(
                 deadline,
-                self.deliver_member_provision_once(space_id, account_id, display_name),
+                self.deliver_member_provision_once(space_id, account_id, display_name, invitation),
             )
             .await
             {
@@ -736,13 +763,14 @@ impl Hosting {
                 space_id,
                 account_id,
                 display_name,
+                invitation,
             )
             .await
         }
         #[cfg(not(feature = "postgres"))]
         {
-            let _ = (space_id, account_id, display_name);
-            self.deliver_member_provision_once(space_id, account_id, display_name)
+            let _ = (space_id, account_id, display_name, invitation);
+            self.deliver_member_provision_once(space_id, account_id, display_name, invitation)
                 .await
         }
     }
@@ -761,6 +789,7 @@ impl Hosting {
         space_id: Id,
         account_id: Id,
         display_name: &str,
+        invitation: Option<InvitationEntry<'_>>,
     ) -> Result<control::ControlDelivery, HostingError> {
         if matches!(
             provision,
@@ -813,7 +842,7 @@ impl Hosting {
                 }
                 tokio::time::sleep(self.member_provision_retry).await;
                 Ok(self
-                    .deliver_member_provision_once(space_id, account_id, display_name)
+                    .deliver_member_provision_once(space_id, account_id, display_name, invitation)
                     .await)
             };
             match tokio::time::timeout_at(deadline, step).await {
@@ -850,19 +879,63 @@ impl Hosting {
         id: Id,
         local_name: Option<&str>,
     ) -> Result<String, HostingError> {
-        self.enter_space_to(account, session, id, local_name, EnterDestination::Space)
-            .await
+        self.enter_space_to(
+            account,
+            session,
+            id,
+            local_name,
+            EnterDestination::Space,
+            None,
+        )
+        .await
+    }
+
+    /// Enters a Space through an accepted invitation, carrying its landing
+    /// target and inviter so the target authority can be granted once the
+    /// Membership is provisioned.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enter_space_from_invitation(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
+        id: Id,
+        local_name: Option<&str>,
+        invitation_id: Option<Id>,
+        landing_kind: Option<&str>,
+        landing_id: Option<Id>,
+        inviter_subject: Option<&str>,
+    ) -> Result<String, HostingError> {
+        let invitation = (invitation_id.is_some()
+            || landing_kind.is_some()
+            || landing_id.is_some()
+            || inviter_subject.is_some())
+        .then_some(InvitationEntry {
+            invitation_id,
+            landing_kind,
+            landing_id,
+            inviter_subject,
+        });
+        self.enter_space_to(
+            account,
+            session,
+            id,
+            local_name,
+            EnterDestination::Space,
+            invitation,
+        )
+        .await
     }
 
     /// Enters a Space, landing the browser on the page the caller chose once
     /// the Space has signed it in.
-    pub async fn enter_space_to(
+    pub(crate) async fn enter_space_to(
         self: &Arc<Self>,
         account: &HostAccount,
         session: &HostSession,
         id: Id,
         local_name: Option<&str>,
         destination: EnterDestination,
+        invitation: Option<InvitationEntry<'_>>,
     ) -> Result<String, HostingError> {
         let local_name = match local_name.map(str::trim) {
             Some(name)
@@ -907,12 +980,33 @@ impl Hosting {
             return Err(HostingError::NotFound("no such Space"));
         };
         let display_name = local_name.unwrap_or(account.display_name.as_str());
+        let landing = invitation_landing(invitation);
         if self.placement.is_cluster() {
+            let local_runtime = self.spaces.lock().await.get(&space.id).cloned();
             if role != "owner" {
-                let local_runtime = self.spaces.lock().await.get(&space.id).is_some();
-                if !local_runtime {
+                if let Some(runtime) = local_runtime {
+                    self.ensure_cluster_identity(space.id, account.id, display_name)
+                        .await?;
+                    if let (Some(entry), Some((kind, landing_id))) = (invitation, landing)
+                        && let (Some(invitation_id), Some(inviter_subject)) =
+                            (entry.invitation_id, entry.inviter_subject)
+                    {
+                        let invitee_subject = self.cp.subject(space.id, account.id);
+                        runtime
+                            .server
+                            .apply_invitation_landing(
+                                invitation_id,
+                                inviter_subject,
+                                &invitee_subject,
+                                kind,
+                                landing_id,
+                            )
+                            .await
+                            .map_err(invitation_landing_error)?;
+                    }
+                } else {
                     let provision = self
-                        .provision_cluster_member(space.id, account.id, display_name)
+                        .provision_cluster_member(space.id, account.id, display_name, invitation)
                         .await;
                     match provision {
                         Ok(control::ControlDelivery::Completed) => {}
@@ -930,10 +1024,24 @@ impl Hosting {
                         }
                         Err(error) => return Err(error),
                     }
-                } else {
-                    self.ensure_cluster_identity(space.id, account.id, display_name)
-                        .await?;
                 }
+            } else if let (Some(runtime), Some(entry), Some((kind, landing_id))) =
+                (local_runtime, invitation, landing)
+                && let (Some(invitation_id), Some(inviter_subject)) =
+                    (entry.invitation_id, entry.inviter_subject)
+            {
+                let invitee_subject = self.cp.subject(space.id, account.id);
+                runtime
+                    .server
+                    .apply_invitation_landing(
+                        invitation_id,
+                        inviter_subject,
+                        &invitee_subject,
+                        kind,
+                        landing_id,
+                    )
+                    .await
+                    .map_err(invitation_landing_error)?;
             }
         } else {
             let runtime = self.space(&space.address).await.map_err(|status| {
@@ -953,6 +1061,23 @@ impl Hosting {
                 self.provision_space_member(&runtime, space.id, account.id, display_name)
                     .await?;
             }
+            if let (Some(entry), Some((kind, landing_id))) = (invitation, landing)
+                && let (Some(invitation_id), Some(inviter_subject)) =
+                    (entry.invitation_id, entry.inviter_subject)
+            {
+                let invitee_subject = self.cp.subject(space.id, account.id);
+                runtime
+                    .server
+                    .apply_invitation_landing(
+                        invitation_id,
+                        inviter_subject,
+                        &invitee_subject,
+                        kind,
+                        landing_id,
+                    )
+                    .await
+                    .map_err(invitation_landing_error)?;
+            }
         }
         if matches!(
             self.cp.policy.address_mode,
@@ -961,7 +1086,12 @@ impl Hosting {
             let origin = self.cp.shared_space_origin(&space.address);
             let origin = origin.trim_end_matches('/');
             return Ok(match destination {
-                EnterDestination::Space => origin.to_owned(),
+                EnterDestination::Space => match landing {
+                    Some((kind, landing_id)) => {
+                        format!("{origin}/?landing={kind}%3A{landing_id}")
+                    }
+                    None => origin.to_owned(),
+                },
                 EnterDestination::Settings => format!("{origin}{SETTINGS_PATH}"),
             });
         }
@@ -976,12 +1106,17 @@ impl Hosting {
 
         let origin = self.cp.shared_space_origin(&space.address);
         let origin = origin.trim_end_matches('/');
+        let landing_query = landing
+            .map(|(kind, landing_id)| format!("&landing={kind}%3A{landing_id}"))
+            .unwrap_or_default();
         Ok(match destination {
             // The default stays one `code` parameter, so a Space Pod that
             // predates the destination field never sees a URL it cannot read.
-            EnterDestination::Space => format!("{origin}/__auth?code={code}"),
+            EnterDestination::Space => {
+                format!("{origin}/__auth?code={code}{landing_query}")
+            }
             EnterDestination::Settings => {
-                format!("{origin}/__auth?code={code}&{HANDOFF_SETTINGS_QUERY}")
+                format!("{origin}/__auth?code={code}&{HANDOFF_SETTINGS_QUERY}{landing_query}")
             }
         })
     }

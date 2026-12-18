@@ -27,7 +27,7 @@ use super::{
     HostSpaceInvitationSummary, HostSpaceMember, HostSpaceTransferLock, HostStore,
     MAX_PENDING_DIRECT_INVITATIONS, SpaceInvitationKind, SpaceInvitationLookup, SpaceLeave,
     StorePool, hash_token, normalize_email, normalize_invitation_label, normalize_username,
-    random_token, space_invitation_code_purpose, space_invitation_token, valid_compute_pool,
+    space_invitation_code_purpose, space_invitation_token, valid_compute_pool,
     validate_space_invitation_max_uses,
 };
 
@@ -38,7 +38,7 @@ const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, create
 /// The columns every `HostSpaceInvitation` read expects.
 const SPACE_INVITATION_COLUMNS: &str = "id, space_id, created_by, created_at, expires_at, \
      used_at, used_by, revoked_at, label, max_uses, use_count, token_hash, \
-     recipient_identifier, declined_at";
+     recipient_identifier, declined_at, landing_kind, landing_id";
 
 fn push_select_spaces(q: &mut Sql<'_>) {
     q.push("SELECT ")
@@ -2107,6 +2107,10 @@ impl HostStore {
     // -------------------------------------------------------------------------
 
     /// Creates one Space invitation and returns its bearer token once.
+    ///
+    /// The token is derived from the Deployment key and the new invitation's
+    /// identifier, so the database stores only its digest.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_space_invitation(
         &self,
         created_by: Id,
@@ -2114,9 +2118,22 @@ impl HostStore {
         ttl: Duration,
         label: Option<&str>,
         max_uses: u32,
+        landing_kind: Option<&str>,
+        landing_id: Option<Id>,
+        token_key: &[u8; 32],
     ) -> Result<(String, HostSpaceInvitation), HostError> {
         let (token, invitation) = self
-            .create_space_invitation_impl(created_by, space_id, ttl, label, max_uses, None)
+            .create_space_invitation_impl(
+                created_by,
+                space_id,
+                ttl,
+                label,
+                max_uses,
+                landing_kind,
+                landing_id,
+                None,
+                token_key,
+            )
             .await?;
         Ok((
             token.ok_or(HostError::Invitation("the invitation was not created"))?,
@@ -2135,6 +2152,8 @@ impl HostStore {
         ttl: Duration,
         label: Option<&str>,
         max_uses: u32,
+        landing_kind: Option<&str>,
+        landing_id: Option<Id>,
         requested_id: Option<Id>,
         token_key: &[u8; 32],
     ) -> Result<(Option<String>, HostSpaceInvitation), HostError> {
@@ -2144,11 +2163,15 @@ impl HostStore {
             ttl,
             label,
             max_uses,
-            requested_id.map(|id| (id, token_key)),
+            landing_kind,
+            landing_id,
+            requested_id,
+            token_key,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_space_invitation_impl(
         &self,
         created_by: Id,
@@ -2156,10 +2179,14 @@ impl HostStore {
         ttl: Duration,
         label: Option<&str>,
         max_uses: u32,
-        request: Option<(Id, &[u8; 32])>,
+        landing_kind: Option<&str>,
+        landing_id: Option<Id>,
+        requested_id: Option<Id>,
+        token_key: &[u8; 32],
     ) -> Result<(Option<String>, HostSpaceInvitation), HostError> {
         let label = normalize_invitation_label(label)?;
         let max_uses = validate_space_invitation_max_uses(max_uses)?;
+        let (landing_kind, landing_id) = normalize_invitation_landing(landing_kind, landing_id)?;
         let now = Timestamp::now().as_microseconds();
         let mut tx = self.begin_write().await?;
         let result = async {
@@ -2187,7 +2214,7 @@ impl HostStore {
             if exec.fetch_optional(allowed_q).await?.is_none() {
                 return Err(HostError::Invitation("the Space is no longer available"));
             }
-            if let Some((requested_id, _)) = request {
+            if let Some(requested_id) = requested_id {
                 let mut existing_q = exec.sql();
                 push_select_space_invitations(&mut existing_q);
                 existing_q.push(" WHERE id = ").bind(requested_id);
@@ -2198,6 +2225,8 @@ impl HostStore {
                         || invitation.label != label
                         || invitation.max_uses != max_uses
                         || invitation.kind != SpaceInvitationKind::Link
+                        || invitation.landing_kind.as_deref() != landing_kind
+                        || invitation.landing_id != landing_id
                     {
                         return Err(HostError::Invitation(
                             "the request_id was used for a different invitation",
@@ -2206,14 +2235,9 @@ impl HostStore {
                     return Ok((None, invitation));
                 }
             }
-            let (id, token) = match request {
-                Some((requested_id, token_key)) => {
-                    let token = space_invitation_token(token_key, requested_id)?;
-                    (requested_id, Some(token))
-                }
-                None => (Id::new(), Some(random_token())),
-            };
-            let token_hash = hash_token(token.as_deref().unwrap_or_default());
+            let id = requested_id.unwrap_or_default();
+            let token = space_invitation_token(token_key, id)?;
+            let token_hash = hash_token(&token);
             let expires_at = now
                 .checked_add(i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX))
                 .ok_or(HostError::Invitation("the invitation lifetime is too long"))?;
@@ -2222,7 +2246,7 @@ impl HostStore {
                 .push(
                     "INSERT INTO space_invitations \
                      (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at, \
-                      label, max_uses, use_count) \
+                      label, max_uses, use_count, landing_kind, landing_id) \
                      VALUES (",
                 )
                 .bind(id)
@@ -2240,10 +2264,14 @@ impl HostStore {
                 .bind(label.as_deref())
                 .push(", ")
                 .bind(i64::from(max_uses))
-                .push(", 0)");
+                .push(", 0, ")
+                .bind(landing_kind)
+                .push(", ")
+                .bind(landing_id)
+                .push(")");
             exec.execute(insert).await?;
             Ok((
-                token,
+                Some(token),
                 HostSpaceInvitation {
                     id,
                     space_id,
@@ -2259,6 +2287,8 @@ impl HostStore {
                     recipient: None,
                     declined_at: None,
                     kind: SpaceInvitationKind::Link,
+                    landing_kind: landing_kind.map(str::to_owned),
+                    landing_id,
                 },
             ))
         }
@@ -2309,6 +2339,8 @@ impl HostStore {
                     recipient: invitation.recipient,
                     declined_at: invitation.declined_at,
                     kind: invitation.kind,
+                    landing_kind: invitation.landing_kind,
+                    landing_id: invitation.landing_id,
                 })
             })
             .collect()
@@ -2533,6 +2565,8 @@ impl HostStore {
                 recipient: Some(recipient.to_owned()),
                 declined_at: None,
                 kind: SpaceInvitationKind::Direct,
+                landing_kind: None,
+                landing_id: None,
             })
         }
         .await;
@@ -2561,7 +2595,7 @@ impl HostStore {
         q.push(
             "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
                     i.used_by, i.revoked_at, i.label, i.max_uses, i.use_count, i.token_hash, \
-                    i.recipient_identifier, i.declined_at, \
+                    i.recipient_identifier, i.declined_at, i.landing_kind, i.landing_id, \
                     s.name AS space_name, s.address AS space_address, \
                     a.display_name AS inviter_display_name, a.username AS inviter_username, \
                     a.email AS inviter_email \
@@ -2637,6 +2671,29 @@ impl HostStore {
             .map_err(Into::into)
     }
 
+    /// Returns the stored digest of one invitation's bearer token, if it has
+    /// one. A direct invitation has none.
+    pub async fn space_invitation_token_hash(
+        &self,
+        invitation_id: Id,
+    ) -> Result<Option<[u8; 32]>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push("SELECT token_hash FROM space_invitations WHERE id = ")
+            .bind(invitation_id);
+        let Some(row) = exec.fetch_optional(q).await? else {
+            return Ok(None);
+        };
+        let Some(bytes) = row.get_opt_bytes("token_hash")? else {
+            return Ok(None);
+        };
+        bytes
+            .try_into()
+            .map(Some)
+            .map_err(|_| HostError::Invalid("the invitation token is malformed".to_owned()))
+    }
+
     /// Returns one unused, unexpired invitation to an active Space without
     /// exposing its bearer token.
     pub async fn live_space_invitation(
@@ -2651,7 +2708,7 @@ impl HostStore {
         q.push(
             "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
                     i.used_by, i.revoked_at, i.label, i.max_uses, i.use_count, i.token_hash, \
-                    i.recipient_identifier, i.declined_at \
+                    i.recipient_identifier, i.declined_at, i.landing_kind, i.landing_id \
              FROM space_invitations i \
              JOIN host_spaces s ON s.id = i.space_id AND s.status = 'active' \
              WHERE i.token_hash = ",
@@ -3589,6 +3646,20 @@ impl HostStore {
                 Ok(transaction)
             }
         }
+    }
+}
+
+/// Validates that a landing target is either absent or a named container pair.
+fn normalize_invitation_landing(
+    landing_kind: Option<&str>,
+    landing_id: Option<Id>,
+) -> Result<(Option<&str>, Option<Id>), HostError> {
+    match (landing_kind, landing_id) {
+        (None, None) => Ok((None, None)),
+        (Some(kind @ ("board" | "group")), Some(id)) => Ok((Some(kind), Some(id))),
+        _ => Err(HostError::Invitation(
+            "the invitation landing target is invalid",
+        )),
     }
 }
 

@@ -671,3 +671,233 @@ pub(super) fn inactive_member_context<'a>(space: &'a TestSpace) -> CommandContex
         ..space.context()
     }
 }
+
+/// Builds the Run log a management or presentation handler reads.
+pub(super) fn run_log_for<'a>(
+    space: &'a TestSpace,
+    (owner, bot, chat, run): (Id, Id, Id, Id),
+) -> neha_bot::run::RunLog<'a> {
+    let pending = {
+        let state = space.plane.state.read().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    let deps = space.deps();
+    neha_bot::run::RunLog {
+        plane: deps.plane.as_ref(),
+        deps,
+        bot,
+        acting: owner,
+        run,
+        chat,
+        cwd: None,
+        access: pending.access,
+        cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
+        attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        parts: neha_bot::run::PromptParts {
+            bot_name: pending.bot.name.clone(),
+            bot,
+            chat,
+            run,
+            acting: owner,
+            skills: String::new(),
+            unavailable_mcps: Vec::new(),
+            prerequisite_evidence: HashMap::new(),
+            runtime: space.plane.bot_runtime.clone(),
+        },
+        history_cursors: Vec::new(),
+    }
+}
+
+/// Records a Primary Bot's owned Bot, private Chat, and started Run.
+///
+/// Returns the Run tuple and the extra Members' identifiers in order.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn primary_bot_fixture(
+    space: &TestSpace,
+    owner: Id,
+    owner_name: &str,
+    is_admin: bool,
+    members: &[(&str, bool)],
+) -> (Id, Id, Id, Id, Vec<Id>) {
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let mut drafts = vec![EventDraft::new(
+        EventKind::UserJoined,
+        Author::User(owner),
+        json!({"display_name": owner_name, "is_admin": is_admin}),
+    )];
+    let mut member_ids = Vec::new();
+    for (name, admin) in members {
+        let id = Id::new();
+        member_ids.push(id);
+        drafts.push(EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(id),
+            json!({"display_name": name, "is_admin": admin}),
+        ));
+    }
+    drafts.extend([
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+        )
+        .acting(owner),
+    ]);
+    space
+        .record(Id::new(), "primary-bot-fixture", drafts, json!({}))
+        .await;
+    (owner, bot, chat, run, member_ids)
+}
+
+/// Starts another Run of the same Bot and Chat.
+pub(super) async fn seed_run(space: &TestSpace, owner: Id, bot: Id, chat: Id) -> Id {
+    let run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    run
+}
+
+/// Records one standalone Board owned by `owner`, optionally granted to Users.
+pub(super) async fn seed_board(
+    space: &TestSpace,
+    owner: Id,
+    name: &str,
+    grants: &[(Id, &str)],
+) -> Id {
+    let board = Id::new();
+    let mut drafts = vec![EventDraft::new(
+        EventKind::BoardCreated,
+        Author::User(owner),
+        json!({
+            "board": board,
+            "owner": owner,
+            "name": name,
+            "standalone": true,
+            "claimants": [],
+            "tags": [],
+        }),
+    )];
+    for (user, role) in grants {
+        drafts.push(EventDraft::new(
+            EventKind::BoardGrantSet,
+            Author::User(owner),
+            json!({
+                "board": board,
+                "principal": {"kind": "user", "id": user},
+                "role": role,
+            }),
+        ));
+    }
+    space
+        .record(Id::new(), "seed-board", drafts, json!({}))
+        .await;
+    board
+}
+
+/// Records one Group owned by `owner`, optionally granted to Users.
+pub(super) async fn seed_group(
+    space: &TestSpace,
+    owner: Id,
+    name: &str,
+    grants: &[(Id, &str)],
+) -> Id {
+    let group = Id::new();
+    let mut drafts = vec![EventDraft::new(
+        EventKind::GroupCreated,
+        Author::User(owner),
+        json!({"group": group, "owner": owner, "name": name}),
+    )];
+    for (user, role) in grants {
+        drafts.push(EventDraft::new(
+            EventKind::GroupGrantSet,
+            Author::User(owner),
+            json!({
+                "group": group,
+                "principal": {"kind": "user", "id": user},
+                "role": role,
+            }),
+        ));
+    }
+    space
+        .record(Id::new(), "seed-group", drafts, json!({}))
+        .await;
+    group
+}

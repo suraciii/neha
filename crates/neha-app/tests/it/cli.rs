@@ -4660,6 +4660,214 @@ async fn a_chat_send_follows_every_resumed_target() {
     space.abort();
 }
 
+// The Cards a Run stages (an invitation from `space_create_invite`, a step
+// handed back by `present_action`) are their own Messages under the Run,
+// written before a cardless final reply; a terminal lists them under the
+// reply text: where to open in the app and the CLI commands that reach the
+// same place, and for an invitation the commands that manage it, never its
+// link.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_send_prints_the_staged_cards_as_cli_steps() {
+    use neha::surface::CommandCall;
+
+    let bot = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let key_run = neha::id::Id::new();
+    let key_reply = neha::id::Id::new();
+    let key_card = neha::id::Id::new();
+    let invite_run = neha::id::Id::new();
+    let invite_reply = neha::id::Id::new();
+    let invite_card = neha::id::Id::new();
+    let other_run = neha::id::Id::new();
+    let invitation = neha::id::Id::new();
+    let board = neha::id::Id::new();
+    // Each Run's queue cursor; the CLI reads the Run's Messages after it.
+    let key_seq = neha::seq::Seq::from_i64(10).expect("a cursor");
+    let invite_seq = neha::seq::Seq::from_i64(20).expect("a cursor");
+    let key_card_view = serde_json::json!({
+        "kind": "action",
+        "input": {
+            "target": {"kind": "settings", "section": "models"},
+            "label": "Add your key",
+            "description": "then I continue",
+        },
+    });
+    let invite_card_view = serde_json::json!({
+        "kind": "invitation",
+        "input": {
+            "invitation_id": invitation,
+            "created_by": neha::id::Id::new(),
+            "max_uses": 1,
+            "expires_at": 1_800_000_000_000_000_i64,
+            "landing_kind": "board",
+            "landing_id": board,
+            "landing_title": "Launch",
+            "label": "For Li",
+        },
+    });
+
+    /// One Message of a Run, as the record stores it: the Run id is set and
+    /// the Message carries the Run's Card or its final text.
+    fn run_message(
+        message: neha::id::Id,
+        run: neha::id::Id,
+        text: &str,
+        card: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let mut view = message_view(message, text);
+        view["run"] = serde_json::json!(run);
+        if let Some(card) = card {
+            view["card"] = card;
+        }
+        view
+    }
+
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::MessageSend(send) => {
+            let run = if send.text.contains("key") {
+                key_run
+            } else {
+                invite_run
+            };
+            Ok(serde_json::json!({
+                "message": neha::id::Id::new(),
+                "sender": neha::id::Id::new(),
+                "targets": [
+                    {"kind": "answered", "bot": bot, "run": run, "question": neha::id::Id::new()},
+                ],
+            }))
+        }
+        CommandCall::RunShow { run } => {
+            let (reply, seq) = if run == key_run {
+                (key_reply, key_seq)
+            } else {
+                (invite_reply, invite_seq)
+            };
+            let mut view = finished_run_view(run, reply);
+            view["seq"] = serde_json::json!(seq.to_string());
+            Ok(view)
+        }
+        CommandCall::ChatRead { message, from, .. }
+        | CommandCall::ConversationRead { message, from, .. } => {
+            match (message, from) {
+                // The final reply is read by id and carries no Card.
+                (Some(id), None) if id == key_reply => Ok(serde_json::json!({
+                    "messages": [run_message(key_reply, key_run, "I paused here.", None)],
+                    "has_more": false,
+                })),
+                (Some(id), None) if id == invite_reply => Ok(serde_json::json!({
+                    "messages": [run_message(invite_reply, invite_run, "", None)],
+                    "has_more": false,
+                })),
+                // The Run's own Messages, read after its start cursor: another
+                // Run's Message and the User's Message sit among them.
+                (None, Some(seq)) if seq == key_seq => Ok(serde_json::json!({
+                    "messages": [
+                        message_view(neha::id::Id::new(), "key"),
+                        run_message(other_run, other_run, "", Some(key_card_view.clone())),
+                        run_message(key_card, key_run, "", Some(key_card_view.clone())),
+                        run_message(key_reply, key_run, "I paused here.", None),
+                        message_view(neha::id::Id::new(), "thanks"),
+                    ],
+                    "has_more": false,
+                })),
+                (None, Some(seq)) if seq == invite_seq => Ok(serde_json::json!({
+                    "messages": [
+                        run_message(invite_card, invite_run, "", Some(invite_card_view.clone())),
+                        run_message(invite_reply, invite_run, "", None),
+                    ],
+                    "has_more": false,
+                })),
+                (message, from) => Err((
+                    neha::error::ErrorCode::InvalidArgument,
+                    format!("the fake Space did not expect a read of {message:?} from {from:?}"),
+                )),
+            }
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+
+    let output = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat.to_string(), "key"],
+    );
+    assert!(
+        output.contains(
+            "I paused here.\n  Action: Add your key (then I continue) — open Settings → Models in Neha, or run: neha provider list / neha model list"
+        ),
+        "{output}"
+    );
+    assert_eq!(
+        output.matches("  Action: ").count(),
+        1,
+        "another Run's Card is not this reply's: {output}"
+    );
+
+    // A cardless, textless reply still lists the staged invitation, and an
+    // invitation never shows a link.
+    let output = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat.to_string(), "invite"],
+    );
+    let line = output
+        .lines()
+        .find(|line| line.contains("Invitation "))
+        .unwrap_or_else(|| panic!("the invitation Card prints a line:\n{output}"));
+    assert!(
+        line.starts_with(&format!(
+            "  Invitation {invitation} for Board \"Launch\", label \"For Li\", expires "
+        )),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(&format!(
+            "manage with: neha invitation list / neha invitation link {invitation} / neha invitation revoke {invitation}"
+        )),
+        "{line}"
+    );
+    assert!(!output.contains("space-invite#"), "{output}");
+    assert!(
+        !output.lines().any(|line| line.trim().is_empty()),
+        "a Card-only reply prints no blank line: {output:?}"
+    );
+    // A Group send reads the same Run page through the Conversation.
+    let group = neha::id::Id::new();
+    let output = run(
+        &home,
+        &credential,
+        &["chat", "send", "--group", &group.to_string(), "key"],
+    );
+    assert!(
+        output
+            .contains("  Action: Add your key (then I continue) — open Settings → Models in Neha"),
+        "{output}"
+    );
+
+    // Every reply read its Run's Messages once, from the Run's start cursor.
+    let page_reads = commands
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                CommandCall::ChatRead { from: Some(_), .. }
+                    | CommandCall::ConversationRead { from: Some(_), .. }
+            )
+        })
+        .count();
+    assert_eq!(page_reads, 3, "one Run-page read per reply: {commands:?}");
+    space.abort();
+}
+
 // A terminal answers a Bot's takeover request: the Card's sentence, then
 // `n`, which the CLI sends as a declined decision, and the run continues.
 #[tokio::test(flavor = "multi_thread")]
@@ -4713,8 +4921,10 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
                     serde_json::json!({"run": run, "user": neha::id::Id::new(), "status": "declined"}),
                 )
             }
-            CommandCall::ChatRead { message, .. } => {
-                assert_eq!(message, Some(reply));
+            CommandCall::ChatRead {
+                message: Some(id), ..
+            } => {
+                assert_eq!(id, reply);
                 Ok(serde_json::json!({
                     "messages": [message_view(
                         reply,
@@ -4722,6 +4932,10 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
                     )],
                     "has_more": false,
                 }))
+            }
+            // The Run staged no Card before its reply.
+            CommandCall::ChatRead { message: None, .. } => {
+                Ok(serde_json::json!({"messages": [], "has_more": false}))
             }
             other => Err((
                 neha::error::ErrorCode::InvalidArgument,
@@ -4810,8 +5024,10 @@ async fn a_run_waiting_for_control_keeps_following() {
                     Ok(finished_run_view(run, reply))
                 }
             }
-            CommandCall::ChatRead { message, .. } => {
-                assert_eq!(message, Some(reply));
+            CommandCall::ChatRead {
+                message: Some(id), ..
+            } => {
+                assert_eq!(id, reply);
                 Ok(serde_json::json!({
                     "messages": [message_view(
                         reply,
@@ -4819,6 +5035,10 @@ async fn a_run_waiting_for_control_keeps_following() {
                     )],
                     "has_more": false,
                 }))
+            }
+            // The Run staged no Card before its reply.
+            CommandCall::ChatRead { message: None, .. } => {
+                Ok(serde_json::json!({"messages": [], "has_more": false}))
             }
             other => Err((
                 neha::error::ErrorCode::InvalidArgument,

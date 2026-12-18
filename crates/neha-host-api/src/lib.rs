@@ -10,6 +10,7 @@ pub mod providers;
 pub mod routes;
 pub mod store;
 
+use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -109,6 +110,20 @@ pub struct SpaceInvitationInfo {
     pub inviter: String,
     /// The role the invitation grants.
     pub role: String,
+    /// The kind of container the invitation lands its recipient in, when the
+    /// target still exists and is readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub landing_kind: Option<String>,
+    /// The container the invitation lands its recipient in, when the target
+    /// still exists and is readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub landing_id: Option<Id>,
+    /// The readable title of the landing target, when it still exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub landing_title: Option<String>,
 }
 
 /// Resolved Deployment admission settings.

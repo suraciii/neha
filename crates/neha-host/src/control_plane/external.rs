@@ -183,6 +183,18 @@ fn refusal_page(invite: Option<&str>, space_invite: Option<&str>) -> &'static st
     }
 }
 
+/// Reads the invitation metadata one external registration carries into its
+/// Space entry, propagating storage failures before any commit.
+async fn read_space_invitation_for_registration(
+    store: &HostStore,
+    space_invite: &str,
+) -> Result<Option<HostSpaceInvitation>, &'static str> {
+    store
+        .space_invitation(space_invite)
+        .await
+        .map_err(|_| "failed")
+}
+
 impl ControlPlane {
     /// Refuses external sign-in on a deployment that cannot offer it.
     ///
@@ -833,6 +845,9 @@ impl ControlPlane {
             return Ok(self.signed_in(account, token, pending, headers));
         }
         if let Some(space_invite) = pending.space_invite.as_deref() {
+            // A failed invitation read must abort before the Account and
+            // Membership commit so a retry can still deliver the landing.
+            let invitation = read_space_invitation_for_registration(store, space_invite).await?;
             let (account, session, space_id) = store
                 .register_space_account(
                     space_invite,
@@ -850,7 +865,9 @@ impl ControlPlane {
             // handoff: a Space subdomain opens the Account there, and a name
             // collision sends the User back to the invitation page that can
             // change it.
-            let joined = self.enter_joined_space(&account, &session, space_id).await;
+            let joined = self
+                .enter_joined_space(&account, &session, space_id, invitation.as_ref())
+                .await;
             // A joined Space opens directly when the Desktop asked for the
             // approval page, but a provisioning refusal still needs the
             // invitation page that can change the display name.
@@ -910,17 +927,35 @@ impl ControlPlane {
         account: &HostAccount,
         session: &HostSession,
         space_id: Id,
+        invitation: Option<&HostSpaceInvitation>,
     ) -> Option<String> {
         let control = self.space_control().ok()?;
         if !self.proxy.deployment().is_cluster() {
             let space = self.store.space(space_id).await.ok().flatten()?;
             control.ensure_space_open(&space.address).await.ok()?;
         }
+        let inviter_subject =
+            invitation.map(|invitation| self.subject(invitation.space_id, invitation.created_by));
         match control
-            .enter_space_named(account, session, space_id, None)
+            .enter_space_from_invitation(
+                account,
+                session,
+                space_id,
+                None,
+                invitation.map(|invitation| invitation.id),
+                invitation.and_then(|invitation| invitation.landing_kind.as_deref()),
+                invitation.and_then(|invitation| invitation.landing_id),
+                inviter_subject.as_deref(),
+            )
             .await
         {
-            Ok(url) => Some(url),
+            Ok(url) => {
+                if let Some(invitation) = invitation {
+                    self.record_invitation_accepted(space_id, account.id, invitation.id)
+                        .await;
+                }
+                Some(url)
+            }
             Err(error) => {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -1147,4 +1182,34 @@ fn decode_binding(encoded: &str) -> [u8; 32] {
 /// The deployment's wall clock in Unix microseconds.
 fn auth_state_now() -> i64 {
     neha::auth_state::unix_micros_now()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection as _;
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    #[tokio::test]
+    async fn a_registration_invitation_read_error_is_propagated_not_dropped() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path()).await.expect("a store");
+        let database = directory.path().join("host").join(store::DATABASE_FILE);
+        let options = SqliteConnectOptions::new().filename(&database);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("a separate connection");
+        sqlx::query("DROP TABLE space_invitations")
+            .execute(&mut connection)
+            .await
+            .expect("drop the invitation table");
+        drop(connection);
+        assert!(
+            matches!(
+                read_space_invitation_for_registration(&store, "a-token").await,
+                Err("failed")
+            ),
+            "an unreadable invitation must fail before registration commits"
+        );
+    }
 }

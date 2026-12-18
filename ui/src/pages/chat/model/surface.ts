@@ -28,7 +28,9 @@ import type {
   User,
   VaultEntry,
 } from "@/shared/api";
+import type { ActionTarget } from "@/shared/lib/actionTarget";
 import type { ProviderPreviewInput } from "@/shared/ui/ProviderConnectForm";
+import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry } from "./panels";
 import type { ChatRuntime } from "./runtime";
 import type { ChatSetter, ChatState, DigestCardState } from "./store";
@@ -118,6 +120,13 @@ export interface ChatShellPorts {
     // Opens the Space's on-demand waiting sheet from the Primary Bot's one
     // digest card.
     onOpenAttentionSheet: () => void;
+    // Moves when the record reports an invitation or member change.
+    peopleEvents: Accessor<number>;
+    // Opens one action Card's navigation target.
+    onOpenAction: (target: ActionTarget) => Promise<string | null> | string | null;
+    // A Group's Members sheet opened from outside the Chat.
+    groupMembersRequest: Accessor<GroupMembersRequest | null>;
+    clearGroupMembersRequest: () => void;
   };
 }
 

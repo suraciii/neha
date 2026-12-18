@@ -14,6 +14,7 @@ import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
+import { requestComputerAdd } from "../../model/settings";
 import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
 import { createComputersSectionState } from "./sectionState";
@@ -1166,7 +1167,33 @@ describe("ComputersSection confirmations", () => {
     expect(view.container.textContent).toContain("neha computer run");
     press(view.getByRole("button", { name: "Copy command" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(command));
-    await waitFor(() => expect(view.getByRole("status").textContent).toBe("Command copied"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".command-snippet__status")?.textContent).toBe(
+        "Command copied",
+      ),
+    );
+
+    // The Space's address stays one press away beside the pairing command.
+    expect(view.container.querySelector(".computers-add__address-value")?.textContent).toBe(
+      location.origin,
+    );
+    const writeTextAgain = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextAgain },
+    });
+    press(view.getByRole("button", { name: "Copy Space address" }));
+    await waitFor(() => expect(writeTextAgain).toHaveBeenCalledWith(location.origin));
+  });
+
+  it("opens the add flow once for a navigation request", async () => {
+    requestComputerAdd();
+    const view = renderSection();
+    await waitFor(() => expect(view.container.querySelector(".computers-add")).toBeTruthy());
+    // The choice stays open; a later render without a request starts at the list.
+    view.unmount();
+    const next = renderSection();
+    expect(next.container.querySelector(".computers-add")).toBeNull();
   });
 
   it("reports Connected only after the shell finishes the transaction", async () => {

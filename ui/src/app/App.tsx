@@ -48,11 +48,13 @@ import {
   emptyChatState,
   RunDetailsView,
 } from "@/pages/chat";
-import { LibraryPage } from "@/pages/library";
+import { clearPendingPluginFocus, LibraryPage, requestPluginFocus } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
 import {
+  clearComputerAddRequest,
   emptySettingsState,
   mergeEntries,
+  requestComputerAdd,
   SettingsPage,
   type SettingsState,
 } from "@/pages/settings";
@@ -91,9 +93,11 @@ import {
 } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
 import { t, useCatalog } from "@/shared/i18n";
+import { type ActionTarget, parseActionDsl } from "@/shared/lib/actionTarget";
 import { computerDisplayName } from "@/shared/lib/computerIdentity";
 import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/shared/lib/deploymentMode";
 import { messageFor } from "@/shared/lib/errors";
+import { parseLandingQuery } from "@/shared/lib/landingTarget";
 import { browserLocation, createHistoryDialog, isConsoleAddress } from "@/shared/lib/navigation";
 import {
   browserConnectHintApplies,
@@ -440,12 +444,17 @@ export default function App() {
     boardOpenings,
     board,
     boardTask,
+    navigationRevision,
     boardFocus,
     openBoard,
     openBoardTask,
     closeBoard,
     closeBoardTask,
     openGroupThread,
+    clearBoardFocus,
+    groupMembersRequest,
+    openGroupMembersRequest,
+    clearGroupMembersRequest,
     peopleEvents,
     providerEvents,
     computerEvents,
@@ -459,6 +468,7 @@ export default function App() {
     screen,
     screenOf,
     openSettings,
+    openSettingsLink,
     closeSettings,
     leaveSettingsTo,
     openSearch,
@@ -481,6 +491,91 @@ export default function App() {
   // it so the sheet's fields start from that Group.
   const [groupSettings, setGroupSettings] = createSignal<Group | null>(null);
   const allBoards = () => [...boards.active(), ...boards.archived()];
+  // A navigation token and the route snapshot it was taken at let an async
+  // target drop its result once the reader has moved on. Every action and
+  // session reset advances the generation; any route, surface, dialog, or
+  // active conversation change also changes the snapshot.
+  let navigationGeneration = 0;
+  let appDisposed = false;
+  let remoteAccessCall: Promise<string | null> | null = null;
+  function navigationSnapshot(): string {
+    const current = screen();
+    return [
+      String(navigationRevision()),
+      current.chat ?? "",
+      current.view,
+      current.pluginsTab ?? "",
+      current.settings ? "1" : "0",
+      current.search ? "1" : "0",
+      current.section ?? "",
+      current.bot ?? "",
+      current.board ?? "",
+      current.boardTask ?? "",
+    ].join("\u0000");
+  }
+  function beginNavigation(): number {
+    navigationGeneration += 1;
+    clearGroupMembersRequest();
+    return navigationGeneration;
+  }
+  function navigationChrome(): string {
+    const current = screen();
+    return [
+      String(navigationRevision()),
+      current.pluginsTab ?? "",
+      current.settings ? "1" : "0",
+      current.search ? "1" : "0",
+      current.section ?? "",
+      current.bot ?? "",
+      current.board ?? "",
+      current.boardTask ?? "",
+    ].join("\u0000");
+  }
+  function navigationStillCurrent(token: number, baseline: string): boolean {
+    return (
+      !appDisposed &&
+      token === navigationGeneration &&
+      navigationSnapshot() === baseline &&
+      shellState.account !== null &&
+      shellState.workspace === "ready"
+    );
+  }
+  // Pending one-shot focus and add requests belong to one signed-in surface;
+  // leaving that surface or the session drops them instead of replaying later.
+  createEffect(
+    () => settingsOpen(),
+    (open, previous) => {
+      if (previous === true && !open) {
+        clearPendingPluginFocus();
+        clearComputerAddRequest();
+      }
+    },
+  );
+  createEffect(
+    () => view(),
+    (next, previous) => {
+      if (previous === "plugins" && next !== "plugins") clearPendingPluginFocus();
+    },
+  );
+  // A Members-sheet request belongs to the Group active when it is consumed.
+  // If the reader moves to another Chat first, drop the stale request instead
+  // of opening it on a later return to that Group.
+  createEffect(
+    () => {
+      const request = groupMembersRequest();
+      if (!request) return null;
+      return {
+        request: request.request,
+        group: request.group,
+        active: chatState.activeGroup?.id ?? null,
+        onSurface: view() === "chats" && !settingsOpen() && !searchOpen(),
+      };
+    },
+    (pending) => {
+      if (pending === null) return;
+      if (pending.active !== pending.group || !pending.onSurface) clearGroupMembersRequest();
+    },
+  );
   const boardSummaries = () => {
     const summaries: Record<string, { working: boolean; openCount: number }> = {};
     for (const known of allBoards()) {
@@ -739,7 +834,15 @@ export default function App() {
     chatRuntime,
     isMobile,
     restoreScreen,
-    resetRoute: () => route.reset(),
+    resetRoute: () => {
+      navigationGeneration += 1;
+      clearGroupMembersRequest();
+      clearBoardFocus();
+      clearPendingPluginFocus();
+      clearComputerAddRequest();
+      remoteAccessCall = null;
+      route.reset();
+    },
     resetBoards: () => {
       setNewBoardOpen(false);
       boards.reset();
@@ -1194,6 +1297,37 @@ export default function App() {
     route.openSettingsLink(section);
   });
 
+  // An invite landing or a WeChat deep link opens its target once the signed-in
+  // workspace has loaded, then strips the one-shot query so a reload never
+  // replays it. A missing or unauthorized target stays quietly at the root.
+  let startupTargetRead = false;
+  createTrackedEffect(() => {
+    if (startupTargetRead) return;
+    if (!ready() || session.offline() || hostFallback()) return;
+    if (shellState.workspace !== "ready" || shellState.account === null) return;
+    if (pendingDeviceCode() !== undefined || connectPair() !== undefined) return;
+    const params = new URLSearchParams(location.search);
+    const landing = params.get("landing");
+    const action = params.get("action");
+    if (landing === null && action === null) return;
+    startupTargetRead = true;
+    params.delete("landing");
+    params.delete("action");
+    const rest = params.toString();
+    history.replaceState(
+      history.state,
+      "",
+      `${location.pathname}${rest === "" ? "" : `?${rest}`}${location.hash}`,
+    );
+    const target = parseLandingQuery(landing);
+    if (target !== null) {
+      void openLandingTarget(target);
+      return;
+    }
+    const parsed = action === null ? null : parseActionDsl(action);
+    if (parsed !== null) void openActionTarget(parsed);
+  });
+
   // The address bar names the entry the page shows. Reading it on every
   // history change keeps Back, Forward and a refresh on the page it names.
   function syncEntryRoute(): void {
@@ -1248,6 +1382,13 @@ export default function App() {
 
   onCleanup(() => {
     computersGeneration += 1;
+    appDisposed = true;
+    navigationGeneration += 1;
+    remoteAccessCall = null;
+    clearGroupMembersRequest();
+    clearBoardFocus();
+    clearPendingPluginFocus();
+    clearComputerAddRequest();
     chatRuntime.dispose();
     void commands.close();
     window.removeEventListener("popstate", readDeviceRouteIntoState);
@@ -1581,6 +1722,159 @@ export default function App() {
   async function openTask(task: TaskView) {
     await openTaskTarget(task.group, task.task, task.thread);
   }
+
+  // Opens a Board named by an action Card or an invite landing. A Board the
+  // loaded list does not name yet is confirmed through `board_show` first, so
+  // an unreadable or missing target leaves the page where it was.
+  async function openBoardTarget(
+    boardId: string,
+    options: { share?: boolean; quiet?: boolean } = {},
+  ): Promise<string | null> {
+    const token = beginNavigation();
+    const baseline = navigationSnapshot();
+    // An already-open Board keeps its Thread when a share or view target lands
+    // on it, so the Card that opened the sheet stays reachable.
+    const opened = board() === boardId ? boardTask() : null;
+    const focus = {
+      ...(options.share === true ? { openShare: true } : {}),
+      ...(opened === null ? {} : { task: opened }),
+    };
+    const hasFocus = Object.keys(focus).length > 0;
+    if (allBoards().some((known) => known.board === boardId)) {
+      openBoard(boardId, hasFocus ? { focus } : undefined);
+      return null;
+    }
+    try {
+      const shown = await commands.command("board_show", { board: boardId });
+      if (!navigationStillCurrent(token, baseline)) return null;
+      if (shown && shown.standalone !== false) {
+        openBoard(shown.board ?? boardId, hasFocus ? { focus } : undefined);
+        return null;
+      }
+    } catch {
+      // A move made while the read was in flight owns the screen now.
+      if (!navigationStillCurrent(token, baseline)) return null;
+    }
+    return options.quiet === true ? null : t("action.targetUnavailable");
+  }
+
+  // Opens a Group named by an action Card or an invite landing. Opening the
+  // Members sheet requests it from the route after the Group is active, so an
+  // already-open Group still responds.
+  async function openGroupTarget(
+    groupId: string,
+    options: { members?: boolean; quiet?: boolean } = {},
+  ): Promise<string | null> {
+    const group = chatState.groups.find((known) => known.id === groupId);
+    if (!group) {
+      return options.quiet === true ? null : t("action.targetUnavailable");
+    }
+    clearGroupMembersRequest();
+    setView("chats");
+    remember({
+      chat: group.id,
+      view: "chats",
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+    });
+    const selected = selectGroup(group, null, null);
+    // The Chat store applies its active-Group switch in the same batch, so the
+    // baseline here records the surrounding route chrome and the check after
+    // the read asks that the Group on screen is still the one this target
+    // named. A later move to another Chat, Group, view, or dialog cancels it.
+    const token = beginNavigation();
+    const chrome = navigationChrome();
+    await selected;
+    if (
+      appDisposed ||
+      token !== navigationGeneration ||
+      chrome !== navigationChrome() ||
+      shellState.account === null ||
+      shellState.workspace !== "ready" ||
+      view() !== "chats" ||
+      chatState.activeGroup?.id !== group.id
+    ) {
+      return null;
+    }
+    if (options.members === true) openGroupMembersRequest(group.id);
+    return null;
+  }
+
+  // The desktop shell opens Local Remote Access in its own secure window. A
+  // refusal, rejection, or missing shell all answer with the same honest
+  // desktop-only reminder; a second click shares the pending call.
+  function openRemoteAccess(): Promise<string | null> {
+    if (remoteAccessCall !== null) return remoteAccessCall;
+    const bridge = spacePageBridge();
+    const open = bridge?.spaceOpenRemoteAccess;
+    if (bridge === null || typeof open !== "function") {
+      return Promise.resolve(t("action.remoteAccess.desktopOnly"));
+    }
+    let call!: Promise<string | null>;
+    call = (async () => {
+      try {
+        const answer = await Promise.resolve(open.call(bridge));
+        return answer?.ok === true ? null : t("action.remoteAccess.desktopOnly");
+      } catch {
+        return t("action.remoteAccess.desktopOnly");
+      } finally {
+        if (remoteAccessCall === call) remoteAccessCall = null;
+      }
+    })();
+    remoteAccessCall = call;
+    return call;
+  }
+
+  // Navigates one action Card or startup deep link. Every target only opens a
+  // surface or dialog; nothing here submits a write.
+  function openActionTarget(target: ActionTarget): Promise<string | null> | string | null {
+    beginNavigation();
+    switch (target.kind) {
+      case "settings": {
+        if (target.section === "account") {
+          const accountUrl = consoleUrl(deployment(), "account");
+          if (accountUrl !== null) {
+            browserLocation.assign(accountUrl);
+            return null;
+          }
+        }
+        if (target.add === true) requestComputerAdd();
+        openSettingsLink(target.section);
+        return null;
+      }
+      case "remote_access":
+        return openRemoteAccess();
+      case "plugins": {
+        if ("plugin" in target && target.plugin !== undefined) {
+          requestPluginFocus(target.plugin);
+          openPluginsTab("added");
+          return null;
+        }
+        openPluginsTab("tab" in target && target.tab !== undefined ? target.tab : "discover");
+        return null;
+      }
+      case "automations":
+        selectView("automations");
+        return null;
+      case "board":
+        return openBoardTarget(target.board_id, { share: target.open === "share" });
+      case "group":
+        return openGroupTarget(target.group_id, { members: target.open === "members" });
+    }
+  }
+
+  async function openLandingTarget(landing: {
+    kind: "board" | "group";
+    id: string;
+  }): Promise<void> {
+    if (landing.kind === "board") {
+      await openBoardTarget(landing.id, { quiet: true });
+    } else {
+      await openGroupTarget(landing.id, { quiet: true });
+    }
+  }
   // The shell's route carries the unified Plugins page.
   const librarySection = (): "plugins" | null => (view() === "plugins" ? "plugins" : null);
 
@@ -1701,6 +1995,10 @@ export default function App() {
         onOpenModelsSettings: openModelsSettings,
         onOpenApprovalsSettings: openApprovalsSettings,
         onOpenAttentionSheet: () => boardInbox.show(),
+        peopleEvents,
+        onOpenAction: openActionTarget,
+        groupMembersRequest,
+        clearGroupMembersRequest,
       },
     };
   };
@@ -2024,6 +2322,9 @@ export default function App() {
                               onOpenBoard={(known) => openBoard(known)}
                               onCloseBoard={closeBoard}
                               onOpenTask={(task) => void openTask(task)}
+                              peopleEvents={peopleEvents}
+                              onOpenAction={openActionTarget}
+                              onClearBoardFocus={clearBoardFocus}
                             />
                             <AutomationsPage
                               open={view() === "automations"}

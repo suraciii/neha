@@ -18,8 +18,8 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 56 baseline, which already writes Host schema 16 (matching this build).
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+// 56 baseline, which writes Host schema 16 while this build writes Host 17.
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
     CREATE TABLE IF NOT EXISTS space_entities \

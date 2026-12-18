@@ -1807,7 +1807,15 @@ mod remote_refresh_tests {
             .running
             .hosting
             .cp
-            .create_space_invitation_idempotent(&owner_account, space_key, Some("Remote"), 1, None)
+            .create_space_invitation_idempotent(
+                &owner_account,
+                space_key,
+                Some("Remote"),
+                1,
+                None,
+                None,
+                None,
+            )
             .await
             .expect("the remote invitation");
         assert!(

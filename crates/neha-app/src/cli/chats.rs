@@ -8,7 +8,11 @@ use clap::{ArgGroup, Subcommand};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use neha::id::Id;
 use neha::record::InFlightMode;
-use neha::record::{Author, GroupMemberRef, GroupPrincipal, GroupRole};
+use neha::record::{
+    ACTION_CARD_KIND, ActionCardInput, ActionTarget, Author, BoardOpen, GroupMemberRef, GroupOpen,
+    GroupPrincipal, GroupRole, INVITATION_CARD_KIND, InvitationCardReference, PluginsTab,
+    SettingsSection,
+};
 use neha::seq::Seq;
 use neha::surface::{
     CommandCall, DispatchTarget, GroupCreate, GroupUpdate, MessageSend, MessageSendResult,
@@ -1568,6 +1572,9 @@ fn read_rows(messages: &[MessageView], escape: bool) -> Vec<String> {
                 escape_text(&page)
             ));
         }
+        // An action or invitation Card is a step or invitation the reader
+        // must see, whichever path prints the rows.
+        rows.extend(card_rows(message, escape));
         if message.compacted.unwrap_or(false) {
             rows.push(COMPACTED_MARKER.to_owned());
         }
@@ -1589,6 +1596,194 @@ fn page_card(message: &MessageView) -> Option<(String, u64)> {
         input.get("page")?.as_str()?.to_owned(),
         input.get("version")?.as_u64()?,
     ))
+}
+
+/// The lines a Message's action or invitation Card adds under its text, so a
+/// terminal reader sees the step or invitation the app draws as a Card.
+///
+/// Both Cards are strict JSON; one that does not parse adds nothing rather
+/// than failing the read. Neither Card carries a link or token, so the lines
+/// name the commands that reach the same place instead.
+fn card_rows(message: &MessageView, escape: bool) -> Vec<String> {
+    let Some(card) = message.card.as_ref() else {
+        return Vec::new();
+    };
+    let Some(input) = card.input.as_ref() else {
+        return Vec::new();
+    };
+    let show = |text: &str| {
+        if escape {
+            escape_text(text)
+        } else {
+            text.to_owned()
+        }
+    };
+    match card.kind.as_str() {
+        ACTION_CARD_KIND => serde_json::from_value::<ActionCardInput>(input.clone())
+            .ok()
+            .map(|action| vec![format!("  Action: {}", action_hint(&action, &show))])
+            .unwrap_or_default(),
+        INVITATION_CARD_KIND => serde_json::from_value::<InvitationCardReference>(input.clone())
+            .ok()
+            .map(|invitation| vec![format!("  {}", invitation_hint(&invitation, &show))])
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// One action Card as the step it hands back: its label, where to open in the
+/// app, and the CLI commands that reach the same place.
+pub(super) fn action_hint(action: &ActionCardInput, show: &dyn Fn(&str) -> String) -> String {
+    let label = show(action.label.trim());
+    let label = match action
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|description| !description.is_empty())
+    {
+        Some(description) => format!("{label} ({})", show(description)),
+        None => label,
+    };
+    let (place, commands) = action_place(&action.target, show);
+    if commands.is_empty() {
+        format!("{label} — {place}.")
+    } else {
+        format!("{label} — {place}, or run: {commands}")
+    }
+}
+
+/// Where one action target opens in the app, and the CLI commands that reach
+/// the same place. Every command named here exists; a target the CLI cannot
+/// reach names the app alone.
+fn action_place(target: &ActionTarget, show: &dyn Fn(&str) -> String) -> (String, String) {
+    match target {
+        ActionTarget::Settings { section, add } => match section {
+            SettingsSection::Preferences => (
+                "open Settings → Preferences in Neha".to_owned(),
+                "neha preference show".to_owned(),
+            ),
+            SettingsSection::Models => (
+                "open Settings → Models in Neha".to_owned(),
+                "neha provider list / neha model list".to_owned(),
+            ),
+            SettingsSection::Computers if *add => (
+                "add a Computer under Settings → Computers in Neha".to_owned(),
+                "neha computer pair (this machine) / neha computer add <code>".to_owned(),
+            ),
+            SettingsSection::Computers => (
+                "open Settings → Computers in Neha".to_owned(),
+                "neha computer pair (this machine) / neha computer add <code>".to_owned(),
+            ),
+            SettingsSection::Channels => (
+                "open Settings → Channels in Neha".to_owned(),
+                "neha channel list / neha channel connect".to_owned(),
+            ),
+            SettingsSection::Approvals => (
+                "open Settings → Approvals in Neha".to_owned(),
+                "neha approval list / neha rule list".to_owned(),
+            ),
+            SettingsSection::Usage => (
+                "open Settings → Usage in Neha".to_owned(),
+                "neha usage me".to_owned(),
+            ),
+            SettingsSection::Vault => (
+                "open Settings → Vault in Neha".to_owned(),
+                "neha vault list".to_owned(),
+            ),
+            SettingsSection::Account => (
+                "open Account & security in Neha (Hosted: the Console at /console/account)"
+                    .to_owned(),
+                "neha whoami".to_owned(),
+            ),
+            SettingsSection::General => (
+                "open Settings → General in Neha".to_owned(),
+                "neha space info".to_owned(),
+            ),
+            SettingsSection::Members => (
+                "open Settings → Members in Neha".to_owned(),
+                "neha user list / neha invitation list".to_owned(),
+            ),
+        },
+        ActionTarget::RemoteAccess => (
+            "open Remote access in the Neha desktop app; the CLI cannot".to_owned(),
+            String::new(),
+        ),
+        ActionTarget::PluginsTab { tab } => match tab {
+            PluginsTab::Discover => (
+                "open Plugins → Discover in Neha".to_owned(),
+                "neha plugin browse".to_owned(),
+            ),
+            PluginsTab::Added => (
+                "open Plugins → Added in Neha".to_owned(),
+                "neha plugin list".to_owned(),
+            ),
+        },
+        ActionTarget::Plugin { plugin } => {
+            let plugin = show(plugin);
+            (
+                format!("open the Plugin {plugin} in Neha"),
+                format!("neha plugin show {plugin}"),
+            )
+        }
+        ActionTarget::Automations => (
+            "open Automations in Neha".to_owned(),
+            "neha standing-work list".to_owned(),
+        ),
+        ActionTarget::Board { board_id, open } => match open {
+            BoardOpen::View => (
+                format!("open Board {board_id} in Neha"),
+                format!("neha board show {board_id} / neha task list --board {board_id}"),
+            ),
+            BoardOpen::Share => (
+                format!("open Board {board_id} sharing in Neha"),
+                format!("neha board grant list {board_id}"),
+            ),
+        },
+        ActionTarget::Group { group_id, open } => match open {
+            GroupOpen::View => (
+                format!("open Group {group_id} in Neha"),
+                format!("neha group read {group_id}"),
+            ),
+            GroupOpen::Members => (
+                format!("open the members of Group {group_id} in Neha"),
+                format!("neha group show {group_id}"),
+            ),
+        },
+    }
+}
+
+/// One invitation Card as the invitation it names and the commands that
+/// manage it; the Card carries no link, so the line shows none.
+fn invitation_hint(invitation: &InvitationCardReference, show: &dyn Fn(&str) -> String) -> String {
+    let id = invitation.invitation_id;
+    let target = match (&invitation.landing_kind, &invitation.landing_title) {
+        (Some(kind), Some(title)) => {
+            let kind = match kind.as_str() {
+                "board" => "Board".to_owned(),
+                "group" => "Group".to_owned(),
+                other => show(other),
+            };
+            format!("for {kind} \"{}\"", show(title))
+        }
+        (Some(kind), None) => {
+            let target = invitation
+                .landing_id
+                .map(|id| format!(" {id}"))
+                .unwrap_or_default();
+            format!("for {}{target}", show(kind))
+        }
+        (None, _) => "to join this Space".to_owned(),
+    };
+    let label = invitation
+        .label
+        .as_deref()
+        .map(|label| format!(", label \"{}\"", show(label)))
+        .unwrap_or_default();
+    let expires = neha::time::Timestamp::from_microseconds(invitation.expires_at)
+        .map_or_else(|| "unknown".to_owned(), |at| at.to_string());
+    format!(
+        "Invitation {id} {target}{label}, expires {expires} — manage with: neha invitation list / neha invitation link {id} / neha invitation revoke {id}"
+    )
 }
 
 /// Formats one `neha group read` Thread row, falling back to the Thread id
@@ -1771,7 +1966,10 @@ fn is_one_component(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
-/// Reads the text of the Message a finished run replied with.
+/// Reads the text of the Message a finished run replied with, followed by the
+/// Cards the Run staged: an invitation or a handed-back step is its own
+/// Message under the same Run, written before the reply, and the app shows it
+/// in the stream, so a terminal lists it under the reply text.
 async fn reply_text(
     credential: &Credential,
     chat: Id,
@@ -1811,8 +2009,68 @@ async fn reply_text(
         .iter()
         .find(|message| message.id == reply)
         .with_context(|| format!("the reply Message {reply} is not in the Chat"))?;
+    // The reply itself carries no Card in practice; its rows come last so a
+    // Card that ever sits there is still shown once, after the staged ones.
+    let mut cards = Vec::new();
+    for staged in run_card_messages(credential, chat, run, group).await? {
+        cards.extend(card_rows(&staged, false));
+    }
+    cards.extend(card_rows(message, false));
+    if cards.is_empty() {
+        return Ok(message.text.clone());
+    }
+    let text = message.text.trim_end();
+    Ok(if text.is_empty() {
+        cards.join("\n")
+    } else {
+        format!("{text}\n{}", cards.join("\n"))
+    })
+}
 
-    Ok(message.text.clone())
+/// The Messages carrying a Card that one Run wrote before its reply, in
+/// order: read from the Run's start cursor within one page, so a Run whose
+/// own Messages fall outside that page lists no Card.
+async fn run_card_messages(
+    credential: &Credential,
+    chat: Id,
+    run: &RunShowResult,
+    group: bool,
+) -> Result<Vec<MessageView>> {
+    let limit = Some(neha::surface::MAX_MESSAGE_PAGE_LIMIT);
+    let page: MessagePage = if group {
+        client::command_typed(
+            credential,
+            CommandCall::ConversationRead {
+                conversation: chat,
+                from: Some(run.seq),
+                thread: run.thread_id,
+                before_seq: None,
+                limit,
+                roots_only: false,
+                message: None,
+            },
+        )
+        .await?
+    } else {
+        client::command_typed(
+            credential,
+            CommandCall::ChatRead {
+                chat,
+                from: Some(run.seq),
+                before_seq: None,
+                limit,
+                message: None,
+            },
+        )
+        .await?
+    };
+    Ok(page
+        .messages
+        .into_iter()
+        .filter(|message| {
+            message.run == Some(run.id) && Some(message.id) != run.reply && message.card.is_some()
+        })
+        .collect())
 }
 
 /// Prints a run's progress while the CLI waits for it to end.

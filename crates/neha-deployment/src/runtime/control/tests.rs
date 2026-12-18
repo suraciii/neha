@@ -1161,3 +1161,55 @@ async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
     fixture.cleanup().await;
 }
+
+#[tokio::test]
+async fn member_provision_forwards_invitation_landing_fields_to_the_owner_pod() {
+    let Some(fixture) = Fixture::open_isolated().await else {
+        return;
+    };
+    fixture
+        .seed_space(fixture.space, "control-space", fixture.account)
+        .await;
+    let owner = MockOwner::start(false).await;
+    fixture
+        .set_owner(Uuid::new_v4(), owner.authority(), 1)
+        .await;
+    let invitation_id = Id::new();
+    let board_id = Id::new();
+    let entry = crate::runtime::membership::InvitationEntry {
+        invitation_id: Some(invitation_id),
+        landing_kind: Some("board"),
+        landing_id: Some(board_id),
+        inviter_subject: Some("inviter-subject"),
+    };
+    fixture
+        .hosting
+        .deliver_member_provision_once(fixture.space, fixture.account, "Member", Some(entry))
+        .await
+        .expect("the Owner pod accepted the provision");
+    assert_eq!(
+        owner.state.calls.lock().unwrap().as_slice(),
+        [format!("{}/member-provision", fixture.space)]
+    );
+    let body: serde_json::Value = serde_json::from_str(
+        owner
+            .state
+            .bodies
+            .lock()
+            .unwrap()
+            .first()
+            .expect("the provision body"),
+    )
+    .expect("JSON body");
+    assert_eq!(
+        body["invitation_id"],
+        serde_json::json!(invitation_id.to_string())
+    );
+    assert_eq!(body["landing_kind"], serde_json::json!("board"));
+    assert_eq!(body["landing_id"], serde_json::json!(board_id.to_string()));
+    assert_eq!(
+        body["inviter_subject"],
+        serde_json::json!("inviter-subject")
+    );
+    fixture.cleanup().await;
+}

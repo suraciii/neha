@@ -1665,8 +1665,81 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
     let (fixture, operator) = fixture_with_operator(auth(provider)).await;
     set_registration_mode(&fixture, neha_host::RegistrationMode::InviteOnly).await;
     let space = default_space(&fixture).await;
-    let token = space_invitation_token(&fixture, &operator, space).await;
+    let (owner_account, owner_session) = fixture
+        .root_account(&operator)
+        .await
+        .expect("the Operator Session");
+    fixture
+        ._running
+        .hosting
+        .enter_space(&owner_account, &owner_session, space)
+        .await
+        .expect("enter the default Space");
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space)
+        .cloned()
+        .expect("the open default Space");
+    let owner_subject = fixture._running.hosting.cp.subject(space, owner_account.id);
+    let owner_local = runtime
+        .server
+        .identity
+        .delegated_account(neha_space::server::DELEGATED_ISSUER, &owner_subject)
+        .await
+        .expect("the local Owner")
+        .expect("the provisioned Owner");
+    let board: Id = super::execute_test_command(
+        &runtime.server,
+        &owner_local,
+        CommandCall::BoardCreate {
+            name: "Roadmap".to_owned(),
+            description: None,
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await
+    .expect("the Board")["board"]
+        .as_str()
+        .expect("a Board id")
+        .parse()
+        .expect("a Board identifier");
+    let (_, invitation) = fixture
+        ._running
+        .hosting
+        .cp
+        .create_space_invitation_idempotent(
+            &owner_account,
+            space,
+            Some("OIDC landing"),
+            1,
+            Some("board"),
+            Some(board),
+            Some("oidc-landing"),
+        )
+        .await
+        .expect("the landing invitation");
+    let token =
+        neha_host::store::space_invitation_token(&fixture._running.hosting.cp.key, invitation.id)
+            .expect("the derived token");
     let before = accounts(&fixture).await.len();
+    let notices_before = runtime
+        .server
+        .store
+        .events_from(neha::seq::Seq::ZERO, 1000)
+        .await
+        .expect("the Space Record")
+        .events
+        .iter()
+        .filter(|event| event.kind == neha::record::EventKind::InvitationChanged)
+        .count();
 
     let sign_in = begin_with_body(&fixture, &idp, json!({"space_invite": token})).await;
     idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
@@ -1680,9 +1753,27 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
     .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
+    assert!(
+        runtime
+            .server
+            .store
+            .events_from(neha::seq::Seq::ZERO, 1000)
+            .await
+            .expect("the Space Record")
+            .events
+            .iter()
+            .filter(|event| event.kind == neha::record::EventKind::InvitationChanged)
+            .count()
+            > notices_before,
+        "an external registration acceptance records an InvitationChanged notice"
+    );
     // The Account is already a Member, so it lands in the Space it joined,
-    // whose SingleOrigin origin is the deployment origin.
-    assert_eq!(location(&response), ORIGIN);
+    // whose SingleOrigin origin is the deployment origin, carrying the Board
+    // landing target the invitation named.
+    assert_eq!(
+        location(&response),
+        format!("{ORIGIN}/?landing=board%3A{board}")
+    );
     let cookie = signed_in_cookie(&response);
 
     let account = me(&fixture, &cookie).await;
@@ -1753,6 +1844,16 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
         .expect("the Space-local Account id")
         .parse()
         .expect("a valid Space-local Account id");
+    assert!(
+        runtime
+            .server
+            .state
+            .read()
+            .expect("the Space state")
+            .reads_board(board, space_account)
+            .is_some(),
+        "the OIDC acceptance grants the invitation's Board landing target"
+    );
 
     // The Space-local row names this Account's pairwise Subject, which is what
     // the Space authentication above matched on.

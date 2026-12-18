@@ -421,6 +421,9 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             Duration::from_secs(60),
             Some("For Member"),
             1,
+            None,
+            None,
+            &[9; 32],
         )
         .await
         .unwrap();
@@ -982,6 +985,8 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             Duration::from_secs(60),
             Some("retry"),
             1,
+            None,
+            None,
             Some(requested),
             &[9; 32],
         )
@@ -995,6 +1000,8 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             Duration::from_secs(60),
             Some("retry"),
             1,
+            None,
+            None,
             Some(requested),
             &[9; 32],
         )
@@ -1069,6 +1076,9 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             Duration::from_secs(60),
             Some("cohort"),
             2,
+            None,
+            None,
+            &[9; 32],
         )
         .await
         .unwrap();
@@ -3108,11 +3118,23 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             Duration::from_secs(60),
             Some("team"),
             1,
+            None,
+            None,
+            &[9; 32],
         )
         .await
         .unwrap();
     let (_exp_tok, exp_inv) = host
-        .create_space_invitation(owner.id, main_space.id, Duration::ZERO, Some("old"), 1)
+        .create_space_invitation(
+            owner.id,
+            main_space.id,
+            Duration::ZERO,
+            Some("old"),
+            1,
+            None,
+            None,
+            &[9; 32],
+        )
         .await
         .unwrap();
     let (rev_tok, rev_inv) = host
@@ -3122,6 +3144,9 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             Duration::from_secs(60),
             Some("withdraw"),
             1,
+            None,
+            None,
+            &[9; 32],
         )
         .await
         .unwrap();
@@ -3132,6 +3157,9 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             Duration::from_secs(60),
             Some("register"),
             1,
+            None,
+            None,
+            &[9; 32],
         )
         .await
         .unwrap();
@@ -3350,7 +3378,16 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
 
     // Local Space invitation registration creates a username-only Account and Membership.
     let (local_tok, _) = host
-        .create_space_invitation(owner.id, main_space.id, Duration::from_secs(60), None, 1)
+        .create_space_invitation(
+            owner.id,
+            main_space.id,
+            Duration::from_secs(60),
+            None,
+            1,
+            None,
+            None,
+            &[9; 32],
+        )
         .await
         .unwrap();
     let colleague_login = format!("Colleague-{suffix}");
@@ -3374,7 +3411,16 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     assert_eq!(local_sess.kind, "space-invitation");
     assert_eq!(local_sess.name, "Space invitation");
     let (dup_local_tok, _) = host
-        .create_space_invitation(owner.id, main_space.id, Duration::from_secs(60), None, 1)
+        .create_space_invitation(
+            owner.id,
+            main_space.id,
+            Duration::from_secs(60),
+            None,
+            1,
+            None,
+            None,
+            &[9; 32],
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -4148,7 +4194,16 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
         .await
         .unwrap();
     let (_token, link) = host
-        .create_space_invitation(owner.id, space.id, Duration::from_secs(3600), None, 1)
+        .create_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(3600),
+            None,
+            1,
+            None,
+            None,
+            &[9; 32],
+        )
         .await
         .unwrap();
     host.set_space_invitation_recipient_for_test(link.id, &token_email)
