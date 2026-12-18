@@ -257,6 +257,7 @@ impl SingleFixture {
                 capabilities: vec![
                     neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
                     neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
+                    neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
                 ],
                 release: Some(CLIENT_RELEASE.to_owned()),
             }
