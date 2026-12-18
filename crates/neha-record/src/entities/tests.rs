@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 use crate::commit::CommitPlan;
 use crate::entities::dto::{BotDto, ENTITY_DTO_VERSION, SpaceSettingsDto};
-use crate::entities::{EntityChange, EntityKindName, EntityPayload, hydrate_hot_state};
-use crate::projection::{HotProjectionRows, StoredEntityRow};
+use crate::entities::{EntityChange, EntityKindName, hydrate_hot_state};
+use crate::projection::{BotRow, HotProjectionRows, StoredEntityRow};
+use crate::state::BotView;
 use crate::state::{State, WakeupState};
 
 fn event(kind: EventKind, author: Author, data: Value, seq: i64) -> Event {
@@ -168,16 +169,15 @@ fn an_old_settings_row_hydrates_and_keeps_existing_bot_folders() {
         "workspace_dir": "Scout",
     }))
     .expect("a Bot row decodes with serde defaults");
-    let bot_row = row(
-        "bot",
-        bot.to_string(),
-        EntityPayload::Bot(bot_dto)
-            .encode(&bot.to_string())
-            .expect("the Bot row encodes"),
-        2,
-    );
-    let hydrated = hydrate_hot_state(&[settings, bot_row], &HotProjectionRows::default())
-        .expect("the old rows hydrate");
+    // Bots are Batch 1 core entities: they hydrate from their dedicated
+    // projection row, not from the retired `space_entities` copy.
+    let bot_view = BotView::from(bot_dto);
+    let bot_row = BotRow::from_view(&bot_view).expect("the Bot projection row encodes");
+    let hot = HotProjectionRows {
+        bots: vec![bot_row],
+        ..Default::default()
+    };
+    let hydrated = hydrate_hot_state(&[settings], &hot).expect("the old rows hydrate");
     assert_eq!(hydrated.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
     assert!(
         hydrated.used_bot_workspace_dirs.contains("scout"),
