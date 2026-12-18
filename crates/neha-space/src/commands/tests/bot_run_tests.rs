@@ -4273,6 +4273,7 @@ mod journal {
             call_index: neha_bot::run::CallIndex::default(),
             mcp: neha_bot::run::journal::McpCatalog::default(),
             identities: HashMap::new(),
+            created_bots: Default::default(),
             pending_takeover: None,
             recorded_takeover_wait: false,
             meter: None,

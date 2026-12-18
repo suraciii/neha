@@ -4,7 +4,7 @@
 //! decisions, action start and result events, Cards, Memory, Vault, and Question
 //! answers. The Model execution loop and queue-side lifecycle stay outside it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -31,9 +31,7 @@ use neha_loop::{
 };
 use serde_json::{Value, json};
 
-use crate::approval::{
-    cautions_for_call, decisive_rule, mcp_tool_is_read_only, rule_matches_at_for, rule_specificity,
-};
+use crate::approval::{cautions_for_call, decisive_rule, mcp_tool_is_read_only, rule_specificity};
 use crate::expiry::Expiry;
 use crate::memory::{MemoryWrite, plan_memory_with_entries, plan_remember_with_entries};
 use crate::ports::{BotBlobPort, BotHost, BotLinksPort, BotToolFailureStatus, PlaneHolder};
@@ -65,13 +63,14 @@ mod approval;
 mod compaction;
 mod mcp;
 pub use answers::approval_summary;
-use answers::{
-    management_reviewable, named_bots_owned, queued_subagent, select_subagent_record,
-    space_management_summary, subagent_catalog_answer,
-};
 pub use answers::{
-    plan_credential_request, plan_credential_request_with_pending, snapshot_subagent_latest_run,
-    snapshot_subagent_list_answer, subagent_latest_run,
+    ManagementCard, ManagementGate, created_bot_from_output, created_bots_in_run,
+    management_approval, management_gate, new_bot_initial_instructions, plan_credential_request,
+    plan_credential_request_with_pending, snapshot_subagent_latest_run,
+    snapshot_subagent_list_answer, subagent_latest_run, target_computer_executes_without_asking,
+};
+use answers::{
+    queued_subagent, select_subagent_record, space_management_summary, subagent_catalog_answer,
 };
 #[doc(hidden)]
 pub use approval::{
@@ -1274,6 +1273,12 @@ pub struct RunRecorder<'a> {
     pub mcp: ToolCatalog,
     /// What each started action records, by its identifier.
     pub identities: HashMap<Id, ActionIdentity>,
+    /// The Bots this Run created through its successful `space_create_bot`
+    /// calls.
+    ///
+    /// A resumed Run rebuilds the set from the recorded Actions, so a restart
+    /// cannot launder a Bot this Run did not create or forget one it did.
+    pub created_bots: HashSet<Id>,
     /// The sentence a started takeover request will record.
     pub pending_takeover: Option<String>,
     /// Whether the run's takeover wait was recorded with its request.
@@ -3273,6 +3278,12 @@ impl Recorder for RunRecorder<'_> {
                 None => (tool, None, false, None),
             },
         };
+        let created_bot = (tool == neha_loop::tools::SPACE_CREATE_BOT
+            && server.is_none()
+            && status == RecordedActionStatus::Succeeded
+            && !output.truncated)
+            .then(|| created_bot_from_output(&output.text))
+            .flatten();
         // A result the Run did not write may carry untrusted text from now on;
         // every later call that writes something durable is reviewed. A
         // Library Page counts only when the read succeeded: a refused or
@@ -3395,6 +3406,9 @@ impl Recorder for RunRecorder<'_> {
             self.recorded_takeover_wait = true;
         }
         self.log.append(drafts).await?;
+        if let Some(created) = created_bot {
+            self.created_bots.insert(created);
+        }
         if !matches!(status, RecordedActionStatus::Succeeded) {
             let status = match status {
                 RecordedActionStatus::Failed => BotToolFailureStatus::Failed,
@@ -4407,117 +4421,32 @@ impl RunRecorder<'_> {
                     "a Subagent does not manage the Space".to_owned(),
                 ));
             }
-            let attended = state.attended_for_management(&run);
-            // A private Chat is where a person watches the Run. A Group is
-            // not: another member may read or steer what the Bot is about to
-            // change, so its routine organization asks even when the owner is
-            // the acting User.
-            let private_chat = neha_record::state::StateAccess::container_kind(&*state, run.chat)
-                == Some(neha_record::state::ContainerKind::Chat);
-            // Minimal prompts skips routine organization only where a person
-            // is watching: an attended private Chat. A Group Run keeps its
-            // SpaceManagement cards, so a Group Bot cannot quietly create or
-            // change Bots on the owner's behalf.
-            let may_skip = approval::minimal_prompts_may_skip(&state, &run);
-            let risk = neha_loop::tools::space_management_risk(
+            let mut created_bots = self.created_bots.clone();
+            created_bots.extend(created_bots_in_run(&run));
+            let gate = management_gate(
+                &state,
+                self.log.acting,
+                &run,
+                &bot,
+                call,
                 &management,
-                attended,
-                named_bots_owned(&state, run.acting, &management),
+                &created_bots,
+                self.tainted,
+                self.log.cwd.as_deref(),
             );
-            let always_asks = neha_loop::tools::space_management_always_asks(&management);
-            let rules_may_cover = neha_loop::tools::space_management_rule_may_cover(&management);
-            // A one-shot card cannot be covered by a rule, and a boundary
-            // action asks whatever rules exist. A Model or thinking change
-            // keeps only the Ask rules, so a tool-wide Allow given for a
-            // rename never covers it. Every other write reads the ordinary
-            // tool-wide Allow and Ask rules.
-            let matching: Vec<RuleView> = if always_asks {
-                Vec::new()
-            } else {
-                state
-                    .rules_of(bot.id)
-                    .into_iter()
-                    .filter(|rule| rule.user == self.log.acting && rule.tool == call.tool)
-                    .filter(|rule| {
-                        rule_matches_at_for(
-                            rule,
-                            call,
-                            self.log.cwd.as_deref(),
-                            None,
-                            neha::folder::PathStyle::Posix,
-                        )
-                    })
-                    .filter(|rule| rules_may_cover || rule.effect == RuleEffect::Ask)
-                    .cloned()
-                    .collect()
-            };
-            let decision = decisive_rule(&matching);
-            let decided_allow = decision == Some(Decision::Allow);
-            let tainted = self.tainted;
-            let approval_mode = state.approval_mode(self.log.acting);
-            // A routine write runs by itself only in the private Chat where a
-            // person chose it. In a Group or on the Board every management
-            // write raises its card; a lasting Allow rule the User wrote still
-            // answers later cards. A tainted Run never runs a management
-            // write silently: external text must not change the Space without
-            // review.
-            let runs = matches!(risk, neha_loop::tools::SpaceManagementRisk::Allow)
-                && private_chat
-                && !tainted
-                && decision != Some(Decision::Wait);
-            // Minimal prompts skips routine organization, never a boundary
-            // action (delete, instructions, grants, adding people) or an Ask
-            // rule the User wrote. A tainted Run keeps review or a card
-            // instead of the skip. Space management is not a Computer action:
-            // a threaded container keeps its card even when its owner is the
-            // only member, because no person is watching a Group or Board.
-            let never_ask = attended
-                && private_chat
-                && may_skip
-                && !always_asks
-                && approval_mode == neha::record::ApprovalMode::NeverAsk
-                && !tainted
-                && decision != Some(Decision::Wait);
-            // A lasting Allow rule answers a card an attended Run raised, but
-            // a Run no User started asks every management write: an automation
-            // never quietly creates Bots or changes configuration. A tainted
-            // Run keeps the review path even under a lasting Allow, because
-            // injected text must not reuse consent the User gave a clean Run.
-            if runs || never_ask || (attended && !always_asks && decided_allow && !tainted) {
+            let ManagementGate::Ask(card) = gate else {
                 return Ok(neha_loop::Authorization::Allow(
                     neha_loop::Dispatched::default(),
                 ));
-            }
-            // A card that exists only because of the taint offers no lasting
-            // answer: injected text must not turn one review into standing
-            // consent. A boundary action never offered one anyway.
-            let tainted_card = tainted && !always_asks;
-            let lasting_scope = if always_asks || !attended || tainted_card {
-                None
-            } else {
-                neha_loop::tools::space_management_lasting_scope(&management)
             };
-            let ask_rule = matching
-                .iter()
-                .find(|rule| rule.effect == RuleEffect::Ask)
-                .map(|rule| rule.rule);
-            // Auto may judge a routine management write in a Run no User
-            // started, and in any tainted Run: a tainted Run asks for every
-            // management write, or lets the configured reviewer judge a
-            // routine one. A boundary action, a write that adds people or
-            // widens access, and an Ask rule the User wrote stay human.
-            let reviewable = (!attended || tainted)
-                && !always_asks
-                && ask_rule.is_none()
-                && management_reviewable(&state, self.log.acting, &management);
             (
                 run,
                 bot,
-                lasting_scope,
-                ask_rule,
+                card.lasting_scope,
+                card.rule,
                 space_management_summary(&state, self.log.acting, &management, ssh_plan.as_ref()),
-                reviewable,
-                approval_mode,
+                card.reviewable,
+                card.approval_mode,
             )
         };
         let (run, bot, lasting_scope, rule, summary, reviewable, approval_mode) = plan;

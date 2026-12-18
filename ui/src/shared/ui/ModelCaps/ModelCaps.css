@@ -19,6 +19,13 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* The Tooltip wrapper is the flex item, not the text inside it: with the
+     default shrink the anchor compresses its 200K and capability marks into
+     the non-shrinking rate beside them. */
+  .model-caps > .tooltip-anchor {
+    flex: none;
+  }
+
   .model-caps__rate {
     overflow: hidden;
     text-overflow: ellipsis;

@@ -671,6 +671,14 @@
     box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 14%, transparent);
   }
 
+  /* The pressed option's lift would otherwise hide the shared keyboard ring
+     on the same button; the focused option swaps the lift for the ring. */
+  @media (forced-colors: none) {
+    .screen__mode-btn--on:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
   .screen__scroll--on {
     background: var(--accent-soft);
     color: var(--ink);

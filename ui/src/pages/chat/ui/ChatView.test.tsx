@@ -840,7 +840,9 @@ describe("ChatView", () => {
     const describedBy = input.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
     const hint = element<HTMLElement>(screen.container, `#${describedBy}`);
-    expect(hint.className).toBe("composer__hint");
+    expect(hint.classList.contains("composer__hint")).toBe(true);
+    // The shared .sr-only class owns the visually hidden shape.
+    expect(hint.classList.contains("sr-only")).toBe(true);
     expect(hint.textContent).toBe("Enter to send · Shift+Enter for a new line");
     // The field states its name explicitly instead of relying on placeholder.
     expect(input.getAttribute("aria-label")).toBeTruthy();

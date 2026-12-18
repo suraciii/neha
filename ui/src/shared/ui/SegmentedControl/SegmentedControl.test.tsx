@@ -156,4 +156,48 @@ describe("SegmentedControl", () => {
     expect(onChange).toHaveBeenCalledWith("b");
     expect(document.activeElement).toBe(buttons[1]);
   });
+
+  it("keeps a usable Tab stop when the selected value is disabled", () => {
+    const onChange = vi.fn();
+    const items: SegmentedItem<"a" | "b" | "c">[] = [
+      { value: "a", label: "A" },
+      { value: "b", label: "B", disabled: true },
+      { value: "c", label: "C" },
+    ];
+    const view = render(() => (
+      <SegmentedControl items={items} value="b" label="Mode" onChange={onChange} />
+    ));
+    const buttons = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".segmented__item"),
+    );
+    // The disabled value still reads as selected, but the group's one Tab stop
+    // moves to the first usable option instead of disappearing on b.
+    expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
+    expect(buttons.map((button) => button.getAttribute("tabindex"))).toEqual(["0", "-1", "-1"]);
+    expect(buttons.map((button) => button.disabled)).toEqual([false, true, false]);
+    buttons[0]?.focus();
+    key(buttons[0] as Element, "ArrowRight");
+    expect(onChange).toHaveBeenCalledWith("c");
+    expect(document.activeElement).toBe(buttons[2]);
+  });
+
+  it("leaves no Tab stop when every option is disabled", () => {
+    const items: SegmentedItem<"a" | "b">[] = [
+      { value: "a", label: "A", disabled: true },
+      { value: "b", label: "B", disabled: true },
+    ];
+    const view = render(() => (
+      <SegmentedControl items={items} value="a" label="Mode" onChange={() => undefined} />
+    ));
+    const buttons = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".segmented__item"),
+    );
+    expect(buttons.every((button) => button.disabled)).toBe(true);
+    expect(buttons.map((button) => button.getAttribute("tabindex"))).toEqual(["-1", "-1"]);
+    expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
+  });
 });

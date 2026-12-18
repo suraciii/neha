@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Approval, Computer } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import ApprovalCard from "./ApprovalCard";
 
 // The first action of a Bot on the User's own Computer.
@@ -88,6 +89,25 @@ const computers: Computer[] = [
       read_only: false,
     },
     ssh_status: "ready",
+  },
+  {
+    id: "c4",
+    owner: "u1",
+    kind: "local",
+    online: true,
+    workspace: "/home/pluto",
+    name: "pluto",
+    sharing: "exclusive",
+    space: false,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: false,
+    supports_cwd: true,
+    path_style: "posix",
   },
 ];
 
@@ -193,7 +213,10 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
   return found;
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  flush(() => setLocale("en-US"));
+});
 
 describe("ApprovalCard", () => {
   it("asks a question about the Bot, not a tool identifier", () => {
@@ -616,15 +639,17 @@ describe("ApprovalCard", () => {
     );
     expect(owner.container.querySelector(".approval__scope")).toBeNull();
     expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
-      "Allow",
+      "Only Scout",
       "Allow all my Bots",
       "Deny",
     ]);
-    expect(element(owner.container, ".approval__actions .btn--primary").textContent).toBe("Allow");
+    expect(element(owner.container, ".approval__actions .btn--primary").textContent).toBe(
+      "Only Scout",
+    );
     expect(element(owner.container, ".approval__actions .btn--quiet").textContent).toBe(
       "Allow all my Bots",
     );
-    flush(() => fireEvent.click(button(owner.container, "Allow")));
+    flush(() => fireEvent.click(button(owner.container, "Only Scout")));
     flush(() => fireEvent.click(button(owner.container, "Allow all my Bots")));
     flush(() => fireEvent.click(button(owner.container, "Deny")));
     expect(ownerDecisions).toEqual([
@@ -689,6 +714,166 @@ describe("ApprovalCard", () => {
     expect(once.container.querySelector(".approval__actions .btn--quiet")).toBeNull();
   });
 
+  it("names the target machine in every part of a first-use card", () => {
+    const scope = { local_computer: { computer: "c4" } };
+    const named: Approval = {
+      ...firstUse,
+      computer: "c4",
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    };
+    const ownerDecisions: unknown[][] = [];
+    const owner = render(() => (
+      <ApprovalCard
+        approval={named}
+        botName="Scout"
+        pending={false}
+        computers={computers}
+        canLasting
+        onDecide={(_approval, allow, lasting) => {
+          ownerDecisions.push([allow, lasting]);
+        }}
+      />
+    ));
+    expect(element(owner.container, ".approval__head h2").textContent).toBe(
+      "Allow Scout to use pluto?",
+    );
+    expect(element(owner.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on pluto.",
+    );
+    expect(owner.container.querySelector(".approval__computer")).toBeNull();
+    expect(owner.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
+      "Only Scout",
+      "Allow all Bots on pluto",
+      "Deny",
+    ]);
+    expect(element(owner.container, ".approval__actions .btn--primary").textContent).toBe(
+      "Only Scout",
+    );
+    expect(element(owner.container, ".approval__actions .btn--quiet").textContent).toBe(
+      "Allow all Bots on pluto",
+    );
+    flush(() => fireEvent.click(button(owner.container, "Only Scout")));
+    flush(() => fireEvent.click(button(owner.container, "Allow all Bots on pluto")));
+    flush(() => fireEvent.click(button(owner.container, "Deny")));
+    expect(ownerDecisions).toEqual([
+      [true, false],
+      [true, true],
+      [false, false],
+    ]);
+
+    const shared = card(named, false, true, computers, undefined, {
+      group: true,
+      machineOwnerFirstUse: true,
+    });
+    expect(element(shared.container, ".approval__head h2").textContent).toBe(
+      "Allow Scout to use pluto?",
+    );
+    expect(shared.container.querySelector(".approval__computer")).toBeNull();
+    expect(element(shared.container, ".approval__scope").textContent).toBe(
+      "Allowing all Bots on pluto applies only to your own Chats and personal Groups; shared spaces still ask.",
+    );
+    expect(buttons(shared.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Allow all Bots on pluto",
+      "Deny",
+    ]);
+    expect(element(shared.container, ".approval__actions .btn--quiet").textContent).toBe(
+      "Allow all Bots on pluto",
+    );
+
+    const once = card({ ...named, path_style: undefined }, false, true, computers);
+    expect(element(once.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on pluto. This applies once.",
+    );
+    expect(buttons(once.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+
+    const allowedAll = card(
+      { ...named, decided: true, decidedLasting: true },
+      false,
+      true,
+      computers,
+    );
+    expect(element(allowedAll.container, ".approval__outcome").textContent).toBe(
+      "Allowed · all your Bots can use pluto",
+    );
+    const allowedThisBot = card(
+      { ...named, decided: true, decidedLasting: false },
+      false,
+      true,
+      computers,
+    );
+    expect(element(allowedThisBot.container, ".approval__outcome").textContent).toBe(
+      "Allowed · Scout can use pluto",
+    );
+  });
+
+  it("names the target machine in Chinese first-use copy without 本机", async () => {
+    const scope = { local_computer: { computer: "c4" } };
+    const named: Approval = {
+      ...firstUse,
+      computer: "c4",
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    };
+    const owner = card(named, false, true, computers);
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() =>
+      expect(element(owner.container, ".approval__head h2").textContent).toBe(
+        "允许 Scout 使用 pluto？",
+      ),
+    );
+    expect(element(owner.container, ".approval__reason").textContent).toBe(
+      "Scout 将在 pluto 上直接读写文件和运行命令。",
+    );
+    expect(owner.container.querySelector(".approval__computer")).toBeNull();
+    expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
+      "仅允许 Scout",
+      "允许所有 Bot 使用 pluto",
+      "拒绝",
+    ]);
+    expect(owner.container.textContent).not.toContain("本机");
+
+    const shared = card(named, false, true, computers, undefined, {
+      group: true,
+      machineOwnerFirstUse: true,
+    });
+    expect(element(shared.container, ".approval__scope").textContent).toBe(
+      "「允许所有 Bot 使用 pluto」仅对你自己的私聊与个人群组生效，共享群仍会每次确认。",
+    );
+    expect(buttons(shared.container).map((button) => button.textContent)).toEqual([
+      "仅允许这一次",
+      "允许所有 Bot 使用 pluto",
+      "拒绝",
+    ]);
+    expect(shared.container.textContent).not.toContain("本机");
+
+    const allowedAll = card(
+      { ...named, decided: true, decidedLasting: true },
+      false,
+      true,
+      computers,
+    );
+    expect(element(allowedAll.container, ".approval__outcome").textContent).toBe(
+      "已允许 · 所有 Bot 可直接使用 pluto",
+    );
+    const allowedThisBot = card(
+      { ...named, decided: true, decidedLasting: false },
+      false,
+      true,
+      computers,
+    );
+    expect(element(allowedThisBot.container, ".approval__outcome").textContent).toBe(
+      "已允许 · Scout 可使用 pluto",
+    );
+    expect(allowedAll.container.textContent).not.toContain("本机");
+    expect(allowedThisBot.container.textContent).not.toContain("本机");
+  });
+
   it("lets the machine owner persist the machine's policy from a shared container", () => {
     const allowance = {
       ...firstUse,
@@ -721,7 +906,7 @@ describe("ApprovalCard", () => {
     });
     expect(owner.container.querySelector(".approval__scope")).toBeNull();
     expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
-      "Allow",
+      "Only Scout",
       "Allow all my Bots",
       "Deny",
     ]);

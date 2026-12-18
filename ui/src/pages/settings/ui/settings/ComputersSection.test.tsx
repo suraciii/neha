@@ -2212,6 +2212,63 @@ describe("ComputersSection SSH Computers", () => {
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.created"));
   });
 
+  it("associates the SSH credential labels with their inputs instead of nesting a toggle", async () => {
+    const onProbeSsh = vi.fn(async () => ({
+      reachable: true,
+      host_key_fingerprint: "SHA256:fresh",
+      key_type: "ssh-ed25519",
+      methods: ["publickey", "password"],
+      auth_ok: false,
+      sftp_ok: false,
+    }));
+    const view = renderSection({ onProbeSsh, onNote: vi.fn() });
+    openSshAdd(view);
+    const field = (name: string) => {
+      const input = view.container.querySelector<HTMLInputElement>(`[name="${name}"]`);
+      if (!input) throw new Error(`no ${name} field`);
+      return input;
+    };
+    flush(() => fireEvent.input(field("ssh_name"), { target: { value: "Build" } }));
+    flush(() => fireEvent.input(field("ssh_host"), { target: { value: "build.example.com" } }));
+    flush(() => fireEvent.input(field("ssh_username"), { target: { value: "deploy" } }));
+    press(view.getByRole("button", { name: "Check host" }));
+    await waitFor(() => expect(view.getByText("SHA256:fresh")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(view.getByRole("checkbox", { name: "I compared this fingerprint" })),
+    );
+
+    // The passphrase shares the private-key branch and points at its own input.
+    const passphrase = view.getByLabelText<HTMLInputElement>("Key passphrase (optional)");
+    expect(passphrase.id).toBe("ssh-passphrase");
+    const passphraseLabel = view.container.querySelector<HTMLLabelElement>(
+      'label[for="ssh-passphrase"]',
+    );
+    expect(passphrase.labels?.[0]).toBe(passphraseLabel);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Password" })));
+
+    // A Field label points at the password input; the show/hide toggle stays a
+    // sibling of the input instead of being nested inside the label.
+    const password = view.getByLabelText<HTMLInputElement>("Password");
+    expect(password.id).toBe("ssh-password");
+    expect(password.getAttribute("name")).toBe("ssh_password");
+    const passwordLabel = view.container.querySelector<HTMLLabelElement>(
+      'label[for="ssh-password"]',
+    );
+    expect(passwordLabel?.textContent).toBe("Password");
+    expect(password.labels?.[0]).toBe(passwordLabel);
+    const toggle = view.getByRole("button", { name: "Show value" });
+    expect(toggle.closest("label")).toBeNull();
+
+    // A missing password still announces its error through the same field.
+    flush(() => fireEvent.submit(field("ssh_password").closest("form") as HTMLFormElement));
+    const error = view.container.querySelector<HTMLElement>("#ssh-password-error");
+    expect(error?.getAttribute("role")).toBe("alert");
+    expect(error?.textContent).toBe("Enter the password, or use a private key.");
+    expect(password.getAttribute("aria-invalid")).toBe("true");
+    expect(password.getAttribute("aria-describedby")).toBe("ssh-password-error");
+  });
+
   it("renames and shares an SSH Computer through the command the Space accepts", async () => {
     // `computer_rename` and `computer_update` refuse an SSH Computer, so the row
     // must route both actions through `computer_ssh_update`.

@@ -81,6 +81,8 @@ describe("bundled mono font", () => {
     // dashes of truncation and placeholders, the middle-dot separator, the
     // multiplication/close sign, curly quotes, bullets, primes, and the minus
     // sign. CJK is excluded because the mono stack falls back for Chinese.
+    // GeistMono-latin.woff2 has no return glyph ↵ (U+21B5), so that character
+    // also comes from the system monospace fallback.
     const font = create(readFileSync(resolve(process.cwd(), "public/fonts/GeistMono-latin.woff2")));
     if (!("hasGlyphForCodePoint" in font)) {
       throw new Error("the bundled font is a collection, not a single font");

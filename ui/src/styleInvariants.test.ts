@@ -679,6 +679,159 @@ function shadowFindings(entries: FlatRule[]): string[] {
   return findings;
 }
 
+// A resting box-shadow in a layer above reset wins over reset's
+// :focus-visible ring on the same control. The focus ring must survive that
+// shadow: the control (or the surface that frames its focus) keeps a
+// :focus-visible box-shadow rule in the same or a higher layer. This is the
+// regression that let page-level `box-shadow: none` and selection rings erase
+// the keyboard stop; pointer and focus state rules are checked elsewhere.
+const FOCUS_SURFACE_EXCEPTIONS: readonly {
+  path: string;
+  selector: string;
+  reason: string;
+}[] = [
+  {
+    path: "pages/chat/ui/BotPanel.css",
+    selector: ".bot-settings__instructions",
+    reason: "the inline edit surface shows focus with its raised border on the wrapper",
+  },
+];
+
+const STATE_PSEUDO = /:(?:hover|active|focus|focus-visible|focus-within)\b/;
+const FOCUS_RING_VALUE = /^var\(--focus-ring\)$/;
+
+function approxSpecificity(selector: string): number {
+  // The guard compares a control rule against its own focus rule; counting
+  // classes, attributes, pseudo-classes, ids, and elements is exact enough
+  // for the same-file pairs it protects, and errs toward the focus rule.
+  const withoutWhere = selector.replace(/:where\([^)]*\)/g, "");
+  const ids = [...withoutWhere.matchAll(/#[\w-]+/g)].length;
+  const classes = [...withoutWhere.matchAll(/\.[\w-]+/g)].length;
+  const attributes = [...withoutWhere.matchAll(/\[[^\]]*\]/g)].length;
+  const pseudoElements = [...withoutWhere.matchAll(/::[\w-]+/g)].length;
+  const pseudoClasses = [...withoutWhere.replace(/::[\w-]+/g, "").matchAll(/:[\w-]+/g)].length;
+  const elements = [
+    ...withoutWhere
+      .replace(/(?:#[\w-]+|\.[\w-]+|\[[^\]]*\]|::?[\w-]+(?:\([^)]*\))?)/g, " ")
+      .matchAll(/\b[a-z][\w-]*\b/gi),
+  ].length;
+  return ids * 1000 + (classes + attributes + pseudoClasses) * 10 + pseudoElements + elements;
+}
+
+function focusVisibleTargetClasses(selector: string): string[] {
+  const at = selector.indexOf(":focus-visible");
+  if (at < 0) return [];
+  const before = selector.slice(0, at);
+  const compound =
+    before
+      .split(/[\s>+~(,]+/)
+      .filter(Boolean)
+      .at(-1) ?? "";
+  return [...compound.matchAll(/\.([\w-]+)/g)].map((match) => match[1] ?? "");
+}
+
+// The focus pseudo-class sits on the final compound for a rule that paints
+// the control itself (`:focus-visible` followed only by `:not(...)`); a rule
+// that paints a wrapper, sibling, or child carries the focused control inside
+// `:has(...)` or before a combinator and is matched by its focused class.
+function isSameElementFocusRule(selector: string): boolean {
+  const at = selector.indexOf(":focus-visible");
+  if (at < 0) return false;
+  const rest = selector.slice(at + ":focus-visible".length);
+  return rest.replace(/:not\([^()]*\)/g, "") === "";
+}
+
+function withoutFocusVisible(selector: string): string {
+  return selector
+    .replace(/:focus-visible/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isFocusableControl(selector: string): boolean {
+  if (selector.includes("::")) return false;
+  if (isControlArm(selector)) return true;
+  return targetClasses(selector).some((name) => {
+    for (const control of CONTROL_CLASSES) {
+      if (name === control || name.startsWith(`${control}--`)) return true;
+    }
+    return false;
+  });
+}
+
+function focusRingFindings(entries: FlatRule[]): string[] {
+  type Provider = {
+    selector: string;
+    path: string;
+    layer: number;
+    specificity: number;
+    order: number;
+    classes: string[];
+  };
+  const providers: Provider[] = [];
+  entries.forEach((entry, order) => {
+    for (const selector of entry.selectors) {
+      if (!selector.includes(":focus-visible")) continue;
+      const drawsRing = entry.declarations.some(
+        (declaration) =>
+          declaration.prop === "box-shadow" && FOCUS_RING_VALUE.test(declaration.value.trim()),
+      );
+      if (!drawsRing) continue;
+      providers.push({
+        selector,
+        path: entry.path,
+        layer: layerRank(entry) ?? -1,
+        specificity: approxSpecificity(selector),
+        order,
+        classes: focusVisibleTargetClasses(selector),
+      });
+    }
+  });
+
+  const findings: string[] = [];
+  entries.forEach((entry, order) => {
+    const layer = layerRank(entry) ?? -1;
+    for (const selector of entry.selectors) {
+      if (STATE_PSEUDO.test(selector)) continue;
+      if (!isFocusableControl(selector)) continue;
+      const shadows = entry.declarations.filter((declaration) => declaration.prop === "box-shadow");
+      if (shadows.length === 0) continue;
+      if (
+        FOCUS_SURFACE_EXCEPTIONS.some(
+          (allowed) => allowed.path === entry.path && allowed.selector === selector,
+        )
+      ) {
+        continue;
+      }
+      const target = targetClasses(selector);
+      const focusSpecificity = approxSpecificity(selector);
+      const kept = providers.some((provider) => {
+        if (!provider.classes.some((name) => target.includes(name))) return false;
+        if (
+          isSameElementFocusRule(provider.selector) &&
+          withoutFocusVisible(provider.selector) !== normalizedSelector(selector)
+        ) {
+          return false;
+        }
+        if (provider.layer > layer) return true;
+        if (provider.layer < layer) return false;
+        if (provider.specificity > focusSpecificity) return true;
+        return (
+          provider.specificity === focusSpecificity &&
+          provider.path === entry.path &&
+          provider.order > order
+        );
+      });
+      if (!kept) {
+        findings.push(
+          `${entry.path}: ${selector} box-shadow: ${shadows.map((declaration) => declaration.value.trim()).join(" | ")}`,
+        );
+      }
+    }
+  });
+  return findings;
+}
+
 function normalizedSelector(selector: string): string {
   return selector.trim().replace(/\s+/g, " ");
 }
@@ -3107,6 +3260,37 @@ describe("the stylesheet invariants", () => {
       "fixture.css: .probe-grouped-border box-shadow: var(--focus-ring)",
     ]);
     expect(borderShadowFindings(fixture)).toEqual(["fixture.css :: .probe-grouped-border"]);
+  });
+
+  it("keeps the keyboard focus ring alive under a higher-layer control shadow", () => {
+    expect(focusRingFindings(flat)).toEqual([]);
+
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        .file-card { box-shadow: var(--elev-card); }
+        .file-card:focus-visible { box-shadow: var(--focus-ring); }
+        .bpe__colour.is-selected {
+          box-shadow: 0 0 0 2px var(--raised), 0 0 0 3.5px var(--ink);
+        }
+        .bpe__colour.is-selected:focus-visible { box-shadow: var(--focus-ring); }
+        .search-input__field { box-shadow: none; }
+        .search-input:has(.search-input__field:focus-visible) {
+          box-shadow: var(--focus-ring);
+        }
+      }
+      @layer pages {
+        .probe-page .file-card { box-shadow: none; }
+        .probe-page .bpe__colour.is-selected { box-shadow: none; }
+        .probe-page .screen__mode-btn--on { box-shadow: 0 1px 2px black; }
+        .probe-fixed .file-card { box-shadow: none; }
+        .probe-fixed .file-card:focus-visible { box-shadow: var(--focus-ring); }
+      }
+    `);
+    expect(focusRingFindings(fixture)).toEqual([
+      "fixture.css: .probe-page .file-card box-shadow: none",
+      "fixture.css: .probe-page .bpe__colour.is-selected box-shadow: none",
+      "fixture.css: .probe-page .screen__mode-btn--on box-shadow: 0 1px 2px black",
+    ]);
   });
 
   it("retires every shadow-named token", () => {

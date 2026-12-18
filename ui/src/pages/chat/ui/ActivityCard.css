@@ -486,7 +486,8 @@
     .activity__row:focus-visible,
     .activity__earlier:focus-visible,
     .activity__details:focus-visible,
-    .activity__view-full:focus-visible {
+    .activity__view-full:focus-visible,
+    .activity__files .file-card:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

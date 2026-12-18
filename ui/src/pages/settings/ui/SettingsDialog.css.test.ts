@@ -36,6 +36,14 @@ function minHeightFor(selector: string): string | undefined {
   return value;
 }
 
+function closeMarginRules(): Rule[] {
+  const rules: Rule[] = [];
+  sheet.root.walkRules((rule) => {
+    if (rule.selectors.includes(".settings > .dialog__head .dialog__close")) rules.push(rule);
+  });
+  return rules;
+}
+
 describe("SettingsDialog stylesheet", () => {
   it("gives the phone Settings navigation rows the same 48px height", () => {
     // Both a section button and a footer link keep the 48px touch row; the
@@ -56,5 +64,14 @@ describe("SettingsDialog stylesheet", () => {
         declarationsOf(rule).has("border"),
     );
     expect(strippedClose).toEqual([]);
+  });
+
+  it("clears the extra Close gap on the phone head so it matches the other sheets", () => {
+    // The desktop head keeps the 16px gap that separates Close from the title
+    // actions; the phone head already gaps its controls and lets Close sit on
+    // the same track as Plugins and Search.
+    expect(
+      closeMarginRules().map((rule) => declarationsOf(rule).get("margin-inline-start")),
+    ).toEqual(["var(--sp-4)", "0"]);
   });
 });

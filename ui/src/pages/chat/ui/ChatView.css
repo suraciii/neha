@@ -1878,21 +1878,6 @@
     color: var(--ink-4);
   }
 
-  /* The keyboard hint belongs to the field for assistive tech; the reference's
-   pill shows no copy beside its controls. */
-
-  .composer__hint {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-    border: 0;
-  }
-
   .composer__reply {
     display: flex;
     align-items: center;

@@ -91,12 +91,14 @@ const CAUTIONS: Record<Caution, MessageKey> = {
 // The sentence the card opens with. It is about the Bot and what it asks to
 // do. A tool a server owns is named by the server's identity, whatever the
 // tool is called; the built-in tools are judged by their own names.
-function headlineOf(approval: Approval): MessageKey {
+function headlineOf(approval: Approval, namedTarget: boolean): MessageKey {
   if (approval.server) return "approval.headline.callTool";
   if (approval.reason === "first_app_control") return "approval.headline.controlApps";
   // The first use of a Local Computer names everything the Bot may touch there,
   // whatever tool the first action happens to be.
-  if (approval.reason === "first_use_local") return "approval.headline.firstUseLocal";
+  if (approval.reason === "first_use_local") {
+    return namedTarget ? "approval.headline.firstUseLocalNamed" : "approval.headline.firstUseLocal";
+  }
   if (approval.reason === "read_grant") return "approval.headline.readFiles";
   if (COMMAND_TOOLS.has(approval.tool)) {
     return "approval.headline.runCommand";
@@ -200,7 +202,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   };
 
   // The question the card asks. It names the Bot and what it wants to do.
-  const headline = () => t(headlineOf(props.approval), { name: props.botName, tool: tool() });
+  const headline = () =>
+    t(headlineOf(props.approval, targetName() !== null), {
+      name: props.botName,
+      tool: tool(),
+      computer: targetName() ?? "",
+    });
 
   // Whether the action belongs to an MCP server rather than a built-in tool.
   const server = () => Boolean(props.approval.server);
@@ -236,10 +243,15 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         : t("chatActions.approval.reason.crossComputerPivot.generic");
     }
     if (approval.reason === "ssh_action") return t("chat.approval.reason.sshAction");
+    const computer = targetName();
     return firstUse()
-      ? lastingOffered()
-        ? t("chat.approval.reason.firstUse", { name: props.botName })
-        : t("chat.approval.reason.firstUseOnce", { name: props.botName })
+      ? computer !== null
+        ? lastingOffered()
+          ? t("chat.approval.reason.firstUseNamed", { name: props.botName, computer })
+          : t("chat.approval.reason.firstUseOnceNamed", { name: props.botName, computer })
+        : lastingOffered()
+          ? t("chat.approval.reason.firstUse", { name: props.botName })
+          : t("chat.approval.reason.firstUseOnce", { name: props.botName })
       : approval.reason === "first_screen_use"
         ? t("chat.approval.reason.firstScreen", { name: props.botName })
         : approval.reason === "first_app_control"
@@ -315,6 +327,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const targetLine = () => {
     const name = targetName();
     if (name === null) return null;
+    // The first-use headline names the machine itself, so the badge would
+    // only repeat it.
+    if (firstUse()) return null;
     // Home keeps its older wording unless it is an SSH Computer: that machine
     // is somewhere else entirely, and the card is the only place naming it.
     if (onHome() && !targetIsSsh()) return null;
@@ -359,9 +374,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // lasts, and only a shared container keeps one clarifying line.
   const offeredScope = () => {
     if (firstUse()) {
-      return props.group === true && lastingOffered()
+      if (props.group !== true || !lastingOffered()) return null;
+      const computer = targetName();
+      return computer === null
         ? t("chat.approval.firstUse.sharedScope")
-        : null;
+        : t("chat.approval.firstUse.sharedScopeNamed", { computer });
     }
     return lastingOffered() ? scope() : null;
   };
@@ -371,12 +388,17 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     if (props.approval.expired) return t("approval.outcome.expired");
     if (props.approval.decided === true) {
       if (firstUse()) {
+        const computer = targetName();
         if (props.approval.decidedLasting === true) {
-          return t("approval.outcome.firstUseAllBots");
+          return computer === null
+            ? t("approval.outcome.firstUseAllBots")
+            : t("approval.outcome.firstUseAllBotsNamed", { computer });
         }
         if (props.approval.decidedLasting === false) {
           if (!props.group && (lastingOffered() || scope() !== null)) {
-            return t("approval.outcome.firstUseThisBot", { name: props.botName });
+            return computer === null
+              ? t("approval.outcome.firstUseThisBot", { name: props.botName })
+              : t("approval.outcome.firstUseThisBotNamed", { name: props.botName, computer });
           }
           return t("approval.outcome.firstUseOnce");
         }
@@ -388,13 +410,21 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   };
 
   // The first-use primary answer always sends lasting=false. In the owner's
-  // own Chat that records the Bot-level first use, while a shared container
-  // or a card with no lasting answer covers only this once. The lasting answer
-  // covering every Bot of the owner's is always secondary.
+  // own Chat that records the Bot-level first use, so the button names that
+  // Bot; a shared container or a card with no lasting answer covers only this
+  // once. The lasting answer covering every Bot of the owner's is secondary.
   const firstUsePrimaryLabel = () =>
     !props.group && lastingOffered()
-      ? t("chat.approval.firstUseAllow")
+      ? t("chat.approval.onlyThisBot", { name: props.botName })
       : t("chat.approval.firstUseAllowOnce");
+
+  // The owner-wide answer names the machine when the card knows it.
+  const allowAllBotsLabel = () => {
+    const computer = targetName();
+    return computer === null
+      ? t("chat.approval.allowAllBots")
+      : t("chat.approval.allowAllBotsOn", { computer });
+  };
 
   // What the outcome's mark says: a check for an allow, an x for a deny, and a
   // clock for an offer that ended. The word beside it carries the meaning.
@@ -543,7 +573,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                   disabled={props.pending || !isAnswerable(props.approval)}
                   onClick={() => props.onDecide(props.approval, true, true)}
                 >
-                  {t("chat.approval.allowAllBots")}
+                  {allowAllBotsLabel()}
                 </Button>
               </Show>
             </Show>

@@ -964,3 +964,73 @@ describe("SSH Computers", () => {
     expect(state.manageError).toBeInstanceOf(Error);
   });
 });
+
+describe("Saved rule removal", () => {
+  it("removes every rule in order and reads the list once", async () => {
+    const removed: string[] = [];
+    const remaining = [
+      {
+        rule: "r3",
+        bot: "b1",
+        user: "u1",
+        effect: "allow",
+        tool: "shell",
+        command_prefix: "cargo",
+        path_prefix: null,
+        screen: false,
+        seq: "3",
+      },
+    ];
+    const { settings, state, command } = harness(account, config, (name, args) => {
+      if (name === "rule_list") return remaining;
+      if (name === "rule_remove") {
+        removed.push((args as { rule: string }).rule);
+        return {};
+      }
+      return undefined;
+    });
+
+    expect(await settings.removeRules(["r1", "r2", "r3"])).toBe(true);
+
+    expect(removed).toEqual(["r1", "r2", "r3"]);
+    expect(command.mock.calls.filter(([name]) => name === "rule_list")).toHaveLength(1);
+    expect(state.rules).toEqual(remaining);
+    expect(state.rulesStatus).toBe("ready");
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("refreshes after a partial failure and reports it", async () => {
+    const removed: string[] = [];
+    const remaining = [
+      {
+        rule: "r1",
+        bot: "b1",
+        user: "u1",
+        effect: "allow",
+        tool: "shell",
+        command_prefix: "git",
+        path_prefix: null,
+        screen: false,
+        seq: "1",
+      },
+    ];
+    const { settings, state } = harness(account, config, (name, args) => {
+      if (name === "rule_list") return remaining;
+      if (name === "rule_remove") {
+        const rule = (args as { rule: string }).rule;
+        if (rule === "r2") throw new Error("already gone");
+        removed.push(rule);
+        return {};
+      }
+      return undefined;
+    });
+
+    expect(await settings.removeRules(["r1", "r2", "r3"])).toBe(false);
+
+    expect(removed).toEqual(["r1", "r3"]);
+    expect(state.rules).toEqual(remaining);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+});

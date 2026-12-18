@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// The visual acceptance matrix for the frontend UI systematization PR 6.
+// The visual acceptance matrix for the Neha frontend surface: login, Chat,
+// Search, Settings, Vault, Plugins, and Boards across light/dark and
+// desktop/phone.
 //
 // It drives the real `neha serve` binary and `ui/dist` through Playwright with
 // an in-process OpenAI-compatible mock, takes screenshots of the key surfaces

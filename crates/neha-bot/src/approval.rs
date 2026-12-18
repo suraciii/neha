@@ -541,12 +541,13 @@ pub fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
 ///
 /// The list is deliberately small: a command that can change the machine, run
 /// another program, or write a file never appears here. `find`, `fd`, `rg`,
-/// `git`, `env`, `date`, `hostname`, and `tree` carry extra argument checks
-/// below because some of their flags execute a command or write a file.
-const READ_ONLY_COMMANDS: [&str; 26] = [
+/// `git`, `env`, `date`, `hostname`, `tree`, `df`, and `free` carry extra
+/// argument checks below because some of their flags execute a command, write
+/// a file, or do more than observe.
+const READ_ONLY_COMMANDS: [&str; 34] = [
     "pwd", "ls", "dir", "cat", "head", "tail", "wc", "stat", "file", "which", "where", "type",
     "uname", "whoami", "hostname", "date", "env", "printenv", "echo", "printf", "rg", "grep", "fd",
-    "tree", "find", "git",
+    "tree", "find", "git", "uptime", "nproc", "free", "df", "du", "id", "lscpu", "lsblk",
 ];
 
 /// The long options a read-only segment may carry.
@@ -759,10 +760,13 @@ fn read_only_shell_segment(segment: &str) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // An option this list does not name may write a file, run a program, or
     // change the machine; a bare `--` is refused too, so no value is ever
-    // mistaken for a command's own argument in the checks below.
-    if args
-        .iter()
-        .any(|arg| arg.starts_with("--") && !long_option_is_read_only(arg))
+    // mistaken for a command's own argument in the checks below. `echo` is
+    // the one command exempt: no option it parses does any of these, so a
+    // dash word is text to print.
+    if command != "echo"
+        && args
+            .iter()
+            .any(|arg| arg.starts_with("--") && !long_option_is_read_only(arg))
     {
         return false;
     }
@@ -807,12 +811,27 @@ fn read_only_shell_segment(segment: &str) -> bool {
         // command. Printing a format string needs no option, so any
         // dash-prefixed argument is refused.
         "printf" => !args.iter().any(|arg| arg.starts_with('-')),
+        // `echo` prints its words: `-n`, `-e`, and `-E` only change the
+        // output, so a dash word such as the `---` separator is text, not an
+        // option. A bare `--` is refused as for every command.
+        "echo" => !args.contains(&"--"),
         // `hostname NAME` renames the machine.
         "hostname" => args.is_empty(),
         // `tree -o FILE` writes a report; a cluster may carry the value.
         "tree" => !args
             .iter()
             .any(|arg| arg.starts_with("--output") || short_cluster_has(arg, 'o')),
+        // `df --sync` flushes every filesystem to disk before reporting.
+        "df" => !args.iter().any(|arg| arg.starts_with("--sync")),
+        // `free -s` never returns, and `-c` repeats with a pause between
+        // prints (`--count` passes the shared long-option list on its own).
+        // An inspection takes one snapshot.
+        "free" => !args.iter().any(|arg| {
+            short_cluster_has(arg, 's')
+                || short_cluster_has(arg, 'c')
+                || arg.starts_with("--seconds")
+                || arg.starts_with("--count")
+        }),
         _ => true,
     }
 }
@@ -3195,6 +3214,124 @@ mod read_tests {
                     "{space:?} in {command:?} must not classify as read-only"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_system_inspection_pipeline_is_read_only_and_carries_no_caution() {
+        // The inspection a Bot runs once it is bound to a computer; `echo
+        // '---'` separates the sections.
+        let inspection = "uptime; echo '---'; nproc; echo '---'; free -h; echo '---'; df -h; echo '---'; uname -a";
+        assert!(super::is_read_only_shell_command_for(
+            inspection,
+            PathStyle::Posix
+        ));
+        assert_eq!(
+            super::cautions_for_call(neha_loop::tools::SHELL, &json!({"command": inspection})),
+            Vec::new(),
+            "the inspection changes nothing, so it carries no caution"
+        );
+        // The same pipeline with a redirection, a substitution, or a command
+        // outside the list stays a mutation and keeps the caution.
+        for command in [
+            format!("{inspection} > report.txt"),
+            "uptime; echo $(nproc)".to_owned(),
+            "uptime; nproc; curl https://example.com".to_owned(),
+            "df -h; mkfs.ext4 /dev/sda1".to_owned(),
+        ] {
+            assert!(
+                !super::is_read_only_shell_command(&command),
+                "{command:?} must not classify as read-only"
+            );
+            assert_eq!(
+                super::cautions_for_call(
+                    neha_loop::tools::SHELL,
+                    &json!({"command": command.as_str()})
+                ),
+                vec![super::Caution::NotUndoable],
+                "{command:?} keeps the caution"
+            );
+        }
+    }
+
+    #[test]
+    fn system_observation_commands_pass_only_observe_only_options() {
+        for command in [
+            "uptime",
+            "uptime -p",
+            "uptime --since",
+            "nproc",
+            "nproc --all",
+            "free",
+            "free -h",
+            "free -b -l -t -w",
+            "df",
+            "df -h",
+            "df -h /",
+            "df -aH -T -t ext4",
+            "df --all --type=ext4",
+            "du",
+            "du -h -d 1",
+            "du -sh --human-readable .",
+            "du --max-depth=1 /var/log",
+            "id",
+            "id -un",
+            "id root",
+            "lscpu",
+            "lscpu -e -b",
+            "lscpu --json --all",
+            "lsblk",
+            "lsblk -o NAME",
+            "lsblk -o 'NAME,SIZE,MOUNTPOINT'",
+            "lsblk -b -l -n -d",
+            "lsblk --json --sort NAME",
+            // `echo` prints its words, so a dash word is text, not an option.
+            "echo '---'",
+            "echo '--help' -n",
+        ] {
+            assert!(
+                super::is_read_only_shell_command(command),
+                "{command} is read-only"
+            );
+        }
+        for command in [
+            // `free -s` never returns and `-c` repeats with a pause between
+            // prints; `--count` passes the shared long-option list on its own.
+            "free -s 1",
+            "free -s1",
+            "free -sc 3",
+            "free -c 3",
+            "free --count 3",
+            "free --count=3",
+            "free --seconds 1 --count 2",
+            // `df --sync` flushes every filesystem before reporting.
+            "df --sync",
+            "df -h --sync",
+            // Long options outside the shared list stay refused, including
+            // the ones that only read from another source.
+            "lsblk --output NAME",
+            "lscpu --sysroot /mnt",
+            "du --files0-from=-",
+            "du --exclude-from=patterns",
+            "df --direct",
+            "nproc --ignore 2",
+            "id --user",
+            // The `echo` exemption is `echo`'s alone, and a redirection or a
+            // substitution through `echo` stays a mutation.
+            "printf '---'",
+            "ls ---",
+            "echo --- > report.txt",
+            "echo $(nproc)",
+            "echo `nproc`",
+            // A bare `--` is refused for `echo` as for every command.
+            "echo --",
+            "echo '--'",
+            "lsblk -- /dev/sda",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command(command),
+                "{command:?} must not classify as read-only"
+            );
         }
     }
 

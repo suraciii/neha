@@ -50,6 +50,15 @@
     box-shadow: none;
   }
 
+  /* The flat list card drops the standalone elevation, so the page-level
+     shadow reset would also replace the shared keyboard ring; the card keeps
+     the ring its own focus stop draws. */
+  @media (forced-colors: none) {
+    .computer-files .file-card:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
   .computer-files .file-card--preview {
     flex-direction: column;
     align-items: stretch;

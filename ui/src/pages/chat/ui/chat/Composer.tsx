@@ -247,7 +247,7 @@ export default function Composer(props: ComposerProps) {
           </Show>
           {/* The hint is for assistive tech only: the pill shows the field
               and its two controls, as the reference does. */}
-          <span class="composer__hint" id={composer.hintId}>
+          <span class="composer__hint sr-only" id={composer.hintId}>
             {t("chat.hint")}
           </span>
           <Show when={modelValue()}>

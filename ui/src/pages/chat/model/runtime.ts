@@ -1795,6 +1795,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshVault,
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,
+    removeRules: botPage.removeRules,
     removeRule: botPage.removeRule,
     removeStandingWork: standingWork.remove,
     renameBot,

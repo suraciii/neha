@@ -140,7 +140,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onReviewModel: async () => true,
     onSetExecutionPolicy: async () => true,
     onRefreshRules: async () => {},
-    onRemoveRule: async () => true,
+    onRemoveRules: async () => true,
     ...overrides,
   };
 }
@@ -183,37 +183,65 @@ describe("ApprovalsSection approval mode", () => {
     const available = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
     expect(
       available.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("A review model judges routine external writes");
+    ).toContain("A review model checks routine writes and tainted changes");
     expect(available.queryByText(/no usable review model right now/)).toBeNull();
     available.unmount();
 
-    // Selecting Auto when it cannot run keeps the fallback visible beside the
-    // choice, before the next visit has to tell the reader.
+    // Selecting Auto when it cannot run still explains the fallback under the
+    // mode, before the next visit has to tell the reader.
     const selected = renderSection({ approvalMode: "auto", autoReviewAvailable: false });
-    expect(selected.getByRole("alert").textContent).toContain("standard rules apply for now");
+    expect(
+      selected.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
+    ).toContain("standard rules apply for now");
+    expect(selected.getByText("No usable review model")).toBeTruthy();
   });
 
-  it("explains what Minimal prompts skips and what Auto review judges", () => {
+  it("explains each mode in one short sentence without old copy", () => {
     const view = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
     const label = (name: RegExp) =>
       view.getByRole("radio", { name }).closest("label")?.textContent ?? "";
-    // The low-friction mode covers the owner's private containers, not only a
-    // 1:1 Chat.
-    expect(label(/Minimal prompts/)).toContain("single-owner private Groups or Boards");
-    // Minimal prompts still confirms Local changes after reading external content.
-    expect(label(/Minimal prompts/)).toContain("Local changes after reading external content");
-    // Auto review is also the reviewer for tainted Local changes and the
-    // per-machine Ask every time policy.
-    expect(label(/Auto review/)).toContain("tainted Local changes");
-    expect(label(/Auto review/)).toContain("Ask every time");
-    // The model note carries the same scope, not only routine external writes.
-    expect(view.container.textContent).toContain(
-      "The review model judges routine external writes, tainted Local changes, and actions on a machine set to Ask every time.",
+    expect(label(/Standard/)).toContain(
+      "Sandbox and read-only actions run automatically; external writes and risky actions ask.",
     );
+    expect(label(/Minimal prompts/)).toContain(
+      "Skip routine prompts in private Chats and solo Groups or Boards; high-risk and tainted actions still ask.",
+    );
+    expect(label(/Auto review/)).toContain(
+      "A review model checks routine writes and tainted changes, asking you when uncertain.",
+    );
+    expect(view.container.textContent).not.toContain("config.toml");
+    expect(view.container.textContent).not.toContain("External writes and this machine ask first.");
   });
 });
 
 describe("ApprovalsSection approval model", () => {
+  it("shows the model row only when it has something to say", () => {
+    const standard = renderSection({
+      approvalMode: "standard",
+      autoReviewAvailable: true,
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
+    });
+    expect(standard.queryByRole("combobox", { name: "Review model" })).toBeNull();
+    expect(standard.queryByText("Approval model")).toBeNull();
+    standard.unmount();
+
+    const configured = renderSection({
+      approvalMode: "standard",
+      reviewModelConfigured: "m1",
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
+    });
+    expect(configured.getByText("Approval model")).toBeTruthy();
+    expect(configured.getByRole("combobox", { name: "Review model" })).toBeTruthy();
+    configured.unmount();
+
+    const auto = renderSection({
+      approvalMode: "auto",
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
+    });
+    expect(auto.getByText("Approval model")).toBeTruthy();
+    expect(auto.getByText("Current: Atlas · Default model")).toBeTruthy();
+  });
+
   it("lets an Admin choose, save, and clear a usable Space review Model", async () => {
     const models = [
       model({ id: "m1", name: "Atlas", display_name: null }),
@@ -240,7 +268,13 @@ describe("ApprovalsSection approval model", () => {
       );
       return true;
     });
-    const base = defaults({ account: owner, models, providers, onReviewModel });
+    const base = defaults({
+      account: owner,
+      approvalMode: "auto",
+      models,
+      providers,
+      onReviewModel,
+    });
     const view = render(() => (
       <ApprovalsSection
         {...base}
@@ -262,14 +296,12 @@ describe("ApprovalsSection approval model", () => {
     await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith("m2"));
     expect(select.value).toBe("m2");
     await waitFor(() => expect(select.disabled).toBe(false));
-    expect(view.getByText("Current review model: Mini · Space model")).toBeTruthy();
+    expect(view.getByText("Current: Mini · Space model")).toBeTruthy();
 
     flush(() => fireEvent.change(select, { target: { value: "" } }));
     await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith(null));
     await waitFor(() => expect(select.value).toBe(""));
-    await waitFor(() =>
-      expect(view.getByText("Current review model: Atlas · Default model")).toBeTruthy(),
-    );
+    await waitFor(() => expect(view.getByText("Current: Atlas · Default model")).toBeTruthy());
   });
 
   it("keeps the admin's confirmed choice when the Space refuses the review Model", async () => {
@@ -294,26 +326,29 @@ describe("ApprovalsSection approval model", () => {
 
   it.each<[ReviewModelSource, string]>([
     ["space", "Space model"],
-    ["config", "config.toml"],
+    ["config", "Deployment config"],
     ["default", "Default model"],
     ["personal", "your personal model"],
   ])("shows a Member the effective review model and its %s source", (source, label) => {
     const view = renderSection({
       account: member,
+      approvalMode: "auto",
       reviewModelEffective: { id: "m1", name: "Claude Haiku", source },
     });
     expect(view.queryByRole("combobox", { name: "Review model" })).toBeNull();
-    expect(view.getByText(`Current review model: Claude Haiku · ${label}`)).toBeTruthy();
-    expect(view.getByText(/Only the Space Owner or an Admin/)).toBeTruthy();
+    expect(view.container.textContent).toContain(`Current: Claude Haiku · ${label}`);
+    expect(view.container.textContent).toContain("Only an Admin can change this");
+    expect(view.container.textContent).not.toContain("config.toml");
   });
 
   it("does not call an older Space's unreported review model absent", () => {
     const view = renderSection({
       account: member,
+      approvalMode: "auto",
       autoReviewAvailable: null,
       reviewModelEffective: null,
     });
-    expect(view.getByText("This Space does not report its review model.")).toBeTruthy();
+    expect(view.container.textContent).toContain("This Space does not report its review model.");
     expect(view.queryByText("No usable review model")).toBeNull();
   });
 
@@ -323,7 +358,7 @@ describe("ApprovalsSection approval model", () => {
       autoReviewAvailable: false,
       reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
     });
-    expect(view.getByText("Current review model: Atlas · Default model")).toBeTruthy();
+    expect(view.getByText("Current: Atlas · Default model")).toBeTruthy();
     expect(
       view.getByText(
         "This review model cannot be called right now: its Provider key or runtime is unavailable.",
@@ -349,7 +384,7 @@ describe("ApprovalsSection approval model", () => {
   });
 });
 
-describe("ApprovalsSection Local Computers", () => {
+describe("ApprovalsSection Personal computers", () => {
   it("writes a Local Computer's policy with a pending value and rolls back on refusal", async () => {
     const [computers, setComputers] = createSignal<Computer[]>([
       computer({ id: "p1", name: "Workstation", execution_policy: "ask_first" }),
@@ -377,21 +412,26 @@ describe("ApprovalsSection Local Computers", () => {
     });
     const view = render(() => <ApprovalsSection {...base} computers={computers()} />);
 
-    // Only the caller's Local Computers get a policy control.
+    expect(view.getByRole("heading", { name: "Personal Computers" })).toBeTruthy();
+    // Only the caller's Local Computers get a policy control; the model row
+    // stays out of the first screen in Standard mode.
     expect(view.getAllByRole("combobox")).toHaveLength(1);
     const select = view.getByRole("combobox", {
       name: "Execution policy · Workstation",
     }) as HTMLSelectElement;
     expect(select.value).toBe("ask_first");
+    const rowName = view.container.querySelector(".approvals-computer__name")?.textContent;
+    expect(rowName).toContain("Workstation");
+    expect(rowName).toContain("Online");
     const hint = () => view.container.querySelector(".approvals-computer__hint")?.textContent;
-    expect(hint()).toBe(
-      "One confirmation for each Bot on this computer, then that Bot runs directly.",
-    );
+    expect(hint()).toBe("Confirm once before each Bot's first use.");
 
     flush(() => fireEvent.change(select, { target: { value: "allow" } }));
     expect(select.value).toBe("allow");
     expect(select.disabled).toBe(true);
-    expect(hint()).toContain("Runs your routine actions directly");
+    expect(hint()).toContain(
+      "All Bots run directly; changes after reading external content still ask.",
+    );
     await waitFor(() =>
       expect(onSetExecutionPolicy).toHaveBeenCalledWith(
         expect.objectContaining({ id: "p1" }),
@@ -401,9 +441,7 @@ describe("ApprovalsSection Local Computers", () => {
     settle(false);
     await waitFor(() => expect(select.value).toBe("ask_first"));
     expect(select.disabled).toBe(false);
-    expect(hint()).toBe(
-      "One confirmation for each Bot on this computer, then that Bot runs directly.",
-    );
+    expect(hint()).toBe("Confirm once before each Bot's first use.");
     expect(view.getByRole("alert").textContent).toBe("The execution policy was not saved.");
 
     accept = true;
@@ -415,15 +453,34 @@ describe("ApprovalsSection Local Computers", () => {
       ),
     );
     await waitFor(() => expect(select.value).toBe("ask_every"));
-    expect(hint()).toBe("Reads run directly; each command and file write asks first.");
+    expect(hint()).toBe("Reads run directly; writes and commands ask every time.");
     expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("hides the whole Personal computers block when the reader has none", () => {
+    const view = renderSection({
+      account: member,
+      computers: [
+        computer({ id: "h1", kind: "hosted", name: "Hosted Box" }),
+        computer({ id: "p2", owner: "u2", name: "Other Box" }),
+      ],
+    });
+    expect(view.queryByText("Personal Computers")).toBeNull();
+    expect(view.queryAllByRole("combobox")).toHaveLength(0);
   });
 });
 
 describe("ApprovalsSection saved rules", () => {
-  it("groups rules by Bot and kind, names their Computer and maker, and removes one", async () => {
+  it("groups rules by Bot, folds more than one Bot, and removes one rule", async () => {
     const [rules, setRules] = createSignal<Rule[]>([
-      rule({ rule: "r1", bot: "b1", user: "u1", effect: "allow", tool: "shell" }),
+      rule({
+        rule: "r1",
+        bot: "b1",
+        user: "u1",
+        tool: "shell",
+        command_prefix: "git",
+        computer: "p2",
+      }),
       rule({
         rule: "r2",
         bot: "b1",
@@ -438,7 +495,6 @@ describe("ApprovalsSection saved rules", () => {
         rule: "r3",
         bot: "b2",
         user: "u1",
-        effect: "allow",
         tool: "run_skill_script",
         command_prefix: null,
         skill: "k1",
@@ -446,13 +502,14 @@ describe("ApprovalsSection saved rules", () => {
         script: "report.sh",
       }),
     ]);
-    let finishRemove!: () => void;
-    const onRemoveRule = vi.fn(
-      (id: string) =>
+    let finishRemove!: (removed: boolean) => void;
+    const onRemoveRules = vi.fn(
+      (ids: string[]) =>
         new Promise<boolean>((resolve) => {
-          finishRemove = () => {
-            setRules((current) => current.filter((known) => known.rule !== id));
-            resolve(true);
+          finishRemove = (removed) => {
+            if (removed)
+              setRules((current) => current.filter((known) => !ids.includes(known.rule)));
+            resolve(removed);
           };
         }),
     );
@@ -467,32 +524,44 @@ describe("ApprovalsSection saved rules", () => {
         computer({ id: "p2", name: "Laptop" }),
       ],
       rules: rules(),
-      onRemoveRule,
+      onRemoveRules,
     });
     const view = render(() => <ApprovalsSection {...base} rules={rules()} />);
 
+    // The old category headings are gone; the Bot owns the group.
+    expect(view.queryByRole("heading", { name: "Computer rules" })).toBeNull();
+    expect(view.queryByRole("heading", { name: "MCP server rules" })).toBeNull();
+    expect(view.queryByRole("heading", { name: "Skill script rules" })).toBeNull();
     expect(
-      Array.from(view.container.querySelectorAll(".approvals-rules__bot-name")).map(
-        (name) => name.textContent,
+      Array.from(view.container.querySelectorAll(".settings-fold__label")).map(
+        (label) => label.textContent,
       ),
     ).toEqual(["Scout", "Nova"]);
-    expect(view.getByRole("heading", { name: "Computer rules" })).toBeTruthy();
-    expect(view.getByRole("heading", { name: "MCP server rules" })).toBeTruthy();
-    expect(view.getByRole("heading", { name: "Skill script rules" })).toBeTruthy();
-    expect(view.getByText("Shell command")).toBeTruthy();
-    expect(view.getByText('shell commands starting with "git"')).toBeTruthy();
-    expect(view.getByText("Computer: Workstation (Home)")).toBeTruthy();
-    expect(view.getByText('tool "search" on server "Search"')).toBeTruthy();
+    expect(
+      Array.from(view.container.querySelectorAll(".settings-fold__value")).map(
+        (value) => value.textContent,
+      ),
+    ).toEqual(["2 rules", "1 rule"]);
+
+    const scout = view.getByRole("button", { name: /Scout/ });
+    const nova = view.getByRole("button", { name: /Nova/ });
+    expect(scout.getAttribute("aria-expanded")).toBe("true");
+    expect(nova.getAttribute("aria-expanded")).toBe("false");
+    expect(view.getByText("Shell command · git · Laptop")).toBeTruthy();
+    expect(view.getByText("Search · search")).toBeTruthy();
+    expect(view.queryByText("Weekly report · report.sh")).toBeNull();
     expect(view.getByText("Made by Grace")).toBeTruthy();
-    expect(view.getByText("Skill script")).toBeTruthy();
-    expect(view.getByText('skill "Weekly report" · script "report.sh"')).toBeTruthy();
+
+    flush(() => fireEvent.click(nova));
+    expect(nova.getAttribute("aria-expanded")).toBe("true");
+    expect(view.getByText("Weekly report · report.sh")).toBeTruthy();
 
     const remove = view.getByRole("button", {
       name: 'Remove the rule for tool "search" on server "Search"',
     }) as HTMLButtonElement;
     flush(() => fireEvent.click(remove));
     // Arming stays local: nothing is removed until the row confirms.
-    expect(onRemoveRule).not.toHaveBeenCalled();
+    expect(onRemoveRules).not.toHaveBeenCalled();
     const actions = view.container.querySelector<HTMLElement>(".inline-confirm__actions");
     expect(
       Array.from(actions?.querySelectorAll("button") ?? []).map((button) =>
@@ -507,7 +576,7 @@ describe("ApprovalsSection saved rules", () => {
         }),
       ),
     );
-    expect(onRemoveRule).not.toHaveBeenCalled();
+    expect(onRemoveRules).not.toHaveBeenCalled();
 
     flush(() =>
       fireEvent.click(
@@ -517,13 +586,92 @@ describe("ApprovalsSection saved rules", () => {
       ),
     );
     flush(() => fireEvent.click(view.getByRole("button", { name: "Remove rule" })));
-    await waitFor(() => expect(onRemoveRule).toHaveBeenCalledWith("r2"));
+    await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r2"]));
     expect(view.container.querySelector(".row[aria-busy='true']")).toBeTruthy();
     expect(view.getByRole("button", { name: "Remove rule" }).hasAttribute("disabled")).toBe(true);
     expect(view.getByText("Removing…")).toBeTruthy();
-    finishRemove();
-    await waitFor(() => expect(view.queryByText('tool "search" on server "Search"')).toBeNull());
-    expect(view.queryByRole("heading", { name: "MCP server rules" })).toBeNull();
+    finishRemove(true);
+    await waitFor(() => expect(view.queryByText("Search · search")).toBeNull());
+    expect(view.queryByText("Made by Grace")).toBeNull();
+    expect(
+      Array.from(view.container.querySelectorAll(".settings-fold__value")).map(
+        (value) => value.textContent,
+      )[0],
+    ).toBe("1 rule");
+  });
+
+  it("shows a short single-Bot list flat and folds a longer one", () => {
+    const short = renderSection({
+      bots: [bot({ id: "b1", name: "Scout" })],
+      computers: [computer({ id: "p1", name: "Workstation" })],
+      rules: [
+        rule({ rule: "r1", tool: "shell", command_prefix: "git" }),
+        rule({ rule: "r2", tool: "automation_create", command_prefix: null }),
+      ],
+    });
+    expect(short.container.querySelector(".settings-fold__summary")).toBeNull();
+    expect(short.getByRole("heading", { name: "Scout" })).toBeTruthy();
+    expect(short.getByText("Shell command · git")).toBeTruthy();
+    expect(short.getByText("Create automation")).toBeTruthy();
+    short.unmount();
+
+    const long = renderSection({
+      bots: [bot({ id: "b1", name: "Scout" })],
+      computers: [computer({ id: "p1", name: "Workstation" })],
+      rules: Array.from({ length: 6 }, (_, index) =>
+        rule({
+          rule: `r${index + 1}`,
+          tool: "shell",
+          command_prefix: `cmd${index + 1}`,
+        }),
+      ),
+    });
+    const fold = long.getByRole("button", { name: /Scout/ });
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(long.container.querySelector(".settings-fold__value")?.textContent).toBe("6 rules");
+    expect(long.getByText("Shell command · cmd1")).toBeTruthy();
+  });
+
+  it("folds old screen tools into one family and removes it in one batch", async () => {
+    let settle!: (removed: boolean) => void;
+    const onRemoveRules = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const view = renderSection({
+      account: owner,
+      bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
+      computers: [computer({ id: "p1", name: "Workstation" })],
+      rules: [
+        rule({ rule: "r1", tool: "left_click", command_prefix: null }),
+        rule({ rule: "r2", tool: "double_click", command_prefix: null }),
+      ],
+      onRemoveRules,
+    });
+
+    expect(
+      [...view.container.querySelectorAll(".approvals-rules .row__name")].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(["Screen control"]);
+    const remove = view.getByRole("button", {
+      name: "Remove the rules for Screen control",
+    }) as HTMLButtonElement;
+    flush(() => fireEvent.click(remove));
+    expect(onRemoveRules).not.toHaveBeenCalled();
+    const confirm = view.getByRole("button", { name: "Remove rules" }) as HTMLButtonElement;
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1", "r2"]));
+    expect(view.container.querySelector(".row[aria-busy='true']")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Remove rules" }).hasAttribute("disabled")).toBe(true);
+
+    settle(false);
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe("The rule was not removed."),
+    );
+    expect(view.getByText("Screen control")).toBeTruthy();
   });
 
   it("shows the empty state when no rule is saved and reports a refused removal", async () => {
@@ -533,7 +681,7 @@ describe("ApprovalsSection saved rules", () => {
 
     const refused = renderSection({
       rules: [rule({ rule: "r1" })],
-      onRemoveRule: async () => false,
+      onRemoveRules: async () => false,
     });
     const remove = refused.getByRole("button", { name: /Remove the rule for/ });
     flush(() => fireEvent.click(remove));
@@ -542,6 +690,6 @@ describe("ApprovalsSection saved rules", () => {
     await waitFor(() =>
       expect(refused.getByRole("alert").textContent).toBe("The rule was not removed."),
     );
-    expect(refused.getByText("Shell command")).toBeTruthy();
+    expect(refused.getByText("Shell command · git")).toBeTruthy();
   });
 });

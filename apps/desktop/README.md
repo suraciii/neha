@@ -137,7 +137,7 @@ own choice for them.
 
 Starting the bundled Local Space starts this computer's Local Computer, which
 asks for the owner's consent in Chat on a Bot's first use before its Bots run
-commands natively. **Allow** allows that Bot there and **Allow all my Bots** sets
+commands natively. **Only {Bot}** allows that Bot there and **Allow all Bots on {Computer}** sets
 the Local Computer to Allow; the owner can change the policy in Settings → Approvals.
 
 The daemon starts only after the local Space has a signed-in session. The shell

@@ -2957,7 +2957,7 @@ describe("App Groups", () => {
     };
     space.groupApprovals = [approval];
     const view = await openGroup([], { ...groupFixture(), status: "waiting" });
-    fireEvent.click(button(view, "Allow all my Bots"));
+    fireEvent.click(button(view, "Allow all Bots on Laptop"));
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
   });

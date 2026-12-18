@@ -545,3 +545,904 @@ async fn tools_without_a_display_summary_keep_their_arguments_unchanged() {
     assert_eq!(recorded.as_ref(), &malformed);
     assert!(redactor.seen().is_empty());
 }
+
+mod space_management_boundaries {
+    use std::collections::HashSet;
+
+    use neha::id::Id;
+    use neha::record::{ActionStatus, LocalExecutionPolicy, RuleEffect};
+    use neha_loop::RecordedCall as LoopCall;
+    use neha_loop::tools::{
+        SPACE_CREATE_BOT, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER, SPACE_MOVE_BOT, SPACE_UPDATE_BOT,
+        space_management_call,
+    };
+    use neha_record::state::{
+        ActionView, BotView, ChatView, ComputerView, GroupView, RuleView, RunView, State,
+    };
+    use serde_json::{Value, json};
+
+    use super::super::answers::space_management_summary;
+    use super::super::{
+        ManagementGate, created_bots_in_run, management_gate, new_bot_initial_instructions,
+        target_computer_executes_without_asking,
+    };
+
+    fn loop_call(tool: &str, arguments: Value) -> LoopCall {
+        LoopCall {
+            call: "call".to_owned(),
+            tool: tool.to_owned(),
+            server: None,
+            tool_name: None,
+            arguments,
+            refused: None,
+        }
+    }
+
+    struct Fixture {
+        state: State,
+        owner: Id,
+        acting: Id,
+        bot: Id,
+        bot_view: BotView,
+        run: RunView,
+        computer: Id,
+        hosted: Id,
+    }
+
+    fn new_fixture(private: bool) -> Fixture {
+        let owner = Id::new();
+        let acting = owner;
+        let bot = Id::new();
+        let chat = Id::new();
+        let computer = Id::new();
+        let hosted = Id::new();
+        let mut state = State::default();
+        let bot_view: BotView = serde_json::from_value(json!({
+            "id": bot,
+            "owner": owner,
+            "name": "Neha",
+            "computer": hosted,
+            "chat": chat,
+        }))
+        .unwrap();
+        state.bots.insert(bot, bot_view.clone());
+        if private {
+            let chat_view: ChatView = serde_json::from_value(json!({
+                "id": chat,
+                "owner": owner,
+                "bot": bot,
+            }))
+            .unwrap();
+            state.chats.insert(chat, chat_view);
+        } else {
+            let group: GroupView = serde_json::from_value(json!({
+                "id": chat,
+                "owner": owner,
+                "name": "Team",
+                "members": [],
+            }))
+            .unwrap();
+            state.groups.insert(chat, group);
+        }
+        let hosted_view: ComputerView = serde_json::from_value(json!({
+            "id": hosted,
+            "owner": owner,
+            "kind": "hosted",
+            "online": true,
+            "workspace": "/tmp/hosted",
+            "name": "Space Computer",
+            "sharing": "shared",
+            "space": true,
+        }))
+        .unwrap();
+        let local_view: ComputerView = serde_json::from_value(json!({
+            "id": computer,
+            "owner": owner,
+            "kind": "local",
+            "online": false,
+            "workspace": "/tmp/local",
+            "name": "pluto",
+            "sharing": "shared",
+            "space": false,
+            "execution_policy": "ask_first",
+        }))
+        .unwrap();
+        state.computers.insert(hosted, hosted_view);
+        state.computers.insert(computer, local_view);
+        state.computer_order = vec![hosted, computer];
+        let run: RunView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "chat": chat,
+            "bot": bot,
+            "acting": acting,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        state.attended_runs.insert(run.id);
+        Fixture {
+            state,
+            owner,
+            acting,
+            bot,
+            bot_view,
+            run,
+            computer,
+            hosted,
+        }
+    }
+
+    impl Fixture {
+        fn set_policy(&mut self, policy: LocalExecutionPolicy) {
+            self.state
+                .computers
+                .get_mut(&self.computer)
+                .unwrap()
+                .execution_policy = Some(policy);
+        }
+
+        fn add_bot(&mut self, owner: Id, instructions: Option<&str>) -> Id {
+            let id = Id::new();
+            let view: BotView = serde_json::from_value(json!({
+                "id": id,
+                "owner": owner,
+                "name": "Bob",
+                "instructions": instructions,
+                "computer": self.hosted,
+                "chat": Id::new(),
+            }))
+            .unwrap();
+            self.state.bots.insert(id, view);
+            id
+        }
+
+        fn add_computer(&mut self, owner: Id, kind: &str, policy: &str) -> Id {
+            let id = Id::new();
+            let view: ComputerView = serde_json::from_value(json!({
+                "id": id,
+                "owner": owner,
+                "kind": kind,
+                "online": false,
+                "workspace": "/tmp/other",
+                "name": "other",
+                "sharing": "shared",
+                "space": false,
+                "execution_policy": policy,
+            }))
+            .unwrap();
+            self.state.computers.insert(id, view);
+            self.state.computer_order.push(id);
+            id
+        }
+
+        fn add_rule(&mut self, effect: RuleEffect, tool: &str) -> Id {
+            let id = Id::new();
+            let view: RuleView = serde_json::from_value(json!({
+                "rule": id,
+                "bot": self.bot,
+                "user": self.acting,
+                "effect": effect,
+                "tool": tool,
+                "command_prefix": null,
+                "path_prefix": null,
+                "seq": "1",
+            }))
+            .unwrap();
+            self.state.rules.push(view);
+            id
+        }
+
+        fn gate(&self, tool: &str, arguments: Value, created: &HashSet<Id>) -> ManagementGate {
+            self.gate_tainted(tool, arguments, created, false)
+        }
+
+        fn gate_tainted(
+            &self,
+            tool: &str,
+            arguments: Value,
+            created: &HashSet<Id>,
+            tainted: bool,
+        ) -> ManagementGate {
+            let call = loop_call(tool, arguments.clone());
+            let management = space_management_call(tool, &arguments).unwrap();
+            management_gate(
+                &self.state,
+                self.acting,
+                &self.run,
+                &self.bot_view,
+                &call,
+                &management,
+                created,
+                tainted,
+                None,
+            )
+        }
+    }
+
+    fn action(
+        tool: &str,
+        output: String,
+        status: ActionStatus,
+        truncated: bool,
+        server: Option<Id>,
+        finished: bool,
+    ) -> ActionView {
+        let mut action: ActionView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "step": 1,
+            "tool": tool,
+            "arguments": {},
+            "status": serde_json::to_value(status).unwrap(),
+            "output": output,
+            "truncated": truncated,
+            "omitted_bytes": 0,
+            "error": null,
+            "server": server,
+        }))
+        .unwrap();
+        action.finished = finished;
+        action
+    }
+
+    fn create_action(bot: Id) -> ActionView {
+        action(
+            SPACE_CREATE_BOT,
+            json!({"bot": bot}).to_string(),
+            ActionStatus::Succeeded,
+            false,
+            None,
+            true,
+        )
+    }
+
+    fn create_action_with_instructions(bot: Id, instructions: &str) -> ActionView {
+        let mut action = create_action(bot);
+        action.arguments = json!({"name": "Bob", "instructions": instructions});
+        action.output = json!({"bot": {"id": bot, "instructions": instructions}}).to_string();
+        action
+    }
+
+    fn instruction_update_action(bot: Id, instructions: Option<&str>, clear: bool) -> ActionView {
+        let arguments = match (instructions, clear) {
+            (Some(text), _) => json!({"bot": bot, "instructions": text}),
+            (None, true) => json!({"bot": bot, "clear_instructions": true}),
+            (None, false) => json!({"bot": bot}),
+        };
+        let mut action = action(
+            SPACE_UPDATE_BOT,
+            json!({"bot": bot}).to_string(),
+            ActionStatus::Succeeded,
+            false,
+            None,
+            true,
+        );
+        action.arguments = arguments;
+        action
+    }
+
+    #[test]
+    fn only_an_owned_local_computer_set_to_allow_executes_without_asking() {
+        let mut fixture = new_fixture(true);
+        assert!(
+            !target_computer_executes_without_asking(
+                &fixture.state,
+                fixture.owner,
+                fixture.computer
+            ),
+            "an Ask first Local Computer still asks"
+        );
+        fixture.set_policy(LocalExecutionPolicy::AskEvery);
+        assert!(!target_computer_executes_without_asking(
+            &fixture.state,
+            fixture.owner,
+            fixture.computer
+        ));
+        fixture.set_policy(LocalExecutionPolicy::Allow);
+        assert!(target_computer_executes_without_asking(
+            &fixture.state,
+            fixture.owner,
+            fixture.computer
+        ));
+        assert!(
+            !target_computer_executes_without_asking(&fixture.state, Id::new(), fixture.computer),
+            "another User's Local Computer never runs on this User's authority"
+        );
+        assert!(
+            !target_computer_executes_without_asking(&fixture.state, fixture.owner, fixture.hosted),
+            "a Hosted Computer runs on its own sandbox rules"
+        );
+        let ssh = fixture.add_computer(fixture.owner, "ssh", "allow");
+        assert!(!target_computer_executes_without_asking(
+            &fixture.state,
+            fixture.owner,
+            ssh
+        ));
+        assert!(!target_computer_executes_without_asking(
+            &fixture.state,
+            fixture.owner,
+            Id::new()
+        ));
+    }
+
+    #[test]
+    fn created_bots_are_rebuilt_from_successful_create_results_only() {
+        let first = Id::new();
+        let second = Id::new();
+        let mut run = new_fixture(true).run;
+        run.actions = vec![
+            action(
+                SPACE_CREATE_BOT,
+                json!({"bot": first}).to_string(),
+                ActionStatus::Succeeded,
+                false,
+                None,
+                true,
+            ),
+            action(
+                SPACE_CREATE_BOT,
+                json!({"bot": {"id": second, "name": "Bob"}}).to_string(),
+                ActionStatus::Succeeded,
+                false,
+                None,
+                true,
+            ),
+            action(
+                SPACE_CREATE_BOT,
+                json!({"bot": Id::new()}).to_string(),
+                ActionStatus::Failed,
+                false,
+                None,
+                true,
+            ),
+            action(
+                SPACE_CREATE_BOT,
+                json!({"bot": Id::new()}).to_string(),
+                ActionStatus::Succeeded,
+                true,
+                None,
+                true,
+            ),
+            action(
+                SPACE_CREATE_BOT,
+                json!({"bot": Id::new()}).to_string(),
+                ActionStatus::Succeeded,
+                false,
+                Some(Id::new()),
+                true,
+            ),
+            action(
+                SPACE_CREATE_BOT,
+                json!({"bot": Id::new()}).to_string(),
+                ActionStatus::Succeeded,
+                false,
+                None,
+                false,
+            ),
+            action(
+                SPACE_UPDATE_BOT,
+                json!({"bot": Id::new()}).to_string(),
+                ActionStatus::Succeeded,
+                false,
+                None,
+                true,
+            ),
+            action(
+                SPACE_CREATE_BOT,
+                "not json".to_owned(),
+                ActionStatus::Succeeded,
+                false,
+                None,
+                true,
+            ),
+        ];
+        assert_eq!(
+            created_bots_in_run(&run),
+            HashSet::from([first, second]),
+            "a resumed Run rebuilds exactly the Bots its successful creates returned"
+        );
+        run.actions.clear();
+        assert!(created_bots_in_run(&run).is_empty());
+    }
+
+    #[test]
+    fn update_bot_instructions_is_initial_only_for_a_new_empty_bot() {
+        let mut fixture = new_fixture(true);
+        let new_bot = fixture.add_bot(fixture.owner, None);
+        let old_bot = fixture.add_bot(fixture.owner, Some("Already set."));
+        let foreign_bot = fixture.add_bot(Id::new(), None);
+        fixture.run.actions = vec![
+            create_action(new_bot),
+            create_action_with_instructions(old_bot, "Already set."),
+            create_action(foreign_bot),
+        ];
+        let created: HashSet<Id> = HashSet::from([new_bot, old_bot, foreign_bot]);
+        let instructions = |bot: Id| {
+            space_management_call(
+                SPACE_UPDATE_BOT,
+                &json!({"bot": bot, "instructions": "Watch disk usage."}),
+            )
+            .unwrap()
+        };
+        assert!(new_bot_initial_instructions(
+            &fixture.state,
+            fixture.acting,
+            &created,
+            &fixture.run,
+            &instructions(new_bot)
+        ));
+        assert!(
+            !new_bot_initial_instructions(
+                &fixture.state,
+                fixture.acting,
+                &created,
+                &fixture.run,
+                &instructions(old_bot)
+            ),
+            "a Bot that already has instructions is not initial"
+        );
+        assert!(
+            !new_bot_initial_instructions(
+                &fixture.state,
+                fixture.acting,
+                &created,
+                &fixture.run,
+                &instructions(foreign_bot)
+            ),
+            "another User's Bot is never the acting User's new Bot"
+        );
+        assert!(
+            !new_bot_initial_instructions(
+                &fixture.state,
+                fixture.acting,
+                &HashSet::new(),
+                &fixture.run,
+                &instructions(new_bot)
+            ),
+            "a Bot this Run did not create is an existing Bot"
+        );
+        let clear = space_management_call(
+            SPACE_UPDATE_BOT,
+            &json!({"bot": new_bot, "clear_instructions": true}),
+        )
+        .unwrap();
+        assert!(
+            !new_bot_initial_instructions(
+                &fixture.state,
+                fixture.acting,
+                &created,
+                &fixture.run,
+                &clear
+            ),
+            "clearing instructions is never an initial setting"
+        );
+        let rename = space_management_call(
+            SPACE_UPDATE_BOT,
+            &json!({"bot": new_bot, "name": "Renamed"}),
+        )
+        .unwrap();
+        assert!(!new_bot_initial_instructions(
+            &fixture.state,
+            fixture.acting,
+            &created,
+            &fixture.run,
+            &rename
+        ));
+    }
+
+    #[test]
+    fn an_approved_instruction_clear_does_not_reopen_initial_setup() {
+        let mut fixture = new_fixture(true);
+        let bot = fixture.add_bot(fixture.owner, None);
+        let created = HashSet::from([bot]);
+        let set_again = space_management_call(
+            SPACE_UPDATE_BOT,
+            &json!({"bot": bot, "instructions": "A different instruction."}),
+        )
+        .unwrap();
+
+        // Created empty, initial instructions set, then approved clear: the
+        // later set is a rewrite of an existing Bot.
+        fixture.run.actions = vec![
+            create_action(bot),
+            instruction_update_action(bot, Some("Initial."), false),
+            instruction_update_action(bot, None, true),
+        ];
+        assert!(
+            !new_bot_initial_instructions(
+                &fixture.state,
+                fixture.acting,
+                &created,
+                &fixture.run,
+                &set_again
+            ),
+            "a set after an approved clear is not initial setup"
+        );
+        assert!(matches!(
+            fixture.gate(
+                SPACE_UPDATE_BOT,
+                json!({"bot": bot, "instructions": "A different instruction."}),
+                &created
+            ),
+            ManagementGate::Ask(_)
+        ));
+
+        // A Bot created with instructions does not regain initial status when
+        // a later approved clear leaves it empty.
+        fixture.run.actions = vec![
+            create_action_with_instructions(bot, "Initial."),
+            instruction_update_action(bot, None, true),
+        ];
+        assert!(
+            !new_bot_initial_instructions(
+                &fixture.state,
+                fixture.acting,
+                &created,
+                &fixture.run,
+                &set_again
+            ),
+            "a Bot created with instructions never regains initial setup"
+        );
+
+        // A failed instruction write does not consume the initial setting.
+        fixture.run.actions = vec![create_action(bot), {
+            let mut failed = instruction_update_action(bot, Some("Nope."), false);
+            failed.status = ActionStatus::Failed;
+            failed
+        }];
+        assert!(
+            new_bot_initial_instructions(
+                &fixture.state,
+                fixture.acting,
+                &created,
+                &fixture.run,
+                &set_again
+            ),
+            "a failed write leaves the Bot's first instructions available"
+        );
+    }
+
+    #[test]
+    fn create_bot_asks_only_when_its_target_already_runs_directly() {
+        let mut fixture = new_fixture(true);
+        let created = HashSet::new();
+        for arguments in [
+            json!({"name": "Bob"}),
+            json!({"name": "Bob", "computer": "hosted"}),
+            json!({"name": "Bob", "computer": fixture.computer}),
+            json!({"name": "Bob", "computer": "local"}),
+        ] {
+            assert_eq!(
+                fixture.gate(SPACE_CREATE_BOT, arguments.clone(), &created),
+                ManagementGate::Allow,
+                "a create onto a Computer that still asks runs on its own gate: {arguments}"
+            );
+        }
+
+        fixture.set_policy(LocalExecutionPolicy::Allow);
+        for arguments in [
+            json!({"name": "Bob", "computer": fixture.computer}),
+            json!({"name": "Bob", "computer": "local"}),
+        ] {
+            let ManagementGate::Ask(card) =
+                fixture.gate(SPACE_CREATE_BOT, arguments.clone(), &created)
+            else {
+                panic!("an Allow Local target asks once: {arguments}");
+            };
+            assert!(card.lasting_scope.is_none(), "{arguments}");
+            assert!(card.rule.is_none(), "{arguments}");
+            assert!(!card.reviewable, "{arguments}");
+        }
+
+        // An Allow rule the User wrote never covers the Allow target card.
+        fixture.add_rule(RuleEffect::Allow, SPACE_CREATE_BOT);
+        let ManagementGate::Ask(card) = fixture.gate(
+            SPACE_CREATE_BOT,
+            json!({"name": "Bob", "computer": fixture.computer}),
+            &created,
+        ) else {
+            panic!("the confirmation card survives a tool-wide Allow rule");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(card.rule.is_none());
+
+        // A Group and a tainted Run keep the card even onto an Ask first one.
+        fixture.set_policy(LocalExecutionPolicy::AskFirst);
+        let mut group = new_fixture(false);
+        group.set_policy(LocalExecutionPolicy::AskFirst);
+        let ManagementGate::Ask(card) =
+            group.gate(SPACE_CREATE_BOT, json!({"name": "Bob"}), &created)
+        else {
+            panic!("a Group raises the routine create Bot card");
+        };
+        assert!(!card.reviewable);
+        assert!(matches!(
+            fixture.gate_tainted(SPACE_CREATE_BOT, json!({"name": "Bob"}), &created, true),
+            ManagementGate::Ask(_)
+        ));
+
+        // Creating on another User's Computer asks.
+        let foreign = fixture.add_computer(Id::new(), "local", "allow");
+        assert!(matches!(
+            fixture.gate(
+                SPACE_CREATE_BOT,
+                json!({"name": "Bob", "computer": foreign}),
+                &created
+            ),
+            ManagementGate::Ask(_)
+        ));
+        let _ = fixture.owner;
+    }
+
+    #[test]
+    fn creating_a_bot_without_a_computer_checks_the_local_space_computer() {
+        let mut fixture = new_fixture(true);
+        let created = HashSet::new();
+        // A Local Space's paired Local Computer is the owner's Space Computer.
+        fixture
+            .state
+            .computers
+            .get_mut(&fixture.hosted)
+            .unwrap()
+            .space = false;
+        fixture
+            .state
+            .computers
+            .get_mut(&fixture.computer)
+            .unwrap()
+            .space = true;
+        fixture.set_policy(LocalExecutionPolicy::Allow);
+
+        let ManagementGate::Ask(card) =
+            fixture.gate(SPACE_CREATE_BOT, json!({"name": "Bob"}), &created)
+        else {
+            panic!("creating a Bot on an Allow Local Space Computer asks once");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(card.rule.is_none());
+        assert!(!card.reviewable);
+        let ManagementGate::Ask(tainted_card) =
+            fixture.gate_tainted(SPACE_CREATE_BOT, json!({"name": "Bob"}), &created, true)
+        else {
+            panic!("a tainted create on an Allow Local Space Computer asks");
+        };
+        assert!(!tainted_card.reviewable);
+
+        let call = space_management_call(SPACE_CREATE_BOT, &json!({"name": "Bob"})).unwrap();
+        let summary = space_management_summary(&fixture.state, fixture.acting, &call, None);
+        assert!(summary.contains("\"pluto\""), "{summary}");
+        assert!(
+            summary.contains("set to run your Bots directly"),
+            "the summary warns about the Allow target: {summary}"
+        );
+
+        fixture.set_policy(LocalExecutionPolicy::AskFirst);
+        assert_eq!(
+            fixture.gate(SPACE_CREATE_BOT, json!({"name": "Bob"}), &created),
+            ManagementGate::Allow,
+            "a Local Space Computer that still asks needs no card"
+        );
+    }
+
+    #[test]
+    fn granting_or_moving_to_a_computer_that_asks_runs_unasked() {
+        let mut fixture = new_fixture(true);
+        let created = HashSet::new();
+        let grant = json!({"computer": fixture.computer, "bot": fixture.bot});
+        let move_bot = json!({"bot": fixture.bot, "computer": fixture.computer});
+        assert_eq!(
+            fixture.gate(SPACE_GRANT_COMPUTER, grant.clone(), &created),
+            ManagementGate::Allow
+        );
+        assert_eq!(
+            fixture.gate(SPACE_MOVE_BOT, move_bot.clone(), &created),
+            ManagementGate::Allow
+        );
+
+        // An explicit Ask rule always wins, and the card still offers no
+        // lasting answer for a binding.
+        let ask = fixture.add_rule(RuleEffect::Ask, SPACE_GRANT_COMPUTER);
+        let ManagementGate::Ask(card) = fixture.gate(SPACE_GRANT_COMPUTER, grant.clone(), &created)
+        else {
+            panic!("the explicit Ask rule asks");
+        };
+        assert_eq!(card.rule, Some(ask));
+        assert!(card.lasting_scope.is_none());
+        assert!(!card.reviewable);
+
+        // Moving to an owned Allow Local Computer keeps its one confirmation
+        // card even with a tool-wide Allow rule.
+        fixture.set_policy(LocalExecutionPolicy::Allow);
+        fixture.add_rule(RuleEffect::Allow, SPACE_MOVE_BOT);
+        let ManagementGate::Ask(card) = fixture.gate(SPACE_MOVE_BOT, move_bot.clone(), &created)
+        else {
+            panic!("an Allow Local target keeps its confirmation card");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(!card.reviewable);
+
+        // Removing access only tightens.
+        let ungrant = json!({"computer": fixture.computer, "bot": fixture.bot});
+        let ManagementGate::Ask(card) =
+            fixture.gate(neha_loop::tools::SPACE_UNGRANT_COMPUTER, ungrant, &created)
+        else {
+            panic!("ungranting keeps its card");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(!card.reviewable);
+
+        // Another User's Bot or Computer keeps the card.
+        let other_owner = Id::new();
+        let foreign_bot = fixture.add_bot(other_owner, None);
+        fixture.set_policy(LocalExecutionPolicy::AskFirst);
+        assert!(matches!(
+            fixture.gate(
+                SPACE_GRANT_COMPUTER,
+                json!({"computer": fixture.computer, "bot": foreign_bot}),
+                &created
+            ),
+            ManagementGate::Ask(_)
+        ));
+        let foreign_computer = fixture.add_computer(other_owner, "local", "ask_first");
+        assert!(matches!(
+            fixture.gate(
+                SPACE_GRANT_COMPUTER,
+                json!({"computer": foreign_computer, "bot": fixture.bot}),
+                &created
+            ),
+            ManagementGate::Ask(_)
+        ));
+    }
+
+    #[test]
+    fn a_new_bots_initial_instructions_run_unasked_only_on_a_clean_private_chat() {
+        let mut fixture = new_fixture(true);
+        let new_bot = fixture.add_bot(fixture.owner, None);
+        fixture.run.actions = vec![create_action(new_bot)];
+        let created = created_bots_in_run(&fixture.run);
+        assert!(created.contains(&new_bot), "the create action is rebuilt");
+        let update = json!({"bot": new_bot, "instructions": "Watch disk usage."});
+        assert_eq!(
+            fixture.gate(SPACE_UPDATE_BOT, update.clone(), &created),
+            ManagementGate::Allow
+        );
+
+        // Without the create in this Run it is an existing Bot and asks.
+        let no_create = HashSet::new();
+        let ManagementGate::Ask(card) = fixture.gate(SPACE_UPDATE_BOT, update.clone(), &no_create)
+        else {
+            panic!("an existing Bot's instructions ask");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(card.rule.is_none());
+        assert!(!card.reviewable);
+
+        // A second rewrite of a Bot that already has instructions asks.
+        fixture.state.bots.get_mut(&new_bot).unwrap().instructions =
+            Some("Watch disk usage.".to_owned());
+        let ManagementGate::Ask(card) = fixture.gate(SPACE_UPDATE_BOT, update.clone(), &created)
+        else {
+            panic!("a second instruction rewrite asks");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(!card.reviewable);
+
+        // Clearing them asks too.
+        let clear = json!({"bot": new_bot, "clear_instructions": true});
+        assert!(matches!(
+            fixture.gate(SPACE_UPDATE_BOT, clear, &created),
+            ManagementGate::Ask(_)
+        ));
+
+        // A tainted Run, a Group, or an unattended Run keeps the card.
+        fixture.state.bots.get_mut(&new_bot).unwrap().instructions = None;
+        let ManagementGate::Ask(card) =
+            fixture.gate_tainted(SPACE_UPDATE_BOT, update.clone(), &created, true)
+        else {
+            panic!("a tainted Run asks");
+        };
+        assert!(!card.reviewable);
+        let mut group = new_fixture(false);
+        let group_bot = group.add_bot(group.owner, None);
+        group.run.actions = vec![create_action(group_bot)];
+        let group_created = created_bots_in_run(&group.run);
+        assert!(matches!(
+            group.gate(
+                SPACE_UPDATE_BOT,
+                json!({"bot": group_bot, "instructions": "Watch disk usage."}),
+                &group_created
+            ),
+            ManagementGate::Ask(_)
+        ));
+        fixture.state.attended_runs.clear();
+        assert!(matches!(
+            fixture.gate(SPACE_UPDATE_BOT, update.clone(), &created),
+            ManagementGate::Ask(_)
+        ));
+    }
+
+    #[test]
+    fn delete_bot_stays_a_hard_boundary() {
+        let fixture = new_fixture(true);
+        let created = HashSet::new();
+        let ManagementGate::Ask(card) =
+            fixture.gate(SPACE_DELETE_BOT, json!({"bot": fixture.bot}), &created)
+        else {
+            panic!("deleting a Bot always asks");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(!card.reviewable);
+    }
+
+    #[test]
+    fn create_bot_summary_names_the_machine_and_previews_instructions() {
+        let mut fixture = new_fixture(true);
+        let long = "x".repeat(300);
+        let call = space_management_call(
+            SPACE_CREATE_BOT,
+            &json!({
+                "name": "Bob",
+                "computer": fixture.computer,
+                "instructions": long,
+            }),
+        )
+        .unwrap();
+        let summary = space_management_summary(&fixture.state, fixture.acting, &call, None);
+        assert!(summary.contains("\"Bob\""), "{summary}");
+        assert!(summary.contains("\"pluto\""), "{summary}");
+        assert!(
+            !summary.contains(&fixture.computer.to_string()),
+            "the card names the machine, not its identifier: {summary}"
+        );
+        assert!(summary.contains("instructions"), "{summary}");
+        assert!(
+            summary.contains('…'),
+            "the instructions preview is clipped: {summary}"
+        );
+        assert!(summary.len() < 1_000, "{summary}");
+
+        fixture.set_policy(LocalExecutionPolicy::Allow);
+        let summary = space_management_summary(&fixture.state, fixture.acting, &call, None);
+        assert!(
+            summary.contains("set to run your Bots directly"),
+            "an Allow target says so on the card: {summary}"
+        );
+
+        let hosted = space_management_call(
+            SPACE_CREATE_BOT,
+            &json!({"name": "Bob", "computer": "hosted"}),
+        )
+        .unwrap();
+        let summary = space_management_summary(&fixture.state, fixture.acting, &hosted, None);
+        assert!(summary.contains("new Hosted Computer"), "{summary}");
+        assert!(
+            !summary.contains("set to run your Bots directly"),
+            "{summary}"
+        );
+
+        let foreign = fixture.add_computer(Id::new(), "local", "allow");
+        let foreign_call = space_management_call(
+            SPACE_CREATE_BOT,
+            &json!({"name": "Bob", "computer": foreign}),
+        )
+        .unwrap();
+        let summary = space_management_summary(&fixture.state, fixture.acting, &foreign_call, None);
+        assert!(
+            !summary.contains(&foreign.to_string()),
+            "the card never prints a foreign Computer identifier: {summary}"
+        );
+        assert!(summary.contains("on a Computer"), "{summary}");
+    }
+}

@@ -425,8 +425,9 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   // The Approvals section lists every rule of the caller's Bots once. A
-  // removal asks the Space to delete one and reads the list again so the
-  // remaining rows are the authority.
+  // removal asks the Space to delete each rule in order and reads the list
+  // once at the end, so the remaining rows are the authority even when one
+  // of several removals found its rule already gone.
   async function refreshRules(): Promise<void> {
     const request = ++rulesRequest;
     patch({ rulesStatus: "loading" });
@@ -439,17 +440,32 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function removeRule(rule: string): Promise<boolean> {
+  async function removeRules(ruleIds: string[]): Promise<boolean> {
+    if (ruleIds.length === 0) return true;
     const fail = beginWrite();
-    try {
-      await commands.command("rule_remove", { rule });
-      await refreshRules();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
+    let failed = false;
+    let failure: unknown = null;
+    for (const rule of ruleIds) {
+      try {
+        await commands.command("rule_remove", { rule });
+      } catch (reason) {
+        failed = true;
+        failure = reason;
+      }
+    }
+    // The list is the authority whether every removal succeeded or one found
+    // its rule already gone, so a partial answer still shows the truth.
+    await refreshRules();
+    if (failed) {
+      fail(failure);
       return false;
     }
+    patch({ managing: false });
+    return true;
+  }
+
+  async function removeRule(rule: string): Promise<boolean> {
+    return removeRules([rule]);
   }
 
   async function loadSettings() {
@@ -1760,6 +1776,7 @@ export function createSettings(deps: SettingsDeps) {
     setApprovalMode: preferences.setApprovalMode,
     setReviewModel: preferences.setReviewModel,
     refreshRules,
+    removeRules,
     removeRule,
     startAuthenticator: session.startAuthenticator,
     confirmAuthenticator: session.confirmAuthenticator,
