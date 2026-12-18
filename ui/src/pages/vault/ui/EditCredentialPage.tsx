@@ -83,16 +83,19 @@ export default function EditCredentialPage(props: {
   // selection and the next write's precondition. Everything the User typed
   // stays, so saving again keeps the other client's change and the draft.
   createEffect(
-    () => props.latest ?? null,
-    (latest) => {
-      if (latest === null) return;
-      setHeld(latest.bots);
-      setEveryBot(latest.bots === "all");
-      setChosen(
-        latest.bots === "all"
-          ? untrack(() => props.bots).map((bot) => bot.id)
-          : chosenBotIds(latest.bots),
-      );
+    () => {
+      const latest = props.latest ?? null;
+      if (latest === null) return null;
+      const bots: VaultBots =
+        latest.bots === "all" ? "all" : { chosen: [...chosenBotIds(latest.bots)] };
+      return { bots };
+    },
+    (recovery) => {
+      if (recovery === null) return;
+      const { bots } = recovery;
+      setHeld(bots);
+      setEveryBot(bots === "all");
+      setChosen(bots === "all" ? untrack(() => props.bots.map((bot) => bot.id)) : bots.chosen);
       setFieldErrors({});
       setRecovered(true);
     },

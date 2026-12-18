@@ -2,7 +2,7 @@
 // command writes an optimistic value only while it waits, and a later event
 // from any device replaces it.
 import type { Accessor } from "solid-js";
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import type {
   Account,
   Commands,
@@ -106,13 +106,14 @@ export function createNotificationMutes(deps: {
 
   async function loadMutes(): Promise<void> {
     if (deps.listMutes === undefined) return;
-    const account = deps.account()?.id;
+    const account = untrack(() => deps.account()?.id);
     if (account === undefined) return;
     const requested = epoch;
     const sent = new Map(versions);
     try {
       const list = await deps.listMutes();
-      if (epoch === requested && deps.account()?.id === account) mergeList(list, sent);
+      if (epoch === requested && untrack(() => deps.account()?.id) === account)
+        mergeList(list, sent);
     } catch {
       // An older Space has no list command; incremental events still apply.
     }

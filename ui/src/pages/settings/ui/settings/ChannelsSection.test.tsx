@@ -89,6 +89,10 @@ describe("the WeChat channel section", () => {
     const head = heads.at(-1);
     expect(head?.title).toBe("Connect WeChat");
     expect(head?.backLabel).toBe("Close");
+    flush(() => setLocale("zh-CN"));
+    expect(heads.at(-1)?.title).toBe("连接微信");
+    expect(heads.at(-1)?.backLabel).toBe("关闭");
+    flush(() => setLocale("en-US"));
     // The surface owns the head, so the scan page draws no second one.
     expect(view.container.querySelector(".subpage-head")).toBeNull();
     flush(() => head?.onBack?.());

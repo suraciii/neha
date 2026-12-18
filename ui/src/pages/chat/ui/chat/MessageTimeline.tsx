@@ -441,11 +441,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
 
   createEffect(
-    () => [openCredentialId(), props.credentials] as const,
-    ([id, list]) => {
-      if (id !== null && !list.some((item) => item.request === id)) {
-        setOpenCredentialId(null);
-      }
+    () => {
+      const id = openCredentialId();
+      return id !== null && !props.credentials.some((item) => item.request === id);
+    },
+    (missing) => {
+      if (missing) setOpenCredentialId(null);
     },
   );
 

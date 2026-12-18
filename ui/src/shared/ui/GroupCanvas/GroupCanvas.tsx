@@ -145,7 +145,13 @@ export default function GroupCanvas(props: GroupCanvasProps) {
   // update carries no body: it is read again only when its presence mark
   // disagrees with what the reader already has, and never blanks it.
   createEffect(
-    () => ({ canvas: props.group.canvas, present: props.group.canvas_present }),
+    () => {
+      const canvas = props.group.canvas;
+      return {
+        canvas: canvas == null ? undefined : { ...canvas, updated_by: { ...canvas.updated_by } },
+        present: props.group.canvas_present,
+      };
+    },
     ({ canvas: incoming, present }) => {
       const latest = untrack(confirmed);
       if (incoming !== undefined) {

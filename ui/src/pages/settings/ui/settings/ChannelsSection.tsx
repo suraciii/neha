@@ -215,17 +215,18 @@ export default function ChannelsSection(props: {
   // The scan is an in-pane subpage: the head names it and offers Close as Back,
   // and Escape steps back to the channel before it.
   createEffect(
-    () => (props.shown ? scan() : null),
-    (current) => {
-      if (current === null) {
-        props.onHead?.(null);
-        return;
-      }
-      props.onHead?.({
-        title: t("settings.channels.scan.title"),
-        backLabel: t("settings.channels.scan.close"),
-        onBack: closeScan,
-      });
+    () => ({
+      onHead: props.onHead,
+      head:
+        props.shown && scan() !== null
+          ? {
+              title: t("settings.channels.scan.title"),
+              backLabel: t("settings.channels.scan.close"),
+            }
+          : null,
+    }),
+    ({ onHead, head }) => {
+      onHead?.(head ? { ...head, onBack: closeScan } : null);
     },
   );
   onCleanup(() => {

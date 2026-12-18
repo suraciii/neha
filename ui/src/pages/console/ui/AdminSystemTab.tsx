@@ -54,7 +54,7 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
   createEffect(
     () => props.operatorEmail,
     (email) => {
-      if (email && mailTo().trim() === "") setMailTo(email);
+      if (email) setMailTo((current) => (current.trim() === "" ? email : current));
     },
   );
 

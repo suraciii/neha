@@ -1858,9 +1858,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // once it has entries, a deletion there must remove the login from the
   // picker instead of leaving the earlier fetch in place forever.
   createEffect(
-    () => props.vaultEntries ?? [],
-    (parent) => {
-      if (parent.length > 0) {
+    () => (props.vaultEntries?.length ?? 0) > 0,
+    (hasParentEntries) => {
+      if (hasParentEntries) {
         parentVaultAuthoritative = true;
         if (untrack(() => fetchedVault().length) > 0) setFetchedVault([]);
       }

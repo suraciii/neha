@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentConfig, HostAccount } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -280,5 +280,27 @@ describe("one-step setup", () => {
         }),
       }),
     );
+  });
+
+  it("tracks a reactive token prop until the user edits the token field", () => {
+    const [token, setToken] = createSignal("");
+    const view = render(() => (
+      <SetupView
+        config={{ ...config, ux_mode: "multi", require_email: true }}
+        token={token()}
+        onAuthed={vi.fn()}
+      />
+    ));
+    const input = view.getByLabelText("Setup token") as HTMLInputElement;
+    expect(input.value).toBe("");
+
+    flush(() => setToken("from-bootstrap"));
+    expect(input.value).toBe("from-bootstrap");
+
+    flush(() => fireEvent.input(input, { target: { value: "typed-by-user" } }));
+    expect(input.value).toBe("typed-by-user");
+
+    flush(() => setToken("late-prop-update"));
+    expect(input.value).toBe("typed-by-user");
   });
 });

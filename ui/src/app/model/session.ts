@@ -3,7 +3,7 @@
 // the page. The shell owns the stores and the route; the session clears them
 // when the workspace ends and hands what it reads to the composition root.
 import type { StoreSetter } from "solid-js";
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, untrack } from "solid-js";
 import type { ShellState } from "@/app/model/store";
 import { emptyShellState } from "@/app/model/store";
 import type { ChatState } from "@/pages/chat";
@@ -129,7 +129,7 @@ export function createSession(deps: SessionDeps) {
   // The route's own reset the shell hands in: leaving the workspace puts the
   // Chats view back and closes what was over it.
   function leave(): void {
-    if (shellState.account === null) return;
+    if (untrack(() => shellState.account) === null) return;
     forgetShortcutLayers();
     deps.chatRuntime.resetSession();
     workspaceEntryDone = false;
@@ -155,9 +155,9 @@ export function createSession(deps: SessionDeps) {
   // A command or subscription error that says the session is gone lands the
   // page on sign-in, whichever surface asked.
   createEffect(
-    () => [deps.settings.manageError, deps.shell.error] as const,
-    ([manageError, error]) => {
-      if (refusedSession(manageError) || refusedSession(error)) leave();
+    () => refusedSession(deps.settings.manageError) || refusedSession(deps.shell.error),
+    (refused) => {
+      if (refused) leave();
     },
   );
 
