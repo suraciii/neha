@@ -508,6 +508,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[allow(unsafe_code)]
     fn a_temporary_package_root_is_private_even_with_a_shared_umask() {
         const CHILD: &str = "NEHA_TEST_PLUGIN_UMASK_CHILD";
         if std::env::var_os(CHILD).is_some() {

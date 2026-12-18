@@ -2688,6 +2688,7 @@ fn make_local_apps(worker: bool) -> Arc<LocalApps> {
 }
 
 /// Answers a Write that succeeded: the protocol has no dedicated receipt frame.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn write_receipt(id: u64, path: &str, bytes: usize) -> DeviceFrame {
     write_receipt_with_note(id, path, bytes, None)
 }
@@ -4204,6 +4205,7 @@ mod background_channel_tests {
     async fn a_disconnect_stops_computer_mcp_tasks_and_their_servers() {
         let _mcp_guard = MCP_TEST_LOCK.lock().await;
         super::reset_mcp_task_counts_for_test();
+        #[allow(unsafe_code)]
         fn dead(pid: i32) -> bool {
             // SAFETY: signal 0 checks whether the pid exists without sending
             // a signal; a negative answer is the expected ESRCH after kill.

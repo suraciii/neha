@@ -44,8 +44,9 @@ axum = { workspace = true, features = ["http1", "json", "tokio"] }
 proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
-# The workspace forbids unsafe code; this crate narrows that to Win32 Job
-# Object assignment in `mcp/stdio/windows.rs` and Unix test-only `libc` calls
-# (`umask` in `plugins/archive.rs` and `kill` in `mcp/stdio/macos/tests.rs`).
+# The workspace forbids unsafe code; this crate denies it too and allows it
+# locally only for Win32 Job Object assignment in `mcp/stdio/windows.rs` and
+# Unix test-only `libc` calls (`umask` in `plugins/archive.rs` and `kill` in
+# `mcp/stdio/macos/tests.rs`).
 [lints.rust]
-unsafe_code = "allow"
+unsafe_code = "deny"

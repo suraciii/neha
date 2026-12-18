@@ -56,6 +56,7 @@ pub(super) fn snapshot_start() -> u64 {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub(super) fn targetable(pid: u32, desktop: Option<u32>, processes: &super::Processes) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
     let mut shell = 0;
@@ -79,6 +80,7 @@ pub(super) fn targetable(pid: u32, desktop: Option<u32>, processes: &super::Proc
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 fn creation_time(pid: u32) -> Option<u64> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, FILETIME},

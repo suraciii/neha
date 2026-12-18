@@ -18,7 +18,9 @@ use std::time::Duration;
 use neha::id::Id;
 #[cfg(any(test, feature = "test-support"))]
 use sqlx::Connection;
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions};
+#[cfg(any(test, feature = "test-support"))]
+use sqlx::postgres::PgConnection;
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use thiserror::Error;
 
 #[cfg(any(test, feature = "test-support"))]

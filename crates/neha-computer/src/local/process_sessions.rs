@@ -173,6 +173,7 @@ use session::*;
 /// `Ok(true)` means the leader ended and stays a zombie; `Ok(false)` means it
 /// is still running; an error means the platform could not answer.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn waitid_nowait(pid: u32) -> std::io::Result<bool> {
     loop {
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -200,6 +201,7 @@ fn waitid_nowait(pid: u32) -> std::io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd as _;
     // SAFETY: `pidfd_open` returns a new descriptor the caller owns; a negative
@@ -551,6 +553,7 @@ fn decode_tail_lossy(bytes: &[u8]) -> String {
 /// platform without it would answer "gone" for every process, and a test
 /// that relies on the file would prove nothing there.
 #[cfg(test)]
+#[allow(unsafe_code)]
 pub(crate) fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {

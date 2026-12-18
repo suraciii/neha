@@ -62,6 +62,7 @@ impl Process {
             .spawn()
             .map_err(|_| unreachable_error("the MCP server could not be started"))?;
         let job = {
+            #[allow(unsafe_code)]
             let assigned = child.raw_handle().is_some_and(|process| {
                 // SAFETY: this is the live child process handle and the
                 // child has not been reaped.

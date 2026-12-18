@@ -1,5 +1,9 @@
 //! Read the primary display through ScreenCaptureKit. Only preflight TCC: the
 //! owner grants access in System Settings, never from a background probe.
+
+// FFI: macOS CoreGraphics, CoreFoundation, and Accessibility framework APIs.
+#![allow(unsafe_code)]
+
 use core_foundation::{
     base::{CFType, TCFType},
     boolean::CFBoolean,

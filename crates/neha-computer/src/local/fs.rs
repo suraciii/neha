@@ -8,6 +8,10 @@
 //! shell; this module is private so those rules have one implementation
 //! without widening the crate's API.
 
+// FFI: descriptor-relative workspace I/O (`openat`, `fdopendir`, `fstatat`,
+// `mkdirat`, `fchmod`, and Win32 handle identity) requires OS syscall FFI.
+#![allow(unsafe_code)]
+
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 

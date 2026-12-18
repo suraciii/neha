@@ -2943,3 +2943,224 @@ fn a_contended_write_check_does_not_close_the_space() {
         "contention is not a fatal condition"
     );
 }
+
+#[test]
+fn deletes_clean_orphan_consents_mutes_generations_and_bot_private_scripts() {
+    let owner = Id::new();
+    let member = Id::new();
+    let computer = Id::new();
+    let member_computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let space_skill = Id::new();
+    let bot_skill = Id::new();
+    let mut state = State::default();
+    let mut seq = 1_i64;
+    let mut next_seq = || {
+        let current = seq;
+        seq += 1;
+        current
+    };
+
+    for (kind, author, data) in [
+        (
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+        ),
+        (
+            EventKind::UserJoined,
+            Author::User(member),
+            serde_json::json!({"display_name": "Member", "is_admin": false}),
+        ),
+        (
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/ws",
+            }),
+        ),
+        (
+            EventKind::ComputerCreated,
+            Author::User(member),
+            serde_json::json!({
+                "computer": member_computer,
+                "owner": member,
+                "kind": "hosted",
+                "workspace": "/tmp/member-ws",
+            }),
+        ),
+        (
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        (
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        (
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "name": "Ops", "owner": owner}),
+        ),
+        (
+            EventKind::SkillAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "skill": space_skill,
+                "library": "space",
+                "name": "space-skill",
+                "description": "shared",
+                "body": "run",
+            }),
+        ),
+        (
+            EventKind::SkillAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "skill": bot_skill,
+                "library": "bot",
+                "bot": bot,
+                "name": "bot-skill",
+                "description": "private",
+                "body": "run",
+            }),
+        ),
+    ] {
+        state.apply(&event(kind, author, data, next_seq())).unwrap();
+    }
+
+    // Seed all 6 orphan-prone maps directly on State.
+    state.first_use_allowed.insert((bot, owner, computer));
+    state.first_use_allowed.insert((bot, member, computer));
+    state.owner_computer_allowed.insert((owner, computer));
+    state.owner_computer_allowed.insert((member, computer));
+    state.screen_generations.insert((computer, Some(bot)), 3);
+    state.screen_generations.insert((member_computer, None), 2);
+    state.screen_generations.insert((computer, None), 4);
+    state
+        .notification_mutes
+        .insert((owner, neha::record::NotificationScope::Bot { bot }), true);
+    state.notification_mutes.insert(
+        (owner, neha::record::NotificationScope::Group { group }),
+        true,
+    );
+    state.primary_bot_initialized.insert(member);
+    state
+        .script_runs
+        .insert((bot, owner, bot_skill, "run.sh".to_owned()));
+    state
+        .script_runs
+        .insert((bot, owner, space_skill, "shared.sh".to_owned()));
+    state
+        .script_runs
+        .insert((bot, member, space_skill, "member.sh".to_owned()));
+
+    // 1. BotDeleted cleans Bot consents/generations/mutes and Bot-private script_runs,
+    //    while preserving Space-library script_runs.
+    state
+        .apply(&event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            next_seq(),
+        ))
+        .unwrap();
+    assert!(!state.first_use_allowed.iter().any(|(b, _, _)| *b == bot));
+    assert!(
+        !state
+            .screen_generations
+            .contains_key(&(computer, Some(bot)))
+    );
+    assert!(
+        !state
+            .notification_mutes
+            .contains_key(&(owner, neha::record::NotificationScope::Bot { bot }))
+    );
+    assert!(
+        !state
+            .script_runs
+            .contains(&(bot, owner, bot_skill, "run.sh".to_owned())),
+        "BotDeleted must remove Bot-private skill script_runs"
+    );
+    assert!(
+        state
+            .script_runs
+            .contains(&(bot, owner, space_skill, "shared.sh".to_owned())),
+        "BotDeleted must preserve Space-library skill script_runs"
+    );
+
+    // 2. GroupDeleted cleans Group notification_mutes.
+    state
+        .apply(&event(
+            EventKind::GroupDeleted,
+            Author::User(owner),
+            serde_json::json!({"group": group, "deleted_by": owner, "members": [owner]}),
+            next_seq(),
+        ))
+        .unwrap();
+    assert!(
+        !state
+            .notification_mutes
+            .contains_key(&(owner, neha::record::NotificationScope::Group { group }))
+    );
+
+    // 3. UserRemoved cleans primary_bot_initialized, screen_generations, consents, script_runs.
+    state
+        .apply(&event(
+            EventKind::UserRemoved,
+            Author::User(member),
+            serde_json::json!({"user": member, "owner": owner}),
+            next_seq(),
+        ))
+        .unwrap();
+    assert!(!state.primary_bot_initialized.contains(&member));
+    assert!(
+        !state
+            .screen_generations
+            .contains_key(&(member_computer, None))
+    );
+    assert!(!state.owner_computer_allowed.contains(&(member, computer)));
+    assert!(
+        !state
+            .script_runs
+            .contains(&(bot, member, space_skill, "member.sh".to_owned()))
+    );
+
+    // 4. SkillRemoved cleans script_runs for the removed Space skill.
+    state
+        .apply(&event(
+            EventKind::SkillRemoved,
+            Author::User(owner),
+            serde_json::json!({"skill": space_skill}),
+            next_seq(),
+        ))
+        .unwrap();
+    assert!(state.script_runs.is_empty());
+
+    // 5. ComputerDeleted cleans screen_generations, first_use_allowed, owner_computer_allowed.
+    state.first_use_allowed.insert((Id::new(), owner, computer));
+    state
+        .apply(&event(
+            EventKind::ComputerDeleted,
+            Author::User(owner),
+            serde_json::json!({"computer": computer}),
+            next_seq(),
+        ))
+        .unwrap();
+    assert!(state.screen_generations.is_empty());
+    assert!(state.first_use_allowed.is_empty());
+    assert!(state.owner_computer_allowed.is_empty());
+}

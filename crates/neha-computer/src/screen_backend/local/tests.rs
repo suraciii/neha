@@ -196,6 +196,7 @@ async fn only_the_current_bots_verified_window_instance_receives_input() {
 }
 
 #[tokio::test]
+#[allow(unsafe_code)]
 async fn a_successful_driver_terminates_its_background_helper() {
     const SUBREAPER: &str = "NEHA_TEST_DRIVER_SUBREAPER";
     if std::env::var_os(SUBREAPER).is_none() {

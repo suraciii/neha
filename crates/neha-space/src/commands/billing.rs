@@ -11,8 +11,8 @@ use neha::surface::{
 use super::authority::require_still_administers;
 use crate::billing::{
     StoredMemberQuota, StoredQuotaPolicy, aggregate_usage_summary, build_member_usage_rows,
-    compute_totals_by_member, model_period_spend_by_member, period_start_micros,
-    resolve_member_quota_status, unpriced_space_models,
+    model_period_spend_by_member, period_start_micros, resolve_member_quota_status,
+    unpriced_space_models,
 };
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -232,12 +232,11 @@ async fn build_space_quota_result(
         .all_members_month_space_spend(&month_key)
         .await
         .map_err(store_error)?;
-    let compute_rows = context
+    let compute_by_member = context
         .store
-        .compute_usage_records(Some(now.utc_month_start().as_microseconds()), None)
+        .compute_totals_by_member(Some(now.utc_month_start().as_microseconds()))
         .await
         .map_err(store_error)?;
-    let compute_by_member = compute_totals_by_member(&compute_rows);
     let period_map = model_period_spend_by_member(&month_spend, &compute_by_member);
     let deployment_credit = load_space_credit(context).await;
     let (mut members, unpriced) = {

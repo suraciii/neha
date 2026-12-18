@@ -1516,6 +1516,7 @@ fn set_path_mode(_path: &Path, _mode: u32) -> io::Result<()> {
 /// by `10001:10001` and does nothing. Any other unprivileged uid (a local test
 /// run) cannot change ownership and leaves the creating user's ownership.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn apply_file_owner(file: &std::fs::File) -> Result<()> {
     use std::os::unix::fs::MetadataExt as _;
     let metadata = file
@@ -1540,6 +1541,7 @@ fn apply_file_owner(_file: &std::fs::File) -> Result<()> {
 /// Gives a restored directory or symlink to the Worker when this process may
 /// do so; see [`apply_file_owner`] for the ownership policy.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 fn apply_path_owner(path: &Path, symlink: bool) -> Result<()> {
     use std::os::unix::fs::MetadataExt as _;
     let metadata = std::fs::symlink_metadata(path)
@@ -1947,6 +1949,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn packing_skips_ephemeral_entries_keeps_in_volume_links_and_downgrades_hard_links() {
         let directory = tempfile::tempdir().unwrap();
         let workspace = directory.path();

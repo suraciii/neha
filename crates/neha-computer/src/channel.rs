@@ -1455,6 +1455,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn dropped_control_text_zeroizes_its_plaintext() {
         let mut text = String::from("vault-secret-text");
         let pointer = text.as_ptr();

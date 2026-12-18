@@ -111,13 +111,14 @@ doc = false
 name = "it"
 required-features = ["test-support"]
 
-# The workspace forbids unsafe code; this crate narrows that to the libc calls
-# a Computer needs: killing a shell's whole process group, writing through
-# directory file descriptors so no symlink or hard link is followed, creating
-# the anonymous file that holds a skill script's verified bytes, and keeping
-# the verified Bot folder descriptor open across the sandbox exec so bubblewrap
-# binds that object instead of a path it can no longer trust. Windows calls
-# Win32 here for its filesystem, screen, and process queries; the Job Object
-# wrapper lives in `neha-sandbox`.
+# The workspace forbids unsafe code; this crate denies it too, and only the
+# OS FFI leaf modules and narrow syscall helpers allow it locally: killing a
+# shell's whole process group, writing through directory file descriptors so no
+# symlink or hard link is followed, creating the anonymous file that holds a
+# skill script's verified bytes, and keeping the verified Bot folder descriptor
+# open across the sandbox exec so bubblewrap binds that object instead of a
+# path it can no longer trust. Windows and macOS allow it locally in their
+# filesystem, screen, and process FFI modules; the Job Object wrapper lives in
+# `neha-sandbox`.
 [lints.rust]
-unsafe_code = "allow"
+unsafe_code = "deny"

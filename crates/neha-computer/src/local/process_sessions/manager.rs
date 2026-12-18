@@ -672,6 +672,7 @@ impl ProcessManager {
                 // SAFETY: the `AsyncFd` takes ownership of the master and keeps
                 // it for its whole life, so its descriptor stays open and names
                 // the same terminal.
+                #[allow(unsafe_code)]
                 let terminal = unsafe { tokio::io::unix::AsyncFd::register(master) }
                     .map_err(|error| format!("cannot watch the session's terminal: {error}"))?;
                 let terminal = Arc::new(terminal);

@@ -110,11 +110,10 @@ pub struct CommitPlan {
     wakeup_affected: bool,
     next_wakeup_at: Option<Timestamp>,
     routing_meta: Option<Arc<CommitRoutingMeta>>,
-    /// The Bot folder names reserved after this batch, including folders of
-    /// Bots deleted by an earlier event. The SQL layer writes the set beside
-    /// the projection marker so a cold open keeps them without a schema
-    /// migration.
-    used_bot_workspace_dirs: std::collections::BTreeSet<String>,
+    /// The Bot folder names reserved after this batch when Bot membership
+    /// changed (or at genesis `Seq::ZERO`). `None` on routine commits so
+    /// hot appends avoid cloning, JSON-serializing, and upserting `meta`.
+    used_bot_workspace_dirs: Option<std::collections::BTreeSet<String>>,
 }
 
 struct PlanProjectionBase<'a> {
@@ -345,8 +344,15 @@ impl CommitPlan {
             .as_ref()
             .unwrap_or(wakeup)
             .next_wakeup_at(&overlay, now);
-        let used_bot_workspace_dirs =
-            crate::state::StateCollections::used_bot_workspace_dirs(&overlay);
+        let persist_used_bot_workspace_dirs = expected_seq == Seq::ZERO
+            || events.iter().any(|event| {
+                matches!(
+                    event.kind,
+                    neha::record::EventKind::BotCreated | neha::record::EventKind::BotDeleted
+                )
+            });
+        let used_bot_workspace_dirs = persist_used_bot_workspace_dirs
+            .then(|| crate::state::StateCollections::used_bot_workspace_dirs(&overlay));
         let state_delta = overlay.into_delta();
         let routing_meta = capture_routing_meta(base, preloaded.as_ref(), &state_delta, &events);
         let run_scopes = crate::projection::run_scopes(&base.chats, &events).map_err(|error| {
@@ -428,9 +434,10 @@ impl CommitPlan {
         self.routing_meta.clone()
     }
 
-    /// Returns the Bot folder names reserved after this batch.
-    pub fn used_bot_workspace_dirs(&self) -> &std::collections::BTreeSet<String> {
-        &self.used_bot_workspace_dirs
+    /// Returns the Bot folder names reserved after this batch when the batch
+    /// created or deleted a Bot (or started from `Seq::ZERO`).
+    pub fn used_bot_workspace_dirs(&self) -> Option<&std::collections::BTreeSet<String>> {
+        self.used_bot_workspace_dirs.as_ref()
     }
 
     /// Applies a validated plan after COMMIT and replaces the wakeup cache.

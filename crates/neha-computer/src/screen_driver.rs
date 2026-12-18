@@ -458,6 +458,7 @@ fn parse_keyboard_layout(
 /// Whether `pid` belongs to `group`, refusing values the kernel would see as
 /// negative or the "current process" sentinel.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 fn process_in_group(pid: u32, group: u32) -> bool {
     let (Ok(pid), Ok(group)) = (libc::pid_t::try_from(pid), libc::pid_t::try_from(group)) else {
         return false;
@@ -2352,6 +2353,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn process_group_checks_reject_invalid_ids_and_match_only_the_real_group() {
         assert!(!super::process_in_group(0, 0));
         assert!(!super::process_in_group(0, 1));

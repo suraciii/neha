@@ -1324,6 +1324,7 @@ pub(super) async fn pump(mut reader: BoxedRead, session: Arc<Session>, stream: S
 
 /// Reads one terminal master until the terminal ends.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 pub(super) async fn pump_terminal(
     terminal: Arc<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>,
     session: Arc<Session>,
@@ -1367,6 +1368,7 @@ pub(super) async fn pump_terminal(
 
 /// Writes bytes to one terminal master, waiting for the terminal to accept them.
 #[cfg(unix)]
+#[allow(unsafe_code)]
 pub(super) async fn write_terminal(
     terminal: &tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
     bytes: &[u8],
@@ -1629,6 +1631,7 @@ pub(super) async fn finish(
 /// observed tree is ended as well, for a descendant that moved to a group of
 /// its own.
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 pub(super) async fn end_group_before_reap(
     session: &Arc<Session>,
     mut child: tokio::process::Child,
@@ -1713,6 +1716,7 @@ pub(super) async fn end_group_before_reap(
 /// and the group it names cannot be another process's. The returned future
 /// leaves the reap to its caller.
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 pub(super) async fn end_group_before_reap(
     session: &Arc<Session>,
     mut child: tokio::process::Child,

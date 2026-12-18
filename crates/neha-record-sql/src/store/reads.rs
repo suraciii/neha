@@ -697,21 +697,34 @@ pub async fn read_projection_snapshot(
             if kinds.is_empty() {
                 return Ok(ReadResponse::PluginEvents(Vec::new()));
             }
-            let kind_strs: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
-            let mut q = exec.sql();
-            q.push(EVENTS)
-                .push(" WHERE ")
-                .where_space()
-                .push("kind ")
-                .in_strings(&kind_strs)
-                .push(" AND seq > ")
-                .bind(after.as_i64())
-                .push(" ORDER BY kind, seq");
-            let rows = exec.fetch_all(q).await?;
-            let mut events = Vec::with_capacity(rows.len());
-            for row in &rows {
-                if let Some(event) = event_from_row(row)? {
-                    events.push(event);
+            let sql_limit = read_limit(limit)?;
+            if sql_limit == Some(0) {
+                return Ok(ReadResponse::PluginEvents(Vec::new()));
+            }
+            let mut unique_kinds: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+            unique_kinds.sort_unstable();
+            unique_kinds.dedup();
+            // Query each kind individually in ascending `seq` order so both
+            // SQLite and PostgreSQL seek `events_kind_seq(space_id, kind, seq)`
+            // directly and bound work to O(kinds.len() * limit).
+            let mut events = Vec::new();
+            for kind in unique_kinds {
+                let mut q = exec.sql();
+                q.push(EVENTS)
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("kind = ")
+                    .bind(kind)
+                    .push(" AND seq > ")
+                    .bind(after.as_i64())
+                    .push(" ORDER BY seq ASC");
+                if let Some(limit) = sql_limit {
+                    q.push(" LIMIT ").bind(limit);
+                }
+                for row in exec.fetch_all(q).await? {
+                    if let Some(event) = event_from_row(&row)? {
+                        events.push(event);
+                    }
                 }
             }
             Ok(ReadResponse::PluginEvents(ordered_events(events, limit)))
@@ -3204,23 +3217,33 @@ async fn read_pending_deliveries(
         .iter()
         .map(|row| RunRow::from_db_row(row)?.into_view())
         .collect::<Result<Vec<_>, _>>()?;
-    for run in &mut runs {
-        let mut anchor_q = exec.sql();
-        anchor_q
-            .push("SELECT thread_id FROM messages WHERE ")
-            .where_space()
-            .push("message_id = ")
-            .bind(run.message)
-            .push(" AND chat_id = ")
-            .bind(run.chat);
-        if let Some(row) = exec.fetch_optional(anchor_q).await?
-            && let Some(thread_id) = row.col_opt_str(0)?
-        {
-            run.thread_id = Some(
-                thread_id
-                    .parse()
-                    .map_err(|_| corrupt("invalid anchor message thread id"))?,
-            );
+    if !runs.is_empty() {
+        let message_ids = sorted_unique_ids(runs.iter().map(|run| run.message).collect());
+        let mut threads_by_anchor: HashMap<(Id, Id), Id> = HashMap::new();
+        for chunk in batch_chunks(exec.dialect(), &message_ids) {
+            let ids = id_strings(chunk);
+            let mut anchor_q = exec.sql();
+            anchor_q
+                .push("SELECT message_id, chat_id, thread_id FROM messages WHERE ")
+                .where_space()
+                .push("message_id ")
+                .in_strings(&ids)
+                .push(" AND thread_id IS NOT NULL");
+            for row in exec.fetch_all(anchor_q).await? {
+                let message_id = required_id(row.col_str(0)?)?;
+                let chat_id = required_id(row.col_str(1)?)?;
+                if let Some(thread_id) = row.col_opt_str(2)? {
+                    let thread_id = thread_id
+                        .parse()
+                        .map_err(|_| corrupt("invalid anchor message thread id"))?;
+                    threads_by_anchor.insert((message_id, chat_id), thread_id);
+                }
+            }
+        }
+        for run in &mut runs {
+            if let Some(&thread_id) = threads_by_anchor.get(&(run.message, run.chat)) {
+                run.thread_id = Some(thread_id);
+            }
         }
     }
     Ok(runs)
@@ -3281,9 +3304,9 @@ async fn read_completion_tasks(
 async fn read_run_status_counts(exec: &mut DbExec<'_>) -> Result<RunStatusCounts, StoreError> {
     let mut counts = RunStatusCounts::default();
     let mut q = exec.sql();
-    q.push("SELECT status, COUNT(*) AS count FROM runs")
-        .where_space_only()
-        .push(" GROUP BY status");
+    q.push("SELECT status, COUNT(*) AS count FROM runs WHERE ")
+        .where_space()
+        .push("status IN ('queued', 'running', 'waiting') GROUP BY status");
     for row in exec.fetch_all(q).await? {
         let (status, count) = run_status_count_from_row(&row)?;
         match status {
@@ -3800,47 +3823,65 @@ pub(crate) async fn read_wakeup_hydration(
     request: WakeupHydrationRequest,
 ) -> Result<WakeupHydration, StoreError> {
     let mut hydration = WakeupHydration::default();
-    let work_ids = sorted_unique_ids(request.work_ids);
-    for chunk in batch_chunks(exec.dialect(), &work_ids) {
-        let ids = id_strings(chunk);
-        let mut q = exec.sql();
-        q.push("SELECT work_id, scheduled_at FROM standing_firings WHERE ")
-            .where_space()
-            .push("work_id ")
-            .in_strings(&ids)
-            .push(" ORDER BY scheduled_at ASC");
-        for row in exec.fetch_all(q).await? {
-            let work = required_id(row.col_str(0)?)?;
-            let at = Timestamp::from_microseconds(row.col_i64(1)?)
-                .ok_or_else(|| corrupt("Standing Work firing scheduled_at is out of range"))?;
-            hydration.standing_firings.entry(work).or_default().push(at);
-        }
-    }
+    let mut works = request.works;
+    works.sort_by_key(|(id, _)| *id);
+    works.dedup_by_key(|(id, _)| *id);
 
-    let mut quiet_q = exec.sql();
-    quiet_q
-        .push(
-            "SELECT run_id, standing_work_id, bot_id, chat_id, standing_scheduled_at \
-             FROM runs",
-        )
-        .indexed_by("runs_standing_quiet")
-        .push(" WHERE ")
-        .where_space()
-        .push(
-            "quiet = 1 AND standing_work_id IS NOT NULL \
-             AND standing_scheduled_at IS NOT NULL \
-             ORDER BY seq ASC",
-        );
-    for row in exec.fetch_all(quiet_q).await? {
-        let scheduled_at = Timestamp::from_microseconds(row.col_i64(4)?)
-            .ok_or_else(|| corrupt("Standing Work quiet run scheduled_at is out of range"))?;
-        hydration.quiet_runs.push(WakeupQuietRun {
-            run: required_id(row.col_str(0)?)?,
-            work: required_id(row.col_str(1)?)?,
-            bot: required_id(row.col_str(2)?)?,
-            chat: required_id(row.col_str(3)?)?,
-            scheduled_at,
-        });
+    for &(work_id, next_due) in &works {
+        let mut q = exec.sql();
+        q.push("SELECT scheduled_at FROM standing_firings WHERE ")
+            .where_space()
+            .push("work_id = ")
+            .bind(work_id);
+        if let Some(anchor) = next_due {
+            q.push(" AND scheduled_at >= ")
+                .bind(anchor.as_microseconds());
+        }
+        q.push(" ORDER BY scheduled_at ASC");
+        for row in exec.fetch_all(q).await? {
+            let at = Timestamp::from_microseconds(row.col_i64(0)?)
+                .ok_or_else(|| corrupt("Standing Work firing scheduled_at is out of range"))?;
+            hydration
+                .standing_firings
+                .entry(work_id)
+                .or_default()
+                .push(at);
+        }
+
+        // Only live works with an active `effective_next_due` anchor can match
+        // quiet Runs (`WakeupState::record_occurrence` is a no-op when
+        // `effective_next_due` is `None` or `scheduled_at < next_due`).
+        // Querying per active work keeps `INDEXED BY runs_standing_quiet`
+        // selective and never loads historical quiet Runs from deleted works.
+        if let Some(anchor) = next_due {
+            let mut quiet_q = exec.sql();
+            quiet_q
+                .push(
+                    "SELECT run_id, standing_work_id, bot_id, chat_id, standing_scheduled_at \
+                     FROM runs",
+                )
+                .indexed_by("runs_standing_quiet")
+                .push(" WHERE ")
+                .where_space()
+                .push("quiet = 1 AND standing_work_id = ")
+                .bind(work_id)
+                .push(" AND standing_scheduled_at >= ")
+                .bind(anchor.as_microseconds())
+                .push(" ORDER BY seq ASC");
+            for row in exec.fetch_all(quiet_q).await? {
+                let scheduled_at =
+                    Timestamp::from_microseconds(row.col_i64(4)?).ok_or_else(|| {
+                        corrupt("Standing Work quiet run scheduled_at is out of range")
+                    })?;
+                hydration.quiet_runs.push(WakeupQuietRun {
+                    run: required_id(row.col_str(0)?)?,
+                    work: required_id(row.col_str(1)?)?,
+                    bot: required_id(row.col_str(2)?)?,
+                    chat: required_id(row.col_str(3)?)?,
+                    scheduled_at,
+                });
+            }
+        }
     }
 
     let mut approval_exp_q = exec.sql();

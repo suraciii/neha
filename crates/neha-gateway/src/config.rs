@@ -526,8 +526,20 @@ fn validate_domain(domain: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+const RESERVED_PG_PSEUDO_ROLES: [&str; 6] = [
+    "public",
+    "none",
+    "current_user",
+    "session_user",
+    "current_role",
+    "user",
+];
+
 fn is_simple_sql_identifier(value: &str) -> bool {
     !value.is_empty()
+        && !RESERVED_PG_PSEUDO_ROLES
+            .iter()
+            .any(|reserved| value.eq_ignore_ascii_case(reserved))
         && value.bytes().enumerate().all(|(index, byte)| {
             if index == 0 {
                 byte.is_ascii_alphabetic() || byte == b'_'
@@ -800,8 +812,24 @@ mod tests {
             let err = GatewayDatabaseConfig::from_raw(missing, None, None, None).unwrap_err();
             assert!(err.0.contains("NEHA_DATABASE_URL"), "{err}");
         }
-        // Invalid SQL identifier is refused.
-        for bad_role in ["1bad", "gw-role", "gw;drop"] {
+        // Invalid SQL identifier or reserved PostgreSQL pseudo-role is refused.
+        for bad_role in [
+            "1bad",
+            "gw-role",
+            "gw;drop",
+            "public",
+            "PUBLIC",
+            "none",
+            "None",
+            "current_user",
+            "CURRENT_USER",
+            "session_user",
+            "SESSION_USER",
+            "current_role",
+            "CURRENT_ROLE",
+            "user",
+            "USER",
+        ] {
             let err = GatewayDatabaseConfig::from_raw(
                 Some("postgres://db/neha".to_owned()),
                 Some(bad_role.to_owned()),
@@ -809,7 +837,7 @@ mod tests {
                 None,
             )
             .unwrap_err();
-            assert!(err.0.contains("NEHA_PG_GATEWAY_ROLE"), "{err}");
+            assert!(err.0.contains("NEHA_PG_GATEWAY_ROLE"), "{bad_role}: {err}");
         }
         // Gateway and runtime roles must differ.
         let err = GatewayDatabaseConfig::from_raw(

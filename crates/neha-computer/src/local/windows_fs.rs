@@ -6,6 +6,10 @@
 //! handle path before truncation and remove newly created objects through the
 //! same handles when validation fails.
 
+// FFI: Win32 and NT handle-relative file APIs (`NtCreateFile`,
+// `NtQueryDirectoryFile`, `GetFinalPathNameByHandleW`).
+#![allow(unsafe_code)]
+
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::os::windows::ffi::OsStrExt as _;

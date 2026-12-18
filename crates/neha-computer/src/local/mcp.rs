@@ -432,6 +432,7 @@ pub fn validate_config(config: &McpConfig) -> Result<(), String> {
 }
 
 /// Reads one owner-private configuration file, bounded by [`MAX_CONFIG_BYTES`].
+#[allow(unsafe_code)]
 fn read_config_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -600,6 +601,7 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
 }
 
 /// Atomically writes one owner-private file with Unix permissions 0600.
+#[allow(unsafe_code)]
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Ok(metadata) = std::fs::symlink_metadata(path) {
         if metadata.file_type().is_symlink() {
@@ -635,6 +637,7 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(unsafe_code)]
 fn remove_private_file_if_exists(path: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -802,6 +805,7 @@ impl ProcessControl {
     }
 
     #[cfg(unix)]
+    #[allow(unsafe_code)]
     fn kill_sync(&self) {
         let pid = self.pid.swap(0, Ordering::SeqCst);
         if pid != 0 {
@@ -2015,6 +2019,7 @@ async fn spawn_process(
         .ok_or_else(|| "the MCP server did not report a process id".to_owned())?;
     #[cfg(windows)]
     {
+        #[allow(unsafe_code)]
         let assigned = child.raw_handle().is_some_and(|handle| {
             // SAFETY: `raw_handle` is the live child process handle and
             // the child is suspended and not yet reaped.
@@ -4188,6 +4193,7 @@ for line in sys.stdin:
             McpHost::from_config(directory, fake_config(directory, &script))
         }
 
+        #[allow(unsafe_code)]
         fn process_dead(pid: i32) -> bool {
             // SAFETY: signal 0 checks whether the pid exists without sending
             // a signal; a negative answer is the expected ESRCH after kill.

@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 use reqwest::Client;
 
 use crate::config::SecurityPolicy;
+#[cfg(any(test, feature = "test-support"))]
 use neha_model_client::catalog::build_http_client as build_catalog_http_client;
 use neha_model_client::{ModelClient, ModelError};
 use neha_supervisor_client::build_http_client as build_worker_http_client;
@@ -33,6 +34,7 @@ pub enum SharedTransportError {
 /// Each pool is built lazily on first use so a Hosting instance (and tests) do
 /// not load system TLS roots four times upfront for pools that are never used.
 pub struct SharedTransport {
+    #[cfg(any(test, feature = "test-support"))]
     security: SecurityPolicy,
     model: Arc<ModelClient>,
     catalog: Arc<OnceLock<Arc<Client>>>,
@@ -44,9 +46,13 @@ pub struct SharedTransport {
 impl SharedTransport {
     /// Validates the deployment's egress policy and prepares lazy shared pools.
     pub fn new(security: SecurityPolicy) -> Result<Self, SharedTransportError> {
+        #[cfg(any(test, feature = "test-support"))]
         let model = Arc::new(ModelClient::new(security.clone())?);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let model = Arc::new(ModelClient::new(security)?);
 
         Ok(Self {
+            #[cfg(any(test, feature = "test-support"))]
             security,
             model,
             catalog: Arc::new(OnceLock::new()),
@@ -61,6 +67,7 @@ impl SharedTransport {
         Arc::clone(&self.model)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn catalog_pool(&self) -> &Arc<Client> {
         self.catalog.get_or_init(|| {
             Arc::new(

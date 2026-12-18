@@ -514,6 +514,7 @@ async fn pack_and_unpack_round_trip_through_the_worker_binary() {
     );
 
     // SAFETY: `geteuid` and `getegid` are read-only syscalls.
+    #[allow(unsafe_code)]
     let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
     for relative in [
         "docs/readme.md",

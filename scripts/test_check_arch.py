@@ -1187,20 +1187,30 @@ def test_information_schema_guard_rejects_production_sql() -> None:
             "crates/neha-deployment/src/postgres/probe.rs",
             'pub const SQL: &str = "SELECT * FROM information_schema.columns";\n',
         )
+        write(
+            root,
+            "crates/neha-gateway/src/postgres.rs",
+            'pub const SQL: &str = "SELECT * FROM information_schema.tables";\n',
+        )
         problems = check_arch.run_checks(root, frozenset(), frozenset())
-        assert len(problems) == 3, problems
+        assert len(problems) == 4, problems
         assert (
             "crates/neha-deployment/src/postgres/probe.rs:1: production code must not query "
             "`information_schema.`"
             in problems[0]
         ), problems
         assert (
-            "crates/neha-space/src/store.rs:2: production code must not query `information_schema.`"
+            "crates/neha-gateway/src/postgres.rs:1: production code must not query "
+            "`information_schema.`"
             in problems[1]
         ), problems
         assert (
-            "crates/neha-host/src/routes.rs:1: production code must not query `information_schema.`"
+            "crates/neha-space/src/store.rs:2: production code must not query `information_schema.`"
             in problems[2]
+        ), problems
+        assert (
+            "crates/neha-host/src/routes.rs:1: production code must not query `information_schema.`"
+            in problems[3]
         ), problems
         assert "pg_catalog" in problems[0] and "existing_tables" in problems[0], problems
 

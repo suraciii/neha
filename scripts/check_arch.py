@@ -23,7 +23,7 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
      Tier 3 module, and `board` may be imported only by Tier 3 app
      orchestration modules (`commands`, `dispatch`, `server`, `space`).
 6. PostgreSQL catalog probes in production code of `neha-deployment`,
-   `neha-record-sql`, `neha-space`, and `neha-host` never query
+   `neha-gateway`, `neha-record-sql`, `neha-space`, and `neha-host` never query
    `information_schema.`; use `pg_catalog` with the existing privilege-aware
    schema helpers.
 """
@@ -310,6 +310,7 @@ INFORMATION_SCHEMA_ALLOWLIST: frozenset[str] = frozenset()
 
 INFORMATION_SCHEMA_SCAN_CRATES = (
     "neha-deployment",
+    "neha-gateway",
     "neha-record-sql",
     "neha-space",
     "neha-host",
