@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Commands, Computer, MemoryList } from "@/shared/api";
+import type { Bot, Commands, Computer, MemoryList, Rule } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { FakeCommands, space } from "@/test/fakeSpace";
 import { emptyStandingWork } from "../../model/standing";
@@ -19,6 +19,8 @@ interface PanelOptions {
   bot?: Bot;
   computers?: Computer[];
   onRuleAdd?: () => boolean | void | Promise<boolean | void>;
+  rules?: Rule[];
+  onRulesRemove?: (rules: string[]) => unknown;
 }
 
 function renderPanel(options: PanelOptions = {}) {
@@ -29,6 +31,7 @@ function renderPanel(options: PanelOptions = {}) {
   );
   const computer = () => computers().find((known) => known.id === bot().computer) ?? null;
   const onRuleAdd = vi.fn(options.onRuleAdd ?? (async () => {}));
+  const onRulesRemove = vi.fn(options.onRulesRemove ?? (async () => {}));
   const view = render(() => (
     <BotPanel
       initialTab="rules"
@@ -40,7 +43,7 @@ function renderPanel(options: PanelOptions = {}) {
       computers={computers()}
       models={[]}
       providers={[]}
-      rules={[]}
+      rules={options.rules ?? []}
       memories={memories()}
       users={[]}
       skills={[]}
@@ -68,7 +71,7 @@ function renderPanel(options: PanelOptions = {}) {
       onMove={() => {}}
       onReset={() => {}}
       onRuleAdd={onRuleAdd}
-      onRuleRemove={() => {}}
+      onRulesRemove={onRulesRemove}
       onMemoryRemove={() => {}}
       onMemorySave={async () => true}
       standing={emptyStandingWork()}
@@ -84,7 +87,7 @@ function renderPanel(options: PanelOptions = {}) {
       groupIds={[]}
     />
   ));
-  return Object.assign(view, { setBot, setComputers, onRuleAdd });
+  return Object.assign(view, { setBot, setComputers, onRuleAdd, onRulesRemove });
 }
 
 function select(view: { container: HTMLElement }, name: string): HTMLSelectElement {
@@ -310,5 +313,49 @@ describe("the Approval rules form", () => {
     // The late success belongs to the page the User left.
     expect(input(view, "rule_path").value).toBe("/new");
     expect(select(view, "rule_tool").value).toBe("read_file");
+  });
+});
+
+describe("the Approval rules list", () => {
+  it("folds old screen tools into one family and removes them in one batch", async () => {
+    const onRulesRemove = vi.fn(async () => {});
+    const view = renderPanel({
+      rules: [
+        {
+          rule: "r1",
+          bot: localBot.id,
+          user: space.account.id,
+          effect: "ask",
+          tool: "left_click",
+          command_prefix: null,
+          path_prefix: null,
+          screen: false,
+          seq: "1",
+        },
+        {
+          rule: "r2",
+          bot: localBot.id,
+          user: space.account.id,
+          effect: "ask",
+          tool: "double_click",
+          command_prefix: null,
+          path_prefix: null,
+          screen: false,
+          seq: "2",
+        },
+      ],
+      onRulesRemove,
+    });
+
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll(".row__name")].map((node) => node.textContent),
+      ).toEqual(["Screen control"]),
+    );
+    const remove = view.getByRole("button", {
+      name: "Remove the rules for Screen control",
+    }) as HTMLButtonElement;
+    flush(() => fireEvent.click(remove));
+    await waitFor(() => expect(onRulesRemove).toHaveBeenCalledWith(["r1", "r2"]));
   });
 });

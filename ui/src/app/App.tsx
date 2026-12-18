@@ -649,7 +649,7 @@ export default function App() {
     refreshVault,
     saveMemory,
     removeMemory,
-    removeRule,
+    removeRules,
     renameBot,
     saveBotDescription,
     saveBotInstructions,
@@ -1971,7 +1971,7 @@ export default function App() {
                                 onMove={(computer) => moveBotTo(computer)}
                                 onReset={() => resetWorkspace()}
                                 onRuleAdd={(rule) => addRule(rule)}
-                                onRuleRemove={(rule) => removeRule(rule)}
+                                onRulesRemove={(rules) => removeRules(rules)}
                                 onMemorySave={(write) => saveMemory(write)}
                                 onMemoryRemove={(memory) => removeMemory(memory)}
                                 standing={chatState.standing}

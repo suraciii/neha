@@ -1637,6 +1637,16 @@ pub async fn execute_run<R: RunActionRuntime>(
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
     let taint = super::auto_review::run_taint(store, state, pending.run).await;
+    let created_bots = state
+        .read()
+        .ok()
+        .and_then(|state| {
+            state
+                .runs
+                .get(&pending.run)
+                .map(super::journal::created_bots_in_run)
+        })
+        .unwrap_or_default();
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -1645,6 +1655,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         call_index: CallIndex::default(),
         mcp: offered.mcp.clone(),
         identities: HashMap::new(),
+        created_bots,
         pending_takeover: None,
         recorded_takeover_wait: false,
         compactor,

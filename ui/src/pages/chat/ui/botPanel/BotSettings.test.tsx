@@ -70,7 +70,7 @@ function renderPanel(options: Options = {}) {
       onMove={() => {}}
       onReset={() => {}}
       onRuleAdd={() => {}}
-      onRuleRemove={() => {}}
+      onRulesRemove={() => {}}
       onMemoryRemove={() => {}}
       onMemorySave={answer}
       standing={standing}

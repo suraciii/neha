@@ -3923,6 +3923,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         call_index: neha_bot::run::CallIndex::default(),
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
+        created_bots: Default::default(),
         pending_takeover: None,
         recorded_takeover_wait: false,
         meter: None,

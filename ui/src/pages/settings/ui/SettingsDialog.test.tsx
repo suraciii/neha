@@ -195,7 +195,7 @@ function defaults(): Props {
       onApprovalMode: async () => true,
       onReviewModel: async () => true,
       onRefreshRules: async () => {},
-      onRemoveRule: async () => true,
+      onRemoveRules: async () => true,
       onClose: () => {},
       onCreate: async () => true,
       onRename: async () => true,

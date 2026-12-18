@@ -145,7 +145,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onApprovalMode: settings.setApprovalMode,
     onReviewModel: settings.setReviewModel,
     onRefreshRules: settings.refreshRules,
-    onRemoveRule: settings.removeRule,
+    onRemoveRules: settings.removeRules,
     get onClose() {
       return props.onClose;
     },

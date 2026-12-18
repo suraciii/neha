@@ -541,6 +541,7 @@ fn recorder_with<'a>(
         call_index,
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
+        created_bots: Default::default(),
         pending_takeover: None,
         recorded_takeover_wait: false,
         meter: None,

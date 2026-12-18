@@ -1,16 +1,20 @@
 @layer pages {
-  /* Approvals is a Settings pane of rows, never cards inside the dialog. The
-     rules list adds one quiet heading per Bot and one per kind of rule. */
+  /* Approvals is a Settings pane of rows, never cards inside the dialog. Rules
+     group by Bot; a long or multi-Bot list folds with the shared settings fold. */
+
+  .approvals-model .detail-row__value:empty {
+    display: none;
+  }
 
   .approvals-rules {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--sp-2);
     min-width: 0;
   }
 
   .approvals-rules__bot {
     display: grid;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     min-width: 0;
   }
 
@@ -22,22 +26,17 @@
     overflow-wrap: anywhere;
   }
 
-  .approvals-rules__section {
-    display: grid;
-    gap: var(--sp-1);
-    min-width: 0;
-  }
-
-  .approvals-rules__group-title {
-    margin: 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    line-height: 1.4;
+  .approvals-rule {
+    padding-block: var(--sp-2);
   }
 
   .approvals-computer {
     gap: var(--sp-3);
+  }
+
+  .approvals-computer__state {
+    color: var(--ink-4);
+    font-weight: 400;
   }
 
   .approvals-computer .select--inline {

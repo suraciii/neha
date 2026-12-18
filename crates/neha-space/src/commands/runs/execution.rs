@@ -333,6 +333,16 @@ pub(crate) async fn finish_quiet_run(
     // read happens after the lock is released, so no read guard crosses the
     // await.
     let taint = neha_bot::run::auto_review::run_taint(store, state, pending.run).await;
+    let created_bots = state
+        .read()
+        .ok()
+        .and_then(|state| {
+            state
+                .runs
+                .get(&pending.run)
+                .map(neha_bot::run::journal::created_bots_in_run)
+        })
+        .unwrap_or_default();
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -341,6 +351,7 @@ pub(crate) async fn finish_quiet_run(
         call_index: CallIndex::default(),
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
+        created_bots,
         pending_takeover: None,
         recorded_takeover_wait: false,
         meter: None,

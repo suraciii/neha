@@ -67,7 +67,7 @@ function renderPanel() {
       onMove={() => {}}
       onReset={() => {}}
       onRuleAdd={() => {}}
-      onRuleRemove={() => {}}
+      onRulesRemove={() => {}}
       onMemoryRemove={() => {}}
       onMemorySave={answer}
       standing={emptyStandingWork()}

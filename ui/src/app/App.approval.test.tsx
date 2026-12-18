@@ -401,7 +401,7 @@ describe("App with approvals", () => {
 
     flush(() => setLocale("zh-CN"));
     expect(header(view)).toContain("等待你的审批");
-    expect(headline(view)).toBe("允许 Scout 使用这台电脑？");
+    expect(headline(view)).toBe("允许 Scout 使用这台计算机？");
     expect(buttons(view).map((button) => button.textContent)).toEqual(["仅允许这一次", "拒绝"]);
 
     // A granted approval lets the Run work again, and the live row says so.
@@ -794,7 +794,7 @@ describe("App with approvals", () => {
     const view = await openChat();
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
     expect(buttons(view).map((button) => button.textContent)).toEqual([
-      "Allow",
+      "Only Scout",
       "Allow all my Bots",
       "Deny",
     ]);
@@ -817,7 +817,7 @@ describe("App with approvals", () => {
     const view = await openChat();
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
 
-    press(view, "Allow");
+    press(view, "Only Scout");
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
     await waitFor(() => expect(card(view)).toContain("Allowed · Scout can use this computer"));

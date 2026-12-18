@@ -42,11 +42,11 @@ pub use space_management::{
     SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT, SPACE_READ_BOARD,
     SPACE_READ_CONTEXT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_ROUTE_TO_BOARD,
     SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
-    SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP, SpaceManagementCall, SpaceManagementRisk,
-    UpdateBoardArguments, UpdateGroupArguments, is_space_management, is_space_management_read,
-    space_management_always_asks, space_management_call, space_management_lasting_scope,
-    space_management_risk, space_management_rule_may_cover, space_management_specs,
-    space_management_tool_always_asks,
+    SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP, SpaceManagementApproval, SpaceManagementCall,
+    SpaceManagementRisk, UpdateBoardArguments, UpdateGroupArguments, is_space_management,
+    is_space_management_read, space_management_always_asks, space_management_call,
+    space_management_lasting_scope, space_management_risk, space_management_rule_may_cover,
+    space_management_specs, space_management_tool_always_asks, space_management_tool_never_covered,
 };
 
 pub use neha::tool::{

@@ -430,11 +430,11 @@ describe("the Space-wide waiting sheet", () => {
     await waitFor(() =>
       expect(
         [...item(view, "a-first").querySelectorAll("button")].some(
-          (candidate) => candidate.textContent?.trim() === "Allow all my Bots",
+          (candidate) => candidate.textContent?.trim() === "Allow all Bots on Workstation",
         ),
       ).toBe(true),
     );
-    flush(() => fireEvent.click(buttonIn(item(view, "a-first"), "Allow all my Bots")));
+    flush(() => fireEvent.click(buttonIn(item(view, "a-first"), "Allow all Bots on Workstation")));
     await waitFor(() =>
       expect(space.decisions).toContainEqual({
         approval: "a-first",

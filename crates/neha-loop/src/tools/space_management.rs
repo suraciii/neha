@@ -259,60 +259,70 @@ impl SpaceManagementCall {
     }
 }
 
-/// Returns whether a Space management call runs or asks.
+/// The contextual facts a Space management approval boundary reads.
 ///
-/// A read runs. A write an attending User asked for runs when it is reversible
-/// everyday organization: creating a Bot, Group, or solo Board, subscribing a
-/// Group Bot, renaming or re-leveling a Bot, renaming a Group, moving a Bot of
-/// the acting User in or out of a Group, archiving or renaming a Board, or
-/// routing a note or Task to a Board. An unattended Run asks before every
-/// write, and the boundaries a lasting answer must never cover — deletion,
-/// instructions, a Group or Board Grant, a human member — ask whatever the Run
-/// and the rules say.
-///
-/// The call is the decoded one the write will run, so a representation the
-/// parser refuses can never be classified as a different action here.
-#[must_use]
-pub fn space_management_risk(
-    call: &SpaceManagementCall,
-    attended: bool,
-    all_named_bots_owned: bool,
-) -> SpaceManagementRisk {
-    if call.is_read() {
-        return SpaceManagementRisk::Allow;
-    }
-    if !attended || space_management_always_asks(call) {
-        return SpaceManagementRisk::Ask;
-    }
-    match call {
-        SpaceManagementCall::CreateBot(_)
-        | SpaceManagementCall::UpdateBot(_)
-        | SpaceManagementCall::CreateGroup(_)
-        | SpaceManagementCall::UpdateGroup(_)
-        | SpaceManagementCall::CreateBoard(_)
-        | SpaceManagementCall::UpdateBoard(_)
-        | SpaceManagementCall::RouteToBoard(_)
-        | SpaceManagementCall::SubscribeGroupBot(_) => SpaceManagementRisk::Allow,
-        SpaceManagementCall::AddGroupMember(_) | SpaceManagementCall::RemoveGroupMember(_)
-            if all_named_bots_owned =>
-        {
-            SpaceManagementRisk::Allow
+/// The decoded call alone does not say whether a new Bot or a binding lands on
+/// the owner's own machine that will ask before it runs anything, or whether
+/// the Run is a clean conversation a person is watching. Callers derive these
+/// facts from the Space state; the approval functions below are the one place
+/// that turns them into a boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpaceManagementApproval {
+    /// Whether the Run has its Acting User present.
+    pub attended: bool,
+    /// Whether the call runs in a private Chat rather than a Group or Board.
+    pub private_chat: bool,
+    /// Whether the Run read content it did not write.
+    pub tainted: bool,
+    /// Whether every Bot the call names belongs to the acting User.
+    pub all_named_bots_owned: bool,
+    /// Whether the Computer the call names belongs to the acting User; true
+    /// when the call names no Computer.
+    pub all_named_computers_owned: bool,
+    /// Whether the target Computer runs its owner's Bots without asking: an
+    /// owned Local Computer whose execution policy is Allow.
+    pub target_executes_without_asking: bool,
+    /// Whether this call sets the initial instructions of a Bot the Run
+    /// created, which still has none.
+    pub new_bot_initial_instructions: bool,
+}
+
+impl SpaceManagementApproval {
+    /// Returns the facts of a clean, attended private Chat whose named Bots and
+    /// Computers all belong to the acting User.
+    #[must_use]
+    pub fn clean_private() -> Self {
+        Self {
+            attended: true,
+            private_chat: true,
+            all_named_bots_owned: true,
+            all_named_computers_owned: true,
+            ..Self::default()
         }
-        _ => SpaceManagementRisk::Ask,
+    }
+
+    /// Returns whether the Run is attended, in a private Chat, and not tainted.
+    #[must_use]
+    pub fn clean_attended_private_chat(&self) -> bool {
+        self.attended && self.private_chat && !self.tainted
     }
 }
 
-/// Returns whether a call asks no matter which rules or lasting answers exist.
+/// Returns whether binding a Bot to a Computer takes the owner's clean
+/// private-Chat shortcut: both objects belong to the acting User and the
+/// target will still ask before it runs anything.
+fn binding_shortcut(approval: SpaceManagementApproval) -> bool {
+    approval.clean_attended_private_chat()
+        && approval.all_named_bots_owned
+        && approval.all_named_computers_owned
+        && !approval.target_executes_without_asking
+}
+
+/// Returns whether a call is a lasting boundary by its own arguments alone.
 ///
-/// These actions change a durable boundary: they delete a Bot or Board, rewrite
-/// a Bot's instructions, change a Group or Board Grant, or add a human to a
-/// Group or Board. An Always allow is never offered for them, and a rule never
-/// covers them. A Board create or update whose arguments add a Grant or a
-/// person is one of these. Claiming a Computer, creating an SSH Computer,
-/// granting Computer access, and moving a Bot's Home Computer are boundary
-/// actions too: every one of them asks the User on a card, unattended or not.
-#[must_use]
-pub fn space_management_always_asks(call: &SpaceManagementCall) -> bool {
+/// This ignores the clean private-Chat shortcut a Grant, Move, or new Bot's
+/// initial instructions may take: those come from [`SpaceManagementApproval`].
+fn boundary_call_always_asks(call: &SpaceManagementCall) -> bool {
     if space_management_tool_always_asks(call.name()) {
         return true;
     }
@@ -343,6 +353,111 @@ pub fn space_management_always_asks(call: &SpaceManagementCall) -> bool {
     }
 }
 
+/// Returns whether a Space management call runs or asks.
+///
+/// A read runs. A write an attending User asked for runs when it is reversible
+/// everyday organization: creating a Bot, Group, or solo Board, subscribing a
+/// Group Bot, renaming or re-leveling a Bot, renaming a Group, moving a Bot of
+/// the acting User in or out of a Group, archiving or renaming a Board, or
+/// routing a note or Task to a Board. An unattended Run asks before every
+/// write, and the boundaries a lasting answer must never cover — deletion,
+/// instructions, a Group or Board Grant, a human member — ask whatever the Run
+/// and the rules say.
+///
+/// In a clean, attended private Chat the acting User's own Bot may be bound to
+/// their own Computer without a card when that target will ask before it runs
+/// anything. A new Bot or binding that lands on an Allow Local Computer asks
+/// once, so creating a Bot never silently gives it unattended execution.
+///
+/// The call is the decoded one the write will run, so a representation the
+/// parser refuses can never be classified as a different action here.
+#[must_use]
+pub fn space_management_risk(
+    call: &SpaceManagementCall,
+    approval: SpaceManagementApproval,
+) -> SpaceManagementRisk {
+    if call.is_read() {
+        return SpaceManagementRisk::Allow;
+    }
+    if !approval.attended || space_management_always_asks(call, approval) {
+        return SpaceManagementRisk::Ask;
+    }
+    match call {
+        SpaceManagementCall::CreateBot(_) => {
+            if !approval.all_named_computers_owned || approval.target_executes_without_asking {
+                SpaceManagementRisk::Ask
+            } else {
+                SpaceManagementRisk::Allow
+            }
+        }
+        SpaceManagementCall::UpdateBot(_)
+        | SpaceManagementCall::CreateGroup(_)
+        | SpaceManagementCall::UpdateGroup(_)
+        | SpaceManagementCall::CreateBoard(_)
+        | SpaceManagementCall::UpdateBoard(_)
+        | SpaceManagementCall::RouteToBoard(_)
+        | SpaceManagementCall::SubscribeGroupBot(_) => SpaceManagementRisk::Allow,
+        SpaceManagementCall::GrantComputer(_) | SpaceManagementCall::MoveBot(_)
+            if binding_shortcut(approval) =>
+        {
+            SpaceManagementRisk::Allow
+        }
+        SpaceManagementCall::AddGroupMember(_) | SpaceManagementCall::RemoveGroupMember(_)
+            if approval.all_named_bots_owned =>
+        {
+            SpaceManagementRisk::Allow
+        }
+        _ => SpaceManagementRisk::Ask,
+    }
+}
+
+/// Returns whether a call asks no matter which rules or lasting answers exist.
+///
+/// These actions change a durable boundary: they delete a Bot or Board, rewrite
+/// a Bot's instructions, change a Group or Board Grant, or add a human to a
+/// Group or Board. An Always allow is never offered for them, and a rule never
+/// covers them. A Board create or update whose arguments add a Grant or a
+/// person is one of these. Claiming a Computer, creating an SSH Computer,
+/// and removing a Bot's access to a Computer are boundary actions too: every
+/// one of them asks the User on a card, unattended or not.
+///
+/// In a clean, attended private Chat two boundaries take their scope from
+/// [`SpaceManagementApproval`]: granting or moving the acting User's own Bot
+/// onto their own Computer that will ask before it runs anything is routine,
+/// while a target set to Allow keeps its one non-persistable confirmation
+/// card; and a newly created Bot's first instructions are its initial setting
+/// just like the CreateBot call's `instructions`. Creating a Bot onto a
+/// Computer that already runs the owner's Bots directly always keeps that one
+/// confirmation card, whatever the context. Everything else keeps the card
+/// whatever the context says.
+#[must_use]
+pub fn space_management_always_asks(
+    call: &SpaceManagementCall,
+    approval: SpaceManagementApproval,
+) -> bool {
+    match call {
+        SpaceManagementCall::GrantComputer(_) | SpaceManagementCall::MoveBot(_) => {
+            return !binding_shortcut(approval);
+        }
+        SpaceManagementCall::CreateBot(_) => {
+            return approval.target_executes_without_asking
+                || (approval.clean_attended_private_chat() && !approval.all_named_computers_owned);
+        }
+        SpaceManagementCall::UpdateBot(arguments) => {
+            let instruction_change =
+                arguments.instructions.is_some() || arguments.clear_instructions;
+            let initial = approval.new_bot_initial_instructions
+                && arguments.instructions.is_some()
+                && !arguments.clear_instructions;
+            if instruction_change {
+                return !(approval.clean_attended_private_chat() && initial);
+            }
+        }
+        _ => {}
+    }
+    boundary_call_always_asks(call)
+}
+
 /// Returns whether every invocation of one Space management tool asks once.
 ///
 /// These tools have no routine call a lasting Allow rule could cover, so an
@@ -357,10 +472,19 @@ pub fn space_management_tool_always_asks(name: &str) -> bool {
             | SPACE_REVOKE_GROUP_GRANT
             | SPACE_ADD_COMPUTER
             | SPACE_ADD_SSH_COMPUTER
-            | SPACE_GRANT_COMPUTER
             | SPACE_UNGRANT_COMPUTER
-            | SPACE_MOVE_BOT
     )
+}
+
+/// Returns whether an Allow rule may ever cover a Space management tool.
+///
+/// These tools have no routine call a lasting Allow rule may answer: a
+/// boundary tool asks on its own, and binding a Bot to a Computer is never
+/// covered by a rule even on the clean private-Chat path that needs no card.
+/// An Ask rule naming one still tightens the action.
+#[must_use]
+pub fn space_management_tool_never_covered(name: &str) -> bool {
+    space_management_tool_always_asks(name) || matches!(name, SPACE_GRANT_COMPUTER | SPACE_MOVE_BOT)
 }
 
 /// Returns whether an Allow rule may cover a Space management write.
@@ -368,30 +492,52 @@ pub fn space_management_tool_always_asks(name: &str) -> bool {
 /// A boundary action never takes its answer from a rule, and a Bot update of
 /// the Model or thinking level always asks even when other updates could last:
 /// an Always allow given for a rename must not let an unattended Run swap in a
-/// more expensive Model. A tool-wide rule for a Board write covers only its
-/// routine invocations: a create or update that changes a Grant always asks.
-/// An Ask rule still applies to every write, because it only tightens.
+/// more expensive Model. Binding a Bot to a Computer is never covered by a
+/// rule, even on the clean private-Chat path that needs no card, so a rule can
+/// never silently put a Bot on an Allow Computer. A Bot's instructions are
+/// never covered either, including a new Bot's initial setting. A tool-wide
+/// rule for a Board write covers only its routine invocations: a create or
+/// update that changes a Grant always asks. An Ask rule still applies to every
+/// write, because it only tightens.
 #[must_use]
-pub fn space_management_rule_may_cover(call: &SpaceManagementCall) -> bool {
-    if space_management_always_asks(call) {
+pub fn space_management_rule_may_cover(
+    call: &SpaceManagementCall,
+    approval: SpaceManagementApproval,
+) -> bool {
+    if space_management_always_asks(call, approval) {
         return false;
     }
-    if let SpaceManagementCall::UpdateBot(arguments) = call
-        && (arguments.model.is_some() || arguments.thinking.is_some())
-    {
-        return false;
+    match call {
+        SpaceManagementCall::UpdateBot(arguments)
+            if arguments.model.is_some()
+                || arguments.thinking.is_some()
+                || arguments.instructions.is_some()
+                || arguments.clear_instructions =>
+        {
+            false
+        }
+        SpaceManagementCall::GrantComputer(_)
+        | SpaceManagementCall::UngrantComputer(_)
+        | SpaceManagementCall::MoveBot(_) => false,
+        _ => true,
     }
-    true
 }
 
 /// Returns the lasting scope a management Approval may offer.
 ///
 /// Deletion, Model or thinking changes, instructions, Group or Board grants,
-/// and adding or removing a human always ask once. Every other write may become
-/// a tool-wide Allow rule. Read calls never ask and have no scope.
+/// adding or removing a human, and granting, moving, or removing a Computer
+/// binding always ask once or offer only a one-shot card. Every other write
+/// may become a tool-wide Allow rule. Read calls never ask and have no scope.
 #[must_use]
 pub fn space_management_lasting_scope(call: &SpaceManagementCall) -> Option<ApprovalScope> {
-    if call.is_read() || space_management_always_asks(call) {
+    if call.is_read() || boundary_call_always_asks(call) {
+        return None;
+    }
+    if matches!(
+        call,
+        SpaceManagementCall::GrantComputer(_) | SpaceManagementCall::MoveBot(_)
+    ) {
         return None;
     }
     if let SpaceManagementCall::UpdateBot(arguments) = call
@@ -545,6 +691,9 @@ pub struct CreateBotArguments {
     /// A one-line description of what it does.
     #[serde(default)]
     pub description: Option<String>,
+    /// Lasting instructions for the new Bot; absent creates one with none.
+    #[serde(default)]
+    pub instructions: Option<String>,
     /// The Model it uses; absent uses the Space default.
     #[serde(default)]
     pub model: Option<Id>,
@@ -899,13 +1048,14 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_CREATE_BOT.to_owned(),
-            description: "Create a Bot you own on your Space Computer, or on a Computer you name. Give it a one-line description of what it is for, so other Bots know when to hand work to it. The new Bot cannot manage Bots or Groups until its owner enables that capability."
+            description: "Create a Bot you own on your Space Computer or a Computer you name. Pass the name, a one-line description of its purpose, its instructions, and its Computer in this one call so that Computer becomes its Home Computer. Space management belongs to the owner's Primary Bot."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
                     "description": description(),
+                    "instructions": {"type": "string", "maxLength": 4096},
                     "model": model(),
                     "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]},
                     "computer": {
@@ -1590,6 +1740,19 @@ fn parse_value<T: for<'de> Deserialize<'de>>(arguments: &Value) -> Result<T, Str
 mod tests {
     use super::*;
 
+    /// A clean, attended private Chat whose named objects the acting User owns.
+    fn clean_private() -> SpaceManagementApproval {
+        SpaceManagementApproval::clean_private()
+    }
+
+    /// An unattended Run in a private Chat whose named objects are owned.
+    fn unattended() -> SpaceManagementApproval {
+        SpaceManagementApproval {
+            attended: false,
+            ..SpaceManagementApproval::clean_private()
+        }
+    }
+
     #[test]
     fn management_specs_are_conditional_and_strict() {
         assert!(
@@ -1622,6 +1785,36 @@ mod tests {
             .is_err()
         );
         assert!(parse(SPACE_CREATE_BOT, r#"{"name":"Scout","manage_bots":true}"#).is_err());
+        assert!(
+            parse(
+                SPACE_CREATE_BOT,
+                r#"{"name":"Scout","instructions":"Keep answers short."}"#
+            )
+            .is_ok(),
+            "space_create_bot accepts initial instructions"
+        );
+        let create_bot = specs
+            .iter()
+            .find(|tool| tool.name == SPACE_CREATE_BOT)
+            .expect("the create Bot tool has a schema");
+        assert_eq!(
+            create_bot.parameters["properties"]["instructions"]["type"],
+            "string"
+        );
+        assert_eq!(
+            create_bot.parameters["properties"]["instructions"]["maxLength"],
+            4096
+        );
+        assert!(
+            create_bot.description.contains("instructions")
+                && create_bot.description.contains("description")
+                && create_bot.description.contains("name")
+                && create_bot.description.contains("Computer"),
+            "the description steers one call with every field: {}",
+            create_bot.description
+        );
+        assert!(!create_bot.description.contains("manage_bots"));
+        assert!(!create_bot.description.contains("manages Bots"));
         assert!(parse(SPACE_INFO, r#"{}"#).is_ok());
         assert!(
             parse(SPACE_INFO, r#"{"origin":"https://space.example.com"}"#).is_err(),
@@ -1829,7 +2022,7 @@ mod tests {
             &json!({"name": "Launch", "users": [user]}),
         )
         .unwrap();
-        assert!(space_management_always_asks(&shared));
+        assert!(space_management_always_asks(&shared, clean_private()));
         assert_eq!(shared.name(), SPACE_CREATE_BOARD);
         // A nested argument in another shape is refused too.
         for (name, arguments) in [
@@ -2121,34 +2314,68 @@ mod tests {
                 json!({"name": "Box", "credential": "prod"}),
             ),
             (
-                SPACE_GRANT_COMPUTER,
-                json!({"computer": computer, "bot": bot}),
-            ),
-            (
                 SPACE_UNGRANT_COMPUTER,
                 json!({"computer": computer, "bot": bot}),
             ),
-            (SPACE_MOVE_BOT, json!({"bot": bot, "computer": computer})),
         ] {
             let decoded = call(name, arguments);
             assert_eq!(decoded.name(), name);
             assert!(!decoded.is_read());
             assert_eq!(
-                space_management_risk(&decoded, true, true),
+                space_management_risk(&decoded, clean_private()),
                 SpaceManagementRisk::Ask,
                 "{name} asks in an attended Chat"
             );
             assert_eq!(
-                space_management_risk(&decoded, false, true),
+                space_management_risk(&decoded, unattended()),
                 SpaceManagementRisk::Ask,
                 "{name} asks unattended"
             );
-            assert!(space_management_always_asks(&decoded), "{name}");
+            assert!(
+                space_management_always_asks(&decoded, clean_private()),
+                "{name}"
+            );
             assert!(space_management_lasting_scope(&decoded).is_none(), "{name}");
             assert!(
-                !space_management_rule_may_cover(&decoded),
+                !space_management_rule_may_cover(&decoded, clean_private()),
                 "{name} is never covered by a rule"
             );
+        }
+        // Binding a Bot to an owned Computer whose own gate still asks runs
+        // without a card in a clean private Chat; a target already set to
+        // Allow keeps one confirmation card that offers no lasting answer.
+        for (name, arguments) in [
+            (
+                SPACE_GRANT_COMPUTER,
+                json!({"computer": computer, "bot": bot}),
+            ),
+            (SPACE_MOVE_BOT, json!({"bot": bot, "computer": computer})),
+        ] {
+            let decoded = call(name, arguments);
+            assert_eq!(
+                space_management_risk(&decoded, clean_private()),
+                SpaceManagementRisk::Allow,
+                "{name} runs without a card onto a Computer that will ask"
+            );
+            assert!(!space_management_always_asks(&decoded, clean_private()));
+            assert!(space_management_lasting_scope(&decoded).is_none(), "{name}");
+            assert!(!space_management_rule_may_cover(&decoded, clean_private()));
+            let allowing = SpaceManagementApproval {
+                target_executes_without_asking: true,
+                ..SpaceManagementApproval::clean_private()
+            };
+            assert_eq!(
+                space_management_risk(&decoded, allowing),
+                SpaceManagementRisk::Ask,
+                "{name} onto an Allow Local Computer asks once"
+            );
+            assert!(space_management_always_asks(&decoded, allowing));
+            assert!(!space_management_rule_may_cover(&decoded, allowing));
+            assert_eq!(
+                space_management_risk(&decoded, unattended()),
+                SpaceManagementRisk::Ask
+            );
+            assert!(space_management_always_asks(&decoded, unattended()));
         }
         for (name, arguments) in [
             (
@@ -2229,7 +2456,7 @@ mod tests {
         ] {
             let decoded = call(name, arguments.clone());
             assert_eq!(
-                space_management_risk(&decoded, true, true),
+                space_management_risk(&decoded, clean_private()),
                 SpaceManagementRisk::Allow,
                 "{name} {arguments}"
             );
@@ -2281,12 +2508,12 @@ mod tests {
         ] {
             let decoded = call(name, arguments.clone());
             assert_eq!(
-                space_management_risk(&decoded, true, true),
+                space_management_risk(&decoded, clean_private()),
                 SpaceManagementRisk::Ask,
                 "{name} {arguments}"
             );
             assert!(
-                space_management_always_asks(&decoded),
+                space_management_always_asks(&decoded, clean_private()),
                 "{name} is a boundary a rule never covers"
             );
             assert!(
@@ -2301,21 +2528,28 @@ mod tests {
             json!({"name": "Launch", "public": true}),
             json!({"name": "Launch", "tasks": [{"text": "Ship it", "assignee": bot}]}),
         ] {
-            assert!(space_management_always_asks(&call(
-                SPACE_CREATE_BOARD,
-                arguments
-            )));
+            assert!(space_management_always_asks(
+                &call(SPACE_CREATE_BOARD, arguments),
+                clean_private()
+            ));
         }
         // A member write naming somebody else's Bot asks but may last.
         let own_bot_member = call(
             SPACE_ADD_GROUP_MEMBER,
             json!({"group": group, "member": {"kind": "bot", "id": bot}}),
         );
+        let not_owning_bot = SpaceManagementApproval {
+            all_named_bots_owned: false,
+            ..clean_private()
+        };
         assert_eq!(
-            space_management_risk(&own_bot_member, true, false),
+            space_management_risk(&own_bot_member, not_owning_bot),
             SpaceManagementRisk::Ask
         );
-        assert!(!space_management_always_asks(&own_bot_member));
+        assert!(!space_management_always_asks(
+            &own_bot_member,
+            not_owning_bot
+        ));
         // An unattended Run asks before every write.
         for (name, arguments) in [
             (SPACE_CREATE_BOT, json!({"name": "Scout"})),
@@ -2344,7 +2578,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                space_management_risk(&call(name, arguments), false, true),
+                space_management_risk(&call(name, arguments), unattended()),
                 SpaceManagementRisk::Ask,
                 "{name}"
             );
@@ -2361,10 +2595,13 @@ mod tests {
         ] {
             let decoded = call(name, arguments);
             assert_eq!(
-                space_management_risk(&decoded, false, false),
+                space_management_risk(&decoded, SpaceManagementApproval::default()),
                 SpaceManagementRisk::Allow
             );
-            assert!(!space_management_always_asks(&decoded));
+            assert!(!space_management_always_asks(
+                &decoded,
+                SpaceManagementApproval::default()
+            ));
         }
 
         // A rule covers everyday organization, never a Model, thinking, or
@@ -2400,7 +2637,7 @@ mod tests {
             ),
         ] {
             assert!(
-                space_management_rule_may_cover(&call(name, arguments)),
+                space_management_rule_may_cover(&call(name, arguments), clean_private()),
                 "{name}"
             );
         }
@@ -2438,10 +2675,201 @@ mod tests {
             (SPACE_DELETE_BOARD, json!({"board": board})),
         ] {
             assert!(
-                !space_management_rule_may_cover(&call(name, arguments.clone())),
+                !space_management_rule_may_cover(&call(name, arguments.clone()), clean_private()),
                 "{name} {arguments}"
             );
         }
+    }
+
+    #[test]
+    fn new_bot_initial_instructions_and_computer_bindings_follow_the_target_boundary() {
+        let bot = Id::new();
+        let computer = Id::new();
+        let call = |name: &str, arguments: Value| space_management_call(name, &arguments).unwrap();
+        let create = call(
+            SPACE_CREATE_BOT,
+            json!({"name": "Bob", "computer": computer, "instructions": "Watch disk usage."}),
+        );
+        let initial_update = call(
+            SPACE_UPDATE_BOT,
+            json!({"bot": bot, "instructions": "Watch disk usage."}),
+        );
+        let grant = call(
+            SPACE_GRANT_COMPUTER,
+            json!({"computer": computer, "bot": bot}),
+        );
+        let ungrant = call(
+            SPACE_UNGRANT_COMPUTER,
+            json!({"computer": computer, "bot": bot}),
+        );
+        let move_bot = call(SPACE_MOVE_BOT, json!({"bot": bot, "computer": computer}));
+        let clean = clean_private();
+        let allowing = SpaceManagementApproval {
+            target_executes_without_asking: true,
+            ..clean
+        };
+        let foreign_computer = SpaceManagementApproval {
+            all_named_computers_owned: false,
+            ..clean
+        };
+        let foreign_bot = SpaceManagementApproval {
+            all_named_bots_owned: false,
+            ..clean
+        };
+        let tainted = SpaceManagementApproval {
+            tainted: true,
+            ..clean
+        };
+        let group = SpaceManagementApproval {
+            private_chat: false,
+            ..clean
+        };
+        let initial = SpaceManagementApproval {
+            new_bot_initial_instructions: true,
+            ..clean
+        };
+
+        // A new Bot or a binding onto a Computer that still asks runs without
+        // a card in a clean private Chat.
+        for call in [&create, &grant, &move_bot] {
+            assert_eq!(
+                space_management_risk(call, clean),
+                SpaceManagementRisk::Allow,
+                "{}",
+                call.name()
+            );
+            assert!(
+                !space_management_always_asks(call, clean),
+                "{}",
+                call.name()
+            );
+        }
+        assert!(space_management_rule_may_cover(&create, clean));
+        assert!(!space_management_rule_may_cover(&grant, clean));
+        assert!(!space_management_rule_may_cover(&move_bot, clean));
+        assert!(space_management_lasting_scope(&grant).is_none());
+        assert!(space_management_lasting_scope(&move_bot).is_none());
+
+        // Both ends belong to the acting User; another User's object keeps the
+        // card and never becomes routine.
+        for call in [&create, &grant, &move_bot] {
+            assert!(space_management_always_asks(call, foreign_computer));
+            assert_eq!(
+                space_management_risk(call, foreign_computer),
+                SpaceManagementRisk::Ask
+            );
+        }
+        for call in [&grant, &move_bot] {
+            assert!(space_management_always_asks(call, foreign_bot));
+            assert_eq!(
+                space_management_risk(call, foreign_bot),
+                SpaceManagementRisk::Ask
+            );
+        }
+
+        // A target already set to Allow keeps one confirmation card and never
+        // a lasting answer or rule.
+        for call in [&create, &grant, &move_bot] {
+            assert_eq!(
+                space_management_risk(call, allowing),
+                SpaceManagementRisk::Ask,
+                "{}",
+                call.name()
+            );
+            assert!(
+                space_management_always_asks(call, allowing),
+                "{}",
+                call.name()
+            );
+            assert!(!space_management_rule_may_cover(call, allowing));
+        }
+        // Creating a Bot onto an Allow target stays the same hard boundary
+        // outside a clean private Chat; Auto review never skips it.
+        for context in [
+            SpaceManagementApproval {
+                tainted: true,
+                ..allowing
+            },
+            SpaceManagementApproval {
+                private_chat: false,
+                ..allowing
+            },
+            SpaceManagementApproval {
+                attended: false,
+                ..allowing
+            },
+        ] {
+            assert!(
+                space_management_always_asks(&create, context),
+                "creating a Bot onto an Allow Local Computer always asks"
+            );
+            assert_eq!(
+                space_management_risk(&create, context),
+                SpaceManagementRisk::Ask
+            );
+        }
+        assert!(space_management_lasting_scope(&grant).is_none());
+        assert!(space_management_lasting_scope(&move_bot).is_none());
+
+        // A tainted Run, a Group, or an unattended Run never takes the
+        // shortcut for a binding or an initial instruction change.
+        for call in [&grant, &move_bot, &initial_update] {
+            for context in [tainted, group, unattended()] {
+                assert!(
+                    space_management_always_asks(call, context),
+                    "{}",
+                    call.name()
+                );
+                assert_eq!(
+                    space_management_risk(call, context),
+                    SpaceManagementRisk::Ask
+                );
+            }
+        }
+        // Creating a Bot is routine organization outside a clean private Chat;
+        // the Run raises its card there through the Chat and taint gates.
+        assert!(!space_management_always_asks(&create, tainted));
+        assert!(!space_management_always_asks(&create, group));
+        assert_eq!(
+            space_management_risk(&create, tainted),
+            SpaceManagementRisk::Allow
+        );
+        assert_eq!(
+            space_management_risk(&create, unattended()),
+            SpaceManagementRisk::Ask
+        );
+
+        // A new Bot's first instructions are its initial setting only while
+        // the Bot is new, has none, and the call does not clear them.
+        assert_eq!(
+            space_management_risk(&initial_update, initial),
+            SpaceManagementRisk::Allow
+        );
+        assert!(!space_management_always_asks(&initial_update, initial));
+        assert!(!space_management_rule_may_cover(&initial_update, initial));
+        assert!(space_management_lasting_scope(&initial_update).is_none());
+        assert!(space_management_always_asks(&initial_update, clean));
+        assert_eq!(
+            space_management_risk(&initial_update, clean),
+            SpaceManagementRisk::Ask
+        );
+        let clearing = call(
+            SPACE_UPDATE_BOT,
+            json!({"bot": bot, "clear_instructions": true}),
+        );
+        assert!(space_management_always_asks(&clearing, initial));
+        assert_eq!(
+            space_management_risk(&clearing, initial),
+            SpaceManagementRisk::Ask
+        );
+        // Removing access only tightens, so it keeps its card.
+        assert!(space_management_always_asks(&ungrant, clean));
+        assert_eq!(
+            space_management_risk(&ungrant, clean),
+            SpaceManagementRisk::Ask
+        );
+        assert!(!space_management_rule_may_cover(&ungrant, clean));
+        assert!(space_management_lasting_scope(&ungrant).is_none());
     }
 
     #[test]
@@ -2500,9 +2928,12 @@ mod tests {
         assert!(call.is_read());
         assert!(call.named_bots().is_empty());
         assert!(is_space_management_read(SPACE_INFO));
-        assert!(!space_management_always_asks(&call));
+        assert!(!space_management_always_asks(
+            &call,
+            SpaceManagementApproval::default()
+        ));
         assert_eq!(
-            space_management_risk(&call, false, false),
+            space_management_risk(&call, SpaceManagementApproval::default()),
             SpaceManagementRisk::Allow
         );
         assert!(space_management_lasting_scope(&call).is_none());

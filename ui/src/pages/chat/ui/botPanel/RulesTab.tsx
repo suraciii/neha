@@ -12,6 +12,11 @@ import type {
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computerIdentity";
+import {
+  type DisplayedRuleItem,
+  groupRulesForDisplay,
+  presentRuleItem,
+} from "@/shared/lib/rulePresentation";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -69,8 +74,8 @@ interface RulesTabProps {
   // BotPanel.addRule: validates and sends the drafted rule, which always names
   // the Computer it covers.
   addRule: () => void | Promise<void>;
-  // BotPanelProps.onRuleRemove: removes one rule by id.
-  onRuleRemove: (rule: string) => void | Promise<void>;
+  // BotPanelProps.onRulesRemove: removes one rule or one consent family by id.
+  onRulesRemove: (rules: string[]) => unknown;
   // BotPanelProps.onMemoryRemove: removes one memory entry by id.
   onMemoryRemove: (memory: string) => void | Promise<void>;
   // BotPanelProps.onMemorySave: adds one entry, or replaces one with new text,
@@ -108,6 +113,8 @@ export default function RulesTab(props: RulesTabProps) {
   // edits one entry at a time; opening another drops the first draft.
   const [editing, setEditing] = createSignal<string | null>(null);
   const [editText, setEditText] = createSignal("");
+  // The rule item whose removal is on its way, so a second click waits.
+  const [removing, setRemoving] = createSignal<string | null>(null);
   // The Computers the draft may name. The Home comes first, then the grants
   // that still name a paired Computer.
   const targetComputers = () => ruleTargets(props.bot(), props.computers());
@@ -156,26 +163,6 @@ export default function RulesTab(props: RulesTabProps) {
         return t("botGrants.rules.saved.sshUnbound");
     }
   }
-  // The Computer a rule covers when it is not the Home Computer, in the owner's
-  // words. A rule that names no Computer, or names the Home, covers the Home.
-  function ruleComputerName(rule: Rule): string | null {
-    // The same match the warning uses: only a Computer action's rule carries a
-    // Computer scope. An auto-saved MCP rule records the server id in its
-    // `computer` field, which names no Computer at all.
-    if (!isComputerTool(rule.tool, rule.server)) return null;
-    const covered = rule.computer ?? rule.app_computer;
-    if (covered === undefined || covered === null) return null;
-    if (covered === props.bot().computer) return null;
-    // An empty list is a read still on its way: it does not prove removal.
-    if (props.computers().length === 0) return null;
-    const known = props.computers().find((computer) => computer.id === covered);
-    return known ? computerName(known) : t("botGrants.rules.saved.goneComputer");
-  }
-  const ruleName = (rule: Rule): string => {
-    const tool = toolDisplayName(rule.tool, rule.server != null);
-    const computer = ruleComputerName(rule);
-    return computer === null ? tool : `${computer} · ${tool}`;
-  };
   const ruleReady = () =>
     props.ruleTargetState() === "ready" && !props.ruleComputerStale() && props.tool() !== "";
   // The scope the add form writes: the owner writes an owner entry, and another
@@ -220,55 +207,63 @@ export default function RulesTab(props: RulesTabProps) {
     if (saved) setEditing(null);
   }
 
-  // The name behind the identifier a rule stores: the Space's read adds it,
-  // and a rule whose skill or server left its library falls back to the
-  // identifier rather than showing a name the panel made up.
-  function skillName(rule: Rule): string {
-    return rule.skill_name ?? rule.skill ?? "";
+  // The rules grouped into the same display items the Approvals pane uses: a
+  // first-use consent is one screen or app family and removes as one batch.
+  const displayedRules = () => groupRulesForDisplay(props.rules());
+  const itemKey = (item: DisplayedRuleItem) => item.ruleIds.join("|");
+  const presentationOf = (item: DisplayedRuleItem) =>
+    presentRuleItem(item, { bots: [props.bot()], computers: props.computers() });
+
+  // A family shows every distinct problem any of its rules has; the record
+  // keeps them all, and restoring the authorization makes them act again.
+  function issuesOf(item: DisplayedRuleItem): RuleTargetIssue[] {
+    const issues: RuleTargetIssue[] = [];
+    for (const rule of item.rules) {
+      const issue = ruleIssue(rule);
+      if (issue !== null && !issues.includes(issue)) issues.push(issue);
+    }
+    return issues;
   }
 
-  // What one rule covers, in the record's words. A rule that names a call the
-  // Space answers says which skill or server it covers, so two rules for the
-  // same tool are told apart.
-  function scope(rule: Rule): string {
-    const parts: string[] = [];
-    if (rule.skill) parts.push(t("bot.rules.scope.skill", { skill: skillName(rule) }));
-    if (rule.script) parts.push(t("bot.rules.scope.script", { script: rule.script }));
-    if (rule.server) {
-      parts.push(
-        t("bot.rules.scope.server", {
-          server: rule.server_name ?? rule.server,
-          tool: toolDisplayName(rule.tool, true),
-        }),
-      );
+  async function removeItem(item: DisplayedRuleItem) {
+    if (props.busy() || removing() !== null) return;
+    setRemoving(itemKey(item));
+    try {
+      await props.onRulesRemove(item.ruleIds);
+    } catch {
+      // The Bot page reports a refused removal; the list stays as it was.
+    } finally {
+      setRemoving(null);
     }
-    if (rule.command_prefix) parts.push(t("approval.scope.shell", { prefix: rule.command_prefix }));
-    if (rule.path_prefix) parts.push(t("approval.scope.files", { path: rule.path_prefix }));
-    return parts.length === 0
-      ? t("bot.rules.scope.all", { tool: toolDisplayName(rule.tool, rule.server != null) })
-      : parts.join(" · ");
   }
 
-  // What a rule's Remove control names. A rule that covers one skill's script
-  // or one server's tool says which one, so its control is not one of two
-  // alike.
-  function removeLabel(rule: Rule): string {
-    if (rule.skill) {
-      return rule.script === undefined || rule.script === null
-        ? t("bot.rules.remove", { tool: skillName(rule) })
-        : t("bot.rules.remove.skill", { skill: skillName(rule), script: rule.script });
-    }
-    if (rule.server) {
-      return t("bot.rules.remove.server", {
-        server: rule.server_name ?? rule.server,
-        tool: toolDisplayName(rule.tool, true),
-      });
-    }
-    // A command or path rule is named by what it covers, not only by its tool:
-    // two shell rules for different commands are two different rules.
-    if (rule.command_prefix || rule.path_prefix)
-      return t("bot.rules.remove", { tool: scope(rule) });
-    return t("bot.rules.remove", { tool: toolDisplayName(rule.tool, rule.server != null) });
+  function ruleRow(item: DisplayedRuleItem) {
+    const rule = item.rule;
+    const pending = () => removing() === itemKey(item);
+    const text = () => presentationOf(item);
+    return (
+      <div class="row" aria-busy={pending() ? "true" : undefined}>
+        <span class={`chip chip--${rule.effect}`}>{t(`bot.rules.effect.${rule.effect}`)}</span>
+        <span class="row__text">
+          <span class={rule.server ? "row__name mono" : "row__name"}>{text().label}</span>
+          <For each={issuesOf(item)}>
+            {(issue) => (
+              <span class="row__meta row__warning">
+                <Icon name="alert" size="sm" />
+                {issueText(issue)}
+              </span>
+            )}
+          </For>
+        </span>
+        <IconButton
+          icon="x"
+          label={text().removeLabel}
+          class="row__remove"
+          disabled={props.busy() || removing() !== null}
+          onClick={() => void removeItem(item)}
+        />
+      </div>
+    );
   }
 
   // The entries of one kind and scope, grouped by the Chat or Group they
@@ -323,34 +318,7 @@ export default function RulesTab(props: RulesTabProps) {
             fallback={<p class="rows__empty">{t("bot.rules.empty")}</p>}
           >
             <div class="rows">
-              <For each={props.rules()}>
-                {(rule) => (
-                  <div class="row">
-                    <span class={`chip chip--${rule.effect}`}>
-                      {t(`bot.rules.effect.${rule.effect}`)}
-                    </span>
-                    <span class="row__text">
-                      <span class="row__name mono">{ruleName(rule)}</span>
-                      <span class="row__meta">{scope(rule)}</span>
-                      <Show when={ruleIssue(rule)}>
-                        {(issue) => (
-                          <span class="row__meta row__warning">
-                            <Icon name="alert" size="sm" />
-                            {issueText(issue())}
-                          </span>
-                        )}
-                      </Show>
-                    </span>
-                    <IconButton
-                      icon="x"
-                      label={removeLabel(rule)}
-                      class="row__remove"
-                      disabled={props.busy()}
-                      onClick={() => void props.onRuleRemove(rule.rule)}
-                    />
-                  </div>
-                )}
-              </For>
+              <For each={displayedRules()}>{(item) => ruleRow(item)}</For>
             </div>
           </Show>
 

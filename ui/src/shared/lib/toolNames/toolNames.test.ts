@@ -134,6 +134,57 @@ describe("built-in tool names", () => {
     }
   });
 
+  it("names every retired screen tool in both languages without a raw identifier", async () => {
+    const expected = {
+      "en-US": {
+        left_click: "Left click",
+        right_click: "Right click",
+        middle_click: "Middle click",
+        double_click: "Double click",
+        triple_click: "Triple click",
+        left_click_drag: "Drag",
+        mouse_move: "Move pointer",
+        scroll: "Scroll",
+        type_text: "Type text",
+        press_key: "Press key",
+        key_combo: "Key combination",
+        hold_key: "Hold key",
+      },
+      "zh-CN": {
+        left_click: "左键点击",
+        right_click: "右键点击",
+        middle_click: "中键点击",
+        double_click: "双击",
+        triple_click: "三击",
+        left_click_drag: "拖拽",
+        mouse_move: "移动光标",
+        scroll: "滚动",
+        type_text: "输入文字",
+        press_key: "按键",
+        key_combo: "组合键",
+        hold_key: "按住按键",
+      },
+    } as const;
+    for (const locale of ["en-US", "zh-CN"] as const) {
+      flush(() => setLocale(locale));
+      if (locale === "zh-CN") {
+        // The catalog loads as a chunk; the first tick after `setLocale` may
+        // still read the English fallback.
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          if (toolDisplayName("left_click") === "左键点击") break;
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      }
+      for (const [tool, name] of Object.entries(expected[locale])) {
+        expect(isBuiltInTool(tool), `${tool} is built in`).toBe(true);
+        expect(toolDisplayName(tool), `${tool} in ${locale}`).toBe(name);
+        expect(toolDisplayName(tool), `${tool} in ${locale}`).not.toMatch(
+          /^[a-z0-9]+(?:_[a-z0-9]+)+$/,
+        );
+      }
+    }
+  });
+
   it("names every Space management tool the Space defines in both languages", () => {
     const tools = spaceManagementNames();
     expect(tools.length).toBeGreaterThan(0);

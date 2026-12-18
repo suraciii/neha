@@ -145,7 +145,7 @@ pub(crate) async fn rule_add(
     // always ask once, so no Allow rule may name one.
     if effect == RuleEffect::Allow
         && resolved.server.is_none()
-        && neha_loop::tools::space_management_tool_always_asks(&rule.tool)
+        && neha_loop::tools::space_management_tool_never_covered(&rule.tool)
     {
         return Err(ApiError::invalid_argument(
             "an Allow rule never covers this Space management action",
