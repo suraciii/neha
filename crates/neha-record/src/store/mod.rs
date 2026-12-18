@@ -1221,25 +1221,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
-    /// Reports whether this backend has contracted past schema 50 (`memories`,
-    /// `vault_requests`, `vault_uses` canonical tables authoritative) and may
-    /// stop dual-writing those three kinds into `space_entities`.
-    fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-    /// Reports whether this backend has contracted past schema 51 (Batch 1 core
-    /// runtime entities canonical tables authoritative) and may stop
-    /// dual-writing those seven kinds into `space_entities`.
-    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-    /// Reports whether this backend has contracted past schema 52 (Batch 2
-    /// config, security, preference, consent, screen, question, and active-run
-    /// canonical tables authoritative) and may stop dual-writing those kinds
-    /// into `space_entities`.
-    fn config_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
     /// Installs the Workspace archive idle-days and always-on policy.
     ///
     /// The default policy disables archiving (`idle_days == 0`), so a backend
@@ -2518,15 +2499,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     }
     fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).run_actions_sot_ready()
-    }
-    fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        (**self).large_collections_sot_ready()
-    }
-    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        (**self).core_entities_sot_ready()
-    }
-    fn config_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        (**self).config_entities_sot_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         (**self).set_workspace_archive_policy(policy)

@@ -28,12 +28,10 @@ use neha_sql::postgres::{DEFAULT_POOL_MAX_CONNECTIONS, build_pool_with, shared_p
 pub use schema::initialize;
 pub use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
 pub use schema::{
-    backfill_message_bot_ids, backfill_v50_large_collections, backfill_v51_core_entities,
-    backfill_v52_config_entities, drain_retired_v50_space_entities,
-    drain_retired_v51_space_entities, drain_retired_v52_space_entities, v37_tables_present,
-    v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
-    v45_tables_present, v46_schema_present, v48_schema_present, v49_schema_present,
-    v50_schema_present, v51_schema_present, v52_schema_present,
+    backfill_message_bot_ids, v37_tables_present, v38_tables_present, v40_tables_present,
+    v42_tables_present, v44_tables_present, v45_tables_present, v46_schema_present,
+    v48_schema_present, v49_schema_present, v50_schema_present, v51_schema_present,
+    v52_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]

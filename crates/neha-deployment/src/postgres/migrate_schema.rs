@@ -7,16 +7,13 @@ use neha_space::postgres::PostgresError;
 use neha_space::postgres::schema::{
     CONCURRENT_INDEX_SESSION_LOCK_KEY, EVENT_DELETE_GUARD_SIGNATURES,
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, acquire_schema_session_lock,
-    backfill_message_bot_ids, backfill_v50_large_collections, backfill_v51_core_entities,
-    backfill_v52_config_entities, column_exists, configured_runtime_role,
-    drain_retired_v50_space_entities, drain_retired_v51_space_entities,
-    drain_retired_v52_space_entities, drop_retired_concurrent_space_indexes,
-    ensure_concurrent_space_indexes, event_guard_finalized, expand_space_in_tx,
-    finalize_event_delete_guard, preserve_finalized_event_delete_guard, quote_pg_identifier,
-    release_schema_session_lock, table_exists, v37_tables_present, v38_tables_present,
-    v40_tables_present, v42_tables_present, v44_tables_present, v45_tables_present,
-    v46_schema_present, v48_schema_present, v49_schema_present, v50_schema_present,
-    v51_schema_present, v52_schema_present,
+    backfill_message_bot_ids, column_exists, configured_runtime_role,
+    drop_retired_concurrent_space_indexes, ensure_concurrent_space_indexes, event_guard_finalized,
+    expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
+    quote_pg_identifier, release_schema_session_lock, table_exists, v37_tables_present,
+    v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
+    v45_tables_present, v46_schema_present, v48_schema_present, v49_schema_present,
+    v50_schema_present, v51_schema_present, v52_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -178,28 +175,9 @@ pub(crate) async fn run_migrate_schema_on_connection(
             && table_exists(connection, "cluster_nodes").await?
             && column_exists(connection, "cluster_nodes", "app_version").await?
             && old_active_nodes(connection).await? == 0
+            && v49_schema_present(connection).await?
         {
-            if v49_schema_present(connection).await? {
-                backfill_message_bot_ids(connection).await?;
-            }
-            let (_, space_min) = read_version(connection, "neha_schema").await?;
-            if v50_schema_present(connection).await?
-                && space_min
-                    .is_some_and(|min| min < neha::schema::LARGE_COLLECTIONS_SOT_SCHEMA_VERSION)
-            {
-                backfill_v50_large_collections(connection).await?;
-            }
-            if v51_schema_present(connection).await?
-                && space_min.is_some_and(|min| min < neha::schema::CORE_ENTITIES_SOT_SCHEMA_VERSION)
-            {
-                backfill_v51_core_entities(connection).await?;
-            }
-            if v52_schema_present(connection).await?
-                && space_min
-                    .is_some_and(|min| min < neha::schema::CONFIG_ENTITIES_SOT_SCHEMA_VERSION)
-            {
-                backfill_v52_config_entities(connection).await?;
-            }
+            backfill_message_bot_ids(connection).await?;
         }
         let mut transaction = connection.begin().await?;
         let report = match apply(&mut transaction, phase).await {
@@ -214,26 +192,9 @@ pub(crate) async fn run_migrate_schema_on_connection(
             SchemaMigration::Expand => {
                 ensure_concurrent_space_indexes(connection).await?;
                 backfill_message_bot_ids(connection).await?;
-                if report.space_min_reader_version
-                    < neha::schema::LARGE_COLLECTIONS_SOT_SCHEMA_VERSION
-                {
-                    backfill_v50_large_collections(connection).await?;
-                }
-                if report.space_min_reader_version < neha::schema::CORE_ENTITIES_SOT_SCHEMA_VERSION
-                {
-                    backfill_v51_core_entities(connection).await?;
-                }
-                if report.space_min_reader_version
-                    < neha::schema::CONFIG_ENTITIES_SOT_SCHEMA_VERSION
-                {
-                    backfill_v52_config_entities(connection).await?;
-                }
             }
             SchemaMigration::Contract => {
                 drop_retired_concurrent_space_indexes(connection).await?;
-                drain_retired_v50_space_entities(connection).await?;
-                drain_retired_v51_space_entities(connection).await?;
-                drain_retired_v52_space_entities(connection).await?;
             }
         }
         Ok::<SchemaMigrationReport, PostgresError>(report)
@@ -563,7 +524,9 @@ async fn read_version(
 mod tests {
     use std::process::Command;
 
-    use neha_space::postgres::schema::{RETIRED_SPACE_TABLES, SPACE_TABLES};
+    use neha_space::postgres::schema::{
+        OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, SPACE_TABLES,
+    };
     use neha_space::postgres::{PostgresError, drop_test_schema};
     use neha_space::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES, V45_TABLES,
@@ -586,7 +549,8 @@ mod tests {
         CREATE TABLE IF NOT EXISTS invitation_notices (space_id UUID NOT NULL, command_id TEXT NOT NULL, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, command_id));\n\
         CREATE TABLE IF NOT EXISTS authenticators (space_id UUID NOT NULL, account_id TEXT NOT NULL, sealed BYTEA NOT NULL, confirmed BIGINT NOT NULL, last_step BIGINT NOT NULL DEFAULT -1, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, account_id));\n\
         CREATE TABLE IF NOT EXISTS passkeys (space_id UUID NOT NULL, credential_id BYTEA NOT NULL, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at BIGINT NOT NULL, name TEXT, PRIMARY KEY(space_id, credential_id));\n\
-        CREATE TABLE IF NOT EXISTS proj_message_cursors (space_id UUID NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, file_id TEXT, card_json TEXT, PRIMARY KEY(space_id, chat_id, message_id, seq));\n";
+        CREATE TABLE IF NOT EXISTS proj_message_cursors (space_id UUID NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, file_id TEXT, card_json TEXT, PRIMARY KEY(space_id, chat_id, message_id, seq));\n\
+        CREATE TABLE IF NOT EXISTS space_entities (space_id UUID NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, kind, entity_id));\n";
 
     async fn seed_retired_space_rows(tx: &mut sqlx::PgConnection, space: neha::id::Id) {
         sqlx::query("SELECT set_config('neha.space_id', $1, true)")
@@ -676,6 +640,15 @@ mod tests {
         .execute(&mut *tx)
         .await
         .unwrap();
+        sqlx::query(
+            "INSERT INTO space_entities \
+             (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ($1, 'user', 'preserved', 1, '{}', 7)",
+        )
+        .bind(space_uuid)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -732,9 +705,9 @@ mod tests {
                 ContractState::NotExpanded,
             ),
             (
-                "Space expanded from N-2",
-                space - 2,
-                Some(space - 2),
+                "Space expanded from oldest supported",
+                OLDEST_SUPPORTED_SPACE_VERSION,
+                Some(OLDEST_SUPPORTED_SPACE_VERSION),
                 host,
                 Some(host),
                 ContractState::Ready,
@@ -749,8 +722,8 @@ mod tests {
             ),
             (
                 "Space too old",
-                space - 3,
-                Some(space - 3),
+                OLDEST_SUPPORTED_SPACE_VERSION - 1,
+                Some(OLDEST_SUPPORTED_SPACE_VERSION - 1),
                 host,
                 Some(host),
                 ContractState::TooOld,
@@ -884,7 +857,7 @@ mod tests {
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let space = neha::id::Id::new();
-        let baseline = SCHEMA_VERSION - 2;
+        let baseline = OLDEST_SUPPORTED_SPACE_VERSION;
 
         for table in V40_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table} CASCADE")))
@@ -910,15 +883,6 @@ mod tests {
             seed_retired_space_rows(&mut tx, space).await;
             tx.commit().await.unwrap();
         }
-        sqlx::query(
-            "INSERT INTO space_entities \
-             (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ($1, 'user', 'preserved', 1, '{}', 7)",
-        )
-        .bind(*space.as_uuid())
-        .execute(&admin)
-        .await
-        .unwrap();
         sqlx::query(
             "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2)",
         )
@@ -1069,10 +1033,10 @@ mod tests {
         };
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
-        let expanded = SCHEMA_VERSION - 2;
+        let expanded = OLDEST_SUPPORTED_SPACE_VERSION;
 
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(SCHEMA_VERSION - 3)
+            .bind(OLDEST_SUPPORTED_SPACE_VERSION - 1)
             .execute(&admin)
             .await
             .unwrap();
@@ -1080,7 +1044,7 @@ mod tests {
         assert!(
             refused
                 .to_string()
-                .contains(&format!("older than {}", SCHEMA_VERSION - 2)),
+                .contains(&format!("older than {OLDEST_SUPPORTED_SPACE_VERSION}")),
             "{refused}"
         );
         let mut transaction = admin.begin().await.unwrap();
@@ -1089,9 +1053,7 @@ mod tests {
             .unwrap_err();
         assert!(
             refused.to_string().contains(&format!(
-                "Space {} through {}",
-                SCHEMA_VERSION - 2,
-                SCHEMA_VERSION
+                "Space {OLDEST_SUPPORTED_SPACE_VERSION} through {SCHEMA_VERSION}"
             )),
             "{refused}"
         );
@@ -1253,14 +1215,6 @@ mod tests {
             cleanup_table,
             "expand did not create durable Worker cleanup intents"
         );
-        let prefix_index: String = sqlx::query_scalar(
-            "SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'space_entities_entity_c'",
-        )
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap();
-        assert!(prefix_index.contains("COLLATE \"C\""), "{prefix_index}");
         sqlx::query(
             "CREATE FUNCTION neha_assign_space_id() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN NEW.space_id = neha_current_space_id(); RETURN NEW; END $$",
@@ -1799,22 +1753,17 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
-        let visible: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+        let visible: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta")
             .fetch_one(&mut *transaction)
             .await
             .unwrap();
-        assert_eq!(
-            visible, 0,
-            "a wrong Space scope saw another Space's entities"
-        );
-        let refused = sqlx::query(
-            "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ($1, 'user', 'wrong-scope', 1, '{}', 1)",
-        )
-        .bind(*space.as_uuid())
-        .execute(&mut *transaction)
-        .await
-        .unwrap_err();
+        assert_eq!(visible, 0, "a wrong Space scope saw another Space's meta");
+        let refused =
+            sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, 'wrong-scope', 'x')")
+                .bind(*space.as_uuid())
+                .execute(&mut *transaction)
+                .await
+                .unwrap_err();
         assert_eq!(
             refused.as_database_error().unwrap().code().as_deref(),
             Some("42501"),
@@ -2522,18 +2471,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v50_expand_backfill_and_contract_drain_retired_space_entities_under_rls() {
+    async fn v53_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51() {
         use neha::id::Id;
-        use serde_json::json;
 
         let Some(url) = test_database_url() else {
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V50_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V53_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "v50_expand_backfill_and_contract_drain_retired_space_entities_under_rls",
+                    "v53_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -2543,1194 +2491,120 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v50 migrate-schema child failed:\n{}\n{}",
+                "v53 migrate-schema child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
             return;
         }
+
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
-        // Starting from the oldest supported schema 50 baseline (`50/50`) with
-        // native rows already in `memories`/`vault_requests`/`vault_uses` plus
-        // straggler retired v50 rows left in `space_entities`, `--expand` must
-        // restore missing v50 indexes and preserve native rows without
-        // clobbering them from `space_entities`, and `--contract` must drain
-        // every retired v50 row under RLS while keeping 100% of canonical rows.
-        let space = Id::new();
-        let owner = Id::new();
-        let bot = Id::new();
-        let computer = Id::new();
-        let chat = Id::new();
-        let run = Id::new();
-        let mem1 = Id::new();
-        let mem2 = Id::new();
-        let req1 = Id::new();
-        let entry1 = Id::new();
-
-        for idx in [
-            "proj_tasks_group_thread",
-            "proj_tasks_bound",
-            "proj_tasks_assignee",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {idx}")))
-                .execute(&mut *conn)
-                .await
-                .unwrap();
-        }
-        sqlx::query("UPDATE neha_schema SET version = 50, min_reader_version = 50")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-
-        let mem_json = |id: Id, text: &str, seq: i64| {
-            json!({
-                "entity": "memory",
-                "memory": id,
-                "bot": bot,
-                "kind": "note",
-                "scope": "owner",
-                "scope_id": null,
-                "author": bot,
-                "author_bot": true,
-                "acting": owner,
-                "source": run,
-                "source_kind": "run",
-                "text": text,
-                "at": neha::time::Timestamp::from_microseconds(1_000_000).unwrap(),
-                "seq": neha::seq::Seq::from_i64(seq).unwrap(),
-                "superseded": false,
-                "superseded_by": null,
-                "ordinal": 0,
-            })
-            .to_string()
-        };
-        let req_json = json!({
-            "entity": "vault_request",
-            "request": req1,
-            "run": run,
-            "chat": chat,
-            "bot": bot,
-            "acting": owner,
-            "step": 1,
-            "index": 0,
-            "call": "c1",
-            "kind": "secret",
-            "name": "k1",
-            "label": "K1",
-            "purpose": "p",
-            "replace": null,
-            "template": null,
-            "schema": null,
-            "defaults": null,
-            "ephemeral_only": false,
-            "granted_entry": null,
-            "granted_persistent": false,
-            "saved": false,
-            "declined": false,
-            "expired": false,
-            "answered": false,
-            "expires_at": null,
-            "seq": neha::seq::Seq::from_i64(4).unwrap(),
-        })
-        .to_string();
-        let use_json = json!({
-            "entity": "vault_use",
-            "entry": entry1,
-            "computer": computer,
-        })
-        .to_string();
-
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 5)")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'projection_seq', '5')",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO memories \
-                 (space_id, memory_id, bot_id, kind, scope, scope_id, author_id, author_bot, \
-                  acting_id, source_id, source_kind, text, at, seq, superseded, superseded_by) \
-                 VALUES ($1, $2, $3, 'note', 'owner', NULL, $3, 1, $4, $5, 'run', \
-                         'native 50 memory', 1000000, 3, 0, NULL)",
-            )
-            .bind(*space.as_uuid())
-            .bind(mem1.to_string())
-            .bind(bot.to_string())
-            .bind(owner.to_string())
-            .bind(run.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO vault_requests \
-                 (space_id, request_id, run_id, chat_id, bot_id, acting_id, step, call_index, \
-                  call_id, kind, name, label, purpose, replace_id, template, schema_json, \
-                  defaults_json, ephemeral_only, granted_entry_id, granted_persistent, saved, \
-                  declined, expired, answered, expires_at, seq) \
-                 VALUES ($1, $2, $3, $4, $5, $6, 1, 0, 'c1', 'secret', 'k1', 'K1', 'p', \
-                         NULL, NULL, NULL, NULL, 0, NULL, 0, 0, 0, 0, 0, NULL, 4)",
-            )
-            .bind(*space.as_uuid())
-            .bind(req1.to_string())
-            .bind(run.to_string())
-            .bind(chat.to_string())
-            .bind(bot.to_string())
-            .bind(owner.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO vault_uses (space_id, entry_id, computer_id) VALUES ($1, $2, $3)",
-            )
-            .bind(*space.as_uuid())
-            .bind(entry1.to_string())
-            .bind(computer.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-                 VALUES ($1, 'memory', $2, 1, $3, 3), \
-                        ($1, 'vault_request', $4, 1, $5, 4), \
-                        ($1, 'vault_use', $6, 1, $7, 5)",
-            )
-            .bind(*space.as_uuid())
-            .bind(mem1.to_string())
-            .bind(mem_json(mem1, "stale straggler memory", 3))
-            .bind(req1.to_string())
-            .bind(&req_json)
-            .bind(format!("{entry1}:{computer}"))
-            .bind(&use_json)
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-
-        // 1. `--expand` restores missing v50 indexes, preserves native rows
-        //    without clobbering them from `space_entities`, and leaves
-        //    `space_entities` untouched until `--contract`.
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
-        assert!(
-            neha_space::postgres::v50_schema_present(&mut conn)
-                .await
-                .unwrap()
-        );
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
-                .await
-                .unwrap();
-            let mem_text: String = sqlx::query_scalar(
-                "SELECT text FROM memories WHERE space_id = $1 AND memory_id = $2",
-            )
-            .bind(*space.as_uuid())
-            .bind(mem1.to_string())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(mem_text, "native 50 memory");
-            let req_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM vault_requests WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let use_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM vault_uses WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let legacy_kept: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 AND kind IN ('memory', 'vault_request', 'vault_use')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!((req_count, use_count, legacy_kept), (1, 1, 3));
-            tx.commit().await.unwrap();
-        }
-
-        // 2. `--contract` drains all straggler retired v50 rows from
-        //    `space_entities` while preserving native canonical v50 rows.
-        let contracted =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-                .await
-                .unwrap();
-        assert_eq!(contracted.space_version, SCHEMA_VERSION);
-        assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
-                .await
-                .unwrap();
-            let mem_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let legacy_drained: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 AND kind IN ('memory', 'vault_request', 'vault_use')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(mem_count, 1, "contract must preserve native memories");
-            assert_eq!(
-                legacy_drained, 0,
-                "contract must drain all retired v50 rows from space_entities"
-            );
-            tx.commit().await.unwrap();
-        }
-
-        // 3. On an already-contracted `50/50` cluster (where `space_entities`
-        //    has 0 retired rows and `meta.v50_tables_seq` is absent), re-running
-        //    `--expand`, re-running `--contract`, and retrying an interrupted
-        //    `--contract` with a straggler retired row must preserve 100% of
-        //    `memories`, `vault_requests`, and `vault_uses`.
-        let mem_native = Id::new();
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO memories \
-                 (space_id, memory_id, bot_id, kind, scope, scope_id, author_id, author_bot, \
-                  acting_id, source_id, source_kind, text, at, seq, superseded, superseded_by) \
-                 VALUES ($1, $2, $3, 'note', 'owner', NULL, $3, 1, $4, $5, 'run', \
-                         'native 50/50 memory', 2000000, 7, 0, NULL)",
-            )
-            .bind(*space.as_uuid())
-            .bind(mem_native.to_string())
-            .bind(bot.to_string())
-            .bind(owner.to_string())
-            .bind(run.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "UPDATE meta SET value = '7' WHERE space_id = $1 AND key = 'projection_seq'",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query("UPDATE space_cursors SET last_seq = 7 WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        }
-
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-            .await
-            .unwrap();
-        // Simulate an interrupted `--contract` that committed `50/50` with a
-        // straggler retired row still present in `space_entities`, then retry.
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-                 VALUES ($1, 'memory', $2, 1, $3, 6)",
-            )
-            .bind(*space.as_uuid())
-            .bind(mem2.to_string())
-            .bind(mem_json(mem2, "straggler row", 6))
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-            .await
-            .unwrap();
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
-                .await
-                .unwrap();
-            let mem_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let req_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM vault_requests WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let use_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM vault_uses WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let legacy_drained: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 AND kind IN ('memory', 'vault_request', 'vault_use')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            let v50_marker_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key = 'v50_tables_seq'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(
-                (
-                    mem_count,
-                    req_count,
-                    use_count,
-                    legacy_drained,
-                    v50_marker_count
-                ),
-                (2, 1, 1, 0, 0),
-                "50/50 re-runs of expand and contract must never wipe canonical v50 tables and must drain straggler rows"
-            );
-            tx.commit().await.unwrap();
-        }
-
-        drop(conn);
-        admin.close().await;
-        runtime.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn v51_expand_backfill_reconcile_and_contract_drain_under_rls() {
-        use neha::id::Id;
-        use serde_json::json;
-
-        let Some(url) = test_database_url() else {
-            return;
-        };
-        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V51_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "v51_expand_backfill_reconcile_and_contract_drain_under_rls",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "v51 migrate-schema child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-        let (runtime, schema) = test_pool(&url).await.unwrap();
-        let admin = test_admin_pool(&url, &schema).await.unwrap();
-        let mut conn = admin.acquire().await.unwrap();
-
-        // Roll the schema back to an unexpanded schema 50 baseline: drop all 9
-        // v51 tables, recreate `proj_message_cursors` with RLS + runtime grant,
-        // and seed all 7 retired Batch 1 kinds in `space_entities`.
-        let space = Id::new();
-        let owner = Id::new();
-        let member2 = Id::new();
-        let member3 = Id::new();
-        let bot = Id::new();
-        let computer = Id::new();
-        let chat = Id::new();
-        let group = Id::new();
-        let board = Id::new();
-        let work = Id::new();
-
-        for table in [
-            "board_grants",
-            "group_members",
-            "boards",
-            "groups",
-            "chats",
-            "computer_grants",
-            "computers",
-            "bots",
-            "standing_works",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
-                .execute(&mut *conn)
-                .await
-                .unwrap();
-        }
-        sqlx::query(
-            "CREATE TABLE proj_message_cursors (\
-                 space_id UUID NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, \
-                 seq BIGINT NOT NULL, at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, \
-                 author TEXT NOT NULL, reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, \
-                 file_id TEXT, card_json TEXT, \
-                 PRIMARY KEY(space_id, chat_id, message_id, seq))",
-        )
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-        sqlx::query("ALTER TABLE proj_message_cursors ENABLE ROW LEVEL SECURITY")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        sqlx::query("ALTER TABLE proj_message_cursors FORCE ROW LEVEL SECURITY")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        sqlx::query(
-            "CREATE POLICY neha_space_isolation ON proj_message_cursors \
-             USING (space_id = neha_current_space_id()) \
-             WITH CHECK (space_id = neha_current_space_id())",
-        )
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-        sqlx::query("GRANT SELECT, INSERT, UPDATE, DELETE ON proj_message_cursors TO neha_runtime")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 50, min_reader_version = 50")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-
-        let bot_json = json!({
-            "entity": "bot",
-            "id": bot,
-            "owner": owner,
-            "access": {"kind": "everyone"},
-            "manage_bots": true,
-            "name": "Scout",
-            "computer": computer,
-            "chat": chat,
-            "created": neha::time::Timestamp::from_microseconds(1_000_000).unwrap(),
-            "full_access": false,
-            "grants": ["/work"],
-            "read_grants": ["/docs"],
-            "computer_access": {},
-            "skills": [],
-            "mcps": [],
-            "response_mode": "mentions",
-        })
-        .to_string();
-        let computer_json = json!({
-            "entity": "computer",
-            "id": computer,
-            "owner": owner,
-            "kind": "local",
-            "workspace": "/home/ada/Neha",
-            "name": "Laptop",
-            "sharing": "shared",
-            "space": false,
-            "execution_policy": "ask_every",
-        })
-        .to_string();
-        let grant_id = json!([computer, bot]).to_string();
-        let grant_json = json!({
-            "entity": "computer_grant",
-            "computer": computer,
-            "bot": bot,
-        })
-        .to_string();
-        let chat_json = json!({
-            "entity": "chat",
-            "id": chat,
-            "owner": owner,
-            "bot": bot,
-            "status": "idle",
-            "failed": true,
-        })
-        .to_string();
-        let group_json_for = |second_member: Id| {
-            json!({
-                "entity": "group",
-                "id": group,
-                "owner": owner,
-                "name": "Core",
-                "created": neha::time::Timestamp::from_microseconds(2_000_000).unwrap(),
-                "members": [
-                    {"member": {"kind": "user", "id": owner}, "role": "manage"},
-                    {"member": {"kind": "user", "id": second_member}, "role": "post", "added_by": owner},
-                ],
-                "everyone": "read",
-                "status": "idle",
-                "active_runs": [],
-                "deleted_bots": [],
-                "failed": true,
-            })
-            .to_string()
-        };
-        let board_json = json!({
-            "entity": "board",
-            "board": board,
-            "owner": owner,
-            "name": "Launch",
-            "claimants": [bot],
-            "tags": ["p0"],
-            "created": neha::time::Timestamp::from_microseconds(3_000_000).unwrap(),
-            "standalone": true,
-            "members": [
-                {"member": {"kind": "user", "id": owner}, "role": "manage"},
-                {"member": {"kind": "user", "id": member2}, "role": "post", "added_by": owner},
-            ],
-            "everyone": null,
-            "archived": false,
-            "deleted_bots": [],
-            "failed": true,
-        })
-        .to_string();
-        let work_json = json!({
-            "entity": "standing_work",
-            "work": work,
-            "bot": bot,
-            "conversation": chat,
-            "creator": owner,
-            "name": "Hourly check",
-            "trigger": {"kind": "schedule", "every_seconds": 3600},
-            "prompt": "Check status",
-            "time_zone": "UTC",
-            "paused": false,
-            "done": false,
-            "next_due": neha::time::Timestamp::from_microseconds(4_000_000).unwrap(),
-            "failures": 2,
-            "seq": neha::seq::Seq::from_i64(7).unwrap(),
-            "trigger_generation": 3,
-        })
-        .to_string();
-
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 7)")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'projection_seq', '7')",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            let initial_rows = [
-                ("bot", bot.to_string(), bot_json.clone(), 1_i64),
-                ("computer", computer.to_string(), computer_json, 2),
-                ("computer_grant", grant_id.clone(), grant_json, 3),
-                ("chat", chat.to_string(), chat_json, 4),
-                ("group", group.to_string(), group_json_for(member2), 5),
-                ("board", board.to_string(), board_json, 6),
-                ("standing_work", work.to_string(), work_json, 7),
-            ];
-            for (kind, entity_id, data_json, seq) in initial_rows {
-                sqlx::query(
-                    "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-                     VALUES ($1, $2, $3, 1, $4, $5)",
-                )
-                .bind(*space.as_uuid())
-                .bind(kind)
-                .bind(entity_id)
-                .bind(data_json)
-                .bind(seq)
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            }
-            tx.commit().await.unwrap();
-        }
-
-        // 1. `--expand` creates all 9 v51 tables, keeps `proj_message_cursors`
-        //    for live N-1 schema 50 pods, backfills every Batch 1 table under
-        //    RLS, and preserves `space_entities` rows for N-1 readers.
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
-        assert!(
-            neha_space::postgres::v51_schema_present(&mut conn)
-                .await
-                .unwrap()
-        );
-        assert!(
-            super::table_exists(&mut conn, "proj_message_cursors")
-                .await
-                .unwrap(),
-            "expand must keep proj_message_cursors for live N-1 schema 50 pods"
-        );
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
-                .await
-                .unwrap();
-            let members: Vec<(String, Option<String>, i32)> = sqlx::query_as(
-                "SELECT member_id, added_by, ordinal FROM group_members \
-                 WHERE space_id = $1 AND group_id = $2 ORDER BY ordinal ASC",
-            )
-            .bind(*space.as_uuid())
-            .bind(group.to_string())
-            .fetch_all(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(
-                members,
-                vec![
-                    (owner.to_string(), None, 0),
-                    (member2.to_string(), Some(owner.to_string()), 1),
-                ]
-            );
-            let grants: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM computer_grants WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(grants, 1);
-            let chat_failed: i32 =
-                sqlx::query_scalar("SELECT failed FROM chats WHERE space_id = $1 AND chat_id = $2")
-                    .bind(*space.as_uuid())
-                    .bind(chat.to_string())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(chat_failed, 1);
-            let legacy_kept: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 \
-                   AND kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(legacy_kept, 7);
-            tx.commit().await.unwrap();
-        }
-
-        // 2. Simulate an N-1 schema 50 pod updating the group (swapping
-        //    member2 -> member3) and deleting the computer_grant during the
-        //    rollout window without updating `v51_tables_seq`.
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "UPDATE space_entities SET data_json = $2, updated_seq = 8 \
-                 WHERE space_id = $1 AND kind = 'group' AND entity_id = $3",
-            )
-            .bind(*space.as_uuid())
-            .bind(group_json_for(member3))
-            .bind(group.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "DELETE FROM space_entities \
-                 WHERE space_id = $1 AND kind = 'computer_grant' AND entity_id = $2",
-            )
-            .bind(*space.as_uuid())
-            .bind(&grant_id)
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "UPDATE meta SET value = '8' WHERE space_id = $1 AND key = 'projection_seq'",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query("UPDATE space_cursors SET last_seq = 8 WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        }
-
-        let contracted =
-            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-                .await
-                .unwrap();
-        assert_eq!(contracted.space_version, SCHEMA_VERSION);
-        assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
-        assert!(
-            !super::table_exists(&mut conn, "proj_message_cursors")
-                .await
-                .unwrap(),
-            "contract must drop retired proj_message_cursors"
-        );
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
-                .await
-                .unwrap();
-            let members: Vec<(String, Option<String>, i32)> = sqlx::query_as(
-                "SELECT member_id, added_by, ordinal FROM group_members \
-                 WHERE space_id = $1 AND group_id = $2 ORDER BY ordinal ASC",
-            )
-            .bind(*space.as_uuid())
-            .bind(group.to_string())
-            .fetch_all(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(
-                members,
-                vec![
-                    (owner.to_string(), None, 0),
-                    (member3.to_string(), Some(owner.to_string()), 1),
-                ],
-                "contract must reconcile N-1 group member swaps before draining"
-            );
-            let grants: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM computer_grants WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(
-                grants, 0,
-                "contract must prune computer_grants deleted by N-1 pods"
-            );
-            let legacy_drained: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 \
-                   AND kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(legacy_drained, 0);
-            let v51_marker: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key = 'v51_tables_seq'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(v51_marker, 0);
-            tx.commit().await.unwrap();
-        }
-
-        // 3. On an already-contracted `51/51` cluster, insert a native `51/51`
-        //    Bot into `bots` (with 0 `'bot'` rows in `space_entities`), re-run
-        //    `--expand`, `--contract`, and an interrupted-`--contract` retry
-        //    with a straggler retired row: 100% of canonical rows must survive
-        //    and 0 retired rows may remain in `space_entities`.
-        let native_bot = Id::new();
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO bots \
-                 (space_id, bot_id, owner_id, access_json, manage_bots, name, computer_id, chat_id, \
-                  created, full_access, grants_json, read_grants_json, computer_access_json, \
-                  skills_json, mcps_json, response_mode) \
-                 VALUES ($1, $2, $3, '{\"kind\":\"owner_only\"}', 0, 'Native', $4, $5, \
-                         5000000, 0, '[]', '[]', '{}', '[]', '[]', 'mentions')",
-            )
-            .bind(*space.as_uuid())
-            .bind(native_bot.to_string())
-            .bind(owner.to_string())
-            .bind(computer.to_string())
-            .bind(chat.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "UPDATE meta SET value = '9' WHERE space_id = $1 AND key = 'projection_seq'",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query("UPDATE space_cursors SET last_seq = 9 WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        }
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-            .await
-            .unwrap();
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-                 VALUES ($1, 'bot', $2, 1, $3, 1)",
-            )
-            .bind(*space.as_uuid())
-            .bind(bot.to_string())
-            .bind(&bot_json)
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-            .await
-            .unwrap();
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
-                .await
-                .unwrap();
-            let bot_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM bots WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let legacy_drained: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 \
-                   AND kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(
-                (bot_count, legacy_drained),
-                (2, 0),
-                "51/51 re-runs must preserve native canonical rows and drain straggler retired rows"
-            );
-            tx.commit().await.unwrap();
-        }
-
-        drop(conn);
-        admin.close().await;
-        runtime.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn v52_expand_backfill_reconcile_and_contract_drain_under_rls() {
-        use neha::id::Id;
-        use serde_json::json;
-
-        let Some(url) = test_database_url() else {
-            return;
-        };
-        const CHILD_ENV: &str = "NEHA_TEST_V52_ROLLOUT_CHILD";
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "v52_expand_backfill_reconcile_and_contract_drain_under_rls",
-                    "--exact",
-                    "--nocapture",
-                ])
-                .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
-                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
-                .env_remove("NEHA_PG_GATEWAY_ROLE")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "v52 rollout child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-
-        let (runtime, schema) = test_pool(&url).await.unwrap();
-        let admin = test_admin_pool(&url, &schema).await.unwrap();
-
-        // Roll the isolated schema back to an N-1 (51/51) baseline: drop all
-        // 18 v52 tables and the 3 additive `proj_questions` columns.
-        for table in neha_space::schema::V52_TABLES.iter().rev() {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
-                .execute(&admin)
-                .await
-                .unwrap();
-        }
-        sqlx::query("DROP INDEX IF EXISTS proj_questions_run")
-            .execute(&admin)
-            .await
-            .unwrap();
-        for column in [
-            "call_index",
-            "answer_app_context_seq",
-            "answer_app_context_json",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE proj_questions DROP COLUMN IF EXISTS {column}"
-            )))
-            .execute(&admin)
-            .await
-            .unwrap();
-        }
+        // 1. An un-contracted `51/51` cluster must be refused by both
+        //    `--expand` and `--contract` so operators contract to `52/52`
+        //    (zero live `space_entities` dual-writes) before retiring it.
         sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
-            .execute(&admin)
+            .execute(&mut *conn)
             .await
             .unwrap();
-
-        let (space, owner, bot, skill, vault, run, question) = (
-            Id::new(),
-            Id::new(),
-            Id::new(),
-            Id::new(),
-            Id::new(),
-            Id::new(),
-            Id::new(),
-        );
-        let owner_json = |name: &str| {
-            json!({
-                "entity": "user",
-                "id": owner,
-                "display_name": name,
-                "role": "owner",
-                "authenticator": true,
-            })
-            .to_string()
-        };
-        let settings_json = json!({
-            "entity": "space_settings",
-            "standing_work_paused": false,
-            "user_order": [owner],
-            "computer_order": [],
-            "group_order": [],
-        })
-        .to_string();
-        let skill_json = json!({
-            "entity": "skill",
-            "id": skill,
-            "library": "space",
-            "name": "v51-skill",
-            "description": "Pre-expand skill",
-            "body": "Body",
-            "scripts": [],
-            "references": [],
-            "assets": [],
-            "by": owner,
-            "seq": neha::seq::Seq::from_i64(2).unwrap(),
-            "ordinal": 0,
-        })
-        .to_string();
-        let vault_json = json!({
-            "entity": "vault_entry",
-            "entry": vault,
-            "owner": owner,
-            "kind": "secret",
-            "name": "token",
-            "label": "Token",
-            "hint": "secret",
-            "bots": "all",
-            "seq": neha::seq::Seq::from_i64(3).unwrap(),
-            "ordinal": 0,
-        })
-        .to_string();
-        let vault_last_use_json = json!({
-            "entity": "vault_last_use",
-            "entry": vault,
-            "at": neha::time::Timestamp::from_microseconds(7_000_000).unwrap(),
-            "bot": bot,
-        })
-        .to_string();
-        let question_json = json!({
-            "entity": "question",
-            "question": question,
-            "message": Id::new(),
-            "run": run,
-            "chat": Id::new(),
-            "bot": bot,
-            "acting": owner,
-            "step": 1,
-            "index": 2,
-            "call": "call-q",
-            "input": {"text": "Continue?"},
-            "expired": false,
-            "closed": false,
-            "seq": neha::seq::Seq::from_i64(4).unwrap(),
-            "answer_app_context_seq": neha::seq::Seq::from_i64(5).unwrap(),
-            "answer_app_context": [{"message": Id::new(), "text": "Editor"}],
-        })
-        .to_string();
-
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
+        let expand_err =
+            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
                 .await
-                .unwrap();
-            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 5)")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO meta (space_id, key, value) VALUES \
-                 ($1, 'projection_seq', '5'), ($1, 'min_reader_version', '51')",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            for (kind, entity_id, data, seq) in [
-                (
-                    "space_settings",
-                    "singleton".to_owned(),
-                    settings_json,
-                    1_i64,
-                ),
-                ("user", owner.to_string(), owner_json("Ada"), 1),
-                ("skill", skill.to_string(), skill_json.clone(), 2),
-                ("vault_entry", vault.to_string(), vault_json, 3),
-                ("vault_last_use", vault.to_string(), vault_last_use_json, 4),
-                ("question", question.to_string(), question_json, 5),
-            ] {
-                sqlx::query(
-                    "INSERT INTO space_entities \
-                     (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-                     VALUES ($1, $2, $3, 1, $4, $5)",
-                )
-                .bind(*space.as_uuid())
-                .bind(kind)
-                .bind(entity_id)
-                .bind(data)
-                .bind(seq)
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            }
-            tx.commit().await.unwrap();
-        }
-
-        let mut conn = admin.acquire().await.unwrap();
-        // 1. `--expand` creates all 18 v52 tables + 3 `proj_questions` columns,
-        //    backfills them under RLS, and preserves `space_entities` for N-1 pods.
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
+                .unwrap_err();
         assert!(
-            neha_space::postgres::v52_schema_present(&mut conn)
-                .await
-                .unwrap()
+            expand_err.to_string().contains("Space 52 through 53"),
+            "expected v51 expand refusal: {expand_err}"
         );
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
+        let contract_err =
+            super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
                 .await
-                .unwrap();
-            let display_name: String = sqlx::query_scalar(
-                "SELECT display_name FROM space_users WHERE space_id = $1 AND user_id = $2",
-            )
-            .bind(*space.as_uuid())
-            .bind(owner.to_string())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(display_name, "Ada");
-            let last_used: Option<i64> = sqlx::query_scalar(
-                "SELECT last_used_at FROM vault_entries WHERE space_id = $1 AND entry_id = $2",
-            )
-            .bind(*space.as_uuid())
-            .bind(vault.to_string())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(last_used, Some(7_000_000));
-            let (call_index, ctx_seq): (i32, Option<i64>) = sqlx::query_as(
-                "SELECT call_index, answer_app_context_seq FROM proj_questions \
-                 WHERE space_id = $1 AND question_id = $2",
-            )
-            .bind(*space.as_uuid())
-            .bind(question.to_string())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!((call_index, ctx_seq), (2, Some(5)));
-            let legacy_kept: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(legacy_kept, 6);
-            tx.commit().await.unwrap();
-        }
+                .unwrap_err();
+        assert!(
+            contract_err.to_string().contains("Space 52 through 53"),
+            "expected v51 contract refusal: {contract_err}"
+        );
 
-        // 2. Simulate an N-1 schema 51 pod renaming `owner` and deleting `skill`
-        //    in `space_entities` without updating `v52_tables_seq`.
+        // 2. On a contracted `52/52` cluster that still carries `space_entities`
+        //    alongside live canonical v52 rows, `--expand` preserves
+        //    `space_entities` with forced RLS and keeps `52/52` for live N-1
+        //    schema 52 Pods.
+        sqlx::raw_sql(CREATE_RETIRED_TABLES_SQL)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 52, min_reader_version = 52")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let owner = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces              (id, address, name, owner_account_id, status, created_at)              VALUES ($1, 'v53-retire', 'V53 Retire', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
         {
             let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
                 .await
                 .unwrap();
             sqlx::query(
-                "UPDATE space_entities SET data_json = $2, updated_seq = 6 \
-                 WHERE space_id = $1 AND kind = 'user' AND entity_id = $3",
+                "INSERT INTO space_users                  (space_id, user_id, display_name, role, authenticator, updated_seq)                  VALUES ($1, $2, 'Canonical Owner', 'admin', 0, 5)",
             )
             .bind(*space.as_uuid())
-            .bind(owner_json("Ada Updated"))
             .bind(owner.to_string())
             .execute(tx.conn_mut())
             .await
             .unwrap();
             sqlx::query(
-                "DELETE FROM space_entities \
-                 WHERE space_id = $1 AND kind = 'skill' AND entity_id = $2",
-            )
-            .bind(*space.as_uuid())
-            .bind(skill.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "UPDATE meta SET value = '6' WHERE space_id = $1 AND key = 'projection_seq'",
+                "INSERT INTO space_entities                  (space_id, kind, entity_id, dto_version, data_json, updated_seq)                  VALUES ($1, 'user', 'stale', 1, '{}', 1)",
             )
             .bind(*space.as_uuid())
             .execute(tx.conn_mut())
             .await
             .unwrap();
-            sqlx::query("UPDATE space_cursors SET last_seq = 6 WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
             tx.commit().await.unwrap();
         }
 
-        // 3. `--contract` reconciles N-1 updates/deletes, advances schema to 52/52,
-        //    and drains all retired rows from `space_entities`.
+        let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert_eq!(expanded.space_version, 52);
+        assert_eq!(expanded.space_min_reader_version, 52);
+        assert!(
+            super::table_exists(&mut conn, "space_entities")
+                .await
+                .unwrap(),
+            "expand must keep space_entities present until contract"
+        );
+        let (rls_enabled, rls_forced): (bool, bool) = sqlx::query_as(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class              WHERE oid = to_regclass('space_entities')",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert!(
+            rls_enabled && rls_forced,
+            "expand must keep forced RLS enabled on retired space_entities"
+        );
+
+        // 3. `--contract` drops `space_entities`, advances `neha_schema` to
+        //    `53/53`, and preserves all canonical relational entity rows.
         let contracted =
             super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
                 .await
                 .unwrap();
         assert_eq!(contracted.space_version, SCHEMA_VERSION);
         assert_eq!(contracted.space_min_reader_version, SCHEMA_VERSION);
+        assert!(
+            !super::table_exists(&mut conn, "space_entities")
+                .await
+                .unwrap(),
+            "contract must drop retired space_entities"
+        );
         {
             let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
                 .await
@@ -3743,87 +2617,7 @@ mod tests {
             .fetch_one(tx.conn_mut())
             .await
             .unwrap();
-            assert_eq!(display_name, "Ada Updated");
-            let skills_left: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM skills WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(
-                skills_left, 0,
-                "contract must prune skills deleted by N-1 pods"
-            );
-            let legacy_drained: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(legacy_drained, 0);
-            let v52_marker: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key = 'v52_tables_seq'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(v52_marker, 0);
-            tx.commit().await.unwrap();
-        }
-
-        // 4. On contracted `52/52`, insert a native `space_users` row (with 0
-        //    rows in `space_entities`) and re-run `--expand` + `--contract`:
-        //    native canonical rows MUST survive untouched.
-        let native_member = Id::new();
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO space_users \
-                 (space_id, user_id, display_name, role, authenticator, updated_seq) \
-                 VALUES ($1, $2, 'Native', 'member', 0, 7)",
-            )
-            .bind(*space.as_uuid())
-            .bind(native_member.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query(
-                "UPDATE meta SET value = '7' WHERE space_id = $1 AND key = 'projection_seq'",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query("UPDATE space_cursors SET last_seq = 7 WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        }
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
-        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
-            .await
-            .unwrap();
-        {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
-                .await
-                .unwrap();
-            let user_count: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(
-                user_count, 2,
-                "52/52 re-runs must preserve native canonical rows"
-            );
+            assert_eq!(display_name, "Canonical Owner");
             tx.commit().await.unwrap();
         }
 

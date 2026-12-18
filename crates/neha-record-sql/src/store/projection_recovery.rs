@@ -1433,8 +1433,9 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
         .map(|(table, _)| table.as_str())
         .collect::<Vec<_>>();
     if !differing.is_empty() {
-        let left = &incremental["space_entities"];
-        let right = &rebuilt["space_entities"];
+        let first = differing[0];
+        let left = &incremental[first];
+        let right = &rebuilt[first];
         let only_left = left
             .iter()
             .filter(|row| !right.contains(row))
@@ -1444,7 +1445,7 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
             .filter(|row| !left.contains(row))
             .collect::<Vec<_>>();
         panic!(
-            "SQLite parity differs in {differing:?}; only incremental: {only_left:#?}; only rebuild: {only_right:#?}"
+            "SQLite parity differs in {differing:?} (showing {first}); only incremental: {only_left:#?}; only rebuild: {only_right:#?}"
         );
     }
 
@@ -1464,14 +1465,6 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
             (ids.vault[2].to_string(), 1),
             (ids.replacement_vault.to_string(), 2),
         ])
-    );
-    let legacy_entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        legacy_entities, 0,
-        "schema 52 SQLite must write zero rows to space_entities"
     );
 
     let actions_json: String =
@@ -1537,24 +1530,23 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
                 .await
                 .unwrap();
         assert_eq!(actions, 0, "a scoped cascade leaves no action row");
-        let entities: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'active_run' AND entity_id = ?",
-        )
-        .bind(run.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(entities, 0, "a scoped cascade leaves no run entity");
-        let children: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE kind IN ('run_reply','run_steer','run_answer','reply_seq','wait_skip') \
-               AND entity_id LIKE ?",
-        )
-        .bind(format!("[\"{run}\",%"))
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(children, 0, "a scoped cascade leaves no run child entity");
+        let active_runs: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM active_runs WHERE run_id = ?")
+                .bind(run.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(active_runs, 0, "a scoped cascade leaves no active_runs row");
+        let active_entries: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM active_run_entries WHERE run_id = ?")
+                .bind(run.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            active_entries, 0,
+            "a scoped cascade leaves no active_run_entries row"
+        );
     }
     let orphan_actions: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM proj_run_actions a \
@@ -2066,37 +2058,27 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
         .await
         .unwrap();
         assert_eq!(actions, 0, "a scoped cascade leaves no action row");
-        let entities: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE space_id = $1 AND kind = 'active_run' AND entity_id = $2",
+        let active_runs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM active_runs WHERE space_id = $1 AND run_id = $2",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
         .fetch_one(tx.conn_mut())
         .await
         .unwrap();
-        assert_eq!(entities, 0, "a scoped cascade leaves no run entity");
-        let children: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE space_id = $1 AND kind = ANY($2) AND entity_id LIKE $3",
+        assert_eq!(active_runs, 0, "a scoped cascade leaves no active_runs row");
+        let active_entries: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM active_run_entries WHERE space_id = $1 AND run_id = $2",
         )
         .bind(*space.as_uuid())
-        .bind(
-            [
-                "run_reply",
-                "run_steer",
-                "run_answer",
-                "reply_seq",
-                "wait_skip",
-            ]
-            .map(str::to_owned)
-            .to_vec(),
-        )
-        .bind(format!("[\"{run}\",%"))
+        .bind(run.to_string())
         .fetch_one(tx.conn_mut())
         .await
         .unwrap();
-        assert_eq!(children, 0, "a scoped cascade leaves no run child entity");
+        assert_eq!(
+            active_entries, 0,
+            "a scoped cascade leaves no active_run_entries row"
+        );
     }
     let orphan_actions: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM proj_run_actions a \
@@ -2716,9 +2698,9 @@ async fn marker(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {
 
 async fn sqlite_dump(pool: &sqlx::SqlitePool) -> BTreeMap<String, Vec<String>> {
     let mut dump = BTreeMap::new();
-    for table in ["space_entities"]
+    for table in ProjectionTable::ALL
+        .map(ProjectionTable::name)
         .into_iter()
-        .chain(ProjectionTable::ALL.map(ProjectionTable::name))
         .chain(["proj_messages_fts"])
     {
         let sql = if table == "proj_messages_fts" {
@@ -2766,10 +2748,7 @@ async fn postgres_dump(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, Vec<S
     let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
         .await
         .unwrap();
-    for table in ["space_entities"]
-        .into_iter()
-        .chain(ProjectionTable::ALL.map(ProjectionTable::name))
-    {
+    for table in ProjectionTable::ALL.map(ProjectionTable::name) {
         let columns = sqlx::query_scalar::<_, String>(
             "SELECT column_name FROM information_schema.columns \
              WHERE table_schema = current_schema() AND table_name = $1 \
@@ -3555,16 +3534,6 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
             users > 0,
             "the failed rebuild had no replayed canonical user rows"
         );
-        let entities: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap();
-        assert_eq!(
-            entities, 0,
-            "contracted schema 52 rebuild must leave space_entities empty"
-        );
     }
 
     sqlx::query(sqlx::AssertSqlSafe(
@@ -3983,9 +3952,8 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
         metadata.trust(crate::schema::build_schema_version()),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let rows = metadata.entities.as_deref().unwrap();
     let hot = metadata.hot_projections.as_ref().unwrap();
-    let hydrated = crate::entities::hydrate_hot_state(rows, hot).unwrap();
+    let hydrated = neha_record::entities::hydrate_hot_state(hot).unwrap();
     assert!(hydrated.messages.is_empty());
     assert!(hydrated.files.is_empty());
     assert!(hydrated.pages.is_empty());
@@ -4058,11 +4026,9 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
         metadata.trust(crate::schema::build_schema_version()),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let after = crate::entities::hydrate_hot_state(
-        metadata.entities.as_deref().unwrap(),
-        metadata.hot_projections.as_ref().unwrap(),
-    )
-    .unwrap();
+    let after =
+        neha_record::entities::hydrate_hot_state(metadata.hot_projections.as_ref().unwrap())
+            .unwrap();
     assert!(after.approvals.is_empty());
     assert!(
         !after.questions.contains_key(&decided_question),
@@ -4107,11 +4073,9 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
         metadata.trust(crate::schema::build_schema_version()),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let hydrated = crate::entities::hydrate_hot_state(
-        metadata.entities.as_deref().unwrap(),
-        metadata.hot_projections.as_ref().unwrap(),
-    )
-    .unwrap();
+    let hydrated =
+        neha_record::entities::hydrate_hot_state(metadata.hot_projections.as_ref().unwrap())
+            .unwrap();
     assert!(hydrated.attended_runs.contains(&active_run));
     assert!(hydrated.approvals.is_empty());
     assert!(hydrated.questions.contains_key(&decided_question));
@@ -4752,11 +4716,9 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
         metadata.trust(crate::schema::build_schema_version()),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let hydrated = crate::entities::hydrate_hot_state(
-        metadata.entities.as_deref().unwrap(),
-        metadata.hot_projections.as_ref().unwrap(),
-    )
-    .unwrap();
+    let hydrated =
+        neha_record::entities::hydrate_hot_state(metadata.hot_projections.as_ref().unwrap())
+            .unwrap();
     let mut replayed = neha_record::state::State::default();
     record.replay(&mut replayed).await.unwrap();
 
@@ -6917,274 +6879,6 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
         "vault_uses survives VaultRemoved for shared-Computer redaction"
     );
     close_sqlite(record, reopened).await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_n_minus_one_rolling_upgrade_reconciles_v52_tables_on_failover() {
-    use neha_record::entities::dto::{EntityPayload, UserDto};
-
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    // Simulate an expanded 51/51 cluster during a schema 51 -> 52 rolling upgrade.
-    sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
-        .execute(&admin)
-        .await
-        .unwrap();
-
-    let space = Id::new();
-    let owner = Id::new();
-    let member_dual = Id::new();
-    let member_from_n_minus_one = Id::new();
-
-    // 1. Schema 52 pod writes under min_reader_version = 51: must dual-write
-    //    into BOTH the v52 tables and `space_entities`, and stamp `v52_tables_seq`.
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "pg-v52:dual-write".to_owned(),
-            vec![
-                joined(owner, "Ada"),
-                EventDraft::new(
-                    EventKind::UserJoined,
-                    Author::User(member_dual),
-                    json!({"display_name": "Grace", "is_admin": false}),
-                ),
-            ],
-        ))
-        .await
-        .unwrap();
-    let seq1 = projected.seq();
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // Verify dual-write wrote to BOTH `space_users` AND `space_entities`.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
-            .await
-            .unwrap();
-        let v52_seq: String = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'v52_tables_seq'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(v52_seq, seq1.as_i64().to_string());
-        let entity_users: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities WHERE space_id = $1 AND kind = 'user'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(
-            entity_users, 2,
-            "expanded 51/51 must dual-write users into space_entities"
-        );
-        let canonical_users: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap();
-        assert_eq!(canonical_users, 2);
-        tx.commit().await.unwrap();
-    }
-
-    // 2. Simulate an N-1 (schema 51) pod taking ownership and mutating ONLY
-    //    `space_entities`: delete `member_dual`, insert `member_from_n_minus_one`,
-    //    and advance `projection_seq` while leaving `v52_tables_seq` behind at `seq1`.
-    let lag_seq = seq1.as_i64() + 1;
-    let new_user_json = serde_json::to_string(&EntityPayload::User(UserDto {
-        id: member_from_n_minus_one,
-        display_name: "N-1 Member".to_owned(),
-        role: neha::role::Role::Member,
-        authenticator: false,
-    }))
-    .unwrap();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "DELETE FROM space_entities \
-             WHERE space_id = $1 AND kind = 'user' AND entity_id = $2",
-        )
-        .bind(*space.as_uuid())
-        .bind(member_dual.to_string())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ($1, 'user', $2, 1, $3, $4)",
-        )
-        .bind(*space.as_uuid())
-        .bind(member_from_n_minus_one.to_string())
-        .bind(&new_user_json)
-        .bind(lag_seq)
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
-             VALUES ($1, $2, $3, $4, 1, 2000000, $5, NULL, NULL, $6)",
-        )
-        .bind(*space.as_uuid())
-        .bind(lag_seq)
-        .bind(EventKind::UserJoined.as_str())
-        .bind(EventKind::UserJoined.class().as_str())
-        .bind(format!("user:{member_from_n_minus_one}"))
-        .bind(json!({"display_name": "N-1 Member", "is_admin": false}).to_string())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query("UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space.as_uuid())
-            .bind(lag_seq.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        sqlx::query("UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1")
-            .bind(*space.as_uuid())
-            .bind(lag_seq)
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-
-    // 3. Failover open on schema 52 pod must reconcile `space_users` (both
-    //    inserts AND deletes) and advance `v52_tables_seq`.
-    let reopened_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let reopened = ProjectedStore::open(reopened_record.clone()).await.unwrap();
-    {
-        let shared = reopened.shared_state();
-        let state = shared.read().unwrap();
-        assert!(state.users.contains_key(&owner));
-        assert!(!state.users.contains_key(&member_dual));
-        assert_eq!(
-            state.users[&member_from_n_minus_one].display_name,
-            "N-1 Member"
-        );
-    }
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
-            .await
-            .unwrap();
-        let v52_seq: String = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'v52_tables_seq'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(v52_seq, lag_seq.to_string());
-        tx.commit().await.unwrap();
-    }
-    drop(reopened);
-    Arc::try_unwrap(reopened_record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // 4. After contract (`52/52`), new commits write ONLY to canonical v52
-    //    tables and stop dual-writing retired kinds into `space_entities`.
-    sqlx::query("UPDATE neha_schema SET version = 52, min_reader_version = 52")
-        .execute(&admin)
-        .await
-        .unwrap();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, space)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM space_entities WHERE space_id = $1")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let post_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let post_projected = ProjectedStore::open(post_record.clone()).await.unwrap();
-    let member_post = Id::new();
-    post_projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "pg-v52:post-contract".to_owned(),
-            vec![EventDraft::new(
-                EventKind::UserJoined,
-                Author::User(member_post),
-                json!({"display_name": "Post-Contract", "is_admin": false}),
-            )],
-        ))
-        .await
-        .unwrap();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&admin, space)
-            .await
-            .unwrap();
-        let retired_after: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap();
-        assert_eq!(
-            retired_after, 0,
-            "contracted 52/52 must leave space_entities with 0 rows"
-        );
-        tx.commit().await.unwrap();
-    }
-    drop(post_projected);
-    Arc::try_unwrap(post_record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // 5. Reopening on a contracted `52/52` cluster with 0 rows in
-    //    `space_entities` must skip reconcile and preserve every canonical v52 row.
-    let verify_record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let verify_projected = ProjectedStore::open(verify_record.clone()).await.unwrap();
-    {
-        let shared = verify_projected.shared_state();
-        let state = shared.read().unwrap();
-        assert!(
-            state.users.contains_key(&member_post),
-            "reopening on contracted 52/52 must never wipe space_users when space_entities is drained"
-        );
-        assert!(state.users.contains_key(&member_from_n_minus_one));
-    }
-    drop(verify_projected);
-    Arc::try_unwrap(verify_record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    admin.close().await;
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]

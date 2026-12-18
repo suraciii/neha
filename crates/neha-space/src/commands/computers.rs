@@ -1413,7 +1413,7 @@ async fn computer_ssh_create_inner(
         read_only,
     };
     let computer = Id::new();
-    let view = crate::entities::recorded_computer(
+    let view = neha_record::entities::recorded_computer(
         computer,
         account.id,
         "ssh".to_owned(),

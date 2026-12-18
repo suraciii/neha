@@ -23,7 +23,6 @@ use tokio::sync::Mutex;
 use tokio::sync::Semaphore;
 
 use crate::db::{DbExec, ScopedPgTx, begin_fenced, set_space_config};
-use crate::entities::DualWriteOptions;
 use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
 #[cfg(test)]
@@ -32,9 +31,8 @@ use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions}
 use crate::projection::ProjectionMetadata;
 use crate::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
-    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, CORE_ENTITIES_SOT_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
-    RUN_ACTIONS_SOT_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION,
+    WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
@@ -192,154 +190,6 @@ impl RunActionsSotReady {
     }
 }
 
-/// One-way mixed-version gate for stopping dual-write of `memory`,
-/// `vault_request`, and `vault_use` into `space_entities` (`>= 50`).
-#[derive(Debug, Default)]
-struct LargeCollectionsSotReady(AtomicBool);
-
-impl LargeCollectionsSotReady {
-    fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn observe(&self, ready: bool) -> bool {
-        if ready {
-            self.0.store(true, Ordering::Release);
-        }
-        self.is_open()
-    }
-
-    async fn check(&self, pool: &PgPool) -> Result<bool, SqlError> {
-        if self.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                .fetch_optional(pool)
-                .await?;
-        Ok(self.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= LARGE_COLLECTIONS_SOT_SCHEMA_VERSION),
-        ))
-    }
-
-    async fn check_in_tx(&self, conn: &mut sqlx::PgConnection) -> Result<bool, SqlError> {
-        if self.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1",
-        )
-        .fetch_optional(&mut *conn)
-        .await?;
-        Ok(self.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= LARGE_COLLECTIONS_SOT_SCHEMA_VERSION),
-        ))
-    }
-}
-
-/// One-way mixed-version gate for stopping dual-write of Batch 1 core runtime
-/// entities (`bot`, `computer`, `computer_grant`, `chat`, `group`, `board`,
-/// `standing_work`) into `space_entities` (`>= 51`).
-#[derive(Debug, Default)]
-struct CoreEntitiesSotReady(AtomicBool);
-
-impl CoreEntitiesSotReady {
-    fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn observe(&self, ready: bool) -> bool {
-        if ready {
-            self.0.store(true, Ordering::Release);
-        }
-        self.is_open()
-    }
-
-    async fn check(&self, pool: &PgPool) -> Result<bool, SqlError> {
-        if self.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                .fetch_optional(pool)
-                .await?;
-        Ok(self.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= CORE_ENTITIES_SOT_SCHEMA_VERSION),
-        ))
-    }
-
-    async fn check_in_tx(&self, conn: &mut sqlx::PgConnection) -> Result<bool, SqlError> {
-        if self.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1",
-        )
-        .fetch_optional(&mut *conn)
-        .await?;
-        Ok(self.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= CORE_ENTITIES_SOT_SCHEMA_VERSION),
-        ))
-    }
-}
-
-/// One-way mixed-version gate for stopping dual-write of Batch 2 entities (all
-/// remaining 31 entity kinds) into `space_entities` (`>= 52`).
-#[derive(Debug, Default)]
-struct ConfigEntitiesSotReady(AtomicBool);
-
-impl ConfigEntitiesSotReady {
-    fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn observe(&self, ready: bool) -> bool {
-        if ready {
-            self.0.store(true, Ordering::Release);
-        }
-        self.is_open()
-    }
-
-    async fn check(&self, pool: &PgPool) -> Result<bool, SqlError> {
-        if self.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                .fetch_optional(pool)
-                .await?;
-        Ok(self.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= CONFIG_ENTITIES_SOT_SCHEMA_VERSION),
-        ))
-    }
-
-    async fn check_in_tx(&self, conn: &mut sqlx::PgConnection) -> Result<bool, SqlError> {
-        if self.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1",
-        )
-        .fetch_optional(&mut *conn)
-        .await?;
-        Ok(self.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= CONFIG_ENTITIES_SOT_SCHEMA_VERSION),
-        ))
-    }
-}
-
 #[cfg(test)]
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 #[cfg(test)]
@@ -372,15 +222,6 @@ pub struct PostgresStore {
     command_ttl_ready: CommandTtlReady,
     /// Latches the mixed-version schema 49 gate open (`>= 49`).
     run_actions_sot_ready: RunActionsSotReady,
-    /// Latches the mixed-version schema 50 gate open (`>= 50`) for stopping
-    /// dual-write of `memory`/`vault_request`/`vault_use` into `space_entities`.
-    large_collections_sot_ready: LargeCollectionsSotReady,
-    /// Latches the mixed-version schema 51 gate open (`>= 51`) for stopping
-    /// dual-write of Batch 1 core runtime entities into `space_entities`.
-    core_entities_sot_ready: CoreEntitiesSotReady,
-    /// Latches the mixed-version schema 52 gate open (`>= 52`) for stopping
-    /// dual-write of Batch 2 config/active-run entities into `space_entities`.
-    config_entities_sot_ready: ConfigEntitiesSotReady,
     /// Silent days before an eligible Workspace is archived; zero disables it.
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
@@ -572,9 +413,6 @@ impl PostgresStore {
                 event_retention_ready: EventRetentionReady::default(),
                 command_ttl_ready: CommandTtlReady::default(),
                 run_actions_sot_ready: RunActionsSotReady::default(),
-                large_collections_sot_ready: LargeCollectionsSotReady::default(),
-                core_entities_sot_ready: CoreEntitiesSotReady::default(),
-                config_entities_sot_ready: ConfigEntitiesSotReady::default(),
                 workspace_archive_idle_days: AtomicU64::new(0),
                 workspace_archive_enabled: AtomicBool::new(true),
                 wakeup_context: std::sync::Mutex::new(None),
@@ -1086,32 +924,6 @@ impl PostgresStore {
             tx.commit().await?;
             return Ok(planned);
         }
-        if planned.plan.is_some() {
-            if !self
-                .large_collections_sot_ready
-                .check_in_tx(tx.conn_mut())
-                .await?
-            {
-                projection_metadata::write_v50_tables_seq(&mut tx.exec(), planned.result.last_seq)
-                    .await?;
-            }
-            if !self
-                .core_entities_sot_ready
-                .check_in_tx(tx.conn_mut())
-                .await?
-            {
-                projection_metadata::write_v51_tables_seq(&mut tx.exec(), planned.result.last_seq)
-                    .await?;
-            }
-            if !self
-                .config_entities_sot_ready
-                .check_in_tx(tx.conn_mut())
-                .await?
-            {
-                projection_metadata::write_v52_tables_seq(&mut tx.exec(), planned.result.last_seq)
-                    .await?;
-            }
-        }
 
         let mut wrote_wakeup: Option<Option<Timestamp>> = None;
         if let Some(plan) = &planned.plan {
@@ -1179,11 +991,10 @@ impl PostgresStore {
             .lock()
             .expect("wakeup cache lock") = None;
 
-        for table in std::iter::once("space_entities").chain(
-            crate::projection::ProjectionTable::ALL
-                .iter()
-                .map(|t| t.name()),
-        ) {
+        for table in crate::projection::ProjectionTable::ALL
+            .iter()
+            .map(|t| t.name())
+        {
             loop {
                 let (mut tx, _) = self.begin_fenced_write().await?;
                 let deleted = projection_metadata::delete_projection_table_batch(
@@ -1260,11 +1071,6 @@ impl PostgresStore {
         };
 
         let omit_run_actions_json = self.run_actions_sot_ready.check(&self.pool).await?;
-        let dual_write = DualWriteOptions {
-            large_collections: !self.large_collections_sot_ready.check(&self.pool).await?,
-            core_entities: !self.core_entities_sot_ready.check(&self.pool).await?,
-            config_entities: !self.config_entities_sot_ready.check(&self.pool).await?,
-        };
         while cursor < last {
             let page = {
                 let mut read_tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
@@ -1305,7 +1111,6 @@ impl PostgresStore {
                 Timestamp::now(),
                 Some(preload),
                 omit_run_actions_json,
-                dual_write,
             )
             .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
@@ -1326,23 +1131,8 @@ impl PostgresStore {
         }
 
         let (mut tx, _) = self.begin_fenced_write().await?;
-        projection_metadata::finalize_rebuild_in_tx(
-            &mut tx.exec(),
-            &state,
-            applied_seq,
-            last,
-            dual_write.config_entities,
-        )
-        .await?;
-        if dual_write.large_collections {
-            projection_metadata::write_v50_tables_seq(&mut tx.exec(), last).await?;
-        }
-        if dual_write.core_entities {
-            projection_metadata::write_v51_tables_seq(&mut tx.exec(), last).await?;
-        }
-        if dual_write.config_entities {
-            projection_metadata::write_v52_tables_seq(&mut tx.exec(), last).await?;
-        }
+        projection_metadata::finalize_rebuild_in_tx(&mut tx.exec(), &state, applied_seq, last)
+            .await?;
         let now = Timestamp::now();
         let base_wakeup = wakeup.next_wakeup_at(&state, now);
         // Restore the archive deadline here alongside the replayed projection
@@ -1427,11 +1217,6 @@ impl PostgresStore {
         };
 
         let omit_run_actions_json = self.run_actions_sot_ready.check(&self.pool).await?;
-        let dual_write = DualWriteOptions {
-            large_collections: !self.large_collections_sot_ready.check(&self.pool).await?,
-            core_entities: !self.core_entities_sot_ready.check(&self.pool).await?,
-            config_entities: !self.config_entities_sot_ready.check(&self.pool).await?,
-        };
         let mut cursor = from_seq;
         let mut applied_seq = from_seq;
         let mut marked_seq = from_seq;
@@ -1475,21 +1260,11 @@ impl PostgresStore {
                 Timestamp::now(),
                 Some(preload),
                 omit_run_actions_json,
-                dual_write,
             )
             .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
             projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
             crate::projection::writer::write_marker(&mut tx.exec(), cursor).await?;
-            if dual_write.large_collections {
-                projection_metadata::write_v50_tables_seq(&mut tx.exec(), cursor).await?;
-            }
-            if dual_write.core_entities {
-                projection_metadata::write_v51_tables_seq(&mut tx.exec(), cursor).await?;
-            }
-            if dual_write.config_entities {
-                projection_metadata::write_v52_tables_seq(&mut tx.exec(), cursor).await?;
-            }
             tx.commit().await.map_err(|error| {
                 SqlError::CommitUnknown(format!("PostgreSQL catch-up batch failed: {error}"))
             })?;
@@ -1508,15 +1283,6 @@ impl PostgresStore {
         let (mut tx, _) = self.begin_fenced_write().await?;
         if marked_seq < last {
             crate::projection::writer::write_marker(&mut tx.exec(), last).await?;
-            if dual_write.large_collections {
-                projection_metadata::write_v50_tables_seq(&mut tx.exec(), last).await?;
-            }
-            if dual_write.core_entities {
-                projection_metadata::write_v51_tables_seq(&mut tx.exec(), last).await?;
-            }
-            if dual_write.config_entities {
-                projection_metadata::write_v52_tables_seq(&mut tx.exec(), last).await?;
-            }
         }
         let now = Timestamp::now();
         let base_wakeup = wakeup.next_wakeup_at(&state, now);
@@ -1611,247 +1377,6 @@ impl PostgresStore {
         }
         self.lease.release().await?;
         self.closed.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    /// During a schema 49 -> 50 rolling upgrade (`min_reader_version < 50`), an
-    /// N-1 Pod writes `memory`/`vault_request`/`vault_use` only to
-    /// `space_entities` and does not advance `meta.v50_tables_seq`. When a
-    /// schema 50 Pod subsequently acquires the Space lease, reconcile the three
-    /// canonical tables from `space_entities` before hydrating Hot state.
-    async fn reconcile_v50_tables_if_lagging(&self) -> Result<(), SqlError> {
-        if self.large_collections_sot_ready.check(&self.pool).await? {
-            return Ok(());
-        }
-        let read_lagging = async {
-            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT key, value FROM meta \
-                 WHERE space_id = $1 AND key IN ('projection_seq', 'v50_tables_seq')",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(tx.conn_mut())
-            .await?;
-            tx.commit().await?;
-            let mut proj = None;
-            let mut v50 = None;
-            for (k, v) in rows {
-                if k == "projection_seq" {
-                    proj = Some(v);
-                } else if k == "v50_tables_seq" {
-                    v50 = Some(v);
-                }
-            }
-            Ok::<bool, SqlError>(proj.is_some() && proj != v50)
-        }
-        .await?;
-        if !read_lagging {
-            return Ok(());
-        }
-        let _write = self.write_lock.lock().await;
-        let (mut tx, _) = self.begin_fenced_write().await?;
-        // Re-check `neha_schema.min_reader_version` AFTER taking
-        // `space_cursors FOR UPDATE` so a concurrent `--contract` drain that
-        // already committed `min_reader_version = 50` and drained retired
-        // `space_entities` rows can never race with reconcile and wipe
-        // canonical v50 tables.
-        if self
-            .large_collections_sot_ready
-            .check_in_tx(tx.conn_mut())
-            .await?
-        {
-            tx.commit().await?;
-            return Ok(());
-        }
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT key, value FROM meta \
-             WHERE space_id = $1 AND key IN ('projection_seq', 'v50_tables_seq')",
-        )
-        .bind(*self.space_id.as_uuid())
-        .fetch_all(tx.conn_mut())
-        .await?;
-        let mut proj = None;
-        let mut v50 = None;
-        for (k, v) in rows {
-            if k == "projection_seq" {
-                proj = Some(v);
-            } else if k == "v50_tables_seq" {
-                v50 = Some(v);
-            }
-        }
-        if let Some(proj_seq) = proj
-            && v50.as_deref() != Some(proj_seq.as_str())
-        {
-            crate::postgres::schema::reconcile_v50_tables_in_tx(
-                tx.conn_mut(),
-                *self.space_id.as_uuid(),
-                &proj_seq,
-            )
-            .await
-            .map_err(|error| SqlError::Corrupt(error.to_string()))?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// During a schema 49/50 -> 51 rolling upgrade (`min_reader_version < 51`),
-    /// an N-1 or N-2 Pod writes Batch 1 core runtime entities only to
-    /// `space_entities` and does not advance `meta.v51_tables_seq`. When a
-    /// schema 51 Pod subsequently acquires the Space lease, reconcile the 9
-    /// canonical tables from `space_entities` before hydrating Hot state.
-    async fn reconcile_v51_tables_if_lagging(&self) -> Result<(), SqlError> {
-        if self.core_entities_sot_ready.check(&self.pool).await? {
-            return Ok(());
-        }
-        let read_lagging = async {
-            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT key, value FROM meta \
-                 WHERE space_id = $1 AND key IN ('projection_seq', 'v51_tables_seq')",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(tx.conn_mut())
-            .await?;
-            tx.commit().await?;
-            let mut proj = None;
-            let mut v51 = None;
-            for (k, v) in rows {
-                if k == "projection_seq" {
-                    proj = Some(v);
-                } else if k == "v51_tables_seq" {
-                    v51 = Some(v);
-                }
-            }
-            Ok::<bool, SqlError>(proj.is_some() && proj != v51)
-        }
-        .await?;
-        if !read_lagging {
-            return Ok(());
-        }
-        let _write = self.write_lock.lock().await;
-        let (mut tx, _) = self.begin_fenced_write().await?;
-        // Re-check `neha_schema.min_reader_version` AFTER taking
-        // `space_cursors FOR UPDATE` so a concurrent `--contract` drain that
-        // already committed `min_reader_version = 51` and drained retired
-        // `space_entities` rows can never race with reconcile and wipe
-        // canonical Batch 1 tables.
-        if self
-            .core_entities_sot_ready
-            .check_in_tx(tx.conn_mut())
-            .await?
-        {
-            tx.commit().await?;
-            return Ok(());
-        }
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT key, value FROM meta \
-             WHERE space_id = $1 AND key IN ('projection_seq', 'v51_tables_seq')",
-        )
-        .bind(*self.space_id.as_uuid())
-        .fetch_all(tx.conn_mut())
-        .await?;
-        let mut proj = None;
-        let mut v51 = None;
-        for (k, v) in rows {
-            if k == "projection_seq" {
-                proj = Some(v);
-            } else if k == "v51_tables_seq" {
-                v51 = Some(v);
-            }
-        }
-        if let Some(proj_seq) = proj
-            && v51.as_deref() != Some(proj_seq.as_str())
-        {
-            crate::postgres::schema::reconcile_v51_tables_in_tx(
-                tx.conn_mut(),
-                *self.space_id.as_uuid(),
-                &proj_seq,
-            )
-            .await
-            .map_err(|error| SqlError::Corrupt(error.to_string()))?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// During a schema 50/51 -> 52 rolling upgrade (`min_reader_version < 52`),
-    /// an N-1 or N-2 Pod writes Batch 2 entities only to `space_entities` and
-    /// does not advance `meta.v52_tables_seq`. When a schema 52 Pod subsequently
-    /// acquires the Space lease, reconcile the 18 canonical tables (plus
-    /// pending/active `proj_questions` columns) from `space_entities` before
-    /// hydrating Hot state.
-    async fn reconcile_v52_tables_if_lagging(&self) -> Result<(), SqlError> {
-        if self.config_entities_sot_ready.check(&self.pool).await? {
-            return Ok(());
-        }
-        let read_lagging = async {
-            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT key, value FROM meta \
-                 WHERE space_id = $1 AND key IN ('projection_seq', 'v52_tables_seq')",
-            )
-            .bind(*self.space_id.as_uuid())
-            .fetch_all(tx.conn_mut())
-            .await?;
-            tx.commit().await?;
-            let mut proj = None;
-            let mut v52 = None;
-            for (k, v) in rows {
-                if k == "projection_seq" {
-                    proj = Some(v);
-                } else if k == "v52_tables_seq" {
-                    v52 = Some(v);
-                }
-            }
-            Ok::<bool, SqlError>(proj.is_some() && proj != v52)
-        }
-        .await?;
-        if !read_lagging {
-            return Ok(());
-        }
-        let _write = self.write_lock.lock().await;
-        let (mut tx, _) = self.begin_fenced_write().await?;
-        // Re-check `neha_schema.min_reader_version` AFTER taking
-        // `space_cursors FOR UPDATE` so a concurrent `--contract` drain that
-        // already committed `min_reader_version = 52` and drained retired
-        // `space_entities` rows can never race with reconcile and wipe
-        // canonical Batch 2 tables.
-        if self
-            .config_entities_sot_ready
-            .check_in_tx(tx.conn_mut())
-            .await?
-        {
-            tx.commit().await?;
-            return Ok(());
-        }
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT key, value FROM meta \
-             WHERE space_id = $1 AND key IN ('projection_seq', 'v52_tables_seq')",
-        )
-        .bind(*self.space_id.as_uuid())
-        .fetch_all(tx.conn_mut())
-        .await?;
-        let mut proj = None;
-        let mut v52 = None;
-        for (k, v) in rows {
-            if k == "projection_seq" {
-                proj = Some(v);
-            } else if k == "v52_tables_seq" {
-                v52 = Some(v);
-            }
-        }
-        if let Some(proj_seq) = proj
-            && v52.as_deref() != Some(proj_seq.as_str())
-        {
-            Box::pin(crate::postgres::schema::reconcile_v52_tables_in_tx(
-                tx.conn_mut(),
-                *self.space_id.as_uuid(),
-                &proj_seq,
-            ))
-            .await
-            .map_err(|error| SqlError::Corrupt(error.to_string()))?;
-        }
-        tx.commit().await?;
         Ok(())
     }
 
@@ -2877,33 +2402,6 @@ impl RecordBackend for PostgresStore {
         })
     }
 
-    fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            self.large_collections_sot_ready
-                .check(&self.pool)
-                .await
-                .map_err(StoreError::from)
-        })
-    }
-
-    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            self.core_entities_sot_ready
-                .check(&self.pool)
-                .await
-                .map_err(StoreError::from)
-        })
-    }
-
-    fn config_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            self.config_entities_sot_ready
-                .check(&self.pool)
-                .await
-                .map_err(StoreError::from)
-        })
-    }
-
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.workspace_archive_idle_days
             .store(u64::from(policy.idle_days), Ordering::Release);
@@ -3622,9 +3120,6 @@ impl RecordBackend for PostgresStore {
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         Box::pin(async move {
             (async move {
-                self.reconcile_v50_tables_if_lagging().await?;
-                self.reconcile_v51_tables_if_lagging().await?;
-                self.reconcile_v52_tables_if_lagging().await?;
                 let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
                 let metadata =
                     projection_metadata::read_projection_metadata(&mut tx.exec()).await?;
@@ -4890,7 +4385,6 @@ pub async fn rebuild_projections_in_transaction(
     transaction: &mut PgConnection,
     space_id: Id,
     omit_run_actions_json: bool,
-    dual_write: DualWriteOptions,
 ) -> Result<(), SqlError> {
     let uuid = *space_id.as_uuid();
     set_space_config(transaction, uuid).await?;
@@ -4898,8 +4392,7 @@ pub async fn rebuild_projections_in_transaction(
         conn: transaction,
         space_id: Some(uuid),
     };
-    projection_metadata::rebuild_projections_in_tx(&mut exec, omit_run_actions_json, dual_write)
-        .await?;
+    projection_metadata::rebuild_projections_in_tx(&mut exec, omit_run_actions_json).await?;
     Ok(())
 }
 
@@ -9500,388 +8993,5 @@ mod runtime_read_tests {
         projected.checkpoint().await.unwrap();
         drop(projected);
         pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn v51_rolling_upgrade_gates_core_entities_dual_write_on_min_reader_version() {
-        use std::sync::Arc;
-
-        use neha::record::{Author, EventDraft, EventKind};
-
-        use crate::store::postgres::PostgresStore;
-        use crate::store::{AppendRequest, ProjectedStore};
-
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        let space = Id::new();
-
-        // Simulate post-expand, pre-contract rolling upgrade (`neha_schema = 50/50`).
-        sqlx::query("UPDATE neha_schema SET version = 50, min_reader_version = 50")
-            .execute(&admin)
-            .await
-            .unwrap();
-
-        let record = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
-        let (owner, computer, bot_v50, chat_v50) = (Id::new(), Id::new(), Id::new(), Id::new());
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "v51-gate:pre-contract".to_owned(),
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(owner),
-                        json!({"display_name": "Ada", "is_admin": true}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(owner),
-                        json!({
-                            "computer": computer,
-                            "owner": owner,
-                            "kind": "hosted",
-                            "workspace": "/tmp/ws"
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(owner),
-                        json!({
-                            "bot": bot_v50,
-                            "owner": owner,
-                            "name": "Scout",
-                            "computer": computer,
-                            "chat": chat_v50
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        Author::User(owner),
-                        json!({"chat": chat_v50, "owner": owner, "bot": bot_v50}),
-                    ),
-                ],
-            ))
-            .await
-            .unwrap();
-
-        // While min_reader_version == 50, Batch 1 rows MUST dual-write to BOTH
-        // canonical v51 tables and `space_entities`, and stamp `v51_tables_seq`.
-        {
-            let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
-            let canonical_bots: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM bots WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let legacy_v51: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 AND kind IN ('bot', 'computer', 'chat')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            let v51_seq: Option<String> = sqlx::query_scalar(
-                "SELECT value FROM meta WHERE space_id = $1 AND key = 'v51_tables_seq'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_optional(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(canonical_bots, 1);
-            assert_eq!(
-                legacy_v51, 3,
-                "pre-contract must dual-write Batch 1 entities to space_entities for N-1 pods"
-            );
-            assert_eq!(v51_seq.as_deref(), Some("4"));
-            tx.commit().await.unwrap();
-        }
-
-        // Simulate `--contract`: advance `neha_schema` to 51/51 and drain retired rows.
-        sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
-            .execute(&admin)
-            .await
-            .unwrap();
-        let mut admin_conn = admin.acquire().await.unwrap();
-        crate::postgres::schema::drain_retired_v51_space_entities(&mut admin_conn)
-            .await
-            .unwrap();
-        drop(admin_conn);
-
-        // On the next write after contract, the one-way latch flips to 51:
-        // new Batch 1 entities write ONLY to canonical v51 tables.
-        let (computer_v51, bot_v51, chat_v51) = (Id::new(), Id::new(), Id::new());
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "v51-gate:post-contract".to_owned(),
-                vec![
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(owner),
-                        json!({
-                            "computer": computer_v51,
-                            "owner": owner,
-                            "kind": "hosted",
-                            "workspace": "/tmp/ws2"
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(owner),
-                        json!({
-                            "bot": bot_v51,
-                            "owner": owner,
-                            "name": "Planner",
-                            "computer": computer_v51,
-                            "chat": chat_v51
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        Author::User(owner),
-                        json!({"chat": chat_v51, "owner": owner, "bot": bot_v51}),
-                    ),
-                ],
-            ))
-            .await
-            .unwrap();
-
-        {
-            let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
-            let canonical_bots: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM bots WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let legacy_v51: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 \
-                   AND kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(canonical_bots, 2);
-            assert_eq!(
-                legacy_v51, 0,
-                "post-contract must not dual-write Batch 1 entities to space_entities"
-            );
-            tx.commit().await.unwrap();
-        }
-
-        drop(projected);
-        record.close().await.unwrap();
-
-        // Reopen on contracted 51/51 hydrates both Bots cleanly from `bots`.
-        let reopened = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let reopened_projected = ProjectedStore::open(reopened.clone()).await.unwrap();
-        {
-            let shared = reopened_projected.shared_state();
-            let state = shared.read().unwrap();
-            assert_eq!(state.bots.len(), 2);
-            assert_eq!(state.bots[&bot_v50].name, "Scout");
-            assert_eq!(state.bots[&bot_v51].name, "Planner");
-        }
-        drop(reopened_projected);
-        reopened.close().await.unwrap();
-        admin.close().await;
-        pool.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn v52_rolling_upgrade_gates_config_entities_dual_write_on_min_reader_version() {
-        use std::sync::Arc;
-
-        use neha::record::{Author, EventDraft, EventKind};
-
-        use crate::store::postgres::PostgresStore;
-        use crate::store::{AppendRequest, ProjectedStore};
-
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        let space = Id::new();
-
-        // Simulate post-expand, pre-contract rolling upgrade (`neha_schema = 51/51`).
-        sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
-            .execute(&admin)
-            .await
-            .unwrap();
-
-        let record = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
-        let (owner, skill_pre) = (Id::new(), Id::new());
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "v52-gate:pre-contract".to_owned(),
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(owner),
-                        json!({"display_name": "Ada", "is_admin": true}),
-                    ),
-                    EventDraft::new(
-                        EventKind::SkillAdded,
-                        Author::User(owner),
-                        json!({
-                            "skill": skill_pre,
-                            "library": "space",
-                            "name": "pre-contract-skill",
-                            "description": "Pre",
-                            "body": "Body"
-                        }),
-                    ),
-                ],
-            ))
-            .await
-            .unwrap();
-
-        // While min_reader_version == 51, Batch 2 entities MUST dual-write to
-        // BOTH canonical v52 tables and `space_entities`, and stamp `v52_tables_seq`.
-        {
-            let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
-            let canonical_users: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let canonical_skills: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM skills WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let legacy_v52: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities \
-                 WHERE space_id = $1 AND kind IN ('space_settings', 'user', 'skill')",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            let v52_seq: Option<String> = sqlx::query_scalar(
-                "SELECT value FROM meta WHERE space_id = $1 AND key = 'v52_tables_seq'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_optional(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(canonical_users, 1);
-            assert_eq!(canonical_skills, 1);
-            assert_eq!(
-                legacy_v52, 3,
-                "pre-contract must dual-write Batch 2 entities to space_entities for N-1 pods"
-            );
-            assert_eq!(v52_seq.as_deref(), Some("2"));
-            tx.commit().await.unwrap();
-        }
-
-        // Simulate `--contract`: advance `neha_schema` to 52/52 and drain retired rows.
-        sqlx::query("UPDATE neha_schema SET version = 52, min_reader_version = 52")
-            .execute(&admin)
-            .await
-            .unwrap();
-        let mut admin_conn = admin.acquire().await.unwrap();
-        crate::postgres::schema::drain_retired_v52_space_entities(&mut admin_conn)
-            .await
-            .unwrap();
-        drop(admin_conn);
-
-        // On the next write after contract, the one-way latch flips to 52:
-        // new Batch 2 entities write ONLY to canonical v52 tables (0 writes to `space_entities`).
-        let (member, skill_post) = (Id::new(), Id::new());
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "v52-gate:post-contract".to_owned(),
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(member),
-                        json!({"display_name": "Grace", "is_admin": false}),
-                    ),
-                    EventDraft::new(
-                        EventKind::SkillAdded,
-                        Author::User(owner),
-                        json!({
-                            "skill": skill_post,
-                            "library": "space",
-                            "name": "post-contract-skill",
-                            "description": "Post",
-                            "body": "Body"
-                        }),
-                    ),
-                ],
-            ))
-            .await
-            .unwrap();
-
-        {
-            let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
-            let canonical_users: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let canonical_skills: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM skills WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            let legacy_all: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
-                    .bind(*space.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(canonical_users, 2);
-            assert_eq!(canonical_skills, 2);
-            assert_eq!(
-                legacy_all, 0,
-                "post-contract schema 52 must write zero rows to space_entities"
-            );
-            tx.commit().await.unwrap();
-        }
-
-        drop(projected);
-        record.close().await.unwrap();
-
-        // Reopen on contracted 52/52 hydrates cleanly from canonical v52 tables.
-        let reopened = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let reopened_projected = ProjectedStore::open(reopened.clone()).await.unwrap();
-        {
-            let shared = reopened_projected.shared_state();
-            let state = shared.read().unwrap();
-            assert_eq!(state.users.len(), 2);
-            assert_eq!(state.users[&owner].display_name, "Ada");
-            assert_eq!(state.users[&member].display_name, "Grace");
-            assert_eq!(state.skills.len(), 2);
-            assert_eq!(state.skills[0].id, skill_pre);
-            assert_eq!(state.skills[1].id, skill_post);
-        }
-        drop(reopened_projected);
-        reopened.close().await.unwrap();
-        admin.close().await;
-        pool.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
     }
 }

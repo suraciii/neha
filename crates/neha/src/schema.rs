@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 52;
+pub const SCHEMA_VERSION: i64 = 53;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -93,6 +93,11 @@ pub const CORE_ENTITIES_SOT_SCHEMA_VERSION: i64 = 51;
 /// contracted at `52/52`, `space_entities` receives zero live writes or reads.
 pub const CONFIG_ENTITIES_SOT_SCHEMA_VERSION: i64 = 52;
 
+/// Space schema version that retired the legacy `space_entities` KV table,
+/// dropping it in-place on SQLite upgrades and during PostgreSQL `--contract`
+/// (while preserving it on `--expand` for N-1 schema 52 rolling readers).
+pub const SPACE_ENTITIES_RETIRED_SCHEMA_VERSION: i64 = 53;
+
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -102,6 +107,7 @@ const _: () = assert!(RUN_ACTIONS_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(LARGE_COLLECTIONS_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CORE_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CONFIG_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(SPACE_ENTITIES_RETIRED_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

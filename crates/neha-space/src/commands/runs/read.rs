@@ -1374,7 +1374,7 @@ mod tests {
         for (computer, kind) in [(local, "local"), (hosted, "hosted")] {
             state.computers.insert(
                 computer,
-                crate::entities::recorded_computer(
+                neha_record::entities::recorded_computer(
                     computer,
                     owner,
                     kind.to_owned(),

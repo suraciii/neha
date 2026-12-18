@@ -19,11 +19,10 @@ use super::{
     DepartureStandingWorkRow,
 };
 use crate::db::{ScopedPgTx, set_space_config};
-use crate::entities::{EntityKindName, EntityPayload};
 use crate::identity::Identity;
 use crate::postgres::cluster::ClusterNode;
 use crate::postgres::existing_tables;
-use crate::projection::{ProjectionMetadata, StoredEntityRow};
+use crate::projection::ProjectionMetadata;
 use crate::store::postgres::{purge, read_projection, read_raw_events_from};
 use crate::store::{ProjectedStore, ProjectedStorePostgresExt as _, Store};
 use neha::record::{EventDraft, EventKind};
@@ -39,28 +38,6 @@ pub struct PgSpaceBackend {
     /// Cached once the schema 38 additive projection tables are observed,
     /// avoiding repeated catalog queries on every offline read.
     additive_projections_present: Arc<AtomicBool>,
-}
-
-fn decode_entity(row: &PgRow, projection_seq: Seq) -> Option<EntityPayload> {
-    let kind = EntityKindName::parse(&row.try_get::<String, _>("kind").ok()?)?;
-    let entity_id: String = row.try_get("entity_id").ok()?;
-    let dto_version = u16::try_from(row.try_get::<i32, _>("dto_version").ok()?).ok()?;
-    let data_json: String = row.try_get("data_json").ok()?;
-    let updated_seq = Seq::from_i64(row.try_get("updated_seq").ok()?)?;
-    if updated_seq > projection_seq {
-        return None;
-    }
-    EntityPayload::decode(kind, &entity_id, dto_version, &data_json).ok()
-}
-
-fn pg_row_to_stored_entity(row: &PgRow) -> Option<StoredEntityRow> {
-    Some(StoredEntityRow {
-        kind: row.try_get("kind").ok()?,
-        entity_id: row.try_get("entity_id").ok()?,
-        dto_version: i64::from(row.try_get::<i32, _>("dto_version").ok()?),
-        data_json: row.try_get("data_json").ok()?,
-        updated_seq: row.try_get("updated_seq").ok()?,
-    })
 }
 
 async fn check_additive_projections_present(
@@ -134,7 +111,6 @@ async fn read_marker(
         manifest_version: row.try_get("manifest_version")?,
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
         additive_projections_present,
-        entities: None,
         hot_projections: None,
         has_projection_rows: None,
     }))
@@ -152,19 +128,10 @@ const ROSTER_WATERMARK_SQL: &str = "SELECT \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
-       CASE \
-         WHEN COALESCE((SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1), 0) >= 52 \
-           OR (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'v52_tables_seq') \
-              = (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') \
-         THEN GREATEST( \
-           COALESCE((SELECT MAX(updated_seq) FROM space_users WHERE space_id = c.space_id), 0), \
-           COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE space_id = c.space_id AND singleton = 'singleton'), 0) \
-         ) \
-         ELSE GREATEST( \
-           COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'user'), 0), \
-           COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'space_settings'), 0) \
-         ) \
-       END AS roster_seq \
+       GREATEST( \
+         COALESCE((SELECT MAX(updated_seq) FROM space_users WHERE space_id = c.space_id), 0), \
+         COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE space_id = c.space_id AND singleton = 'singleton'), 0) \
+       ) AS roster_seq \
      FROM space_cursors c \
      WHERE c.space_id = $1";
 
@@ -186,7 +153,6 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
         manifest_version: row.try_get("manifest_version")?,
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
         additive_projections_present: true,
-        entities: None,
         hot_projections: None,
         has_projection_rows: None,
     };
@@ -303,70 +269,34 @@ impl PgSpaceBackend {
             .map_err(crate::space_backend::database)?;
         let result: Result<Option<DirectDirectory>, SpaceBackendError> = async {
             let Some(metadata) =
-                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present).await.map_err(crate::space_backend::database)?
+                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present)
+                    .await
+                    .map_err(crate::space_backend::database)?
             else {
                 return Ok(None);
             };
             let Some(projection_seq) = offline_marker_seq(&metadata) else {
                 return Ok(None);
             };
-            let min_reader: Option<i64> = sqlx::query_scalar(
-                "SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1",
+            let users: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT user_id, role, updated_seq FROM space_users \
+                 WHERE space_id = $1 ORDER BY user_id",
             )
-            .fetch_optional(tx.conn_mut())
+            .bind(*space_id.as_uuid())
+            .fetch_all(tx.conn_mut())
             .await
             .map_err(crate::space_backend::database)?;
-            let v52_authoritative = if min_reader
-                .is_some_and(|min| min >= crate::schema::CONFIG_ENTITIES_SOT_SCHEMA_VERSION)
-            {
-                true
-            } else {
-                let v52_seq: Option<String> = sqlx::query_scalar(
-                    "SELECT value FROM meta WHERE space_id = $1 AND key = 'v52_tables_seq'",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_optional(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                v52_seq.as_deref() == metadata.projection_seq.as_deref()
-            };
-            let Some((mut roster, roster_seq)) = (if v52_authoritative {
-                let users: Vec<(String, String, i64)> = sqlx::query_as(
-                    "SELECT user_id, role, updated_seq FROM space_users \
-                     WHERE space_id = $1 ORDER BY user_id",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                let settings: Vec<(String, i64)> = sqlx::query_as(
-                    "SELECT user_order_json, updated_seq FROM space_settings \
-                     WHERE space_id = $1 AND singleton = 'singleton'",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
+            let settings: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT user_order_json, updated_seq FROM space_settings \
+                 WHERE space_id = $1 AND singleton = 'singleton'",
+            )
+            .bind(*space_id.as_uuid())
+            .fetch_all(tx.conn_mut())
+            .await
+            .map_err(crate::space_backend::database)?;
+            let Some((mut roster, roster_seq)) =
                 OfflineRoster::from_canonical_rows(&users, &settings, projection_seq)
-            } else {
-                let rows = sqlx::query(
-                    "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-                     FROM space_entities WHERE space_id = $1 AND kind = ANY($2) ORDER BY kind, entity_id",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(["user", "space_settings"])
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                let Some(entity_rows) = rows
-                    .iter()
-                    .map(pg_row_to_stored_entity)
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    return Ok(None);
-                };
-                OfflineRoster::from_entity_rows(&entity_rows, projection_seq)
-            }) else {
+            else {
                 return Ok(None);
             };
             let mut cursor = projection_seq;
@@ -424,26 +354,6 @@ impl PgSpaceBackend {
             if projection_seq != metadata.last_seq {
                 return Ok(None);
             }
-            let min_reader: Option<i64> = sqlx::query_scalar(
-                "SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1",
-            )
-            .fetch_optional(tx.conn_mut())
-            .await
-            .map_err(crate::space_backend::database)?;
-            let v51_authoritative = if min_reader
-                .is_some_and(|min| min >= crate::schema::CORE_ENTITIES_SOT_SCHEMA_VERSION)
-            {
-                true
-            } else {
-                let v51_seq: Option<String> = sqlx::query_scalar(
-                    "SELECT value FROM meta WHERE space_id = $1 AND key = 'v51_tables_seq'",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_optional(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                v51_seq.as_deref() == metadata.projection_seq.as_deref()
-            };
 
             struct OwnedBoardRow {
                 board: Id,
@@ -457,7 +367,7 @@ impl PgSpaceBackend {
             let mut groups: Vec<(Id, Vec<crate::state::GroupMemberView>)> = Vec::new();
             let mut boards: Vec<OwnedBoardRow> = Vec::new();
 
-            if v51_authoritative {
+            {
                 let bot_rows = sqlx::query(
                     "SELECT bot_id, owner_id, access_json FROM bots WHERE space_id = $1",
                 )
@@ -747,39 +657,6 @@ impl PgSpaceBackend {
                         members,
                         everyone,
                     });
-                }
-            } else {
-                // Pre-contract rolling-upgrade fallback: an N-1/N-2 Pod wrote
-                // only `space_entities` after backfill and no schema-51 Pod has
-                // reconciled this Space yet.
-                let rows = sqlx::query(
-                    "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-                     FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
-                )
-                .bind(*space_id.as_uuid())
-                .bind(["bot", "standing_work", "group", "board"])
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                for row in &rows {
-                    let Some(payload) = decode_entity(row, projection_seq) else {
-                        return Ok(None);
-                    };
-                    match payload {
-                        EntityPayload::Bot(bot) => bots.push((bot.id, bot.owner, bot.access)),
-                        EntityPayload::StandingWork(work) => {
-                            standing_works.push((work.bot, work.creator));
-                        }
-                        EntityPayload::Group(group) => groups.push((group.owner, group.members)),
-                        EntityPayload::Board(board) => boards.push(OwnedBoardRow {
-                            board: board.board,
-                            owner: board.owner,
-                            standalone: board.standalone,
-                            members: board.members,
-                            everyone: board.everyone,
-                        }),
-                        _ => return Ok(None),
-                    }
                 }
             }
             let pages = sqlx::query(
@@ -1620,7 +1497,6 @@ mod tests {
                'markers', (SELECT jsonb_object_agg(key, value) FROM meta WHERE space_id = $1), \
                'lease', (SELECT to_jsonb(l) FROM space_leases l WHERE l.space_id = $1), \
                'event_count', (SELECT count(*) FROM events WHERE space_id = $1), \
-               'entities', (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.kind, e.entity_id) FROM space_entities e WHERE e.space_id = $1), \
                'space_users', (SELECT jsonb_agg(to_jsonb(u) ORDER BY u.user_id) FROM space_users u WHERE u.space_id = $1), \
                'space_settings', (SELECT to_jsonb(s) FROM space_settings s WHERE s.space_id = $1), \
                'pages', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.page_id) FROM proj_pages p WHERE p.space_id = $1) \
@@ -2443,19 +2319,6 @@ mod tests {
         // replay fails loudly instead of masking a direct-read regression.
         break_history_before_marker(&fixture.admin, fixture.space).await;
 
-        let retired_count: i64 = scoped_query(
-            fixture.space,
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE space_id = $1 AND kind IN ('bot', 'standing_work', 'group', 'board')",
-        )
-        .bind(*fixture.space.as_uuid())
-        .fetch_scalar_one(&fixture.pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            retired_count, 0,
-            "contracted 51/51 must not retain Batch 1 departure entities in space_entities"
-        );
         assert_eq!(
             fixture
                 .backend
@@ -2463,107 +2326,18 @@ mod tests {
                 .await
                 .unwrap(),
             expected,
-            "contracted 51/51 departure impact must read directly from canonical v51 tables"
-        );
-
-        // Simulate a pre-contract 50/50 cluster whose `v51_tables_seq` lags
-        // `projection_seq`: clear the canonical v51 tables and plant an N-1
-        // owned Bot in `space_entities` — direct departure impact must read
-        // from `space_entities` instead of the lagging v51 tables.
-        sqlx::query("UPDATE neha_schema SET min_reader_version = 50")
-            .execute(&fixture.admin)
-            .await
-            .unwrap();
-        set_marker(&fixture.pool, fixture.space, "v51_tables_seq", None).await;
-        for sql in [
-            "DELETE FROM board_grants WHERE space_id = $1",
-            "DELETE FROM boards WHERE space_id = $1",
-            "DELETE FROM group_members WHERE space_id = $1",
-            "DELETE FROM groups WHERE space_id = $1",
-            "DELETE FROM standing_works WHERE space_id = $1",
-            "DELETE FROM bots WHERE space_id = $1",
-        ] {
-            scoped_query(fixture.space, sql)
-                .bind(*fixture.space.as_uuid())
-                .execute(&fixture.pool)
-                .await
-                .unwrap();
-        }
-        let n1_bot = Id::new();
-        let n1_bot_json = json!({
-            "entity": "bot",
-            "id": n1_bot,
-            "owner": fixture.member,
-            "access": {"kind": "owner_only"},
-            "manage_bots": false,
-            "name": "N-1 Bot",
-            "computer": Id::new(),
-            "chat": Id::new(),
-            "created": neha::time::Timestamp::from_microseconds(1_000_000).unwrap(),
-            "full_access": false,
-            "grants": [],
-            "read_grants": [],
-            "computer_access": {},
-            "skills": [],
-            "mcps": [],
-            "response_mode": "mentions",
-        })
-        .to_string();
-        scoped_query(
-            fixture.space,
-            "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ($1, 'bot', $2, 1, $3, 1)",
-        )
-        .bind(*fixture.space.as_uuid())
-        .bind(n1_bot.to_string())
-        .bind(n1_bot_json)
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-
-        assert_eq!(
-            fixture
-                .backend
-                .departure_impact(fixture.space, "member-subject")
-                .await
-                .unwrap(),
-            DepartureImpact {
-                owned_bots: 1,
-                shared_bots: 0,
-                affected_other_standing_work: 0,
-                shared_pages_to_archive: 3,
-                private_pages_deleted: 1,
-                groups_needing_successor: 0,
-            },
-            "pre-contract lagging v51_tables_seq must fall back to space_entities"
+            "departure impact must read directly from canonical v51 tables"
         );
         fixture.close().await;
     }
 
     #[tokio::test]
-    async fn postgres_offline_directory_reads_v52_tables_and_falls_back_when_pre_contract_lagging()
-    {
+    async fn postgres_offline_directory_reads_v52_tables_directly_without_replay() {
         let Some(fixture) = isolated_fixture().await else {
             return;
         };
         let last_seq = fixture.projected.seq();
 
-        // 1. At contracted 52/52, `space_entities` has 0 user/settings rows and
-        //    both `read_directory` and `roster_watermark` read canonical
-        //    `space_users` + `space_settings` directly without replaying events.
-        let legacy_count: i64 = scoped_query(
-            fixture.space,
-            "SELECT COUNT(*) FROM space_entities \
-             WHERE space_id = $1 AND kind IN ('user', 'space_settings')",
-        )
-        .bind(*fixture.space.as_uuid())
-        .fetch_scalar_one(&fixture.pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            legacy_count, 0,
-            "contracted 52/52 must not retain user/space_settings in space_entities"
-        );
         break_history_before_marker(&fixture.admin, fixture.space).await;
         let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
         assert_eq!(
@@ -2574,89 +2348,6 @@ mod tests {
             ])
         );
         assert_eq!(directory.roster_seq, Some(last_seq));
-        assert_eq!(
-            fixture
-                .backend
-                .roster_watermark(fixture.space)
-                .await
-                .unwrap(),
-            Some(last_seq)
-        );
-
-        // 2. Simulate pre-contract rolling upgrade (`neha_schema = 51/51`) where
-        //    an N-1 pod updated the roster in `space_entities` without updating
-        //    `space_users`/`space_settings` or `v52_tables_seq`.
-        sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
-            .execute(&fixture.admin)
-            .await
-            .unwrap();
-        scoped_query(fixture.space, "DELETE FROM space_users WHERE space_id = $1")
-            .bind(*fixture.space.as_uuid())
-            .execute(&fixture.pool)
-            .await
-            .unwrap();
-        scoped_query(
-            fixture.space,
-            "DELETE FROM space_settings WHERE space_id = $1",
-        )
-        .bind(*fixture.space.as_uuid())
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-        let promoted_seq = last_seq.as_i64();
-        let owner_json = json!({
-            "entity": "user",
-            "id": fixture.owner,
-            "display_name": "Ada",
-            "role": "owner",
-            "authenticator": false,
-        })
-        .to_string();
-        let member_json = json!({
-            "entity": "user",
-            "id": fixture.member,
-            "display_name": "Grace",
-            "role": "admin",
-            "authenticator": false,
-        })
-        .to_string();
-        let settings_json = json!({
-            "entity": "space_settings",
-            "standing_work_paused": false,
-            "user_order": [fixture.owner, fixture.member],
-            "computer_order": [],
-            "group_order": [],
-        })
-        .to_string();
-        for (kind, entity_id, data) in [
-            ("user", fixture.owner.to_string(), owner_json),
-            ("user", fixture.member.to_string(), member_json),
-            ("space_settings", "singleton".to_owned(), settings_json),
-        ] {
-            scoped_query(
-                fixture.space,
-                "INSERT INTO space_entities \
-                 (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-                 VALUES ($1, $2, $3, 1, $4, $5)",
-            )
-            .bind(*fixture.space.as_uuid())
-            .bind(kind)
-            .bind(entity_id)
-            .bind(data)
-            .bind(promoted_seq)
-            .execute(&fixture.pool)
-            .await
-            .unwrap();
-        }
-        let fallback_dir = fixture.backend.read_directory(fixture.space).await.unwrap();
-        assert_eq!(
-            sorted_roles(fallback_dir.roles),
-            sorted_roles(vec![
-                (fixture.owner, Role::Owner),
-                (fixture.member, Role::Admin),
-            ]),
-            "pre-contract lagging v52_tables_seq must fall back to space_entities"
-        );
         assert_eq!(
             fixture
                 .backend

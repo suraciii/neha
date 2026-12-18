@@ -111,11 +111,9 @@ pub const HOT_STATE_MANIFEST_VERSION: &str = "32";
 /// Lowest `hot_state_manifest_version` this build accepts without triggering a
 /// seq0 rebuild.
 ///
-/// Starting at manifest 32, additive DTO fields use `#[serde(default)]` and
-/// `HOT_STATE_MANIFEST_VERSION` stays frozen at `"32"` until `space_entities`
-/// is retired (breaking DTO layout changes use `ENTITY_DTO_VERSION` /
-/// `min_reader_version` rather than manifest bumps so rolling N / N-1 writers
-/// never downgrade markers or ping-pong rebuilds).
+/// Starting at manifest 32, `HOT_STATE_MANIFEST_VERSION` stays frozen at
+/// `"32"` so rolling N / N-1 writers never downgrade markers or ping-pong
+/// rebuilds (schema compatibility is gated by `min_reader_version`).
 pub const MIN_COMPATIBLE_MANIFEST_VERSION: u32 = 32;
 
 /// Returns whether a stored `hot_state_manifest_version` marker is compatible
@@ -135,16 +133,6 @@ pub fn manifest_version_compatible(manifest: Option<&str>) -> bool {
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
-
-/// One stored entity row as read from either backend.
-#[derive(Clone, Debug)]
-pub struct StoredEntityRow {
-    pub kind: String,
-    pub entity_id: String,
-    pub dto_version: i64,
-    pub data_json: String,
-    pub updated_seq: i64,
-}
 
 /// One active `proj_runs` row read for Hot active-run `steps`, `actions`, and
 /// `screenshot_generations` hydration.
@@ -205,7 +193,7 @@ pub struct HotProjectionRows {
     pub active_questions: Vec<crate::projection::QuestionRow>,
 }
 
-/// A consistent snapshot of the cursor, trust markers, and required DTO rows.
+/// A consistent snapshot of the cursor, trust markers, and required Hot SQL rows.
 #[derive(Clone, Debug)]
 pub struct ProjectionMetadata {
     pub last_seq: Seq,
@@ -218,7 +206,6 @@ pub struct ProjectionMetadata {
     pub max_authority_kind_version: Option<String>,
     /// Whether this database has the schema 38 additive projection tables.
     pub additive_projections_present: bool,
-    pub entities: Option<Vec<StoredEntityRow>>,
     pub hot_projections: Option<HotProjectionRows>,
     pub has_projection_rows: Option<bool>,
 }
@@ -239,14 +226,14 @@ pub enum ProjectionTrust {
 }
 
 /// Result of validating projection trust markers and hydrating Hot [`crate::state::State`]
-/// from `space_entities` in a single pass.
+/// from canonical SQL tables in a single pass.
 pub enum HydratedProjectionTrust {
     /// A brand-new Space has no events and no cache rows to distrust.
     Fresh,
-    /// Markers and entity rows are valid at `last_seq`; the hydrated Hot [`crate::state::State`]
-    /// is ready for adoption without decoding `space_entities` a second time.
+    /// Markers and Hot rows are valid at `last_seq`; the hydrated Hot [`crate::state::State`]
+    /// is ready for adoption without decoding Hot rows a second time.
     Trusted(Box<crate::state::State>),
-    /// Markers and entity rows are valid at `from_seq` (`floor_seq <= from_seq < last_seq`);
+    /// Markers and Hot rows are valid at `from_seq` (`floor_seq <= from_seq < last_seq`);
     /// caller incrementally replays `(from_seq + 1)..=last_seq` over `state`.
     CatchUp {
         state: Box<crate::state::State>,
@@ -295,8 +282,8 @@ impl ProjectionMetadata {
         }
     }
 
-    /// Validates trust markers and hydrates Hot [`crate::state::State`] from `space_entities`
-    /// in a single JSON-decode pass.
+    /// Validates trust markers and hydrates Hot [`crate::state::State`] from
+    /// canonical SQL tables in a single pass.
     pub fn trust_and_hydrate(&self, build_schema_version: i64) -> HydratedProjectionTrust {
         if self.floor_seq > self.last_seq {
             return HydratedProjectionTrust::Corrupt(format!(
@@ -317,9 +304,7 @@ impl ProjectionMetadata {
         }
         let fresh_candidate = self.is_fresh_candidate();
         if fresh_candidate {
-            return if self.entities.as_ref().is_some_and(Vec::is_empty)
-                && self.has_projection_rows == Some(false)
-            {
+            return if self.has_projection_rows == Some(false) {
                 HydratedProjectionTrust::Fresh
             } else {
                 HydratedProjectionTrust::Rebuild(
@@ -331,17 +316,10 @@ impl ProjectionMetadata {
             Ok(cursor) => cursor,
             Err(reason) => return self.fail_trust(reason),
         };
-        let Some(entities) = &self.entities else {
-            return self.fail_trust("required entity DTO rows were not loaded".to_owned());
-        };
         let Some(hot_projections) = &self.hot_projections else {
             return self.fail_trust("required hot projection rows were not loaded".to_owned());
         };
-        match crate::entities::hydrate_hot_state_checked(
-            entities,
-            hot_projections,
-            Some(cursor.seq()),
-        ) {
+        match crate::entities::hydrate_hot_state_checked(hot_projections, Some(cursor.seq())) {
             Ok(state) => match cursor {
                 MarkerCursor::Exact(_) => HydratedProjectionTrust::Trusted(Box::new(state)),
                 MarkerCursor::CatchUp(from_seq) => HydratedProjectionTrust::CatchUp {
@@ -584,7 +562,6 @@ mod tests {
                 manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
                 additive_projections_present: true,
-                entities: None,
                 hot_projections: None,
                 has_projection_rows: None,
             };
@@ -608,7 +585,6 @@ mod tests {
 
     #[test]
     fn trust_and_hydrate_validates_and_hydrates_in_one_pass() {
-        use crate::entities::ENTITY_DTO_VERSION;
         use crate::projection::{ActiveRunEntryRow, ProjectionMutation, SpaceSettingsRow};
         use crate::state::State;
 
@@ -618,26 +594,24 @@ mod tests {
             row.updated_seq = updated_seq;
             row
         };
-        let make_metadata =
-            |rows: Vec<StoredEntityRow>, hot_projections: HotProjectionRows| ProjectionMetadata {
-                last_seq: Seq::from_i64(5).unwrap(),
-                floor_seq: Seq::ZERO,
-                rebuild_cursor: None,
-                projection_seq: Some("5".to_owned()),
-                manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
-                max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
-                additive_projections_present: true,
-                entities: Some(rows),
-                hot_projections: Some(hot_projections),
-                has_projection_rows: Some(true),
-            };
+        let make_metadata = |hot_projections: HotProjectionRows| ProjectionMetadata {
+            last_seq: Seq::from_i64(5).unwrap(),
+            floor_seq: Seq::ZERO,
+            rebuild_cursor: None,
+            projection_seq: Some("5".to_owned()),
+            manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
+            max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
+            additive_projections_present: true,
+            hot_projections: Some(hot_projections),
+            has_projection_rows: Some(true),
+        };
         let valid_hot = |updated_seq: i64| HotProjectionRows {
             space_settings: vec![settings_row(updated_seq)],
             ..HotProjectionRows::default()
         };
 
         // Valid singleton settings row hydrates directly in a single pass.
-        let valid = make_metadata(Vec::new(), valid_hot(5));
+        let valid = make_metadata(valid_hot(5));
         assert!(matches!(
             valid.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Trusted(_)
@@ -648,39 +622,19 @@ mod tests {
         );
 
         // Missing space_settings forces Rebuild.
-        let missing_settings = make_metadata(Vec::new(), HotProjectionRows::default());
+        let missing_settings = make_metadata(HotProjectionRows::default());
         assert!(matches!(
             missing_settings.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("space_settings")
         ));
 
         // Ahead-of-cursor updated_seq forces Rebuild.
-        let ahead = make_metadata(Vec::new(), valid_hot(6));
+        let ahead = make_metadata(valid_hot(6));
         assert!(matches!(
             ahead.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason)
                 if reason.contains("updated_seq is ahead of projection_seq")
         ));
-
-        // Retired entity kinds in space_entities fail closed as unknown kinds.
-        for retired in ["task", "page_acl", "approval", "run_step", "run_action"] {
-            let stale = StoredEntityRow {
-                kind: retired.to_owned(),
-                entity_id: neha::id::Id::new().to_string(),
-                dto_version: i64::from(ENTITY_DTO_VERSION),
-                data_json: "{}".to_owned(),
-                updated_seq: 5,
-            };
-            let meta = make_metadata(vec![stale], valid_hot(5));
-            assert!(
-                matches!(
-                    meta.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
-                    HydratedProjectionTrust::Rebuild(ref reason)
-                        if reason.contains("unknown entity kind")
-                ),
-                "retired kind {retired} must trigger rebuild"
-            );
-        }
 
         // Orphaned RunReply child forces Rebuild.
         let orphan_run = neha::id::Id::new();
@@ -699,14 +653,11 @@ mod tests {
             })
             .to_string(),
         };
-        let orphan = make_metadata(
-            Vec::new(),
-            HotProjectionRows {
-                space_settings: vec![settings_row(5)],
-                active_run_entries: vec![orphan_reply],
-                ..HotProjectionRows::default()
-            },
-        );
+        let orphan = make_metadata(HotProjectionRows {
+            space_settings: vec![settings_row(5)],
+            active_run_entries: vec![orphan_reply],
+            ..HotProjectionRows::default()
+        });
         assert!(matches!(
             orphan.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("parent active_run")
@@ -800,29 +751,23 @@ mod tests {
             steps_json: "[]".to_owned(),
             actions_json: "[]".to_owned(),
         };
-        let valid_with_run = make_metadata(
-            Vec::new(),
-            HotProjectionRows {
-                space_settings: vec![settings_row(5)],
-                active_run_records: vec![active_run_row.clone()],
-                active_runs: vec![matching_proj_run.clone()],
-                ..HotProjectionRows::default()
-            },
-        );
+        let valid_with_run = make_metadata(HotProjectionRows {
+            space_settings: vec![settings_row(5)],
+            active_run_records: vec![active_run_row.clone()],
+            active_runs: vec![matching_proj_run.clone()],
+            ..HotProjectionRows::default()
+        });
         assert!(matches!(
             valid_with_run.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Trusted(_)
         ));
 
         // ActiveRun row missing from active proj_runs fails closed.
-        let missing_proj_run = make_metadata(
-            Vec::new(),
-            HotProjectionRows {
-                space_settings: vec![settings_row(5)],
-                active_run_records: vec![active_run_row.clone()],
-                ..HotProjectionRows::default()
-            },
-        );
+        let missing_proj_run = make_metadata(HotProjectionRows {
+            space_settings: vec![settings_row(5)],
+            active_run_records: vec![active_run_row.clone()],
+            ..HotProjectionRows::default()
+        });
         assert!(matches!(
             missing_proj_run.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason)
@@ -832,15 +777,12 @@ mod tests {
         // Active proj_runs status mismatch against ActiveRun row fails closed.
         let mut wrong_status = matching_proj_run.clone();
         wrong_status.status = "running".to_owned();
-        let status_mismatch = make_metadata(
-            Vec::new(),
-            HotProjectionRows {
-                space_settings: vec![settings_row(5)],
-                active_run_records: vec![active_run_row.clone()],
-                active_runs: vec![wrong_status],
-                ..HotProjectionRows::default()
-            },
-        );
+        let status_mismatch = make_metadata(HotProjectionRows {
+            space_settings: vec![settings_row(5)],
+            active_run_records: vec![active_run_row.clone()],
+            active_runs: vec![wrong_status],
+            ..HotProjectionRows::default()
+        });
         assert!(matches!(
             status_mismatch.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason)
@@ -848,14 +790,11 @@ mod tests {
         ));
 
         // Extra active proj_runs row without matching ActiveRun row fails closed.
-        let extra_proj_run = make_metadata(
-            Vec::new(),
-            HotProjectionRows {
-                space_settings: vec![settings_row(5)],
-                active_runs: vec![matching_proj_run.clone()],
-                ..HotProjectionRows::default()
-            },
-        );
+        let extra_proj_run = make_metadata(HotProjectionRows {
+            space_settings: vec![settings_row(5)],
+            active_runs: vec![matching_proj_run.clone()],
+            ..HotProjectionRows::default()
+        });
         assert!(matches!(
             extra_proj_run.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("parent active_run")
@@ -865,15 +804,12 @@ mod tests {
         let mut bad_steps = matching_proj_run.clone();
         bad_steps.steps_json = "{not-json".to_owned();
         assert!(matches!(
-            make_metadata(
-                Vec::new(),
-                HotProjectionRows {
-                    space_settings: vec![settings_row(5)],
-                    active_run_records: vec![active_run_row.clone()],
-                    active_runs: vec![bad_steps],
-                    ..HotProjectionRows::default()
-                },
-            )
+            make_metadata(HotProjectionRows {
+                space_settings: vec![settings_row(5)],
+                active_run_records: vec![active_run_row.clone()],
+                active_runs: vec![bad_steps],
+                ..HotProjectionRows::default()
+            })
             .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("steps_json")
         ));
@@ -882,15 +818,12 @@ mod tests {
             serde_json::json!([{"run": neha::id::Id::new(), "index": 1, "tool_calls": 0}])
                 .to_string();
         assert!(matches!(
-            make_metadata(
-                Vec::new(),
-                HotProjectionRows {
-                    space_settings: vec![settings_row(5)],
-                    active_run_records: vec![active_run_row.clone()],
-                    active_runs: vec![wrong_step_run],
-                    ..HotProjectionRows::default()
-                },
-            )
+            make_metadata(HotProjectionRows {
+                space_settings: vec![settings_row(5)],
+                active_run_records: vec![active_run_row.clone()],
+                active_runs: vec![wrong_step_run],
+                ..HotProjectionRows::default()
+            })
             .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("step run")
         ));
@@ -902,15 +835,12 @@ mod tests {
         ])
         .to_string();
         assert!(matches!(
-            make_metadata(
-                Vec::new(),
-                HotProjectionRows {
-                    space_settings: vec![settings_row(5)],
-                    active_run_records: vec![active_run_row.clone()],
-                    active_runs: vec![dup_actions],
-                    ..HotProjectionRows::default()
-                },
-            )
+            make_metadata(HotProjectionRows {
+                space_settings: vec![settings_row(5)],
+                active_run_records: vec![active_run_row.clone()],
+                active_runs: vec![dup_actions],
+                ..HotProjectionRows::default()
+            })
             .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("duplicate action id")
         ));
@@ -937,16 +867,13 @@ mod tests {
             screenshot_generation: None,
         };
         assert!(matches!(
-            make_metadata(
-                Vec::new(),
-                HotProjectionRows {
-                    space_settings: vec![settings_row(5)],
-                    active_run_records: vec![active_run_row.clone()],
-                    active_runs: vec![matching_proj_run.clone()],
-                    active_run_actions: vec![dup_action_row.clone(), dup_action_row.clone()],
-                    ..HotProjectionRows::default()
-                },
-            )
+            make_metadata(HotProjectionRows {
+                space_settings: vec![settings_row(5)],
+                active_run_records: vec![active_run_row.clone()],
+                active_runs: vec![matching_proj_run.clone()],
+                active_run_actions: vec![dup_action_row.clone(), dup_action_row.clone()],
+                ..HotProjectionRows::default()
+            })
             .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason)
                 if reason.contains("proj_run_actions") && reason.contains("duplicate action id")
@@ -954,16 +881,13 @@ mod tests {
         let mut ahead_action_row = dup_action_row;
         ahead_action_row.seq = 6;
         assert!(matches!(
-            make_metadata(
-                Vec::new(),
-                HotProjectionRows {
-                    space_settings: vec![settings_row(5)],
-                    active_run_records: vec![active_run_row.clone()],
-                    active_runs: vec![matching_proj_run.clone()],
-                    active_run_actions: vec![ahead_action_row],
-                    ..HotProjectionRows::default()
-                },
-            )
+            make_metadata(HotProjectionRows {
+                space_settings: vec![settings_row(5)],
+                active_run_records: vec![active_run_row.clone()],
+                active_runs: vec![matching_proj_run.clone()],
+                active_run_actions: vec![ahead_action_row],
+                ..HotProjectionRows::default()
+            })
             .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason)
                 if reason.contains("proj_run_actions") && reason.contains("ahead of projection_seq")
@@ -975,14 +899,11 @@ mod tests {
             entry_id: neha::id::Id::new().to_string(),
         };
         assert!(matches!(
-            make_metadata(
-                Vec::new(),
-                HotProjectionRows {
-                    space_settings: vec![settings_row(5)],
-                    vault_run_grants: vec![invalid_grant],
-                    ..HotProjectionRows::default()
-                },
-            )
+            make_metadata(HotProjectionRows {
+                space_settings: vec![settings_row(5)],
+                vault_run_grants: vec![invalid_grant],
+                ..HotProjectionRows::default()
+            })
             .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("vault_requests")
         ));
@@ -1000,16 +921,13 @@ mod tests {
             })
             .to_string(),
         };
-        let bad_answer = make_metadata(
-            Vec::new(),
-            HotProjectionRows {
-                space_settings: vec![settings_row(5)],
-                active_run_records: vec![active_run_row],
-                active_run_entries: vec![corrupt_answer],
-                active_runs: vec![matching_proj_run],
-                ..HotProjectionRows::default()
-            },
-        );
+        let bad_answer = make_metadata(HotProjectionRows {
+            space_settings: vec![settings_row(5)],
+            active_run_records: vec![active_run_row],
+            active_run_entries: vec![corrupt_answer],
+            active_runs: vec![matching_proj_run],
+            ..HotProjectionRows::default()
+        });
         assert!(matches!(
             bad_answer.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason)
@@ -1051,7 +969,6 @@ mod tests {
             manifest_version: Some("33".to_owned()),
             max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
             additive_projections_present: true,
-            entities: Some(Vec::new()),
             hot_projections: Some(HotProjectionRows {
                 space_settings: vec![settings_row(6)],
                 ..HotProjectionRows::default()

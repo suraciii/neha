@@ -2,9 +2,9 @@
 //!
 //! Building a plan runs the sole reducer against an overlay over the committed
 //! State. The plan owns the events, the touched StateDelta, the small wakeup
-//! cache, entity mutations, and projection rows. Applying it after COMMIT
-//! applies only the precomputed touched delta and swaps the cache. It never
-//! clones or materializes the full State.
+//! cache, and canonical SQL mutations. Applying it after COMMIT applies only
+//! the precomputed touched delta and swaps the cache. It never clones or
+//! materializes the full State.
 //!
 //! `ProjectedStore` maps capacity errors to an explicit pre-commit refusal,
 //! serializes post-COMMIT apply and watermark advancement under its write lock,
@@ -18,7 +18,6 @@ use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
-use crate::entities::{EntityMaterializer, EntityMutation};
 use crate::projection::{ProjectionBase, ProjectionMutation, ProjectionPlanner};
 use crate::state::{
     Change, CompactionView, OverlayState, ReadSet, RunView, State, StateDelta, ThreadView,
@@ -106,7 +105,6 @@ pub struct CommitPlan {
     expected_seq: Seq,
     events: Arc<[Event]>,
     state_delta: StateDelta,
-    entity_mutations: Vec<EntityMutation>,
     projection_mutations: Vec<ProjectionMutation>,
     wakeup: Option<WakeupState>,
     wakeup_affected: bool,
@@ -184,17 +182,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            false,
-            None,
-            true,
-            crate::entities::DualWriteOptions::default(),
-        )
+        Self::build_inner(base, expected_seq, events, wakeup, now, false, None, true)
     }
 
     /// Validates a replay batch after unknown presentation records were
@@ -208,17 +196,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            true,
-            None,
-            true,
-            crate::entities::DualWriteOptions::default(),
-        )
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, None, true)
     }
 
     /// Validates a replay batch with explicit rolling-upgrade options
@@ -232,7 +210,6 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
-        dual_write: crate::entities::DualWriteOptions,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -243,7 +220,6 @@ impl CommitPlan {
             true,
             preload,
             omit_run_actions_json,
-            dual_write,
         )
     }
 
@@ -258,17 +234,7 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(
-            base,
-            expected_seq,
-            events,
-            wakeup,
-            now,
-            true,
-            preload,
-            true,
-            crate::entities::DualWriteOptions::default(),
-        )
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload, true)
     }
 
     /// Validates a contiguous batch over a State that may not carry every
@@ -296,7 +262,6 @@ impl CommitPlan {
             false,
             preload,
             true,
-            crate::entities::DualWriteOptions::default(),
         )
     }
 
@@ -311,7 +276,6 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
-        dual_write: crate::entities::DualWriteOptions,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -322,7 +286,6 @@ impl CommitPlan {
             false,
             preload,
             omit_run_actions_json,
-            dual_write,
         )
     }
 
@@ -336,7 +299,6 @@ impl CommitPlan {
         replay: bool,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
-        dual_write: crate::entities::DualWriteOptions,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
@@ -438,30 +400,11 @@ impl CommitPlan {
             .next_wakeup_at(&overlay, now);
         let state_delta = overlay.into_delta();
         let routing_meta = capture_routing_meta(base, preloaded.as_ref(), &state_delta, &events);
-        // Both read models state the same cascade deletion, so derive it once
-        // from the committed Chat map and the batch's events.
         let run_scopes = crate::projection::run_scopes(&base.chats, &events).map_err(|error| {
             CommitPlanError::Projection {
                 message: error.to_string(),
             }
         })?;
-        let mut entity_mutations =
-            EntityMaterializer::mutations_with_options(&state_delta, base, &run_scopes, dual_write)
-                .map_err(|error| CommitPlanError::Entity {
-                    message: error.to_string(),
-                })?;
-        if expected_seq == Seq::ZERO
-            && dual_write.config_entities
-            && !entity_mutations
-                .iter()
-                .any(|mutation| mutation.kind == crate::entities::EntityKindName::SpaceSettings)
-        {
-            entity_mutations.push(EntityMaterializer::initial_settings(base).map_err(|error| {
-                CommitPlanError::Entity {
-                    message: error.to_string(),
-                }
-            })?);
-        }
         let projection_base = PlanProjectionBase {
             state: base,
             preload: preloaded.as_ref(),
@@ -493,7 +436,6 @@ impl CommitPlan {
             expected_seq,
             events: events.into(),
             state_delta,
-            entity_mutations,
             projection_mutations,
             wakeup: next_wakeup,
             wakeup_affected,
@@ -520,12 +462,7 @@ impl CommitPlan {
         &self.state_delta
     }
 
-    /// Returns the coalesced entity cache writes for this batch.
-    pub fn entity_mutations(&self) -> &[EntityMutation] {
-        &self.entity_mutations
-    }
-
-    /// Returns the coalesced fifteen-table projection writes for this batch.
+    /// Returns the coalesced canonical SQL writes for this batch.
     pub fn projection_mutations(&self) -> &[ProjectionMutation] {
         &self.projection_mutations
     }
@@ -941,9 +878,6 @@ pub enum CommitPlanError {
         /// The cache invariant error.
         message: String,
     },
-    /// Entity materialization rejected an unrepresentable cache row.
-    #[error("entity materialization failed: {message}")]
-    Entity { message: String },
     /// Projection materialization rejected an unrepresentable read-model row.
     #[error("projection materialization failed: {message}")]
     Projection { message: String },
@@ -1846,10 +1780,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            sorted_debug(partial_plan.entity_mutations()),
-            sorted_debug(complete_plan.entity_mutations())
-        );
-        assert_eq!(
             sorted_debug(partial_plan.projection_mutations()),
             sorted_debug(complete_plan.projection_mutations())
         );
@@ -1946,10 +1876,6 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            sorted_debug(partial_plan.entity_mutations()),
-            sorted_debug(complete_plan.entity_mutations())
-        );
         assert_eq!(
             sorted_debug(partial_plan.projection_mutations()),
             sorted_debug(complete_plan.projection_mutations())
@@ -2324,10 +2250,6 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            sorted_debug(partial_plan.entity_mutations()),
-            sorted_debug(complete_plan.entity_mutations())
-        );
-        assert_eq!(
             sorted_debug(partial_plan.projection_mutations()),
             sorted_debug(complete_plan.projection_mutations())
         );
@@ -2468,10 +2390,6 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            sorted_debug(partial_plan.entity_mutations()),
-            sorted_debug(complete_plan.entity_mutations())
-        );
-        assert_eq!(
             sorted_debug(partial_plan.projection_mutations()),
             sorted_debug(complete_plan.projection_mutations())
         );
@@ -2575,10 +2493,6 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            sorted_debug(partial_plan.entity_mutations()),
-            sorted_debug(complete_plan.entity_mutations())
-        );
         assert_eq!(
             sorted_debug(partial_plan.projection_mutations()),
             sorted_debug(complete_plan.projection_mutations())
@@ -2690,10 +2604,6 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            sorted_debug(partial_plan.entity_mutations()),
-            sorted_debug(complete_plan.entity_mutations())
-        );
         assert_eq!(
             sorted_debug(partial_plan.projection_mutations()),
             sorted_debug(complete_plan.projection_mutations())

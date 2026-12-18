@@ -1,4 +1,5 @@
-//! Versioned internal persistence DTOs for `space_entities`.
+//! Versioned internal persistence DTOs for canonical JSON columns and
+//! legacy SQLite upgrade decoding.
 //!
 //! These are deliberately not the wire `*View` types. In particular they keep
 //! the deterministic fields hidden by wire `#[serde(skip)]`, omit process-only
@@ -1389,19 +1390,6 @@ impl EntityPayload {
         }
     }
 
-    /// Encodes compact JSON with recursively sorted object keys.
-    pub fn encode(&self, entity_id: &str) -> Result<String, EntityDtoError> {
-        self.validate_identity(entity_id)?;
-        self.validate_security(entity_id)?;
-        let value = serde_json::to_value(self).map_err(|error| EntityDtoError::Json {
-            kind: self.kind(),
-            entity_id: entity_id.to_owned(),
-            message: error.to_string(),
-        })?;
-        Ok(serde_json::to_string(&sort_json(value)).expect("JSON values serialize"))
-    }
-
-    #[allow(dead_code)]
     pub fn decode(
         kind: EntityKindName,
         entity_id: &str,
@@ -1675,31 +1663,6 @@ fn decode_json<T: for<'de> Deserialize<'de>>(
         entity_id: entity_id.to_owned(),
         message: error.to_string(),
     })
-}
-
-fn sort_json(value: Value) -> Value {
-    match value {
-        Value::Object(object) => Value::Object(
-            object
-                .into_iter()
-                .map(|(key, value)| (key, sort_json(value)))
-                .collect(),
-        ),
-        Value::Array(values) => Value::Array(values.into_iter().map(sort_json).collect()),
-        other => other,
-    }
-}
-
-pub fn tuple_json(parts: &[Value]) -> String {
-    serde_json::to_string(parts).expect("tuple values serialize")
-}
-
-pub fn id_tuple_json(ids: &[Id]) -> String {
-    tuple_json(
-        &ids.iter()
-            .map(|id| serde_json::to_value(id).expect("id serializes"))
-            .collect::<Vec<_>>(),
-    )
 }
 
 fn tuple(entity_id: &str, length: usize) -> Result<Vec<Value>, EntityDtoError> {

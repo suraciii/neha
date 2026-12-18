@@ -47,7 +47,7 @@ pub struct OfflineDirectory {
     /// Delegated subject to local Account id for the hosting issuer.
     pub accounts: HashMap<String, Id>,
     /// The certified roster watermark read atomically with `roles`, when
-    /// `space_entities` is current and trusted.
+    /// canonical `space_users`/`space_settings` are current and trusted.
     #[doc(hidden)]
     pub roster_seq: Option<Seq>,
 }

@@ -9,7 +9,6 @@ use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind, StandingTrigger, StandingWorkAdded};
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha_record::projection::ProjectionTrust;
 use neha_record::state::{BotView, ChatView, State, UserView};
 use serde_json::json;
 use tempfile::tempdir;
@@ -237,13 +236,15 @@ async fn sqlite_append_writes_entities_atomically_and_retries_are_noops() {
             .await
             .unwrap();
     assert_eq!(settings_singleton, "singleton");
-    let legacy_entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let has_legacy_entities: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(
-        legacy_entities, 0,
-        "schema 52 SQLite writes must not dual-write into space_entities"
+        has_legacy_entities, 0,
+        "schema 53 SQLite must not create space_entities"
     );
 
     let repeated = projected.append(request).await.unwrap();
@@ -515,14 +516,6 @@ async fn sqlite_entity_delete_failure_rolls_back_the_whole_append() {
 
 #[tokio::test]
 async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
-    async fn count(pool: &sqlx::sqlite::SqlitePool, kind: &str) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = ?")
-            .bind(kind)
-            .fetch_one(pool)
-            .await
-            .unwrap()
-    }
-
     let (directory, _record, projected) = sqlite_store().await;
     let owner = Id::new();
     projected
@@ -677,7 +670,6 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
             .unwrap();
     assert_eq!(table_count(pool.clone(), "groups").await, 1);
     assert_eq!(table_count(pool.clone(), "group_members").await, 1);
-    assert_eq!(count(&pool, "task").await, 0);
     let proj_tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_tasks")
         .fetch_one(&pool)
         .await
@@ -701,7 +693,6 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
     assert_eq!(table_count(pool.clone(), "user_preferences").await, 0);
     assert_eq!(table_count(pool.clone(), "groups").await, 0);
     assert_eq!(table_count(pool.clone(), "group_members").await, 0);
-    assert_eq!(count(&pool, "task").await, 0);
     let proj_tasks_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_tasks")
         .fetch_one(&pool)
         .await
@@ -886,7 +877,7 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
             })
         }
     }
-    let (users, settings, legacy_entities): (i64, i64, i64) = {
+    let (users, settings): (i64, i64) = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
@@ -898,15 +889,10 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
             .fetch_one(tx.conn_mut())
             .await
             .unwrap();
-        let e = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        (u, s, e)
+        (u, s)
     };
     assert_eq!(users, 1);
     assert_eq!(settings, 1);
-    assert_eq!(legacy_entities, 0);
     let wrong_space: i64 = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, Id::new())
             .await
@@ -962,7 +948,6 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
         ("commands", 1),
         ("space_users", 1),
         ("space_settings", 1),
-        ("space_entities", 0),
     ] {
         let count: i64 = {
             let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
@@ -985,339 +970,6 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
         .unwrap();
     let appended = projected.append(failing).await.unwrap();
     assert_eq!(appended.events[0].seq, Seq::from_i64(2).unwrap());
-    admin.close().await;
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_run_finished_deletes_children_under_non_c_collation() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    // Pre-contract 51/51 rolling upgrade enables dual-writing active-run child
-    // rows into `space_entities` alongside canonical `active_run_entries`.
-    sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
-        .execute(&admin)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let owner = Id::new();
-    let bot = Id::new();
-    let computer = Id::new();
-    let chat = Id::new();
-    let command = Id::new();
-    let message = Id::new();
-    let run = Id::new();
-    let action = Id::new();
-    let steer = Id::new();
-    let run_data = json!({
-        "run": run,
-        "chat": chat,
-        "bot": bot,
-        "command": command,
-        "message": message,
-    });
-    projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "entity:run-children".to_owned(),
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(owner),
-                        json!({"display_name":"Owner","is_admin":true}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(owner),
-                        json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/run"}),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(owner),
-                        json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        Author::User(owner),
-                        json!({"chat":chat,"owner":owner,"bot":bot}),
-                    ),
-                    EventDraft::new(
-                        EventKind::MessageAdded,
-                        Author::User(owner),
-                        json!({"message":message,"chat":chat,"text":"Start"}),
-                    ),
-                    EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone())
-                        .acting(owner),
-                    EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data)
-                        .acting(owner),
-                    EventDraft::new(
-                        EventKind::MessageAdded,
-                        Author::User(owner),
-                        json!({"message":steer,"chat":chat,"text":"Steer"}),
-                    ),
-                    EventDraft::new(
-                        EventKind::RunSteered,
-                        Author::User(owner),
-                        json!({"run":run,"message":steer}),
-                    ),
-                    EventDraft::new(
-                        EventKind::RunReply,
-                        Author::Bot(bot),
-                        json!({"run":run,"step":1,"content":"Working","calls":[]}),
-                    )
-                    .acting(owner),
-                    EventDraft::new(
-                        EventKind::RunStep,
-                        Author::Bot(bot),
-                        json!({"run":run,"step":1,"tool_calls":1}),
-                    )
-                    .acting(owner),
-                    EventDraft::new(
-                        EventKind::ActionStarted,
-                        Author::Bot(bot),
-                        json!({
-                            "run":run,
-                            "step":1,
-                            "action":action,
-                            "tool":"shell",
-                            "arguments":{"command":"true"},
-                            "skipped":[{"call":"skip","text":"skipped","index":0}]
-                        }),
-                    )
-                    .acting(owner),
-                    EventDraft::new(
-                        EventKind::ActionFinished,
-                        Author::Bot(bot),
-                        json!({"run":run,"step":1,"action":action,"tool":"shell","status":"succeeded","output":"ok"}),
-                    )
-                    .acting(owner),
-                    EventDraft::new(
-                        EventKind::MemoryAnswered,
-                        Author::Bot(bot),
-                        json!({"run":run,"step":1,"call":"memory-call","answer":"remembered"}),
-                    )
-                    .acting(owner),
-                ],
-            ))
-            .await
-            .unwrap();
-
-    let tuple_kinds = [
-        "run_reply",
-        "run_steer",
-        "run_answer",
-        "reply_seq",
-        "wait_skip",
-    ];
-    let prefix = format!("[\"{run}\",");
-    let pattern = format!("{prefix}%");
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        for kind in tuple_kinds {
-            let count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id LIKE $2",
-            )
-            .bind(kind)
-            .bind(&pattern)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(count, 1, "{kind} child was not materialized");
-        }
-        let retired_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities WHERE kind IN ('run_step', 'run_action')",
-        )
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(retired_count, 0);
-    }
-
-    sqlx::query(sqlx::AssertSqlSafe(
-        "CREATE COLLATION neha_test_en_us (provider = icu, locale = 'en-US')",
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(
-        "ALTER TABLE space_entities ALTER COLUMN entity_id TYPE TEXT COLLATE neha_test_en_us",
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
-    let collation: String = sqlx::query_scalar(
-            "SELECT collation_name FROM information_schema.columns \
-             WHERE table_schema = $1 AND table_name = 'space_entities' AND column_name = 'entity_id'",
-        )
-        .bind(&schema)
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-    assert_eq!(collation, "neha_test_en_us");
-    let index_definition: String = sqlx::query_scalar(
-        "SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'space_entities_entity_c'",
-    )
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert!(
-        index_definition.contains("COLLATE \"C\""),
-        "{index_definition}"
-    );
-
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO space_entities \
-                 (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
-                 SELECT $1, 'run_reply', '[\"decoy-' || g || '\",1]', 1, '{}', 1 \
-                 FROM generate_series(1, 1200) AS g",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-    sqlx::query("ANALYZE space_entities")
-        .execute(&admin)
-        .await
-        .unwrap();
-
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query("SET LOCAL enable_seqscan = off")
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        // Match the writer's transaction-local custom planning. Generic plans
-        // have chosen a kind-wide Filter on supported PostgreSQL versions.
-        sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        let upper = format!("[\"{run}\"-");
-        let prepare_sql = format!(
-            "PREPARE entity_child_delete_test(uuid, text, text, text) AS {}",
-            crate::entities::RUN_CHILDREN_DELETE_SQL
-        );
-        sqlx::query(sqlx::AssertSqlSafe(prepare_sql.as_str()))
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        let literal = |text: &str| format!("E'{}'", text.replace('\\', "\\\\").replace('\'', "''"));
-        let execute_sql = format!(
-            "EXECUTE entity_child_delete_test({}, {}, {}, {})",
-            literal(space.as_uuid().to_string().as_str()),
-            literal("run_reply"),
-            literal(&prefix),
-            literal(&upper)
-        );
-        sqlx::query("SAVEPOINT entity_plan_probe")
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        for _ in 0..5 {
-            sqlx::query(sqlx::AssertSqlSafe(execute_sql.as_str()))
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-        }
-        sqlx::query("ROLLBACK TO SAVEPOINT entity_plan_probe")
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        let plan_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "EXPLAIN (FORMAT TEXT) {execute_sql}"
-        )))
-        .fetch_all(tx.conn_mut())
-        .await
-        .unwrap();
-        let plan = plan_rows
-            .iter()
-            .map(|row| row.get::<String, _>("QUERY PLAN"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(plan.contains("space_entities_entity_c"), "{plan}");
-        let index_cond = plan
-            .lines()
-            .find(|line| line.contains("Index Cond"))
-            .unwrap_or_else(|| panic!("missing Index Cond:\n{plan}"));
-        assert!(index_cond.contains("entity_id"), "{plan}");
-        assert!(
-            !plan
-                .lines()
-                .any(|line| line.contains("Filter:") && line.contains("entity_id")),
-            "{plan}"
-        );
-        tx.commit().await.unwrap();
-    }
-
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "entity:run-finished".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::RunFinished,
-                    Author::Bot(bot),
-                    json!({"run":run,"status":"succeeded"}),
-                )
-                .acting(owner),
-            ],
-        ))
-        .await
-        .unwrap();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        for kind in tuple_kinds {
-            let count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities WHERE kind = $1 AND entity_id LIKE $2",
-            )
-            .bind(kind)
-            .bind(&pattern)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(count, 0, "{kind} child survived RunFinished");
-        }
-        let active_run_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'active_run' AND entity_id = $1",
-        )
-        .bind(run.to_string())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(active_run_count, 0, "active_run survived RunFinished");
-        let decoys: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM space_entities WHERE kind = 'run_reply' \
-                 AND entity_id LIKE '[\"decoy-%'",
-        )
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(decoys, 1200, "prefix delete must keep unrelated rows");
-    }
     admin.close().await;
     pool.close().await;
     crate::postgres::drop_test_schema(&url, &schema)
@@ -2100,7 +1752,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
 
     let mut replayed = State::default();
     record.replay(&mut replayed).await.unwrap();
-    crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
+    neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
 }
 
 #[tokio::test]
@@ -2312,7 +1964,7 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
     let hydrated = reopened.shared_state().read().unwrap().clone();
     let mut replayed = State::default();
     record.replay(&mut replayed).await.unwrap();
-    crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
+    neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
     assert_eq!(
         reopened
             .record()
@@ -2674,7 +2326,7 @@ async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_genera
     let hydrated = reopened.shared_state().read().unwrap().clone();
     let mut replayed = State::default();
     record.replay(&mut replayed).await.unwrap();
-    crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
+    neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
     assert_eq!(hydrated.runs[&run].actions.len(), 100);
     assert_eq!(
         hydrated.screenshot_generations.get(&screen_action),
@@ -2714,62 +2366,4 @@ async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_genera
     let snapshot = record.reader().run_snapshot(run).await.unwrap().unwrap();
     assert_eq!(snapshot.run.actions.len(), 100);
     pool.close().await;
-}
-
-#[tokio::test]
-async fn legacy_retired_standing_admission_and_mcp_call_entities_hydrate_cleanly() {
-    let (directory, record, projected) = sqlite_store().await;
-    let owner = Id::new();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "retired-entities:setup".to_owned(),
-            vec![joined(owner, "Ada")],
-        ))
-        .await
-        .unwrap();
-    let seq = projected.seq().as_i64();
-    drop(projected);
-
-    let db_path = sqlite_db_path(directory.path());
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_path.display()))
-        .await
-        .unwrap();
-    for (kind, entity_id, data_json) in [
-        (
-            "standing_admission",
-            Id::new().to_string(),
-            json!({"entity": "standing_admission", "run": Id::new(), "at": 1}).to_string(),
-        ),
-        (
-            "mcp_call",
-            format!("{}:{}:{}:tool", Id::new(), owner, Id::new()),
-            json!({"entity": "mcp_call", "bot": Id::new(), "acting": owner, "server": Id::new(), "tool": "tool"}).to_string(),
-        ),
-    ] {
-        sqlx::query(
-            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES (?, ?, 1, ?, ?)",
-        )
-        .bind(kind)
-        .bind(entity_id)
-        .bind(data_json)
-        .bind(seq)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-    pool.close().await;
-
-    let metadata = record.projection_metadata().await.unwrap();
-    assert_eq!(
-        metadata.trust(crate::schema::build_schema_version()),
-        ProjectionTrust::Trusted,
-        "legacy standing_admission and mcp_call rows must hydrate cleanly without Rebuild"
-    );
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
-    let hydrated = reopened.shared_state().read().unwrap().clone();
-    let mut replayed = State::default();
-    record.replay(&mut replayed).await.unwrap();
-    crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
 }
