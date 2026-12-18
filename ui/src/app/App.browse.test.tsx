@@ -869,11 +869,13 @@ describe("Plugins Discover", () => {
       click(button(view, "全部"));
 
       const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
-      for (const query of ["coding", "编程", "开发", "dsh", "pi", "codex", "claude"]) {
+      for (const query of ["coding", "编程", "dsh", "pi", "codex", "claude"]) {
         type(search, query);
         expect(row(view, "coding")).toBeTruthy();
         expect(view.baseElement.querySelector('[data-browse-name="context7"]')).toBeNull();
       }
+      type(search, "开发文档");
+      expect(view.baseElement.querySelector('[data-browse-name="context7"]')).toBeTruthy();
     });
 
     it("finds an installed Coding by 编程 in Added when the directory is unavailable", async () => {

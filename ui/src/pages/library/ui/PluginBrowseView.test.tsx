@@ -360,4 +360,38 @@ describe("PluginBrowseView", () => {
     expect(view.container.textContent).toContain("An Admin adds directory packages to this Space.");
     expect(onDirectoryOpen).not.toHaveBeenCalled();
   });
+
+  it("orders official built-ins for a Chinese reader without reordering remote packages", () => {
+    const packages = [
+      entry({ name: "context7" }),
+      entry({ name: "sentry" }),
+      entry({ name: "fastmail" }),
+      entry({ name: "linear" }),
+      entry({ index: 1, name: "remote-z" }),
+      entry({ name: "gmail" }),
+      entry({ name: "notion" }),
+      entry({ name: "coding" }),
+      entry({ index: 1, name: "remote-a" }),
+      entry({ name: "excalidraw" }),
+      entry({ name: "drawio" }),
+    ];
+    flush(() => setLocale("zh-CN"));
+    const { view } = renderView({ data: browse(packages) });
+    const rendered = [...view.container.querySelectorAll<HTMLElement>("[data-browse-name]")].map(
+      (row) => row.getAttribute("data-browse-name"),
+    );
+    expect(rendered).toEqual([
+      "drawio",
+      "excalidraw",
+      "coding",
+      "notion",
+      "gmail",
+      "linear",
+      "fastmail",
+      "sentry",
+      "context7",
+      "remote-z",
+      "remote-a",
+    ]);
+  });
 });

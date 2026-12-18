@@ -113,7 +113,7 @@ const CONTAINER_TOOL_BIN_DIR: &str = "/workspace/.local/bin";
 /// credential. `npm_config_store_dir` and `pnpm_config_store_dir` name pnpm's
 /// cache under the two environment conventions the image records.
 #[cfg(not(windows))]
-const CONTAINER_SHELL_ENV: [&str; 16] = [
+const CONTAINER_SHELL_ENV: [&str; 18] = [
     "LC_ALL",
     "UV_CACHE_DIR",
     "UV_TOOL_DIR",
@@ -130,6 +130,8 @@ const CONTAINER_SHELL_ENV: [&str; 16] = [
     "https_proxy",
     "NO_PROXY",
     "no_proxy",
+    "MPLBACKEND",
+    "MPLCONFIGDIR",
 ];
 /// The locale a Worker's shell gets when the image sets none.
 #[cfg(not(windows))]
@@ -4292,7 +4294,7 @@ mod container_shell_tests {
 
     /// Every variable the Worker image sets for its tools
     /// (`deploy/space.Dockerfile`).
-    const INHERITED: [(&str, &str); 11] = [
+    const INHERITED: [(&str, &str); 13] = [
         ("LANG", "en_US.UTF-8"),
         ("LC_ALL", "de_DE.UTF-8"),
         ("UV_CACHE_DIR", "/workspace/.cache/uv"),
@@ -4304,6 +4306,8 @@ mod container_shell_tests {
         ("PNPM_HOME", "/workspace/.local"),
         ("npm_config_store_dir", "/workspace/.cache/pnpm"),
         ("pnpm_config_store_dir", "/workspace/.cache/pnpm"),
+        ("MPLBACKEND", "Agg"),
+        ("MPLCONFIGDIR", "/tmp/matplotlib"),
     ];
     /// The standard proxy variables the Supervisor injects when
     /// `NEHA_WORKER_EGRESS_PROXY` configures a Worker egress proxy.

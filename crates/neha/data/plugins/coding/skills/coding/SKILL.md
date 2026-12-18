@@ -7,7 +7,7 @@ description: Build, debug, or modify software with a local coding agent (dsh, pi
 
 ## Choose or set up an agent
 
-- Target a Local or SSH Computer. A Worker-shaped Hosted Computer has a read-only root filesystem and no Node or npm, so it is not an install target for local coding CLIs.
+- Target a Local or SSH Computer. A Worker-shaped Hosted Computer has a read-only root filesystem, so it is not an install target for local coding CLIs.
 - Probe what is already installed: `command -v dsh pi codex claude` on POSIX, `Get-Command` on Windows.
 - Follow an explicit User choice or a saved Memory preference. Otherwise reuse an already ready local agent, preferring `dsh` or `pi` when several are ready.
 - Before installing or configuring an agent, read its reference file below. Pick by the machine and provider: `dsh` for DeepSeek, `dsh web`, or workspace sandboxing with Node `^24.22.3 || >=26.13.1`; `pi` for multi-provider environment variables, browser OAuth login, or the managed installer with bundled Node.

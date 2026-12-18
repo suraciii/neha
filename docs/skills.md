@@ -89,7 +89,7 @@ asks for no approval.
 
 ## Built-in guides
 
-Neha embeds one read-only guide, `neha:doc`, in every binary, with three
+Neha embeds one read-only guide, `neha:doc`, in every binary, with four
 references: `computers` for choosing and connecting a Hosted, Local, or SSH
 Computer, `collaboration` for working across Bots and the read-only `neha`
 commands in a Bot shell, and `primary-bot` for the Space management tools and

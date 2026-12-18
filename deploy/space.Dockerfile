@@ -104,16 +104,25 @@ RUN apt-get update \
         coreutils \
         curl \
         file \
+        fontconfig \
         git \
         jq \
         libatomic1 \
+        libreoffice-calc \
+        libreoffice-impress \
+        libreoffice-writer \
         locales \
         nftables \
+        pandoc \
         poppler-utils \
         procps \
         python3 \
+        python3-docx \
+        python3-matplotlib \
         python3-openpyxl \
+        python3-pypdf \
         python3-pil \
+        python3-reportlab \
         ripgrep \
         sqlite3 \
         unzip \
@@ -197,6 +206,17 @@ RUN set -eu; \
     rm -rf /tmp/pnpm.tar.gz /tmp/pnpm /tmp/dist; \
     pnpm --version
 
+# Debian bookworm has no `python3-pptx` package, so uv installs the pinned
+# wheel into the system Python at build time. The image's Python needs no
+# PYTHONPATH, and the smoke check proves every office library imports and the
+# preinstalled conversion tools and CJK fonts are usable.
+RUN uv pip install --system --break-system-packages --no-cache "python-pptx==1.0.2" \
+    && MPLBACKEND=Agg MPLCONFIGDIR=/tmp/matplotlib python3 -c 'import docx, matplotlib, openpyxl, pypdf, pptx, reportlab' \
+    && fc-cache -f \
+    && soffice --version \
+    && pandoc --version \
+    && fc-list | grep -qi 'Noto Sans CJK SC'
+
 # A Bot's tools write only under its Workspace: the root filesystem is
 # read-only and `/tmp` cannot execute anything. The Worker process carries
 # these values, and its shell inherits exactly this list
@@ -217,7 +237,9 @@ ENV LANG=C.UTF-8 \
     npm_config_cache=/workspace/.cache/npm \
     PNPM_HOME=/workspace/.local \
     npm_config_store_dir=/workspace/.cache/pnpm \
-    pnpm_config_store_dir=/workspace/.cache/pnpm
+    pnpm_config_store_dir=/workspace/.cache/pnpm \
+    MPLBACKEND=Agg \
+    MPLCONFIGDIR=/tmp/matplotlib
 
 # The Bot's shell keeps the `neha` command name: the Worker binary is a
 # multicall that serves `file get`, `chat send --file`, and `page save`.
