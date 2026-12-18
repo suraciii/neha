@@ -57,6 +57,30 @@ pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreEr
     Ok(())
 }
 
+/// Writes the Bot folder names ever reserved in this Space beside the
+/// projection marker. It uses the existing `meta` key-value table, so the
+/// tombstone needs no SQL migration and survives a cold open.
+pub async fn write_used_bot_workspace_dirs(
+    exec: &mut DbExec<'_>,
+    directories: &std::collections::BTreeSet<String>,
+) -> Result<(), StoreError> {
+    ensure_scoped(exec)?;
+    let value = serde_json::to_string(directories)
+        .map_err(|_| StoreError::Corrupt("used Bot folders are not encodable".to_owned()))?;
+    let mut q = exec.sql();
+    q.push("INSERT INTO meta (")
+        .push_space_col()
+        .push("key, value) VALUES (")
+        .bind_space_col()
+        .push("'used_bot_workspace_dirs', ")
+        .bind(value.as_str())
+        .push(")")
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(q).await?;
+    Ok(())
+}
+
 pub async fn invalidate_marker(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
     let mut q = exec.sql();

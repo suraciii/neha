@@ -2934,7 +2934,7 @@ describe("ComputersSection working directory", () => {
     expect(within(detailNow()).getByRole("button", { name: "Change" })).toBeTruthy();
     expect(
       within(detailNow()).getByText(
-        "Assistants each keep their own folder here. Changing the location does not move existing files.",
+        "Bots each keep their own folder here. Changing the location does not move existing files.",
       ),
     ).toBeTruthy();
     expect(detailNow().querySelector('input[name="computer_workspace"]')).toBeNull();
@@ -2962,6 +2962,29 @@ describe("ComputersSection working directory", () => {
     expect(onNote).toHaveBeenLastCalledWith({
       key: "settings.computers.workspace.saved",
       params: { next: "/projects/tickets", previous: "/workspace/work" },
+    });
+  });
+
+  it("uses the concise note when the Computer had no previous path", async () => {
+    const computer = localComputer({ workspace: "" });
+    const onSetWorkspace = vi.fn(async (_computer: Computer, workspace: string) => {
+      // The shared list may update the Computer object in place.
+      computer.workspace = workspace;
+      return { ok: true as const };
+    });
+    const onNote = vi.fn();
+    const view = renderSection({ computers: [computer], onSetWorkspace, onNote });
+    const detail = openDetail(view, "Work");
+    press(within(detail).getByRole("button", { name: "Change" }));
+    const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
+    expect(input.value).toBe("");
+    flush(() => fireEvent.input(input, { target: { value: "/projects/tickets" } }));
+    press(within(detail).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onNote).toHaveBeenCalled());
+    expect(onNote).toHaveBeenLastCalledWith({
+      key: "settings.computers.workspace.savedFresh",
+      params: { next: "/projects/tickets" },
     });
   });
 
@@ -3089,6 +3112,14 @@ describe("ComputersSection working directory", () => {
 
     openLocalWorkspace.mockResolvedValueOnce({ ok: false, error: "drive E: is not connected" });
     flush(() => fireEvent.click(open));
+    await waitFor(() => expect(within(detail).getByText("drive E: is not connected")).toBeTruthy());
+    // The quiet sentence leaves Change beside Open.
+    expect(within(detail).getByRole("button", { name: "Change" })).toBeTruthy();
+    await waitFor(() => expect(open.disabled).toBe(false));
+
+    // A refusal without a sentence falls back to the calm generic hint.
+    openLocalWorkspace.mockResolvedValueOnce({ ok: false });
+    flush(() => fireEvent.click(open));
     await waitFor(() =>
       expect(
         within(detail).getByText(
@@ -3096,8 +3127,6 @@ describe("ComputersSection working directory", () => {
         ),
       ).toBeTruthy(),
     );
-    // The quiet sentence leaves Change beside Open.
-    expect(within(detail).getByRole("button", { name: "Change" })).toBeTruthy();
   });
 
   it("shows Open only when the desktop shell can open this machine's folder", async () => {

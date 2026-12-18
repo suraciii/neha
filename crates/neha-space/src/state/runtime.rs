@@ -48,6 +48,11 @@ pub(crate) struct RuntimeEphemeralState {
     pub failed_reset_commands: VecDeque<Id>,
     /// The authoritative Hosted Workspace roots for this process.
     pub hosted_workspaces: HashMap<Id, PathBuf>,
+    /// The working directory each Run pinned on each Computer when it started.
+    ///
+    /// Keyed by the Run and its Computer. Process-local: a Run resumed after a
+    /// Space restart falls back to the live greeting or the recorded Workspace.
+    pub run_workspaces: HashMap<(Id, Id), String>,
 }
 
 impl RuntimeEphemeralState {
@@ -64,6 +69,21 @@ impl RuntimeEphemeralState {
     /// Forgets a Hosted Computer's process-local Workspace root.
     pub fn remove_hosted_workspace(&mut self, computer: Id) {
         self.hosted_workspaces.remove(&computer);
+    }
+
+    /// Returns the working directory one Run pinned on one Computer.
+    pub fn run_workspace(&self, run: Id, computer: Id) -> Option<String> {
+        self.run_workspaces.get(&(run, computer)).cloned()
+    }
+
+    /// Records the working directory one Run pinned on one Computer.
+    pub fn insert_run_workspace(&mut self, run: Id, computer: Id, workspace: String) {
+        self.run_workspaces.insert((run, computer), workspace);
+    }
+
+    /// Drops the pinned directories of Runs the predicate does not keep.
+    pub fn retain_run_workspaces(&mut self, keep: impl Fn(Id) -> bool) {
+        self.run_workspaces.retain(|(run, _), _| keep(*run));
     }
 
     /// Returns whether a Hosted Computer's Workspace is being reset.

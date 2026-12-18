@@ -345,7 +345,7 @@ impl LocalRuntime {
     ) -> Result<Self, RuntimeError> {
         if !is_one_component(OsStr::new(bot)) {
             return Err(RuntimeError::UnsafeFolder(format!(
-                "{} is not one folder name; clean it and start again (the default is ~/Neha/<bot-id>)",
+                "{} is not one folder name; clean it and start again (the default is ~/.neha/local/<bot-folder>)",
                 bot
             )));
         }
@@ -901,40 +901,98 @@ fn resolved_workspace_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Refuses a path whose removable-volume mount point is not attached.
+/// Refuses a path whose external-volume area has no real mount above it.
 #[cfg(target_os = "linux")]
 fn workspace_volume_attached(path: &Path, resolved: &Path) -> Result<(), String> {
+    let mount_points = linux_mount_points().unwrap_or_default();
     for candidate in [path, resolved] {
-        let Some(anchor) = linux_mount_anchor(candidate) else {
+        if linux_mount_base(candidate).is_none() {
             continue;
-        };
-        let parent = anchor.parent().unwrap_or_else(|| Path::new("/"));
-        match std::fs::metadata(&anchor) {
-            Ok(metadata) if metadata.is_dir() && linux_mount_point_attached(&anchor, parent) => {
-                continue;
-            }
-            _ => return Err(unmounted_workspace_error(path, &anchor)),
+        }
+        if linux_mounted_ancestor(candidate, &mount_points, different_device).is_none() {
+            let anchor = linux_volume_anchor(candidate);
+            return Err(unmounted_workspace_error(path, &anchor));
         }
     }
     Ok(())
 }
 
-/// Returns whether a Linux mount-point directory is really a mount.
+/// Returns the removable-volume base a Linux path belongs to, if any.
 ///
-/// `/proc/self/mountinfo` names every mount, including a bind mount whose
-/// device matches its parent. Comparing the anchor's device with its parent's
-/// catches a mount the table does not list; an ordinary empty directory under
-/// `/mnt` or `/media` fails both checks.
+/// `/mnt`, `/media`, and `/run/media` are where desktop Linux mounts external
+/// disks; the base itself is included because a disk can be mounted directly
+/// there. Anywhere else is an ordinary internal directory.
 #[cfg(target_os = "linux")]
-fn linux_mount_point_attached(anchor: &Path, parent: &Path) -> bool {
-    let mount_points = linux_mount_points().unwrap_or_default();
-    linux_mount_point_attached_to(anchor, parent, &mount_points)
+fn linux_mount_base(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let names: Vec<&OsStr> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    match names.first()?.to_str()? {
+        "mnt" => Some(PathBuf::from("/mnt")),
+        "media" => Some(PathBuf::from("/media")),
+        "run" if names.get(1).and_then(|name| name.to_str()) == Some("media") => {
+            Some(PathBuf::from("/run/media"))
+        }
+        _ => None,
+    }
 }
 
-/// The mount check over a supplied mount-point table, for tests.
+/// Returns the first ancestor of `path` that is a real mount, if any.
+///
+/// The walk starts at the path itself and climbs to the external-volume base,
+/// so a disk mounted at `/mnt` or at a two-segment `/media/usb` admits its
+/// descendants, while an ordinary directory under those areas has no mounted
+/// ancestor and is refused before a ghost folder could be created.
 #[cfg(target_os = "linux")]
-fn linux_mount_point_attached_to(anchor: &Path, parent: &Path, mount_points: &[PathBuf]) -> bool {
-    linux_mountinfo_lists(anchor, mount_points) || different_device(anchor, parent)
+fn linux_mounted_ancestor(
+    path: &Path,
+    mount_points: &[PathBuf],
+    device_differs: impl Fn(&Path, &Path) -> bool,
+) -> Option<PathBuf> {
+    let base = linux_mount_base(path)?;
+    let mut current = path;
+    loop {
+        let mounted = linux_mountinfo_lists(current, mount_points)
+            || current
+                .parent()
+                .is_some_and(|parent| device_differs(current, parent));
+        if mounted {
+            return Some(current.to_path_buf());
+        }
+        if current == base {
+            return None;
+        }
+        let parent = current.parent()?;
+        if !parent.starts_with(&base) {
+            return None;
+        }
+        current = parent;
+    }
+}
+
+/// Returns the path named in the refusal for an unmounted Linux volume.
+///
+/// The first component below the external-volume base is the volume the owner
+/// meant to attach, such as `/mnt/disk` or `/media/usb`.
+#[cfg(target_os = "linux")]
+fn linux_volume_anchor(path: &Path) -> PathBuf {
+    let Some(base) = linux_mount_base(path) else {
+        return path.to_path_buf();
+    };
+    let mut anchor = base.clone();
+    if let Ok(relative) = path.strip_prefix(&base)
+        && let Some(first) = relative.components().next()
+    {
+        anchor.push(first.as_os_str());
+    }
+    anchor
 }
 
 /// Returns whether `/proc/self/mountinfo` names `anchor` as a mount point.
@@ -997,57 +1055,25 @@ fn different_device(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// Returns the mount point a missing Linux path lives under, when it names one.
+/// Refuses a path under an unmounted macOS volume.
 ///
-/// `/mnt/<volume>`, `/media/<user>/<volume>`, and `/run/media/<user>/<volume>`
-/// are the directories desktop Linux mounts removable disks below; the volume
-/// is the first missing component. Anywhere else is a normal directory.
-#[cfg(target_os = "linux")]
-fn linux_mount_anchor(path: &Path) -> Option<PathBuf> {
-    let names: Vec<&OsStr> = path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => Some(name),
-            _ => None,
-        })
-        .collect();
-    let first = names.first()?.to_str()?;
-    match first {
-        "mnt" => {
-            let volume = names.get(1)?;
-            Some(Path::new("/mnt").join(volume))
-        }
-        "media" => {
-            let user = names.get(1)?;
-            let volume = names.get(2)?;
-            Some(Path::new("/media").join(user).join(volume))
-        }
-        "run" if names.get(1).and_then(|name| name.to_str()) == Some("media") => {
-            let user = names.get(2)?;
-            let volume = names.get(3)?;
-            Some(Path::new("/run/media").join(user).join(volume))
-        }
-        _ => None,
-    }
-}
-
-/// Refuses a path below an unmounted macOS volume.
-///
-/// A `/Volumes/<volume>` directory on the same device as `/Volumes` is a
-/// plain folder, not an attached disk.
+/// `/Volumes/<name>` is a mounted volume when it lives on another device than
+/// `/Volumes`, or when it is the system volume's link to `/` (for example
+/// `/Volumes/Macintosh HD`). A plain folder on the system disk is not a disk.
 #[cfg(target_os = "macos")]
 fn workspace_volume_attached(path: &Path, resolved: &Path) -> Result<(), String> {
     for candidate in [path, resolved] {
         let Some(anchor) = macos_mount_anchor(candidate) else {
             continue;
         };
-        match std::fs::metadata(&anchor) {
-            Ok(metadata)
-                if metadata.is_dir() && different_device(&anchor, Path::new("/Volumes")) =>
-            {
-                continue;
-            }
-            _ => return Err(unmounted_workspace_error(path, &anchor)),
+        let is_dir = std::fs::metadata(&anchor).is_ok_and(|metadata| metadata.is_dir());
+        let attached = macos_volume_decision(
+            is_dir,
+            symlink_to_root(&anchor),
+            different_device(&anchor, Path::new("/Volumes")),
+        );
+        if !attached {
+            return Err(unmounted_workspace_error(path, &anchor));
         }
     }
     Ok(())
@@ -1068,6 +1094,25 @@ fn macos_mount_anchor(path: &Path) -> Option<PathBuf> {
     }
     let volume = names.get(1)?;
     Some(Path::new("/Volumes").join(volume))
+}
+
+/// Whether a macOS `/Volumes/<name>` anchor names an attached volume.
+#[cfg(any(target_os = "macos", test))]
+fn macos_volume_decision(is_dir: bool, links_to_root: bool, different_device: bool) -> bool {
+    links_to_root || (is_dir && different_device)
+}
+
+/// Whether `path` is a symlink whose target is the filesystem root.
+///
+/// macOS maps its system volume to `/Volumes/Macintosh HD -> /`; that is a
+/// mounted volume even though it shares `/Volumes`'s device.
+#[cfg(any(target_os = "macos", test))]
+fn symlink_to_root(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.file_type().is_symlink()
+        && std::fs::canonicalize(path).is_ok_and(|target| target == Path::new("/"))
 }
 
 /// Refuses a path on a drive that is not connected.
@@ -1435,22 +1480,74 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_mount_anchors_name_the_volume_root() {
+    fn linux_mount_bases_cover_the_external_volume_areas() {
         assert_eq!(
-            linux_mount_anchor(Path::new("/mnt/disk/sub")),
+            linux_mount_base(Path::new("/mnt")),
+            Some(PathBuf::from("/mnt"))
+        );
+        assert_eq!(
+            linux_mount_base(Path::new("/mnt/disk/sub")),
+            Some(PathBuf::from("/mnt"))
+        );
+        assert_eq!(
+            linux_mount_base(Path::new("/media/usb")),
+            Some(PathBuf::from("/media"))
+        );
+        assert_eq!(
+            linux_mount_base(Path::new("/media/ada/usb/sub")),
+            Some(PathBuf::from("/media"))
+        );
+        assert_eq!(
+            linux_mount_base(Path::new("/run/media/ada/usb/sub")),
+            Some(PathBuf::from("/run/media"))
+        );
+        assert_eq!(
+            linux_mount_base(Path::new("/run/media")),
+            Some(PathBuf::from("/run/media"))
+        );
+        assert_eq!(linux_mount_base(Path::new("/home/ada/.neha/local")), None);
+        assert_eq!(linux_mount_base(Path::new("/mntworld/x")), None);
+        assert_eq!(linux_mount_base(Path::new("/run/other")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_external_volumes_need_a_real_mount_at_or_above_the_path() {
+        let unmounted = |path: &str| linux_mounted_ancestor(Path::new(path), &[], |_, _| false);
+        assert_eq!(unmounted("/mnt/disk/sub"), None);
+        assert_eq!(unmounted("/mnt"), None);
+        assert_eq!(unmounted("/media/usb"), None);
+        assert_eq!(unmounted("/media/ada/usb/sub"), None);
+        assert_eq!(unmounted("/run/media/ada/usb"), None);
+
+        // A disk mounted directly at /mnt admits every descendant, including
+        // a path that has no mount of its own.
+        let at_mnt = vec![PathBuf::from("/mnt")];
+        assert_eq!(
+            linux_mounted_ancestor(Path::new("/mnt/disk/sub"), &at_mnt, |_, _| false),
+            Some(PathBuf::from("/mnt"))
+        );
+        // A two-segment /media/usb mount admits its descendants.
+        let at_usb = vec![PathBuf::from("/media/usb")];
+        assert_eq!(
+            linux_mounted_ancestor(Path::new("/media/usb/sub/deeper"), &at_usb, |_, _| false),
+            Some(PathBuf::from("/media/usb"))
+        );
+        // A device change from the parent proves a mount even without the table.
+        assert_eq!(
+            linux_mounted_ancestor(Path::new("/mnt/disk/sub"), &[], |left, right| {
+                left == Path::new("/mnt/disk") && right == Path::new("/mnt")
+            }),
             Some(PathBuf::from("/mnt/disk"))
         );
         assert_eq!(
-            linux_mount_anchor(Path::new("/media/ada/usb/sub")),
-            Some(PathBuf::from("/media/ada/usb"))
+            linux_volume_anchor(Path::new("/mnt/disk/sub")),
+            PathBuf::from("/mnt/disk")
         );
         assert_eq!(
-            linux_mount_anchor(Path::new("/run/media/ada/usb/sub")),
-            Some(PathBuf::from("/run/media/ada/usb"))
+            linux_volume_anchor(Path::new("/media/usb/sub")),
+            PathBuf::from("/media/usb")
         );
-        assert_eq!(linux_mount_anchor(Path::new("/home/ada/.neha/local")), None);
-        assert_eq!(linux_mount_anchor(Path::new("/mnt")), None);
-        assert_eq!(linux_mount_anchor(Path::new("/media/ada")), None);
     }
 
     #[cfg(target_os = "linux")]
@@ -1473,24 +1570,44 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_plain_directory_is_not_a_mount_point_without_a_mount_table_entry() {
+    fn a_mount_table_entry_names_only_its_own_path() {
         let temp = tempfile::tempdir().unwrap();
         let anchor = temp.path().join("volume");
         std::fs::create_dir(&anchor).unwrap();
-        let parent = temp.path();
-
-        // Same device as its parent and absent from mountinfo: not a mount.
-        assert!(!linux_mount_point_attached_to(&anchor, parent, &[]));
         let canonical = std::fs::canonicalize(&anchor).unwrap();
-        // A bind mount can share its parent's device; the table proves it.
-        assert!(linux_mount_point_attached_to(
+
+        // The table proves a bind mount whose device matches its parent.
+        assert!(linux_mountinfo_lists(
             &anchor,
-            parent,
             std::slice::from_ref(&canonical)
         ));
         // A table entry for some other path does not bless this anchor.
         let other = vec![temp.path().join("other")];
-        assert!(!linux_mount_point_attached_to(&anchor, parent, &other));
+        assert!(!linux_mountinfo_lists(&anchor, &other));
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    #[test]
+    fn a_macos_volume_symlink_to_the_system_root_is_attached() {
+        assert!(macos_volume_decision(true, true, false));
+        assert!(macos_volume_decision(true, false, true));
+        assert!(!macos_volume_decision(true, false, false));
+        assert!(!macos_volume_decision(false, false, false));
+
+        #[cfg(unix)]
+        {
+            let temp = tempfile::tempdir().unwrap();
+            let system_link = temp.path().join("Macintosh HD");
+            std::os::unix::fs::symlink("/", &system_link).unwrap();
+            assert!(symlink_to_root(&system_link));
+
+            let other = temp.path().join("other");
+            std::fs::create_dir(&other).unwrap();
+            let other_link = temp.path().join("link-other");
+            std::os::unix::fs::symlink(&other, &other_link).unwrap();
+            assert!(!symlink_to_root(&other_link));
+            assert!(!symlink_to_root(&other));
+        }
     }
 
     #[cfg(target_os = "linux")]

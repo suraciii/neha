@@ -83,12 +83,7 @@ pub fn bot_runtime(
     if worker {
         return worker_runtime(workspace, bot, bot_folder);
     }
-    if ensure_shared {
-        let shared = workspace.join("shared");
-        std::fs::create_dir_all(&shared)
-            .map_err(|error| format!("cannot create {}: {error}", shared.display()))?;
-    }
-    machine(
+    let runtime = machine(
         workspace,
         hidden,
         denied,
@@ -98,7 +93,21 @@ pub fn bot_runtime(
         access,
         working_dir,
         working_dir_fallback,
-    )
+    )?;
+    if ensure_shared {
+        // The shared folder is created only after the workspace root opened
+        // and validated: an unmounted volume or a symlinked root must be
+        // refused without leaving a ghost `shared/` directory behind. This
+        // runs even when the runtime was cached, because the root could have
+        // been swapped for a symlink since the cache entry was made.
+        let root = LocalRuntime::open_workspace(workspace).map_err(|error| error.to_string())?;
+        drop(root);
+        crate::local::workspace_is_reachable(workspace)?;
+        let shared = workspace.join("shared");
+        std::fs::create_dir_all(&shared)
+            .map_err(|error| format!("cannot create {}: {error}", shared.display()))?;
+    }
+    Ok(runtime)
 }
 
 /// Returns the working folder a frame runs in and one note when a configured
@@ -261,7 +270,7 @@ pub fn folder_for(
 }
 
 /// Returns the single component a Bot's folder takes under its Workspace.
-fn effective_bot_folder(bot: &str, bot_folder: Option<&str>) -> Result<String, String> {
+pub(crate) fn effective_bot_folder(bot: &str, bot_folder: Option<&str>) -> Result<String, String> {
     if let Some(folder) = bot_folder {
         if !is_safe_bot_folder_name(folder) {
             return Err(format!(
@@ -522,6 +531,121 @@ mod tests {
             !workspace.join("shared").exists(),
             "the worker keeps its own shared folder"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_shared_refuses_a_symlink_swapped_after_the_runtime_is_cached() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let bot = Id::new().to_string();
+        bot_runtime(
+            &workspace,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            None,
+            &AccessFrame::default(),
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect("the first runtime opens the ordinary workspace");
+
+        // Swap the cached root for a symlink to another directory.
+        let real = temp.path().join("real");
+        std::fs::rename(&workspace, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &workspace).unwrap();
+        let error = bot_runtime(
+            &workspace,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            None,
+            &AccessFrame::default(),
+            None,
+            false,
+            true,
+            false,
+        )
+        .err()
+        .expect("cached runtime still validates the root before shared");
+        assert!(!error.is_empty(), "{error}");
+        assert!(
+            !real.join("shared").exists(),
+            "no shared ghost directory is created through a swapped symlink"
+        );
+        assert!(!workspace.join("shared").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ensure_shared_refuses_an_unmounted_volume_without_a_shared_ghost() {
+        let missing = PathBuf::from(format!("/mnt/neha-shared-test-{}", Id::new()));
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let bot = Id::new().to_string();
+        let error = bot_runtime(
+            &missing,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            None,
+            &AccessFrame::default(),
+            None,
+            false,
+            true,
+            false,
+        )
+        .err()
+        .expect("an unmounted volume is refused");
+        assert!(
+            error.contains("is not mounted") || error.contains("unavailable"),
+            "{error}"
+        );
+        assert!(
+            !missing.join("shared").exists(),
+            "no shared ghost directory is created on an unmounted volume"
+        );
+        assert!(!missing.exists(), "the workspace itself is not created");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_shared_refuses_a_symlinked_workspace_without_a_shared_ghost() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let bot = Id::new().to_string();
+        let error = bot_runtime(
+            &link,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            None,
+            &AccessFrame::default(),
+            None,
+            false,
+            true,
+            false,
+        )
+        .err()
+        .expect("a symlinked workspace is refused");
+        assert!(!error.is_empty(), "{error}");
+        assert!(
+            !real.join("shared").exists(),
+            "no shared ghost directory is created through a symlinked workspace"
+        );
+        assert!(!link.join("shared").exists());
     }
 
     #[test]

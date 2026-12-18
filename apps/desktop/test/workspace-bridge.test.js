@@ -10,7 +10,8 @@ const { test } = require("node:test");
 
 const { CHANNELS } = require("../src/ipc-channels");
 const {
-  isBlockedExecutable,
+  isOpenableFileName,
+  isPathInside,
   isSafeBotFolderName,
   isValidFileId,
   mountProblem,
@@ -98,9 +99,9 @@ function desktopPairing(main, key, workspace) {
 /**
  * Points `os.tmpdir()` at a test-owned root for the rest of this test.
  *
- * The shell writes Files it opens under `<os.tmpdir()>/neha-opened-files`,
- * so the test's own TMPDIR keeps that folder inside a root the teardown
- * removes. The gate's per-run TMPDIR is restored for any later test.
+ * The harness's temporary profile lives under `os.tmpdir()`, so the test's
+ * own TMPDIR keeps it inside a root the teardown removes. The gate's per-run
+ * TMPDIR is restored for any later test.
  */
 function isolateTemp(t) {
   const previous = {
@@ -108,7 +109,7 @@ function isolateTemp(t) {
     TEMP: process.env.TEMP,
     TMP: process.env.TMP,
   };
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-opened-files-test-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-workspace-bridge-"));
   process.env.TMPDIR = root;
   process.env.TEMP = root;
   process.env.TMP = root;
@@ -138,8 +139,8 @@ function download(body = "file bytes", status = 200) {
   return new Response(body, { status, headers: { "content-type": "application/octet-stream" } });
 }
 
-function openedRoot() {
-  return path.join(os.tmpdir(), "neha-opened-files");
+function openedRoot(main) {
+  return path.join(main.home, "opened-files");
 }
 
 test("bot folder names, File names, ids, and executable extensions follow the shared rules", () => {
@@ -166,6 +167,12 @@ test("bot folder names, File names, ids, and executable extensions follow the sh
     "trail ",
     "a/b",
     "a\\b",
+    "a<b",
+    "a:b",
+    'a"b',
+    "a|b",
+    "a?b",
+    "a*b",
     "a\u0000b",
     "a\nb",
     "a\u007fb",
@@ -176,6 +183,9 @@ test("bot folder names, File names, ids, and executable extensions follow the sh
     "con",
     "CON",
     "CON.txt",
+    "CON .txt",
+    "NUL   .foo",
+    "con .txt",
     "prn",
     "aux",
     "nul",
@@ -208,21 +218,34 @@ test("bot folder names, File names, ids, and executable extensions follow the sh
   assert.equal(safeFileName("CON"), "_CON");
   assert.equal(safeFileName("NUL"), "_NUL");
   assert.equal(safeFileName("con.txt"), "_con.txt");
+  assert.equal(safeFileName("CON .pdf"), "_CON .pdf");
+  assert.equal(safeFileName("NUL   .foo"), "_NUL   .foo");
   assert.equal(safeFileName("COM1"), "_COM1");
   assert.equal(safeFileName("LPT9.log"), "_LPT9.log");
   assert.equal(safeFileName("name. "), "name");
   assert.equal(safeFileName("a\u0000b.txt"), "ab.txt");
+  assert.equal(safeFileName("a\u0000b\u0001c.txt"), "abc.txt");
   assert.equal(safeFileName(""), "file");
   assert.equal(safeFileName("   "), "file");
   assert.equal(safeFileName("..."), "file");
   assert.equal(safeFileName(".."), "file");
   assert.equal(safeFileName(null), "file");
-  // An extension-only name keeps its dot, so the executable check still sees
-  // it; the handler checks both the original and the local name.
-  assert.equal(isBlockedExecutable(".exe"), true);
-  assert.equal(isBlockedExecutable(".sh"), true);
-  assert.equal(isBlockedExecutable(safeFileName(".exe")), true);
-  assert.equal(isBlockedExecutable(safeFileName(".sh")), true);
+  // A long name is cut by UTF-8 bytes without splitting a character, keeping
+  // its extension.
+  const longChinese = `${"报".repeat(50)}.pdf`;
+  const cutChinese = safeFileName(longChinese);
+  assert.ok(Buffer.byteLength(cutChinese, "utf8") <= 120);
+  assert.ok(cutChinese.endsWith(".pdf"));
+  assert.ok(cutChinese.startsWith("报"));
+  assert.equal(cutChinese.endsWith("\uFFFD"), false);
+  const longAscii = `${"a".repeat(200)}.txt`;
+  const cutAscii = safeFileName(longAscii);
+  assert.ok(Buffer.byteLength(cutAscii, "utf8") <= 120);
+  assert.ok(cutAscii.endsWith(".txt"));
+  // A child named `..notes` is inside; a `..` step up is not.
+  assert.equal(isPathInside("/a", "/a/..notes"), true);
+  assert.equal(isPathInside("/a", "/a/../b"), false);
+  assert.equal(isPathInside("/a", "/a"), true);
 
   assert.equal(isValidFileId(FILE_ID), true);
   for (const id of [
@@ -240,40 +263,40 @@ test("bot folder names, File names, ids, and executable extensions follow the sh
     assert.equal(isValidFileId(id), false, String(id));
   }
 
+  // The open whitelist: documents, office files, images, media and archives.
   for (const name of [
-    ".exe",
-    ".sh",
-    ".EXE",
+    "Report.pdf",
+    "PHOTO.PNG",
+    "sheet.docx",
+    "notes.txt",
+    "readme.md",
+    "data.json",
+    "clip.mp4",
+    "archive.zip",
+  ]) {
+    assert.equal(isOpenableFileName(name), true, name);
+  }
+  // Everything else is revealed, including extension-only names, hidden
+  // double-suffix disguises, active content, scripts, installers and no suffix.
+  for (const name of [
+    ".pdf",
+    "report.pdf.tool",
+    "tool.tool",
+    "run.terminal",
+    "run.vbe",
+    "run.cpl",
+    "run.msp",
+    "run.py",
+    "vector.svg",
+    "Report.pdf ",
+    "README",
     "setup.exe",
-    "SETUP.EXE",
-    "installer.msi",
-    "run.bat",
-    "run.cmd",
-    "run.com",
-    "run.scr",
-    "run.ps1",
-    "run.vbs",
-    "run.js",
-    "run.jse",
-    "run.wsf",
-    "run.hta",
-    "App.app",
-    "Disk.dmg",
-    "Installer.pkg",
-    "run.command",
     "run.sh",
-    "run.zsh",
-    "run.bash",
-    "run.run",
-    "tool.AppImage",
-    "tool.desktop",
     "lib.jar",
     "shortcut.lnk",
+    "Install.ISO",
   ]) {
-    assert.equal(isBlockedExecutable(name), true, name);
-  }
-  for (const name of ["Report.pdf", "photo.png", "sheet.xlsx", "exe", "a.exe.txt", "README"]) {
-    assert.equal(isBlockedExecutable(name), false, name);
+    assert.equal(isOpenableFileName(name), false, name);
   }
 });
 
@@ -329,6 +352,17 @@ test("a removable drive or mount point must be connected before a folder is open
     mountProblem("/Volumes/ExtSSD/Neha", "darwin", statMap({}), noMounts),
     "The disk /Volumes/ExtSSD is not connected.",
   );
+  // `/Volumes/Macintosh HD` is a symlink to `/` on current macOS: the boot
+  // volume is mounted even though it shares `/Volumes`' device.
+  const symlinkToRoot = {
+    lstat: () => ({ isSymbolicLink: () => true }),
+    realpath: () => "/",
+  };
+  assert.equal(
+    mountProblem("/Volumes/Macintosh HD/Users/ada", "darwin", statMap({ "/Volumes/Macintosh HD": stats(1) }), noMounts, symlinkToRoot),
+    null,
+    "the boot-volume link is treated as mounted",
+  );
 
   // Linux: the anchor is listed in mountinfo or lives on another device than
   // its parent. A plain directory with its parent's dev and no mount entry is
@@ -362,7 +396,7 @@ test("a removable drive or mount point must be connected before a folder is open
   );
   assert.equal(
     mountProblem("/media/me/USB/Neha", "linux", statMap({ "/media/me/USB": stats(1), "/media/me": stats(1) }), noMounts),
-    "The disk /media/me/USB is not connected.",
+    "The disk /media/me is not connected.",
   );
   assert.equal(
     mountProblem("/run/media/me/USB", "linux", statMap({ "/run/media/me/USB": stats(2), "/run/media/me": stats(1) }), noMounts),
@@ -370,11 +404,57 @@ test("a removable drive or mount point must be connected before a folder is open
   );
   assert.equal(
     mountProblem("/run/media/me/USB/Neha", "linux", statMap({ "/run/media/me/USB": stats(1), "/run/media/me": stats(1) }), noMounts),
-    "The disk /run/media/me/USB is not connected.",
+    "The disk /run/media/me is not connected.",
   );
   assert.equal(
     mountProblem("/mnt/disk/Neha", "linux", statMap({}), noMounts),
     "The disk /mnt/disk is not connected.",
+  );
+  // Direct mounts at /mnt, /media/<vol>, and /run/media/<vol> pass for their
+  // descendants; a plain directory at those anchors is refused.
+  assert.equal(
+    mountProblem("/mnt/work", "linux", statMap({ "/mnt": stats(2), "/": stats(1) }), noMounts),
+    null,
+    "a mount directly at /mnt is an attached ancestor",
+  );
+  assert.equal(
+    mountProblem("/mnt", "linux", statMap({ "/mnt": stats(1), "/": stats(1) }), noMounts),
+    "The disk /mnt is not connected.",
+  );
+  assert.equal(
+    mountProblem("/media/usb", "linux", statMap({ "/media/usb": stats(2), "/media": stats(1) }), noMounts),
+    null,
+    "a two-segment /media/<vol> mount passes",
+  );
+  assert.equal(
+    mountProblem("/media/usb", "linux", statMap({ "/media/usb": stats(1), "/media": stats(1) }), noMounts),
+    "The disk /media/usb is not connected.",
+  );
+  assert.equal(
+    mountProblem("/media/usb/newdir", "linux", statMap({ "/media/usb": stats(2), "/media": stats(1) }), noMounts),
+    null,
+    "a missing child under a mounted /media/<vol> is reachable",
+  );
+  assert.equal(
+    mountProblem("/run/media/usb", "linux", statMap({ "/run/media/usb": stats(2), "/run/media": stats(1) }), noMounts),
+    null,
+  );
+  assert.equal(
+    mountProblem("/run/media/usb", "linux", statMap({ "/run/media/usb": stats(1), "/run/media": stats(1) }), noMounts),
+    "The disk /run/media/usb is not connected.",
+  );
+  // A mount at the /media or /run/media base itself admits descendants too.
+  assert.equal(
+    mountProblem("/media/usb/deep", "linux", statMap({ "/media": stats(2), "/": stats(1) }), noMounts),
+    null,
+  );
+  assert.equal(
+    mountProblem("/run/media/usb/deep", "linux", statMap({ "/run/media": stats(2), "/run": stats(1) }), noMounts),
+    null,
+  );
+  assert.equal(
+    mountProblem("/media", "linux", statMap({ "/media": stats(1), "/": stats(1) }), noMounts),
+    "The disk /media is not connected.",
   );
   assert.equal(mountProblem("/home/me/.neha/local", "linux", statMap({}), noMounts), null);
 });
@@ -480,6 +560,11 @@ test("a bot folder stays one safe segment inside the working directory", async (
     fs.mkdirSync(path.join(workspace, "inside"));
     fs.symlinkSync(path.join(workspace, "inside"), path.join(workspace, "link"));
     assert.deepEqual(plain(await open(eventOf(local), "link")), { ok: true });
+    assert.equal(
+      main.openPaths.at(-1),
+      fs.realpathSync(path.join(workspace, "inside")),
+      "the resolved target is validated and opened, not the link path",
+    );
   }
 
   // A shell that cannot open the folder reports a human message.
@@ -559,25 +644,34 @@ test("opening a Space File uses only the active Space's own origin and session",
   assert.equal(downloads.length, 1);
   assert.equal(downloads[0].url, `${ACME}/api/files/${FILE_ID}`);
   assert.equal(downloads[0].options.redirect, "error");
+  assert.equal(typeof downloads[0].options.signal?.aborted, "boolean");
   assert.equal(downloads[0].options.headers.authorization, undefined);
-  const localPath = path.join(openedRoot(), FILE_ID, "Report.pdf");
-  assert.equal(main.openPaths.at(-1), localPath);
+  const localPath = main.openPaths.at(-1);
+  assert.equal(path.basename(localPath), "Report.pdf");
+  assert.ok(localPath.startsWith(path.join(openedRoot(main), FILE_ID) + path.sep));
   assert.equal(fs.readFileSync(localPath, "utf8"), "file bytes");
   if (process.platform !== "win32") {
     assert.equal(fs.statSync(localPath).mode & 0o777, 0o600);
     assert.equal(fs.statSync(path.dirname(localPath)).mode & 0o777, 0o700);
   }
+  // Opening the same File again works; its earlier copy never blocks it.
+  assert.deepEqual(plain(await open(eventOf(acme), FILE_ID, "Report.pdf")), { ok: true });
+  assert.equal(fs.readFileSync(main.openPaths.at(-1), "utf8"), "file bytes");
 
   // The dropped name cannot climb out of the File's own temp folder.
   const traversal = await open(eventOf(acme), TRAVERSAL_FILE_ID, "../../evil.txt");
   assert.deepEqual(plain(traversal), { ok: true });
-  assert.equal(main.openPaths.at(-1), path.join(openedRoot(), TRAVERSAL_FILE_ID, ".._.._evil.txt"));
-  assert.equal(fs.existsSync(path.join(openedRoot(), "evil.txt")), false);
+  const traversalPath = main.openPaths.at(-1);
+  assert.equal(path.basename(traversalPath), ".._.._evil.txt");
+  assert.ok(traversalPath.startsWith(path.join(openedRoot(main), TRAVERSAL_FILE_ID) + path.sep));
+  assert.equal(fs.existsSync(path.join(openedRoot(main), "evil.txt")), false);
 
   // An executable is never handed to the system: it is revealed instead.
   const executable = await open(eventOf(acme), EXECUTABLE_FILE_ID, "installer.sh");
   assert.deepEqual(plain(executable), { ok: true, revealed: true });
-  const executablePath = path.join(openedRoot(), EXECUTABLE_FILE_ID, "installer.sh");
+  const executablePath = main.revealed.at(-1);
+  assert.equal(path.basename(executablePath), "installer.sh");
+  assert.ok(executablePath.startsWith(path.join(openedRoot(main), EXECUTABLE_FILE_ID) + path.sep));
   assert.equal(main.revealed.at(-1), executablePath);
   assert.equal(main.openPaths.includes(executablePath), false);
 
@@ -585,13 +679,15 @@ test("opening a Space File uses only the active Space's own origin and session",
   // suffix once cleaned, so both are revealed instead of opened.
   const dotExecutable = await open(eventOf(acme), EXECUTABLE_FILE_ID, ".exe");
   assert.deepEqual(plain(dotExecutable), { ok: true, revealed: true });
-  const dotExecutablePath = path.join(openedRoot(), EXECUTABLE_FILE_ID, ".exe");
+  const dotExecutablePath = main.revealed.at(-1);
+  assert.equal(path.basename(dotExecutablePath), ".exe");
   assert.equal(main.revealed.at(-1), dotExecutablePath);
   assert.equal(main.openPaths.includes(dotExecutablePath), false);
 
   const paddedExecutable = await open(eventOf(acme), EXECUTABLE_FILE_ID, "report.exe ");
   assert.deepEqual(plain(paddedExecutable), { ok: true, revealed: true });
-  const paddedPath = path.join(openedRoot(), EXECUTABLE_FILE_ID, "report.exe");
+  const paddedPath = main.revealed.at(-1);
+  assert.equal(path.basename(paddedPath), "report.exe");
   assert.equal(main.revealed.at(-1), paddedPath);
   assert.equal(main.openPaths.includes(paddedPath), false);
 
@@ -600,6 +696,16 @@ test("opening a Space File uses only the active Space's own origin and session",
   const openedBefore = main.openPaths.length;
   const failed = await open(eventOf(acme), OTHER_FILE_ID, "Report.pdf");
   assert.equal(failed.ok, false);
+  assert.equal(main.openPaths.length, openedBefore);
+
+  // A declared length above the Space File limit is refused before writing.
+  session.fetch = async () =>
+    new Response("x", {
+      status: 200,
+      headers: { "content-length": String(32 * 1024 * 1024 + 1) },
+    });
+  const tooLarge = await open(eventOf(acme), FILE_ID, "Report.pdf");
+  assert.equal(tooLarge.ok, false);
   assert.equal(main.openPaths.length, openedBefore);
 
   // A frame that navigated away, a background Space, a subframe, and pages
@@ -617,6 +723,12 @@ test("opening a Space File uses only the active Space's own origin and session",
   assert.equal((await open({ sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } }, FILE_ID, "Report.pdf")).ok, false);
   assert.equal((await open({ sender: acme }, FILE_ID, "Report.pdf")).ok, false);
   assert.equal(downloads.length, fetchCount, "denied requests never download");
+
+  // A page hidden to the tray or Dock must not start a download.
+  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => false };
+  const hiddenCount = downloads.length;
+  assert.equal((await open(eventOf(acme), FILE_ID, "Report.pdf")).ok, false);
+  assert.equal(downloads.length, hiddenCount);
 });
 
 test("a finished download is not opened after the page loses its Space", async (t) => {
@@ -651,7 +763,7 @@ test("a finished download is not opened after the page loses its Space", async (
   assert.equal(main.openPaths.length, openedBefore, "no file is opened after the Space switched");
   assert.equal(main.revealed.length, revealedBefore);
   assert.equal(
-    fs.existsSync(path.join(openedRoot(), FILE_ID)),
+    fs.existsSync(path.join(openedRoot(main), FILE_ID)),
     false,
     "the downloaded temporary directory is removed",
   );
@@ -678,7 +790,91 @@ test("a finished download is not opened after the page loses its Space", async (
   assert.equal(navigated.error, "This page cannot open files from this Space.");
   assert.equal(main.openPaths.length, openedBefore);
   assert.equal(main.revealed.length, revealedBefore);
-  assert.equal(fs.existsSync(path.join(openedRoot(), OTHER_FILE_ID)), false);
+  assert.equal(fs.existsSync(path.join(openedRoot(main), OTHER_FILE_ID)), false);
+});
+
+test("only whitelisted document and media names are opened", async (t) => {
+  const main = loadBridge(t);
+  const open = registered(main, "openSpaceFile");
+  const session = { fetch: async () => download("file bytes") };
+  const acme = spaceSender(main, ACME, ACME, session);
+  activate(main, ACME);
+
+  for (const name of ["Report.pdf", "photo.PNG", "sheet.docx", "notes.txt", "readme.md"]) {
+    const opened = main.openPaths.length;
+    const revealed = main.revealed.length;
+    assert.deepEqual(plain(await open(eventOf(acme), FILE_ID, name)), { ok: true }, name);
+    assert.equal(main.openPaths.length, opened + 1, name);
+    assert.equal(main.revealed.length, revealed, name);
+  }
+  for (const name of [
+    ".pdf",
+    "report.pdf.tool",
+    "tool.tool",
+    "run.terminal",
+    "run.vbe",
+    "run.cpl",
+    "run.msp",
+    "run.py",
+    "vector.svg",
+    "README",
+    "Report.pdf ",
+  ]) {
+    const opened = main.openPaths.length;
+    const revealed = main.revealed.length;
+    assert.deepEqual(
+      plain(await open(eventOf(acme), FILE_ID, name)),
+      { ok: true, revealed: true },
+      name,
+    );
+    assert.equal(main.openPaths.length, opened, name);
+    assert.equal(main.revealed.length, revealed + 1, name);
+  }
+});
+
+test("one Space File opens at a time and the lock is released", async (t) => {
+  const main = loadBridge(t);
+  const open = registered(main, "openSpaceFile");
+  let release;
+  let fetched;
+  const started = new Promise((resolve) => {
+    fetched = resolve;
+  });
+  const session = {
+    fetch: async () => {
+      fetched();
+      return new Promise((resolve) => {
+        release = () => resolve(download("file bytes"));
+      });
+    },
+  };
+  const acme = spaceSender(main, ACME, ACME, session);
+  activate(main, ACME);
+
+  const first = open(eventOf(acme), FILE_ID, "Report.pdf");
+  await started;
+  const second = await open(eventOf(acme), OTHER_FILE_ID, "Report.pdf");
+  assert.equal(second.ok, false);
+  assert.match(second.error, /already opening/i);
+  assert.equal(main.openPaths.length, 0, "the concurrent open writes nothing");
+  release();
+  assert.deepEqual(plain(await first), { ok: true });
+
+  // The single-flight lock is released after the first open finishes.
+  session.fetch = async () => download("file bytes");
+  assert.deepEqual(plain(await open(eventOf(acme), OTHER_FILE_ID, "Report.pdf")), { ok: true });
+});
+
+test("opened Files live in the profile and are cleared on quit", async (t) => {
+  const main = loadBridge(t);
+  const root = openedRoot(main);
+  fs.mkdirSync(path.join(root, FILE_ID), { recursive: true });
+  fs.writeFileSync(path.join(root, FILE_ID, "old.pdf"), "old");
+  await vm.runInContext("cleanup()", main.context);
+  assert.equal(fs.existsSync(root), false);
+  fs.mkdirSync(path.join(root, FILE_ID), { recursive: true });
+  vm.runInContext("clearOpenedFiles()", main.context);
+  assert.equal(fs.existsSync(root), false);
 });
 
 test("Save As cancels, writes atomically, and refuses a stale or second request", async (t) => {
@@ -783,4 +979,43 @@ test("Save As refuses pages and ids the open bridge refuses", async (t) => {
   assert.equal((await save(eventOf(acme, subframe), FILE_ID, "Report.pdf")).ok, false);
   assert.equal((await save({ sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } }, FILE_ID, "Report.pdf")).ok, false);
   assert.equal(main.saveDialogs.length, 0, "refused requests never open the dialog");
+
+  // A page hidden to the tray or Dock never opens a save dialog.
+  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => false };
+  assert.equal((await save(eventOf(acme), FILE_ID, "Report.pdf")).ok, false);
+  assert.equal(main.saveDialogs.length, 0, "a hidden window opens no dialog");
+});
+
+test("Save As stops before replacing the target when the Space changes mid-download", async (t) => {
+  const main = loadBridge(t);
+  const save = registered(main, "saveSpaceFileAs");
+  let release;
+  let fetched;
+  const started = new Promise((resolve) => {
+    fetched = resolve;
+  });
+  const session = {
+    fetch: async () => {
+      fetched();
+      return new Promise((resolve) => {
+        release = () => resolve(download("bytes"));
+      });
+    },
+  };
+  const acme = spaceSender(main, ACME, ACME, session);
+  activate(main, ACME);
+  const savedDir = path.join(main.home, "saved-mid-download");
+  fs.mkdirSync(savedDir, { recursive: true });
+  const target = path.join(savedDir, "Report.pdf");
+  main.setSaveDialogResult({ canceled: false, filePath: target });
+
+  const pending = save(eventOf(acme), FILE_ID, "Report.pdf");
+  await started;
+  activate(main, STUDIO);
+  release();
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "This page can no longer save that file.");
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(fs.readdirSync(savedDir), [], "no temporary file is left behind");
 });

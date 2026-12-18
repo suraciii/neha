@@ -1063,7 +1063,7 @@ pub(super) fn read_file_bounded(
 /// Builds the refusal a Bot folder that cannot be served gets.
 pub(super) fn unsafe_folder(folder_path: &Path, problem: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::UnsafeFolder(format!(
-        "{problem}; clean {} and start again (the default is ~/Neha/<bot-id>)",
+        "{problem}; clean {} and start again (the default is ~/.neha/local/<bot-folder>)",
         folder_path.display()
     ))
 }

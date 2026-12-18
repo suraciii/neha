@@ -3,6 +3,74 @@
 use super::*;
 
 #[test]
+fn a_deleted_bot_keeps_its_used_workspace_folder() {
+    let owner = Id::new();
+    let home = Id::new();
+    let scout = Id::new();
+    let legacy = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": home,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/Laptop",
+                "name": "Laptop",
+                "sharing": "shared",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": scout,
+                "owner": owner,
+                "name": "Scout",
+                "computer": home,
+                "chat": Id::new(),
+                "workspace_dir": "Scout",
+            }),
+            2,
+        ))
+        .unwrap();
+    assert!(state.used_bot_workspace_dirs.contains("scout"));
+    // A historical Bot without a locked folder occupies its id as its folder.
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": legacy,
+                "owner": owner,
+                "name": "Legacy",
+                "computer": home,
+                "chat": Id::new(),
+            }),
+            3,
+        ))
+        .unwrap();
+    assert!(state.used_bot_workspace_dirs.contains(&legacy.to_string()));
+
+    // The tombstone outlives the Bot: its directory may still hold files.
+    state
+        .apply(&event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": scout, "deleted_by": owner, "groups": []}),
+            4,
+        ))
+        .unwrap();
+    assert!(!state.bots.contains_key(&scout));
+    assert!(state.used_bot_workspace_dirs.contains("scout"));
+}
+
+#[test]
 fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
     let owner = Id::new();
     let home = Id::new();

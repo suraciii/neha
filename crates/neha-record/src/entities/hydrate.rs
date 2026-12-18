@@ -138,6 +138,14 @@ pub fn hydrate_hot_state_checked(
 ) -> Result<State, String> {
     let mut state = State::default();
     hydrate_hot_projections(&mut state, hot_projections, max_updated_seq)?;
+    // A Bot recorded before folder tombstones existed still occupies its
+    // folder. Keep that name so deleting it later never frees a directory its
+    // files may remain in.
+    for bot in state.bots.values() {
+        state
+            .used_bot_workspace_dirs
+            .insert(bot.effective_workspace_dir().to_ascii_lowercase());
+    }
     Ok(state)
 }
 

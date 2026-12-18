@@ -318,7 +318,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
     "http://neha-0123456789abcdef.localhost",
   ].sort());
   assert.deepEqual(cliArgs(bySpace.get(ACME)), [
-    "computer", "run", "--space", ACME, "--workspace", path.join(main.home, "workspaces", "acme"),
+    "computer", "run", "--space", ACME,
   ]);
   assert.equal(bySpace.get(ACME).binary, process.execPath, "a configured script runs under this Node");
   assert.equal(bySpace.get(ACME).options.env.NEHA_COMPUTER_HOME, path.join(main.home, "computer"));
@@ -522,7 +522,7 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
   );
   await until(() => spawned.calls.length === 2, "the repaired pairing starts its daemon");
   assert.deepEqual(cliArgs(spawned.calls[1]), [
-    "computer", "run", "--space", ACME, "--workspace", workspace,
+    "computer", "run", "--space", ACME,
   ]);
   await until(
     () => controllerState(main, ACME, "credentialRejected") === false,
@@ -616,6 +616,47 @@ test("the native consent dialog gates pairing and no renderer URL is accepted", 
   assert.equal(fs.existsSync(path.join(main.home, "computer", "computer.json")), false);
 });
 
+test("a pairing refuses an unavailable Workspace before creating its directory", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const fetches = [];
+  const main = loadControllerMain(t, {
+    childProcess: { spawn: spawned.spawn },
+    dialogResponse: 1,
+    fetch: async (url) => {
+      fetches.push(url);
+      return new Response("{}", { status: 500 });
+    },
+  });
+  const acme = seedSpace(main, ACME);
+  vm.runInContext("installDriver = () => {};", main.context);
+  main.context.workspaceMountProblem = () => "The disk /mnt/usb is not connected.";
+  registerIpc(main);
+  const workspaceDir = path.join(main.home, "workspaces", "acme-example-com-c737c17900f285ac");
+
+  const result = await main.ipc.get("desktop:local-computer-connect")({
+    sender: acme.webContents,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(fetches.length, 0, "the pairing request never leaves this computer");
+  assert.equal(
+    fs.existsSync(workspaceDir),
+    false,
+    "no Workspace directory is created for an unavailable disk",
+  );
+  assert.equal(spawned.calls.length, 0);
+
+  // A conflicting Workspace is refused before the directory is created too.
+  main.context.workspaceMountProblem = () => null;
+  main.context.workspaceConflict = () => true;
+  const conflicted = await main.ipc.get("desktop:local-computer-connect")({
+    sender: acme.webContents,
+  });
+  assert.equal(conflicted.ok, false);
+  assert.equal(fetches.length, 0);
+  assert.equal(fs.existsSync(workspaceDir), false);
+});
+
 test("the sender chooses the Space, and the code is approved for that one only", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
@@ -701,13 +742,10 @@ test("the sender chooses the Space, and the code is approved for that one only",
   }
   await until(() => spawned.calls.length === 2, "both approved daemons started");
   assert.deepEqual(
-    spawned.calls.map((call) => {
-      const args = cliArgs(call);
-      return [args[3], args[5]];
-    }).sort(),
+    spawned.calls.map((call) => cliArgs(call)).sort(),
     [
-      [ACME, saved.spaces.find((entry) => entry.space_key === ACME).workspace],
-      [STUDIO, saved.spaces.find((entry) => entry.space_key === STUDIO).workspace],
+      ["computer", "run", "--space", ACME],
+      ["computer", "run", "--space", STUDIO],
     ],
   );
   const model = vm.runInContext("model", main.context);
@@ -856,7 +894,7 @@ test("a Local Space pairing follows the new port without pairing again", async (
   assert.equal(saved.computer, computerId("p-local"));
   assert.equal(saved.token, before.token);
   assert.deepEqual(cliArgs(spawned.calls[0]), [
-    "computer", "run", "--space", "http://neha-0123456789abcdef.localhost", "--workspace", workspace,
+    "computer", "run", "--space", "http://neha-0123456789abcdef.localhost",
   ]);
   assert.equal(spawned.calls.some((call) => cliArgs(call)[1] === "pair"), false);
 });
@@ -1175,7 +1213,7 @@ test("the Local Space retry starts this machine's Local Computer without a pairi
   );
   assert.equal(spawned.calls.length, 1);
   assert.deepEqual(cliArgs(spawned.calls[0]), [
-    "computer", "run", "--space", "http://neha-0123456789abcdef.localhost", "--workspace", workspace,
+    "computer", "run", "--space", "http://neha-0123456789abcdef.localhost",
   ]);
   const answer = JSON.stringify(result);
   assert.equal(answer.includes("session-token"), false, "the renderer never sees the cookie");

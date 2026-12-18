@@ -1001,6 +1001,7 @@ const PHYSICAL_SCREEN_BUSY: &str = "the machine's screen is busy in another Comp
 async fn screen_action(
     context: FrameContext<'_>,
     bot: &str,
+    bot_folder: &str,
     command: &crate::screen_driver::ScreenCommand,
 ) -> (ActionResult, Option<WirePicture>) {
     if command.is_browser() && !context.worker {
@@ -1017,7 +1018,10 @@ async fn screen_action(
         context.desktops.invalidate_browser_snapshot(bot);
     }
     let output = if context.worker {
-        context.desktops.perform(bot, command).await
+        context
+            .desktops
+            .perform_with_folder(bot, Some(bot_folder), command)
+            .await
     } else {
         context.local_apps.perform(bot, command).await
     };
@@ -1062,6 +1066,7 @@ pub(super) async fn execute_screen_action(
     context: FrameContext<'_>,
     id: u64,
     bot: &str,
+    bot_folder: &str,
     command: &crate::screen_driver::ScreenCommand,
     screen_generation: Option<u64>,
 ) -> DeviceFrame {
@@ -1142,7 +1147,7 @@ pub(super) async fn execute_screen_action(
             picture: None,
         };
     }
-    let (result, picture) = screen_action(context, bot, command).await;
+    let (result, picture) = screen_action(context, bot, bot_folder, command).await;
     activity.finish().await;
     DeviceFrame::Result {
         id,
@@ -3418,12 +3423,14 @@ mod tests {
         let desktop_starts = Arc::new(tokio::sync::Mutex::new(()));
         let draining = Arc::new(Mutex::new(Vec::new()));
         let active_workspace = Arc::new(std::sync::RwLock::new(directory.path().to_path_buf()));
+        let workspace_history = Arc::new(Mutex::new(std::collections::HashSet::new()));
         let context = super::FrameContext {
             config: &config,
             hidden: &[],
             denied: &[],
             runtimes: &runtimes,
             active_workspace: &active_workspace,
+            workspace_history: &workspace_history,
             current: &current,
             desktops: &desktops,
             local_apps: &local_apps,
@@ -3438,6 +3445,7 @@ mod tests {
         let frame = super::execute_screen_action(
             context,
             1,
+            "bot-1",
             "bot-1",
             &crate::screen_driver::ScreenCommand::Screenshot,
             None,

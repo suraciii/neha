@@ -2367,3 +2367,77 @@ async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_genera
     assert_eq!(snapshot.run.actions.len(), 100);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn a_used_bot_folder_stays_reserved_across_a_cold_open() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstone:setup".to_owned(),
+            vec![
+                joined(owner, "Ada"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": computer, "owner": owner, "kind": "local",
+                           "workspace": "/tmp/space", "name": "Laptop", "sharing": "shared"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer,
+                           "chat": chat, "workspace_dir": "Scout"}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstone:delete".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            )],
+        ))
+        .await
+        .unwrap();
+    let url = format!("sqlite://{}", sqlite_db_path(directory.path()).display());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let read = |pool: sqlx::SqlitePool| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT value FROM meta WHERE key = 'used_bot_workspace_dirs'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = read(pool.clone()).await;
+    assert!(
+        before.contains("scout"),
+        "the deleted Bot's folder is written beside the marker: {before}"
+    );
+    drop(projected);
+    let db = sqlite_db_path(directory.path());
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    let reopened = ProjectedStore::open(record).await.unwrap();
+    let after = read(pool).await;
+    assert_eq!(
+        after, before,
+        "a cold open keeps the marker-side tombstone for the Bot's folder"
+    );
+    drop(reopened);
+}

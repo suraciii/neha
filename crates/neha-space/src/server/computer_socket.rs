@@ -1141,6 +1141,15 @@ async fn handle_computer_socket(
             .expect("the fresh channel queue accepts its restatement");
     }
     let refresh_permissions = !screen.permissions.is_empty();
+    // A greeting's workspace is a path the machine reports. Strip Windows'
+    // verbatim prefix and refuse anything that cannot be a recorded workspace
+    // before the Space shows or pins it.
+    let reported_workspace = neha::folder::normalize_recorded_workspace_for(
+        workspace.strip_prefix(r"\\?\").unwrap_or(&workspace),
+        access.path_style,
+    )
+    .ok()
+    .filter(|workspace| !workspace.trim().is_empty());
     let link = server.links.connect_with_version(
         computer,
         frames.clone(),
@@ -1153,7 +1162,7 @@ async fn handle_computer_socket(
     );
     link.set_mcp_servers(mcp_servers);
     link.set_mcp_error(mcp_error);
-    link.set_reported_workspace(Some(workspace));
+    link.set_reported_workspace(reported_workspace);
     // The connection generation switches with the published link and under
     // the gate the final authentication passed: everything the previous
     // connection left counted is dropped exactly when a new one takes its

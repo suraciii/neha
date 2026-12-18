@@ -208,6 +208,9 @@ pub struct ProjectionMetadata {
     pub additive_projections_present: bool,
     pub hot_projections: Option<HotProjectionRows>,
     pub has_projection_rows: Option<bool>,
+    /// Bot folder names ever reserved in this Space, kept beside the
+    /// projection marker (existing `meta` table, no schema change).
+    pub used_bot_workspace_dirs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,13 +323,25 @@ impl ProjectionMetadata {
             return self.fail_trust("required hot projection rows were not loaded".to_owned());
         };
         match crate::entities::hydrate_hot_state_checked(hot_projections, Some(cursor.seq())) {
-            Ok(state) => match cursor {
-                MarkerCursor::Exact(_) => HydratedProjectionTrust::Trusted(Box::new(state)),
-                MarkerCursor::CatchUp(from_seq) => HydratedProjectionTrust::CatchUp {
-                    state: Box::new(state),
-                    from_seq,
-                },
-            },
+            Ok(mut state) => {
+                for directory in &self.used_bot_workspace_dirs {
+                    state
+                        .used_bot_workspace_dirs
+                        .insert(directory.to_ascii_lowercase());
+                }
+                for bot in state.bots.values() {
+                    state
+                        .used_bot_workspace_dirs
+                        .insert(bot.effective_workspace_dir().to_ascii_lowercase());
+                }
+                match cursor {
+                    MarkerCursor::Exact(_) => HydratedProjectionTrust::Trusted(Box::new(state)),
+                    MarkerCursor::CatchUp(from_seq) => HydratedProjectionTrust::CatchUp {
+                        state: Box::new(state),
+                        from_seq,
+                    },
+                }
+            }
             Err(reason) => self.fail_trust(reason),
         }
     }
@@ -564,6 +579,7 @@ mod tests {
                 additive_projections_present: true,
                 hot_projections: None,
                 has_projection_rows: None,
+                used_bot_workspace_dirs: Vec::new(),
             };
             assert!(
                 !metadata.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION),
@@ -604,6 +620,7 @@ mod tests {
             additive_projections_present: true,
             hot_projections: Some(hot_projections),
             has_projection_rows: Some(true),
+            used_bot_workspace_dirs: Vec::new(),
         };
         let valid_hot = |updated_seq: i64| HotProjectionRows {
             space_settings: vec![settings_row(updated_seq)],
@@ -620,6 +637,18 @@ mod tests {
             valid.trust(MAX_AUTHORITY_KIND_VERSION),
             ProjectionTrust::Trusted
         );
+
+        // The marker-side folder list survives a trusted open even when no
+        // live Bot owns the folder any more.
+        let mut reserved = make_metadata(valid_hot(5));
+        reserved.used_bot_workspace_dirs = vec!["Scout".to_owned()];
+        match reserved.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION) {
+            HydratedProjectionTrust::Trusted(state) => assert!(
+                state.used_bot_workspace_dirs.contains("scout"),
+                "the marker-side tombstone seeds hydration"
+            ),
+            _ => panic!("expected a trusted hydration"),
+        }
 
         // Missing space_settings forces Rebuild.
         let missing_settings = make_metadata(HotProjectionRows::default());
@@ -974,6 +1003,7 @@ mod tests {
                 ..HotProjectionRows::default()
             }),
             has_projection_rows: Some(true),
+            used_bot_workspace_dirs: Vec::new(),
         };
         assert!(catchup.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));
         assert!(catchup.needs_hot_projections(MAX_AUTHORITY_KIND_VERSION));

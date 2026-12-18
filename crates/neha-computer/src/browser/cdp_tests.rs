@@ -301,6 +301,7 @@ async fn navigate_waits_for_load_and_reports_the_final_url_and_title() {
     let output = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserNavigate {
             url: "https://example.com".to_owned(),
@@ -329,6 +330,7 @@ async fn navigate_waits_for_load_and_reports_the_final_url_and_title() {
     let refused = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserNavigate {
             url: "file:///etc/passwd".to_owned(),
@@ -348,6 +350,7 @@ async fn target_discovery_retries_until_a_cold_browser_exposes_its_page() {
     let output = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserNavigate {
             url: "https://example.com".to_owned(),
@@ -429,6 +432,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let output = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserSnapshot { query: None },
     )
@@ -450,6 +454,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let clicked = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Click {
@@ -475,6 +480,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let stale = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Click {
@@ -497,6 +503,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let filtered = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserSnapshot {
             query: Some("sign".to_owned()),
@@ -513,6 +520,7 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
     let stale = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Fill {
@@ -534,6 +542,7 @@ async fn actions_require_a_snapshot_first() {
     let error = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Back,
@@ -555,6 +564,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserSnapshot { query: None },
     )
@@ -565,6 +575,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let output = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
@@ -600,6 +611,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let error = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
@@ -653,6 +665,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     perform(
         &mut http_session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserSnapshot { query: None },
     )
@@ -662,6 +675,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let refused = perform(
         &mut http_session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
@@ -719,6 +733,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     perform(
         &mut origin_session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserSnapshot { query: None },
     )
@@ -727,6 +742,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let error = perform(
         &mut origin_session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
@@ -753,6 +769,7 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
     let snapshot = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserSnapshot { query: None },
     )
@@ -762,6 +779,7 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
     let switched = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::SwitchTab { index: 1 },
@@ -775,6 +793,7 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
     let error = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Click {
@@ -795,6 +814,7 @@ async fn unavailable_cdp_suggests_another_strategy() {
     let error = perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserNavigate {
             url: "https://example.com".to_owned(),
@@ -818,6 +838,7 @@ async fn browser_commands_use_no_session_and_page_commands_use_the_attached_sess
     perform(
         &mut session,
         "bot-1",
+        None,
         root.path(),
         &ScreenCommand::BrowserSnapshot { query: None },
     )
@@ -863,6 +884,7 @@ async fn a_second_page_command_reuses_the_attached_session_without_reattaching()
         perform(
             &mut session,
             "bot-1",
+            None,
             root.path(),
             &ScreenCommand::BrowserSnapshot { query: None },
         )
@@ -895,6 +917,7 @@ async fn a_cancelled_rpc_drops_the_pipe_so_the_daemon_can_restart_the_browser() 
         perform(
             &mut session,
             "bot-1",
+            None,
             root.path(),
             &ScreenCommand::BrowserSnapshot { query: None },
         ),

@@ -55,6 +55,7 @@ const {
   readPairings,
   refreshPairing,
   removePairing,
+  shortDigest,
   spaceKey,
   startRemotePairing,
   stopComputerDaemon,
@@ -278,9 +279,32 @@ function workspaceBaseDir() {
   return process.env.NEHA_WORKSPACE_BASE || path.join(os.homedir(), ".neha");
 }
 
-/** The Local Space's default Workspace, the same on every client. */
+/**
+ * The Local Space's default Workspace, the same on every client.
+ *
+ * `~/.neha/local` belongs to the first Local Space. When another saved pairing
+ * already overlaps it, this Local Space degrades to `~/.neha/local-<digest>`,
+ * matching the CLI's `space_workspace_from`.
+ */
 function localComputerWorkspace() {
-  return path.join(workspaceBaseDir(), "local");
+  const base = workspaceBaseDir();
+  const local = path.join(base, "local");
+  const origin = ctx.localOrigin;
+  const key = typeof origin === "string" && origin !== "" ? spaceKey(origin) : null;
+  if (key === null) return local;
+  for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
+    if (!file) continue;
+    let saved = [];
+    try {
+      saved = readPairings(ctx.binaryPath(), file).spaces;
+    } catch {
+      continue;
+    }
+    if (saved.some((record) => record.space_key !== key && pathsOverlap(local, record.workspace))) {
+      return path.join(base, `local-${shortDigest(key)}`);
+    }
+  }
+  return local;
 }
 
 /** A Hosted Space's Workspace is a sibling of the Local Space's, never below it. */
@@ -2444,6 +2468,8 @@ function cleanup() {
     // one more pass so quit and update never leave a child behind.
     await ctx.waitForLocalSpaceTransitions?.();
     await ctx.stopSpace();
+    // Files opened from Spaces are temporary copies; quit removes them.
+    ctx.clearOpenedFiles?.();
   })();
   const task = running.then(() => {
     if (generation === ctx.cleanupGeneration && ctx.cleanupTask === task && !ctx.hasLocalServices()) {
@@ -2663,6 +2689,8 @@ if (!app.requestSingleInstanceLock()) {
       app.setAsDefaultProtocolClient("neha");
     }
     ctx.installUiProtocol();
+    // Files left from an earlier run are temporary copies; clear them first.
+    ctx.clearOpenedFiles?.();
     ctx.model = ctx.healSavedModel(ctx.readModel());
     ctx.lastSystemLocale = ctx.systemLocale();
     ctx.installTray();

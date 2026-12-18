@@ -16,3 +16,6 @@ pub use hydrate::hydrate_hot_state_checked;
 pub use hydrate::recorded_computer;
 #[cfg(any(test, feature = "test-support"))]
 pub use hydrate::verify_hot_state_parity;
+
+#[cfg(test)]
+mod tests;

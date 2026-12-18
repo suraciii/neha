@@ -37,7 +37,9 @@
     border-top: 1px solid var(--line);
   }
 
-  .file-lightbox__revealed {
+  /* One quiet line beside the actions: a revealed executable, or what the
+     shell said when an open or a save failed. */
+  .file-lightbox__note {
     margin: 0;
     align-self: center;
     color: var(--ink-4);

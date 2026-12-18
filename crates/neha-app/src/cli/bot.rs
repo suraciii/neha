@@ -4,6 +4,7 @@ use std::io::{BufRead, IsTerminal as _, Write};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
+use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
 use neha::surface::{BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ThinkingLevel};
@@ -503,9 +504,12 @@ async fn create(
         .workspace_dir
         .clone()
         .unwrap_or_else(|| result.bot.id.to_string());
-    if let Some(workspace) =
-        bot_workspace(&folder, &result.computer.kind, &result.computer.workspace)
-    {
+    if let Some(workspace) = bot_workspace(
+        &folder,
+        &result.computer.kind,
+        &result.computer.workspace,
+        result.computer.path_style,
+    ) {
         println!("  Workspace: {}", visible_text(&workspace));
     }
     println!(
@@ -862,9 +866,12 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
         );
     }
     let folder = view.effective_workspace_dir();
-    if let Some(workspace) =
-        bot_workspace(&folder, &result.computer.kind, &result.computer.workspace)
-    {
+    if let Some(workspace) = bot_workspace(
+        &folder,
+        &result.computer.kind,
+        &result.computer.workspace,
+        result.computer.path_style,
+    ) {
         println!("  Workspace: {}", visible_text(&workspace));
     }
     // `bot access` prints the same lines. The Space hides another
@@ -902,22 +909,29 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
 ///
 /// A Local or Hosted Computer's Workspace holds one folder per Bot, named by
 /// the Bot's locked directory (or its identifier for an older Bot). An SSH
-/// Computer has no per-Bot folder and names only its remote directory. A Local
-/// Computer whose Workspace the Space does not know yet shows the Bot's folder
-/// name alone.
-fn bot_workspace(folder: &str, computer_kind: &str, computer_workspace: &str) -> Option<String> {
-    if computer_kind == "ssh" {
-        return (!computer_workspace.is_empty()).then(|| computer_workspace.to_owned());
-    }
+/// Computer has no per-Bot folder and names only its remote directory. A
+/// Computer whose Workspace is empty (including another User's redacted view)
+/// names no Workspace, so the Bot's folder name is never printed as one.
+fn bot_workspace(
+    folder: &str,
+    computer_kind: &str,
+    computer_workspace: &str,
+    path_style: PathStyle,
+) -> Option<String> {
     if computer_workspace.is_empty() {
-        return Some(folder.to_owned());
+        return None;
     }
-    Some(
-        std::path::Path::new(computer_workspace)
-            .join(folder)
-            .to_string_lossy()
-            .into_owned(),
-    )
+    if computer_kind == "ssh" {
+        return Some(computer_workspace.to_owned());
+    }
+    let separator = path_style.separator();
+    let mut workspace = computer_workspace.to_owned();
+    if !workspace.ends_with(separator) {
+        workspace.push(separator);
+    }
+    workspace.push_str(folder);
+
+    Some(workspace)
 }
 
 /// Deletes a Bot after the User confirms it.
@@ -1152,9 +1166,55 @@ pub(super) fn computer_kind_label(kind: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use neha::folder::PathStyle;
     use neha::id::Id;
 
-    use super::{grant_change, revoke_change};
+    use super::{bot_workspace, grant_change, revoke_change};
+
+    #[test]
+    fn a_workspace_path_uses_the_computers_separator() {
+        assert_eq!(
+            bot_workspace("Scout", "hosted", "/workspace", PathStyle::Posix).as_deref(),
+            Some("/workspace/Scout")
+        );
+        assert_eq!(
+            bot_workspace(
+                "Scout",
+                "local",
+                r"C:\Users\Ada\.neha\local",
+                PathStyle::Windows
+            )
+            .as_deref(),
+            Some(r"C:\Users\Ada\.neha\local\Scout")
+        );
+        // A recorded root that already ends in its separator does not double it.
+        assert_eq!(
+            bot_workspace("Scout", "hosted", r"C:\workspace\", PathStyle::Windows).as_deref(),
+            Some(r"C:\workspace\Scout")
+        );
+        // An SSH Computer has no per-Bot folder and names its remote directory.
+        assert_eq!(
+            bot_workspace("Scout", "ssh", "/srv/work", PathStyle::Posix).as_deref(),
+            Some("/srv/work")
+        );
+    }
+
+    #[test]
+    fn an_empty_or_redacted_workspace_shows_no_workspace_line() {
+        for kind in ["local", "hosted", "ssh"] {
+            assert_eq!(bot_workspace("Scout", kind, "", PathStyle::Posix), None);
+            assert_eq!(
+                bot_workspace(
+                    "0190a5d0-0000-7000-8000-000000000001",
+                    kind,
+                    "",
+                    PathStyle::Windows,
+                ),
+                None,
+                "another User's redacted view must not print the Bot folder as a Workspace"
+            );
+        }
+    }
 
     #[test]
     fn a_grant_and_revoke_name_one_access_level() {

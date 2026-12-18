@@ -11,7 +11,7 @@
 //! - `roles -> management -> library -> provider_writes -> approvals`
 //! - `approvals -> board_attachments -> groups -> signin_start`
 //! - `groups -> admit -> provider_commit -> revocations -> screen_geometry ->
-//!   gate -> computer_assignments`
+//!   workspace_change -> gate -> computer_assignments`
 //!
 //! so the deep command chains (`approvals -> groups -> admit -> gate ->
 //! computer_assignments`, `provider_writes -> approvals -> provider_commit`,
@@ -33,6 +33,14 @@
 //! dispatch, and may take the Bot's gate inside it for a Vault audit. The
 //! screen control guard (`screens.lock_control`) is outside this table but is
 //! always taken after the geometry gate, never before it.
+//!
+//! A Local Computer's workspace change takes `workspace_change` before
+//! `computer_assignments` and holds the per-Computer gate across its network
+//! acknowledgement, record, and link update; it takes `computer_assignments`
+//! only after the acknowledgement, for the final ownership/conflict check and
+//! append, so the slow RPC never blocks every Computer assignment in the
+//! Space. The gate is per Computer, so another Computer's changes and
+//! assignments are not held up.
 //!
 //! Under `debug_assertions` every acquisition records its key in the root
 //! stack of its task and panics when the key is not strictly above the highest
@@ -94,6 +102,12 @@ pub enum Rank {
     /// after the acknowledgement, while a screen action may take its Bot's
     /// gate (through a Vault audit or record append) while holding it.
     ScreenGeometry,
+    /// A Local Computer's workspace change against every other change to the
+    /// same Computer. It sits above `screen_geometry` and below `gate`: a
+    /// workspace change holds it across its RPC and takes
+    /// `computer_assignments` only after the acknowledgement, so one slow
+    /// machine never blocks another's workspace changes.
+    WorkspaceChange,
     /// A change to a Run's life and the events that record it.
     Gate,
     /// Computer creation and Bot assignment.
@@ -150,6 +164,7 @@ pub struct Locks {
     signin_start: tokio::sync::Mutex<()>,
     provider_commit: tokio::sync::Mutex<()>,
     screen_geometry: ScreenGeometryLocks,
+    workspace_change: KeyedLocks,
     computer_assignments: tokio::sync::Mutex<()>,
 }
 
@@ -208,6 +223,19 @@ impl Locks {
     /// per Computer, so another Computer's actions and changes are not held up.
     pub async fn screen_geometry(&self, computer: Id) -> OwnedLockGuard<()> {
         self.screen_geometry.lock(computer).await
+    }
+
+    /// Serializes one Local Computer's workspace change with every other
+    /// workspace change for the same Computer.
+    ///
+    /// A workspace change holds this from before it sends the workspace
+    /// request through the record and the link update; it takes
+    /// `computer_assignments` only after the acknowledgement. The lock is per
+    /// Computer, so another Computer's workspace changes are not held up.
+    pub async fn workspace_change(&self, computer: Id) -> OwnedLockGuard<()> {
+        self.workspace_change
+            .lock(Rank::WorkspaceChange, computer)
+            .await
     }
 
     /// Returns how many Computers have a screen-geometry gate entry.
@@ -891,6 +919,44 @@ mod tests {
             // make the next acquisition look like an inversion.
             drop(groups);
             let _attachments = locks.board_attachments().await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_workspace_change_gate_is_per_computer() {
+        let locks = Arc::new(Locks::default());
+        let first = Id::new();
+        let second = Id::new();
+        let parent_locks = Arc::clone(&locks);
+        command_root(async move {
+            let held = parent_locks.workspace_change(first).await;
+            // Another Computer's workspace change is admitted while this one
+            // is held.
+            let other_locks = Arc::clone(&parent_locks);
+            let other = tokio::spawn(async move {
+                let _guard = other_locks.workspace_change(second).await;
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(2), other)
+                .await
+                .expect("a different Computer is not blocked")
+                .expect("the other Computer's change finishes");
+            // The same Computer's change waits for the held gate.
+            let same_locks = Arc::clone(&parent_locks);
+            let mut same = tokio::spawn(async move {
+                let _guard = same_locks.workspace_change(first).await;
+            });
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), &mut same)
+                    .await
+                    .is_err(),
+                "the same Computer's workspace change waits"
+            );
+            drop(held);
+            tokio::time::timeout(std::time::Duration::from_secs(2), same)
+                .await
+                .expect("the released gate admits the waiter")
+                .expect("the waiter finishes");
         })
         .await;
     }

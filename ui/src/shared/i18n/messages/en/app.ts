@@ -748,6 +748,7 @@ const app = {
   "chat.card.title": "Interactive card",
   "chat.compacted": "Earlier Messages were compacted",
   "chat.composer.control": "{name} is paused while you use its screen.",
+  "chat.composer.dropFolderUnavailable": "This Bot cannot access folders on this computer.",
   "chat.composer.question": "Your Message answers {name}'s Question",
   "chat.composer.queued": "Sending a Message queues another request for {name}.",
   "chat.composer.takeover": "{name} waits for you to take over its screen.",
@@ -2115,13 +2116,14 @@ const app = {
   "settings.computers.workspace.error":
     "The working directory was not saved. Check the path and try again.",
   "settings.computers.workspace.hint":
-    "Assistants each keep their own folder here. Changing the location does not move existing files.",
+    "Bots each keep their own folder here. Changing the location does not move existing files.",
   "settings.computers.workspace.offline": "You can change this when the computer is online.",
   "settings.computers.workspace.open": "Open",
   "settings.computers.workspace.openFailed":
     "The folder could not be opened. Open it from your file manager instead.",
   "settings.computers.workspace.saved":
     "New files will now be saved in {next}. Existing files stay in {previous}.",
+  "settings.computers.workspace.savedFresh": "New files will now be saved in {next}.",
   "settings.computers.workspace.title": "Working directory",
   "settings.account.console": "Account & security in Console",
   "settings.general.members.title": "For every Member",

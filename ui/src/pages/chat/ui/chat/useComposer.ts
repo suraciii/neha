@@ -49,17 +49,19 @@ export interface ComposerContextKeep {
 
 // Whether this window's desktop shell resolves dropped folders into local
 // paths. A browser page never learns a folder's path, so only the shell can.
-function shellResolvesDroppedFolders(): boolean {
+function desktopCanResolveDroppedFolder(): boolean {
   return typeof spacePageBridge()?.resolveDroppedFolderPath === "function";
 }
 
 // The folder in a drop, if there is one. A directory arrives with a
 // DataTransfer entry that says so; the zero-byte, typeless File is the shape a
-// drop leaves when that entry API is unavailable. A real empty file carries a
-// type, so it stays an attachment.
+// drop leaves when that entry API is unavailable. When the entry API answered
+// for the item, an empty file is a real file and stays an attachment; only an
+// unanswered entry falls back to the zero-byte shape.
 function droppedFolder(event: DragEvent): File | null {
   const transfer = event.dataTransfer;
   if (!transfer) return null;
+  let entriesAnswered = false;
   for (let index = 0; index < transfer.items.length; index += 1) {
     const item = transfer.items[index];
     if (!item) continue;
@@ -68,8 +70,11 @@ function droppedFolder(event: DragEvent): File | null {
         webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
       }
     ).webkitGetAsEntry?.();
-    if (entry?.isDirectory) return item.getAsFile();
+    if (!entry) continue;
+    entriesAnswered = true;
+    if (entry.isDirectory) return item.getAsFile();
   }
+  if (entriesAnswered) return null;
   for (const file of transfer.files) {
     if (file.size === 0 && file.type === "") return file;
   }
@@ -250,6 +255,7 @@ export function createComposer(
   };
 
   function edit(value: string) {
+    setDropNotice(null);
     props.onEdit(value);
     if (!props.group) return;
     setMentions((current) =>
@@ -290,8 +296,8 @@ export function createComposer(
   }
 
   // The Bots this draft addresses. A direct Chat addresses its own Bot; a
-  // Group addresses the Bots its mentions name, or every Bot member when the
-  // draft names none, because the path has to make sense to whoever runs it.
+  // Group addresses every Bot member when `@all` is named or when the draft
+  // names no Bot, and otherwise only the mentioned Bots.
   function addressedBots(): Bot[] {
     if (props.group === null || props.group === undefined) {
       return props.bot ? [props.bot] : [];
@@ -304,6 +310,7 @@ export function createComposer(
     const mentioned = mentions()
       .map((id) => identity.botOf(id))
       .filter((bot): bot is Bot => bot !== null);
+    if (allBots()) return members;
     return mentioned.length > 0 ? mentioned : members;
   }
 
@@ -325,23 +332,38 @@ export function createComposer(
   // machine can use one. Every other case says what works instead, and no
   // folder ever becomes a broken attachment.
   async function admitDroppedFolder(folder: File) {
-    const usable = shellResolvesDroppedFolders() && (await anAddressedBotWorksHere());
-    const path = usable ? await resolveDroppedFolderPath(folder) : null;
+    const activeVisit = visit();
+    if (!desktopCanResolveDroppedFolder()) {
+      setDropNotice(t("chatActions.composer.dropFolderHint"));
+      return;
+    }
+    const worksHere = await anAddressedBotWorksHere();
+    if (visit() !== activeVisit) return;
+    if (!worksHere) {
+      setDropNotice(t("chat.composer.dropFolderUnavailable"));
+      return;
+    }
+    const path = await resolveDroppedFolderPath(folder);
+    if (visit() !== activeVisit) return;
     if (path === null) setDropNotice(t("chatActions.composer.dropFolderHint"));
     else insertFolderPath(path);
   }
 
-  // The folder path joins the draft at the caret as one quoted reference —
+  // The folder path replaces the selection as one quoted reference —
   // backticks keep a path with spaces a single thing — and the caret ends up
-  // after it. A path that already carries a backtick stays bare: quoting it
-  // would misread where the reference ends.
+  // after it. Surrounding text keeps one separating space: one already beside
+  // the insertion is reused, never doubled. A path that already carries a
+  // backtick stays bare: quoting it would misread where the reference ends.
   function insertFolderPath(path: string) {
     const quoted = path.includes("`") ? path : `\`${path}\``;
-    const caret = composer?.selectionStart ?? props.draft.length;
-    const before = props.draft.slice(0, caret);
+    const start = composer?.selectionStart ?? props.draft.length;
+    const end = Math.max(start, composer?.selectionEnd ?? start);
+    const before = props.draft.slice(0, start);
+    const after = props.draft.slice(end);
     const lead = before === "" || /\s$/.test(before) ? "" : " ";
-    const inserted = `${lead}${quoted} `;
-    props.onEdit(`${before}${inserted}${props.draft.slice(caret)}`);
+    const trail = after === "" || !/^\s/.test(after) ? " " : "";
+    const inserted = `${lead}${quoted}${trail}`;
+    props.onEdit(`${before}${inserted}${after}`);
     queueMicrotask(() => {
       composer?.focus();
       const settled = before.length + inserted.length;
@@ -401,6 +423,7 @@ export function createComposer(
     const started = visit();
     const edits = props.edits;
     if (!canSend()) return;
+    setDropNotice(null);
     // The reader joins the conversation at the foot again.
     onJoinFoot();
     props.onDraft("");
@@ -469,6 +492,7 @@ export function createComposer(
   }
 
   function pick(event: Event) {
+    setDropNotice(null);
     const input = event.currentTarget as HTMLInputElement;
     setAttachment(input.files?.[0] ?? null);
     // Clearing lets the same file be picked again after it is removed.
@@ -477,6 +501,7 @@ export function createComposer(
 
   function onPaste(event: ClipboardEvent) {
     if (blocked() || (!props.bot && !props.group) || props.submitting) return;
+    setDropNotice(null);
     const files = event.clipboardData?.files;
     const pasted = files && files.length > 0 ? files[0] : null;
     if (!pasted) return;

@@ -2429,6 +2429,104 @@ mod approval {
             "evicted tainted parent must fail closed on bound SSH recheck"
         );
     }
+
+    /// A daemon that manages workspaces serves the Bot its locked folder under
+    /// the live Workspace the Run pinned or the greeting reported; an older
+    /// daemon serves the Bot's identifier folder and must be judged that way.
+    #[tokio::test]
+    async fn a_read_grant_aligns_with_the_bots_locked_folder_and_live_workspace() {
+        let panel = panel_with("hosted", false, None).await;
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .bots
+                .get_mut(&panel.bot.id)
+                .expect("the Bot")
+                .workspace_dir = Some("Scout".to_owned());
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .workspace = "/srv/Recorded".to_owned();
+        }
+        // An explicit Ask rule sends the read through the read-grant check: a
+        // path inside the Bot's own folder is ordinary rule traffic, while a
+        // path outside it answers with the ReadGrant card.
+        let mut rule = ask("read_file", None, None);
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(panel.computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+        let report = neha::computer::ReadIsolationReport {
+            workspace: Some("/srv/Stale".to_owned()),
+            home: None,
+            toolchain: Vec::new(),
+            system: Vec::new(),
+            denied: Vec::new(),
+            case_insensitive: false,
+        };
+        let connect = |version: u32, report: neha::computer::ReadIsolationReport| {
+            let (frames, _outgoing) = tokio::sync::mpsc::channel(4);
+            panel.space.plane.links.connect_with_version(
+                panel.computer,
+                frames,
+                crate::computer_link::AccessCapabilities::SUPPORTED,
+                None,
+                Some(report),
+                crate::computer_link::ScreenDeclaration::default(),
+                version,
+                None,
+            );
+            panel
+                .space
+                .plane
+                .links
+                .link(panel.computer)
+                .expect("the live link")
+                .set_reported_workspace(Some("/srv/Live".to_owned()));
+        };
+        let reason = |path: &str| match panel.plan("read_file", json!({"path": path})) {
+            ApprovalPlan::Wait(card) => card.reason,
+            _ => panic!("{path}: expected an approval card"),
+        };
+
+        connect(
+            neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION,
+            report.clone(),
+        );
+        assert_eq!(
+            reason("/srv/Live/Scout/notes.txt"),
+            ApprovalReason::Rule,
+            "the live reported workspace and locked folder are the Bot's own"
+        );
+        assert_eq!(
+            reason("/srv/Live/other/notes.txt"),
+            ApprovalReason::ReadGrant,
+            "a read outside the Bot's folder raises its read grant"
+        );
+
+        connect(
+            neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION - 1,
+            report,
+        );
+        let id_folder = format!("/srv/Live/{}/notes.txt", panel.bot.id);
+        assert_eq!(
+            reason(&id_folder),
+            ApprovalReason::Rule,
+            "an older daemon serves the Bot's identifier folder"
+        );
+        assert_eq!(
+            reason("/srv/Live/Scout/notes.txt"),
+            ApprovalReason::ReadGrant,
+            "an older daemon does not serve the locked folder name"
+        );
+    }
 }
 
 mod resolution {

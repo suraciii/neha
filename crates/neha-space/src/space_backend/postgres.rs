@@ -81,10 +81,11 @@ async fn read_marker(
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dirs') AS used_bot_workspace_dirs \
            FROM space_cursors c WHERE c.space_id = $1 \
          ) \
-         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version FROM marker",
+         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version, used_bot_workspace_dirs FROM marker",
     )
     .bind(*space_id.as_uuid())
     .fetch_optional(&mut *transaction)
@@ -103,6 +104,10 @@ async fn read_marker(
     };
     let additive_projections_present =
         check_additive_projections_present(additive_cached, &mut *transaction).await?;
+    let used_bot_workspace_dirs: Option<String> = row.try_get("used_bot_workspace_dirs")?;
+    let used_bot_workspace_dirs = used_bot_workspace_dirs
+        .and_then(|value| serde_json::from_str(&value).ok())
+        .unwrap_or_default();
     Ok(Some(ProjectionMetadata {
         last_seq,
         floor_seq: floor_seq.unwrap_or(Seq::ZERO),
@@ -113,6 +118,7 @@ async fn read_marker(
         additive_projections_present,
         hot_projections: None,
         has_projection_rows: None,
+        used_bot_workspace_dirs,
     }))
 }
 
@@ -155,6 +161,7 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
         additive_projections_present: true,
         hot_projections: None,
         has_projection_rows: None,
+        used_bot_workspace_dirs: Vec::new(),
     };
     if offline_marker_seq(&metadata) != Some(last_seq) {
         return Ok(None);

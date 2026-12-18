@@ -143,7 +143,13 @@ function pairingFor(controller) {
 function computerWorkspaceFor(controller) {
   const origin = ctx.spaceOriginFor(controller.key);
   const saved = origin === null ? null : pairingWorkspace(ctx.binaryPath(), controller.configFile, origin);
-  return saved ?? controller.workspace;
+  if (saved !== null) return saved;
+  // A Local controller may be created before the Local Space's origin is
+  // known. Its fallback can depend on other Spaces' pairings, so derive it
+  // again instead of caching the unoccupied default from controller creation.
+  return controller.key === selection.LOCAL_KEY
+    ? ctx.localComputerWorkspace()
+    : controller.workspace;
 }
 
 function controllerDaemonLive(controller) {
@@ -948,6 +954,17 @@ function workspaceConflict(controller, workspace) {
   }
   for (const other of ctx.computerControllers.values()) {
     if (other === controller) continue;
+    // Only a paired or running controller owns its Workspace. An idle Space
+    // that was never paired must not block a legal directory.
+    let owned = ctx.controllerDaemonLive(other);
+    if (!owned) {
+      try {
+        owned = ctx.pairingFor(other) !== null;
+      } catch {
+        return true;
+      }
+    }
+    if (!owned) continue;
     if (pathsOverlap(workspace, ctx.computerWorkspaceFor(other))) return true;
   }
   return false;
@@ -961,31 +978,29 @@ function workspaceConflict(controller, workspace) {
  * `controller.daemon`, so a driver-install restart can be requested without
  * racing an earlier listener that already dropped the handle.
  */
-function startControllerDaemon(controller, spaceUrl) {
+async function startControllerDaemon(controller, spaceUrl) {
   const key = spaceKey(spaceUrl);
-  if (key === null) {
-    return Promise.reject(new Error("the Space address is not usable"));
-  }
-  let workspace;
-  try {
-    workspace = ctx.computerWorkspaceFor(controller);
-  } catch (error) {
-    return Promise.reject(error);
-  }
+  if (key === null) throw new Error("the Space address is not usable");
+  // A saved pairing owns its Workspace: the daemon reads computer.json itself
+  // and reports an unmounted drive when it tries to use it. This shell must
+  // not create the directory or pass a redundant --workspace.
+  const saved = ctx.pairingFor(controller);
+  const workspace = saved === null ? ctx.computerWorkspaceFor(controller) : saved.workspace;
   if (ctx.workspaceConflict(controller, workspace)) {
-    return Promise.reject(new Error("its Workspace overlaps another Space's"));
+    throw new Error("its Workspace overlaps another Space's");
   }
-  fs.mkdirSync(workspace, { recursive: true });
+  const args = ["computer", "run", "--space", key];
+  if (saved === null) {
+    // A pairing not written yet (a fresh default) is validated and created
+    // here inside this promise; a saved pairing leaves that to the daemon.
+    const unavailable = ctx.workspaceMountProblem?.(workspace) ?? null;
+    if (unavailable !== null) throw new Error(unavailable);
+    fs.mkdirSync(workspace, { recursive: true });
+    args.push("--workspace", workspace);
+  }
   let child;
   try {
-    const invocation = cliInvocation(ctx.binaryPath(), [
-      "computer",
-      "run",
-      "--space",
-      key,
-      "--workspace",
-      workspace,
-    ]);
+    const invocation = cliInvocation(ctx.binaryPath(), args);
     child = spawn(invocation.command, invocation.args, {
       env: {
         ...ctx.computerEnv(),
@@ -1002,7 +1017,7 @@ function startControllerDaemon(controller, spaceUrl) {
       windowsHide: true,
     });
   } catch (error) {
-    return Promise.reject(error);
+    throw error;
   }
   controller.daemon = child;
   controller.phase = "starting";
@@ -1341,11 +1356,15 @@ async function beginLocalComputerPairing(controller, origin, request) {
   // A repair keeps the Workspace the pairing table already saved for this
   // Space; a new pairing gets the default.
   const workspace = ctx.computerWorkspaceFor(controller);
-  fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
   if (!ctx.requestIsLive(request)) throw ctx.stalePairing();
   if (ctx.workspaceConflict(controller, workspace)) {
     throw new Error("this Space's Workspace would overlap another Space's");
   }
+  // Check the Workspace and its mount point before creating anything; a
+  // disconnected drive must not get a ghost directory.
+  const unavailable = ctx.workspaceMountProblem?.(workspace) ?? null;
+  if (unavailable !== null) throw new Error(unavailable);
+  fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
   controller.phase = "pairing";
   controller.status = "Offline";
   const session = {

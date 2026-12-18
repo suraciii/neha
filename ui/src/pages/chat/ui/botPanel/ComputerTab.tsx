@@ -296,13 +296,20 @@ export default function ComputerTab(props: ComputerTabProps) {
     folderPairedId() === props.computer()?.id;
   async function openFolder() {
     if (folderOpening()) return;
+    const bot = props.bot();
+    const computerId = props.computer()?.id ?? null;
     setFolderOpenError(null);
     setFolderOpening(true);
-    const result = await openLocalWorkspaceOnThisComputer(
-      props.bot().workspace_dir ?? props.bot().id,
-    );
+    const result = await openLocalWorkspaceOnThisComputer(bot.workspace_dir ?? bot.id);
     setFolderOpening(false);
-    if (!result.ok) setFolderOpenError(t("bot.computer.openFolderFailed"));
+    // A Bot or Computer switch while the shell worked must not put the old
+    // row's refusal on the new one.
+    if (props.bot().id !== bot.id || (props.computer()?.id ?? null) !== computerId) return;
+    if (result.ok) return;
+    // The shell's own sentence names the real cause, such as an unplugged
+    // drive; only a refusal without one falls back to the generic hint.
+    const reason = result.error?.trim() ?? "";
+    setFolderOpenError(reason !== "" ? reason : t("bot.computer.openFolderFailed"));
   }
   const sharingLabel = () => {
     const computer = props.computer();

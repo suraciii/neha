@@ -1261,15 +1261,27 @@ fn plan_approval_bound_with_taint(
     let grant_holds_denied = grant.as_ref().is_some_and(|(folder, _)| {
         crate::approval::folder_holds_denied(folder, read_isolation.as_ref(), style)
     });
+    // A daemon that manages workspaces serves the Bot its locked folder under
+    // the live Workspace the Run pinned or the greeting reported; an older one
+    // serves the Bot's identifier. Naming the wrong folder would raise or hide
+    // a card for a path the machine already allows.
+    let locked_folders = log
+        .links()
+        .channel_version(computer)
+        .is_none_or(|version| version >= neha::computer::WORKSPACE_MANAGEMENT_VERSION);
+    let bot_folder = if locked_folders {
+        bot.effective_workspace_dir().into_owned()
+    } else {
+        bot.id.to_string()
+    };
+    let workspace = crate::computer_access::run_workspace(state, &run, computer, Some(log.links()));
     let read = read_grant_for(ReadTarget {
         access: &access,
         cwd: log.cwd.as_deref(),
         call,
         style,
-        workspace: read_isolation
-            .as_ref()
-            .and_then(|isolation| isolation.workspace.as_deref()),
-        bot: &bot.id.to_string(),
+        workspace: workspace.as_deref(),
+        bot: &bot_folder,
         isolation: read_isolation.as_ref(),
     });
     if let ReadDecision::Refused(reason) = read {

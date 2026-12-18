@@ -83,6 +83,213 @@ async fn a_computer_reports_the_origin_its_commands_should_use() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_greeting_workspace_is_normalized_before_it_is_reported() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let fields = running.test_fields();
+    let links = fields.links;
+    let wait_link = |computer: Id| async move {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(link) = links.link(computer) {
+                return link;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the greeting published no link"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+
+    // Windows canonicalizes a directory with a verbatim prefix; the Space
+    // strips it and reports the drive-letter spelling.
+    let windows_token = machine_token_n(61);
+    let (computer, _) = paired_computer_with_token(&mut socket, &running, &windows_token).await;
+    let mut device = raw_computer(&running, &windows_token).await;
+    send_hello_with_report_workspace(
+        &mut device,
+        CHANNEL_VERSION,
+        &computer.to_string(),
+        r"\\?\C:\Users\Ada\Neha",
+        false,
+        AccessCapabilities {
+            grants: true,
+            full_access: true,
+            supports_cwd: true,
+            path_style: neha::folder::PathStyle::Windows,
+            sandboxed: false,
+        },
+        None,
+        None,
+    )
+    .await;
+    let link = wait_link(computer).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if link.reported_workspace().as_deref() == Some(r"C:\Users\Ada\Neha") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the verbatim greeting was not normalized: {:?}",
+            link.reported_workspace()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    // A root or UNC path is not a recorded workspace and is not reported: the
+    // view keeps the recorded Workspace instead.
+    for (seed, workspace, style, recorded) in [
+        (62, "/", neha::folder::PathStyle::Posix, MACHINE_WORKSPACE),
+        (
+            63,
+            r"\\server\share",
+            neha::folder::PathStyle::Windows,
+            MACHINE_WORKSPACE,
+        ),
+    ] {
+        let token = machine_token_n(seed);
+        let (computer, _) = paired_computer_with_token(&mut socket, &running, &token).await;
+        let mut device = raw_computer(&running, &token).await;
+        send_hello_with_report_workspace(
+            &mut device,
+            CHANNEL_VERSION,
+            &computer.to_string(),
+            workspace,
+            false,
+            AccessCapabilities {
+                grants: true,
+                full_access: true,
+                supports_cwd: true,
+                path_style: style,
+                sandboxed: false,
+            },
+            None,
+            None,
+        )
+        .await;
+        let link = wait_link(computer).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert_eq!(
+            link.reported_workspace(),
+            None,
+            "{workspace:?} must not be reported"
+        );
+        let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+        let shown = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|view| view["id"] == json!(computer))
+            .expect("the listed Computer");
+        assert_eq!(shown["workspace"], json!(recorded));
+    }
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_ticket_pairing_backfills_the_default_local_workspace() {
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
+    let existing = {
+        let state = running.test_fields().state.read().unwrap();
+        state
+            .computers
+            .values()
+            .find(|view| view.owner == owner && view.space && view.kind == "local")
+            .map(|view| (view.id, view.workspace.clone()))
+    };
+    let computer = match existing {
+        Some((computer, workspace)) => {
+            assert_eq!(
+                workspace, "",
+                "a default Local Computer starts with the empty placeholder"
+            );
+            computer
+        }
+        None => {
+            let computer = Id::new();
+            running
+                .append_for_test(neha_space::AppendRequest::new(
+                    Id::new(),
+                    "seed-default-local",
+                    vec![EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "",
+                            "name": "This computer",
+                            "sharing": "shared",
+                            "space": true,
+                        }),
+                    )],
+                ))
+                .await
+                .unwrap();
+            computer
+        }
+    };
+    let http = crate::server::http_client();
+    let issued: Value = http
+        .post(format!("{}/api/computer/ticket", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ticket = issued["ticket"].as_str().unwrap().to_owned();
+
+    // An invalid workspace is refused before the one-time ticket is claimed.
+    let refused = http
+        .post(format!("{}/api/computer/pair", running.url()))
+        .json(&json!({"ticket": ticket, "workspace": "/"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["code"], "invalid_argument");
+
+    // The same ticket still pairs, and the adopted default Local Computer
+    // records the workspace the machine reported (keeping its trailing space).
+    let paired = http
+        .post(format!("{}/api/computer/pair", running.url()))
+        .json(&json!({"ticket": ticket, "workspace": "/var/tmp/Neha "}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paired.status(), reqwest::StatusCode::OK);
+    let paired: Value = paired.json().await.unwrap();
+    assert_eq!(paired["computer"], json!(computer));
+    let recorded = running
+        .test_fields()
+        .state
+        .read()
+        .unwrap()
+        .computers
+        .get(&computer)
+        .unwrap()
+        .workspace
+        .clone();
+    assert_eq!(
+        recorded, "/var/tmp/Neha ",
+        "the default Local Computer adopts the paired workspace"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_new_computer_declares_no_access_until_it_greets() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;

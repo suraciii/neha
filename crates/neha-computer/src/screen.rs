@@ -958,6 +958,7 @@ impl Desktops {
     pub(crate) async fn perform_browser(
         &self,
         bot: &str,
+        bot_folder: Option<&str>,
         command: &crate::screen_driver::ScreenCommand,
     ) -> Result<crate::screen_backend::ScreenOutput, String> {
         for attempt in 0..2 {
@@ -1008,7 +1009,7 @@ impl Desktops {
             if stale {
                 session.invalidate_snapshot();
             }
-            return crate::browser::perform(&mut session, bot, &self.root, command)
+            return crate::browser::perform(&mut session, bot, bot_folder, &self.root, command)
                 .await
                 .map(crate::screen_backend::ScreenOutput::Text);
         }
@@ -2529,6 +2530,7 @@ pub(crate) mod tests {
         let failed = crate::browser::perform(
             &mut dead,
             "bot-1",
+            None,
             root.path(),
             &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
         )
@@ -2547,6 +2549,7 @@ pub(crate) mod tests {
         let restarted = desktops
             .perform_browser(
                 "bot-1",
+                None,
                 &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
             )
             .await

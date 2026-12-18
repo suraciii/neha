@@ -1145,13 +1145,15 @@ pub async fn read_projection_metadata(
         .where_space()
         .push(
             "key IN ('projection_seq', 'hot_state_manifest_version', \
-             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor')",
+             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor', \
+             'used_bot_workspace_dirs')",
         );
     let mut projection_seq = None;
     let mut manifest_version = None;
     let mut max_authority_kind_version = None;
     let mut floor_seq = Seq::ZERO;
     let mut rebuild_cursor = None;
+    let mut used_bot_workspace_dirs = Vec::new();
     for row in exec.fetch_all(marker_q).await? {
         let key = row.get_str("key")?;
         let value = row.get_str("value")?;
@@ -1161,6 +1163,10 @@ pub async fn read_projection_metadata(
             "max_authority_kind_version" => max_authority_kind_version = Some(value),
             "floor_seq" => floor_seq = parse_meta_seq(&value, "floor_seq")?,
             "rebuild_cursor" => rebuild_cursor = Some(parse_meta_seq(&value, "rebuild_cursor")?),
+            "used_bot_workspace_dirs" => {
+                used_bot_workspace_dirs = serde_json::from_str(&value)
+                    .map_err(|_| corrupt("used_bot_workspace_dirs is not a folder list"))?;
+            }
             _ => unreachable!("marker query returned an unknown key"),
         }
     }
@@ -1208,6 +1214,7 @@ pub async fn read_projection_metadata(
         additive_projections_present,
         hot_projections: None,
         has_projection_rows: None,
+        used_bot_workspace_dirs,
     };
 
     if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
@@ -1336,6 +1343,7 @@ pub async fn finalize_rebuild_in_tx(
         .await?;
     }
     writer::write_marker(exec, last_seq).await?;
+    writer::write_used_bot_workspace_dirs(exec, &state.used_bot_workspace_dirs).await?;
     auxiliary::clear_rebuild_cursor(exec).await?;
     Ok(())
 }

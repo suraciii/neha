@@ -2483,6 +2483,10 @@ async fn an_owner_shares_a_bot_and_a_member_uses_it() {
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(shown.contains("sharing: owner only"), "{shown}");
     assert!(shown.contains("full access: off"), "{shown}");
+    assert!(
+        shown.contains("Workspace: "),
+        "the owner sees the Bot's Workspace:\n{shown}"
+    );
     let access = run(&home, &credential, &["bot", "access", &bot]);
     assert!(access.contains("full access: off"), "{access}");
 
@@ -2512,6 +2516,10 @@ async fn an_owner_shares_a_bot_and_a_member_uses_it() {
     let member_show = run(&home, &member_credential, &["bot", "show", &bot]);
     assert!(member_show.contains("sharing: Eve"), "{member_show}");
     assert!(member_show.contains("Chat: -"), "{member_show}");
+    assert!(
+        !member_show.contains("Workspace:"),
+        "another User's redacted Computer shows no Workspace line:\n{member_show}"
+    );
     // The member never reads the owner's file access as fact.
     assert!(
         member_show.contains("file access: the owner's"),

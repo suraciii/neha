@@ -187,6 +187,29 @@ pub fn home_computer(run: &RunView, bot: &BotView) -> Id {
     run.computer.unwrap_or(bot.computer)
 }
 
+/// Returns the working directory a Run's Computer serves.
+///
+/// The directory the Run pinned when it started wins, so a mid-Run change to
+/// the machine's workspace cannot move the path a prompt or approval card
+/// names. The directory the live greeting reported comes next, and the
+/// recorded Workspace last.
+pub fn run_workspace(
+    state: &State,
+    run: &RunView,
+    computer: Id,
+    links: Option<&dyn BotLinksPort>,
+) -> Option<String> {
+    let view = state.computers.get(&computer)?;
+    links
+        .and_then(|links| {
+            links
+                .run_workspace(run.id, computer)
+                .or_else(|| links.reported_workspace(computer))
+        })
+        .filter(|workspace| !workspace.trim().is_empty())
+        .or_else(|| (!view.workspace.trim().is_empty()).then(|| view.workspace.clone()))
+}
+
 /// Returns why the acting User may not use a Computer's local MCP server.
 ///
 /// The same conditions hold before a card is written, when an answered card

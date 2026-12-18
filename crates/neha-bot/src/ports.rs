@@ -188,6 +188,21 @@ pub trait BotLinksPort: Send + Sync {
         let _ = computer;
         None
     }
+    /// Returns the Local Computer working directory a Run pinned when it
+    /// started, while this Space process still knows it.
+    ///
+    /// A Run's actions keep the directory pinned at its start, so a prompt or
+    /// approval card rebuilt mid-Run names that same directory.
+    fn run_workspace(&self, run: Id, computer: Id) -> Option<String> {
+        let _ = (run, computer);
+        None
+    }
+    /// Returns the working directory a Computer reported when it last greeted
+    /// this Space process.
+    fn reported_workspace(&self, computer: Id) -> Option<String> {
+        let _ = computer;
+        None
+    }
     /// Returns whether this Space runs Worker-backed Hosted Computers.
     fn hosted_workers(&self) -> bool;
     /// Returns the channel version a Computer last reported.

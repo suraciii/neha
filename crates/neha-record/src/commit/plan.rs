@@ -110,6 +110,11 @@ pub struct CommitPlan {
     wakeup_affected: bool,
     next_wakeup_at: Option<Timestamp>,
     routing_meta: Option<Arc<CommitRoutingMeta>>,
+    /// The Bot folder names reserved after this batch, including folders of
+    /// Bots deleted by an earlier event. The SQL layer writes the set beside
+    /// the projection marker so a cold open keeps them without a schema
+    /// migration.
+    used_bot_workspace_dirs: std::collections::BTreeSet<String>,
 }
 
 struct PlanProjectionBase<'a> {
@@ -398,6 +403,8 @@ impl CommitPlan {
             .as_ref()
             .unwrap_or(wakeup)
             .next_wakeup_at(&overlay, now);
+        let used_bot_workspace_dirs =
+            crate::state::StateCollections::used_bot_workspace_dirs(&overlay);
         let state_delta = overlay.into_delta();
         let routing_meta = capture_routing_meta(base, preloaded.as_ref(), &state_delta, &events);
         let run_scopes = crate::projection::run_scopes(&base.chats, &events).map_err(|error| {
@@ -441,6 +448,7 @@ impl CommitPlan {
             wakeup_affected,
             next_wakeup_at,
             routing_meta,
+            used_bot_workspace_dirs,
         })
     }
 
@@ -481,6 +489,11 @@ impl CommitPlan {
     /// commit touched or referenced any Run, Approval, Question, or Vault request.
     pub fn routing_meta(&self) -> Option<Arc<CommitRoutingMeta>> {
         self.routing_meta.clone()
+    }
+
+    /// Returns the Bot folder names reserved after this batch.
+    pub fn used_bot_workspace_dirs(&self) -> &std::collections::BTreeSet<String> {
+        &self.used_bot_workspace_dirs
     }
 
     /// Applies a validated plan after COMMIT and replaces the wakeup cache.

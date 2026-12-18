@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Commands, Computer } from "@/shared/api";
 import { setLocale, t, useCatalogs } from "@/shared/i18n";
@@ -118,14 +118,15 @@ const grantedBot: Bot = {
 function renderTab(
   shown: Bot,
   computers: Computer[] = [home, laptop, hosted],
-  options: { onOpenApprovals?: () => void } = {},
+  options: { onOpenApprovals?: () => void; bot?: () => Bot } = {},
 ) {
   const command = vi.fn(async () => ({}));
   const commands = { command } as unknown as Commands;
+  const currentBot = () => options.bot?.() ?? shown;
   const view = render(() => (
     <ComputerTab
-      computer={() => computers.find((known) => known.id === shown.computer) ?? null}
-      bot={() => shown}
+      computer={() => computers.find((known) => known.id === currentBot().computer) ?? null}
+      bot={currentBot}
       commands={commands}
       computers={() => computers}
       isOwner={() => true}
@@ -440,10 +441,12 @@ describe("ComputerTab native Local Computer", () => {
     cleanup();
 
     // A failure stays on the row as a calm sentence.
-    const openLocalWorkspace = vi.fn(async () => ({
-      ok: false,
-      error: "drive E: is not connected",
-    }));
+    const openLocalWorkspace = vi.fn(
+      async (): Promise<{ ok: boolean; error?: string }> => ({
+        ok: false,
+        error: "drive E: is not connected",
+      }),
+    );
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: {
@@ -457,6 +460,12 @@ describe("ComputerTab native Local Computer", () => {
       failed.view.getByRole<HTMLButtonElement>("button", { name: "Open folder" }),
     );
     fireEvent.click(open);
+    await waitFor(() => expect(failed.view.getByText("drive E: is not connected")).toBeTruthy());
+    await waitFor(() => expect(open.disabled).toBe(false));
+
+    // A refusal without a sentence falls back to the calm generic hint.
+    openLocalWorkspace.mockResolvedValueOnce({ ok: false });
+    fireEvent.click(open);
     await waitFor(() =>
       expect(
         failed.view.getByText(
@@ -464,6 +473,39 @@ describe("ComputerTab native Local Computer", () => {
         ),
       ).toBeTruthy(),
     );
+  });
+
+  it("does not put an old Bot's folder refusal on the next Bot", async () => {
+    let answer: (value: { ok: boolean; error?: string }) => void = () => {};
+    const openLocalWorkspace = vi.fn(
+      () =>
+        new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId: async (candidate?: string) => (candidate === "p1" ? "p1" : null),
+        openLocalWorkspace,
+      },
+    });
+    const [shown, setShown] = createSignal<Bot>({ ...bot, workspace_dir: "tickets" });
+    const { view } = renderTab(shown(), [nativeHome()], { bot: shown });
+    const open = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Open folder" }),
+    );
+    fireEvent.click(open);
+    await waitFor(() => expect(openLocalWorkspace).toHaveBeenCalledWith("tickets"));
+
+    // The reader switches Bots while the shell still works on the old folder.
+    flush(() => setShown({ ...bot, id: "b2", name: "Other", workspace_dir: "other" }));
+    answer({ ok: false, error: "drive E: is not connected" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(view.queryByText("drive E: is not connected")).toBeNull();
+    expect(view.container.textContent).toContain("/work/other");
   });
 
   it("joins a Windows Computer's Workspace with its own separator", () => {

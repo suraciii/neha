@@ -263,6 +263,7 @@ impl SqliteSpaceBackend {
         let mut max_authority_kind_version = None;
         let mut space_scope = None;
         let mut min_reader_version = None;
+        let mut used_bot_workspace_dirs = Vec::new();
         for row in rows {
             let key: String = row.try_get("key")?;
             let value: String = row.try_get("value")?;
@@ -285,6 +286,9 @@ impl SqliteSpaceBackend {
                 "max_authority_kind_version" => max_authority_kind_version = Some(value),
                 "space_scope" => space_scope = Some(value),
                 "min_reader_version" => min_reader_version = Some(value),
+                "used_bot_workspace_dirs" => {
+                    used_bot_workspace_dirs = serde_json::from_str(&value).unwrap_or_default();
+                }
                 _ => {}
             }
         }
@@ -317,6 +321,7 @@ impl SqliteSpaceBackend {
             additive_projections_present,
             hot_projections: None,
             has_projection_rows: None,
+            used_bot_workspace_dirs,
         }))
     }
 

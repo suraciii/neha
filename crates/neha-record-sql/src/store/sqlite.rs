@@ -3040,6 +3040,11 @@ async fn catch_up_projections(
             .await?;
         crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), cursor)
             .await?;
+        crate::projection::writer::write_used_bot_workspace_dirs(
+            &mut DbExec::Sqlite(&mut transaction),
+            plan.used_bot_workspace_dirs(),
+        )
+        .await?;
         transaction.commit().await.map_err(|error| {
             SqlError::CommitUnknown(format!("SQLite catch-up batch failed: {error}"))
         })?;
@@ -3060,6 +3065,11 @@ async fn catch_up_projections(
             .await?;
         crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), last)
             .await?;
+        crate::projection::writer::write_used_bot_workspace_dirs(
+            &mut DbExec::Sqlite(&mut transaction),
+            &state.used_bot_workspace_dirs,
+        )
+        .await?;
         transaction.commit().await.map_err(|error| {
             SqlError::CommitUnknown(format!("SQLite catch-up marker failed: {error}"))
         })?;

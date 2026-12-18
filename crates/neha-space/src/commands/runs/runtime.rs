@@ -3613,8 +3613,9 @@ impl RedactingRuntime<'_> {
             .unwrap_or_default()
             .saturating_add(crate::remote::TIMEOUT_GRACE);
         let hosted = kind == "hosted";
-        let pinned_workspace = super::computer::pinned_workspace(
-            plane.links.as_ref(),
+        let pinned_workspace = super::computer::pinned_workspace_for_run(
+            plane,
+            self.run,
             computer,
             &kind,
             &recorded_workspace,

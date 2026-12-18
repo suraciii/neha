@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import { findFlatRules } from "@/test/cssAudit";
 import { fileOf } from "@/test/fakeSpace";
 import FileCard from "./FileCard";
 
@@ -216,31 +217,166 @@ describe("FileCard on the desktop shell", () => {
     const shell = desktopShell();
     const view = renderCard(fileOf({ name: "report.pdf", media_type: "application/pdf" }));
     expect(view.container.querySelector("a[download]")).toBeNull();
-    fireEvent.click(view.getByRole("button", { name: "Open" }));
+    fireEvent.click(view.getByRole("button", { name: "Open report.pdf" }));
     await waitFor(() => expect(shell.openSpaceFile).toHaveBeenCalledWith("f1", "report.pdf"));
     expect(view.container.querySelector('[role="status"]')).toBeNull();
 
-    fireEvent.click(view.getByRole("button", { name: "Save as…" }));
+    const save = view.getByRole("button", { name: "Save report.pdf as…" }) as HTMLButtonElement;
+    // The open action's busy lock must lift before the side control takes a
+    // press, so the case waits for the controls to rest again.
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
     await waitFor(() => expect(shell.saveSpaceFileAs).toHaveBeenCalledWith("f1", "report.pdf"));
   });
 
   it("says so quietly when the shell revealed an executable instead", async () => {
     desktopShell({ open: { ok: true, revealed: true } });
     const view = renderCard(fileOf({ name: "tool.sh", media_type: "application/x-sh" }));
-    fireEvent.click(view.getByRole("button", { name: "Open" }));
+    fireEvent.click(view.getByRole("button", { name: "Open tool.sh" }));
     await waitFor(() =>
       expect(view.container.textContent).toContain("Showed the file in the file manager"),
     );
     expect(view.container.querySelector('[role="status"]')).not.toBeNull();
   });
 
-  it("keeps a refused open quiet", async () => {
+  it("says what a refused open ran into", async () => {
     desktopShell({ open: { ok: false, error: "the disk is not connected" } });
     const view = renderCard(fileOf({ name: "tool.sh", media_type: "application/x-sh" }));
-    fireEvent.click(view.getByRole("button", { name: "Open" }));
-    await waitFor(() => expect(view.container.textContent).toContain("tool.sh"));
+    fireEvent.click(view.getByRole("button", { name: "Open tool.sh" }));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Couldn't open this file: the disk is not connected",
+      ),
+    );
+    expect(view.container.querySelector('[role="status"]')).not.toBeNull();
+  });
+
+  it("keeps a dismissed save dialog quiet", async () => {
+    const shell = desktopShell({ save: { ok: true, canceled: true } });
+    const view = renderCard(fileOf({ name: "report.pdf", media_type: "application/pdf" }));
+    fireEvent.click(view.getByRole("button", { name: "Save report.pdf as…" }));
+    await waitFor(() => expect(shell.saveSpaceFileAs).toHaveBeenCalledTimes(1));
     expect(view.container.querySelector('[role="status"]')).toBeNull();
-    expect(view.container.textContent).not.toContain("Showed the file");
+  });
+
+  it("a late answer from the previous File cannot unlock or speak for the next one", async () => {
+    let releaseOld: (() => void) | undefined;
+    let releaseNext: (() => void) | undefined;
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseOld = () => resolve({ ok: false, error: "the old file failed" });
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseNext = () => resolve({ ok: true });
+            }),
+        ),
+      saveSpaceFileAs: vi.fn(async () => ({ ok: true })),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    const first = fileOf({ id: "f1", name: "tool.sh", media_type: "application/x-sh" });
+    const second = fileOf({ id: "f2", name: "next.pdf", media_type: "application/pdf" });
+    const [shown, setShown] = createSignal(first);
+    const view = render(() => <FileCard id={shown().id} file={shown()} />);
+
+    fireEvent.click(view.getByRole("button", { name: "Open tool.sh" }));
+    await waitFor(() =>
+      expect(
+        (view.getByRole("button", { name: "Open tool.sh" }) as HTMLButtonElement).disabled,
+      ).toBe(true),
+    );
+    setShown(second);
+    const next = () => view.getByRole("button", { name: "Open next.pdf" }) as HTMLButtonElement;
+    await waitFor(() => expect(next().disabled).toBe(false));
+    fireEvent.click(next());
+    await waitFor(() => expect(next().disabled).toBe(true));
+
+    releaseOld?.();
+    await flush();
+    expect(next().disabled, "the old answer must not unlock the next action").toBe(true);
+    expect(view.container.textContent).not.toContain("the old file failed");
+
+    releaseNext?.();
+    await waitFor(() => expect(next().disabled).toBe(false));
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("a late answer from the previous File cannot unlock the lightbox's next File", async () => {
+    let releaseOld: (() => void) | undefined;
+    let releaseNext: (() => void) | undefined;
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseOld = () => resolve({ ok: false, error: "the old lightbox failed" });
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseNext = () => resolve({ ok: true });
+            }),
+        ),
+      saveSpaceFileAs: vi.fn(async () => ({ ok: true })),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    const first = image();
+    const second = fileOf({ id: "f2", name: "next.png", media_type: "image/png", size: 100 });
+    const [shown, setShown] = createSignal(first);
+    const view = render(() => <FileCard id={shown().id} file={shown()} />);
+    openLightbox(view);
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open photo.png" }));
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole("button", { name: "Open photo.png" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true),
+    );
+    setShown(second);
+    const next = () =>
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Open next.png",
+      }) as HTMLButtonElement;
+    await waitFor(() => expect(next().disabled).toBe(false));
+    fireEvent.click(next());
+    await waitFor(() => expect(next().disabled).toBe(true));
+
+    releaseOld?.();
+    await flush();
+    expect(next().disabled, "the old lightbox answer must not unlock the next action").toBe(true);
+    expect(screen.getByRole("dialog").textContent).not.toContain("the old lightbox failed");
+
+    releaseNext?.();
+    await waitFor(() => expect(next().disabled).toBe(false));
+    expect(screen.getByRole("dialog").textContent).not.toContain("the old lightbox failed");
+  });
+
+  it("a second press while the shell works cannot stack a second action", async () => {
+    let release: (() => void) | undefined;
+    const shell = desktopShell({
+      open: new Promise<unknown>((resolve) => {
+        release = () => resolve({ ok: true });
+      }),
+    });
+    const view = renderCard(fileOf({ name: "tool.sh", media_type: "application/x-sh" }));
+    const open = view.getByRole("button", { name: "Open tool.sh" }) as HTMLButtonElement;
+    fireEvent.click(open);
+    await waitFor(() => expect(open.disabled).toBe(true));
+    fireEvent.click(open);
+    release?.();
+    await waitFor(() => expect(open.disabled).toBe(false));
+    expect(shell.openSpaceFile).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the preview and adds the actions to the image card", async () => {
@@ -250,7 +386,7 @@ describe("FileCard on the desktop shell", () => {
       "/api/files/f1?inline=1",
     );
     expect(view.container.querySelector("a[download]")).toBeNull();
-    fireEvent.click(view.getByRole("button", { name: "Save as…" }));
+    fireEvent.click(view.getByRole("button", { name: "Save photo.png as…" }));
     await waitFor(() => expect(view.container.textContent).toContain("photo.png"));
     expect(view.container.querySelector('[role="status"]')).toBeNull();
 
@@ -258,11 +394,32 @@ describe("FileCard on the desktop shell", () => {
     openLightbox(view);
     const dialog = await waitFor(() => screen.getByRole("dialog"));
     expect(dialog.querySelector("a[download]")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open photo.png" }));
     await waitFor(() =>
-      expect(within(dialog).getByRole("button", { name: "Save as…" })).toBeTruthy(),
+      expect(within(dialog).getByRole("button", { name: "Save photo.png as…" })).toBeTruthy(),
     );
     // A plain open leaves no note; only a revealed executable does.
     expect(dialog.textContent).not.toContain("Showed the file");
+  });
+
+  it("the desktop viewport hands the hidden actions a press", () => {
+    // The floating details panel ignores the pointer until the card is
+    // hovered or keyed into; the rule must name the desktop actions, not just
+    // the browser's download link, or every press falls through to the
+    // preview underneath and opens the lightbox instead.
+    const rules = findFlatRules(/\.file-card__actions$/, {
+      path: "shared/ui/PageViewer/PageViewer.css",
+      media: /hover: hover/,
+    });
+    for (const arm of [":hover", ":focus-within"]) {
+      const rule = rules.find((entry) => entry.selectors.some((one) => one.includes(arm)));
+      expect(rule).toBeTruthy();
+      expect(
+        rule?.declarations.some(
+          (declaration) => declaration.prop === "pointer-events" && declaration.value === "auto",
+        ),
+        `${arm} grants pointer-events: auto`,
+      ).toBe(true);
+    }
   });
 });

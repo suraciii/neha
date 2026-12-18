@@ -285,25 +285,76 @@ async fn serve_space_with_restarts(
 ///
 /// The hook captures the pairing directory this daemon read at startup and the
 /// Space it serves, so a change writes the same table the daemon was launched
-/// from and cannot touch another Space's record.
+/// from and cannot touch another Space's record. Its check runs before the
+/// daemon creates anything, so a candidate overlapping another Space's
+/// Workspace or a protected directory is refused without an empty directory
+/// left behind.
 fn workspace_store(pairing_directory: &Path, space_key: &str) -> daemon::WorkspaceStore {
+    workspace_store_for(pairing_directory, space_key, config_directory)
+}
+
+/// Builds the daemon hooks with a known configuration-directory resolver.
+fn workspace_store_for<F>(
+    pairing_directory: &Path,
+    space_key: &str,
+    current_configuration_directory: F,
+) -> daemon::WorkspaceStore
+where
+    F: Fn() -> Result<PathBuf> + Send + Sync + 'static,
+{
+    let current: Arc<dyn Fn() -> Result<PathBuf> + Send + Sync> =
+        Arc::new(current_configuration_directory);
     let directory = pairing_directory.to_path_buf();
     let space_key = space_key.to_owned();
-    Arc::new(move |candidate: &Path| {
-        // The daemon resolved its pairing table once at startup. If the
-        // environment now names another directory, refuse rather than write a
-        // table the running daemon is not serving.
-        match config_directory() {
-            Ok(current) if current == directory => {}
-            _ => {
-                return Err(
-                    "the Computer's configuration directory changed; restart `neha computer run`"
-                        .to_owned(),
-                );
-            }
-        }
-        pairing::persist_workspace(&space_key, candidate).map_err(|error| format!("{error:#}"))
-    })
+    let check_directory = directory.clone();
+    let check_key = space_key.clone();
+    let check_current = Arc::clone(&current);
+    daemon::workspace_store_with_check(
+        move |candidate: &Path| {
+            ensure_configuration_directory(&check_directory, check_current.as_ref())?;
+            check_workspace_candidate(&check_directory, &check_key, candidate)
+        },
+        move |candidate: &Path| {
+            ensure_configuration_directory(&directory, current.as_ref())?;
+            pairing::persist_workspace(&space_key, candidate).map_err(|error| format!("{error:#}"))
+        },
+    )
+}
+
+/// Refuses a change once this process no longer resolves the pairing
+/// directory the daemon read at startup.
+fn ensure_configuration_directory(
+    pairing_directory: &Path,
+    current_configuration_directory: &dyn Fn() -> Result<PathBuf>,
+) -> Result<(), String> {
+    match current_configuration_directory() {
+        Ok(current) if current == pairing_directory => Ok(()),
+        _ => Err(
+            "the Computer's configuration directory changed; restart `neha computer run`"
+                .to_owned(),
+        ),
+    }
+}
+
+/// Refuses a candidate working directory before the daemon creates it.
+///
+/// The candidate may not exist yet. It must stay clear of every other Space's
+/// Workspace on this machine and of every protected directory.
+fn check_workspace_candidate(
+    pairing_directory: &Path,
+    space_key: &str,
+    candidate: &Path,
+) -> Result<(), String> {
+    let pairings = Pairings::load_from(&pairing::config_path_in(pairing_directory))
+        .map_err(|error| format!("{error:#}"))?;
+    let others: Vec<PathBuf> = pairings
+        .spaces()
+        .iter()
+        .filter(|saved| saved.space_key != space_key)
+        .map(|saved| saved.workspace.clone())
+        .collect();
+    pairing::refuse_workspace_among(pairing_directory, &others, candidate)
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// Runs one Space's daemon, starting it again with exponential backoff after a
@@ -1259,6 +1310,95 @@ mod tests {
         assert!(!second.claim("https://b.example.com"));
         first.release("https://a.example.com");
         assert!(second.claim("https://b.example.com"));
+    }
+
+    /// Writes a pairing table with the named Spaces and their Workspaces.
+    fn write_pairing_table(pairing_directory: &Path, spaces: &[(&str, &Path)]) {
+        std::fs::create_dir_all(pairing_directory).unwrap();
+        let entries: Vec<serde_json::Value> = spaces
+            .iter()
+            .enumerate()
+            .map(|(index, (url, workspace))| {
+                serde_json::json!({
+                    "space_key": url,
+                    "space_url": url,
+                    "computer": format!("01890a5d-ac96-774b-bcce-b302099a805{}", index + 7),
+                    "token": format!("machine-token-{index}"),
+                    "workspace": workspace,
+                })
+            })
+            .collect();
+        std::fs::write(
+            pairing::config_path_in(pairing_directory),
+            serde_json::json!({ "version": 2, "spaces": entries }).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_workspace_check_refuses_another_spaces_workspace_before_creation() {
+        let directory = tempfile::tempdir().unwrap();
+        let pairing_directory = directory.path().join("pairing");
+        let first = directory.path().join("spaces/first");
+        let second = directory.path().join("spaces/second");
+        write_pairing_table(
+            &pairing_directory,
+            &[
+                ("https://a.example.com", &first),
+                ("https://b.example.com", &second),
+            ],
+        );
+        let expected = pairing_directory.clone();
+        let store = workspace_store_for(&pairing_directory, "https://a.example.com", move || {
+            Ok(expected.clone())
+        });
+
+        // A candidate inside another Space's Workspace is refused before the
+        // daemon creates anything.
+        let nested = second.join("nested");
+        let error = store.check(&nested).unwrap_err();
+        assert!(error.contains("another Space's workspace"), "{error}");
+        assert!(!nested.exists(), "the check creates no directory");
+
+        // A candidate clear of every paired Workspace passes.
+        let moved = directory.path().join("spaces/moved");
+        store.check(&moved).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_check_passes_when_the_space_is_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let pairing_directory = directory.path().join("pairing");
+        let only = directory.path().join("spaces/only");
+        write_pairing_table(&pairing_directory, &[("https://a.example.com", &only)]);
+        let expected = pairing_directory.clone();
+        let store = workspace_store_for(&pairing_directory, "https://a.example.com", move || {
+            Ok(expected.clone())
+        });
+
+        store.check(&directory.path().join("spaces/moved")).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_check_refuses_a_changed_configuration_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let pairing_directory = directory.path().join("pairing");
+        let elsewhere = directory.path().join("elsewhere");
+        std::fs::create_dir_all(&pairing_directory).unwrap();
+        let store = workspace_store_for(&pairing_directory, "https://a.example.com", move || {
+            Ok(elsewhere.clone())
+        });
+        let candidate = directory.path().join("workspace");
+        let error = store.check(&candidate).unwrap_err();
+        assert!(error.contains("configuration directory changed"), "{error}");
+        let error = store.persist(&candidate).unwrap_err();
+        assert!(error.contains("configuration directory changed"), "{error}");
+
+        // The production store compares against this process's resolved
+        // configuration directory, which no temporary directory names.
+        let store = workspace_store(&pairing_directory, "https://a.example.com");
+        let error = store.check(&candidate).unwrap_err();
+        assert!(error.contains("configuration directory changed"), "{error}");
     }
 
     fn saved_config(key: &str, url: &str, computer: &str, workspace: &Path) -> Config {

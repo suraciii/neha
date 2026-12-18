@@ -1709,9 +1709,10 @@ pub struct ReadTarget<'a> {
     pub cwd: Option<&'a str>,
     pub call: &'a LoopCall,
     pub style: PathStyle,
-    /// The Computer Workspace root the greeting reported.
+    /// The Computer Workspace root the Run pinned or the greeting reported.
     pub workspace: Option<&'a str>,
-    /// The Bot whose folder sits under that root.
+    /// The Bot's folder name under that root: its locked folder name on a
+    /// daemon that manages workspaces, or its identifier on an older one.
     pub bot: &'a str,
     /// The read allowlist the Computer reported; `None` means it reads the
     /// whole machine and the Space asks nothing.

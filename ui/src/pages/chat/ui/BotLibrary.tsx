@@ -23,10 +23,10 @@ import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
-import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import PageViewer from "@/shared/ui/PageViewer";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import "./BotLibrary.css";
 import {
   fileDownloadUrl,
   filterLibrary,
@@ -76,8 +76,11 @@ export default function BotLibrary(props: BotLibraryProps) {
   const [filter, setFilter] = createSignal<LibraryFilter>("all");
   const [pins, setPins] = createSignal<ReadonlySet<string>>(new Set());
   // What the shell said about the last File action, when it has something to
-  // say: only a revealed executable leaves one quiet line.
+  // say: a revealed executable, or a failure it could explain.
   const [fileNotice, setFileNotice] = createSignal<string | null>(null);
+  // The File whose shell action is in flight. While one runs, its row's
+  // controls rest, so a second press cannot stack a second dialog.
+  const [busyFile, setBusyFile] = createSignal<string | null>(null);
   // A filter the current Deployment no longer offers falls back to All.
   createEffect(
     () => [props.soloLocal, filter()] as const,
@@ -88,6 +91,9 @@ export default function BotLibrary(props: BotLibraryProps) {
   // The newest read this Library asked for. A read that answers about a Bot or
   // a record the Library has moved past is dropped.
   let generation = 0;
+  // The File action whose shell answer may still write this Library. A Bot
+  // switch bumps it so a late answer cannot unlock or speak for the next Bot.
+  let actionGeneration = 0;
   // The Bot the Library currently shows, so opening another Bot starts from its
   // own pins and its own rows. The first effect run is what reads the pins.
   let shownBot: string | null = null;
@@ -105,9 +111,12 @@ export default function BotLibrary(props: BotLibraryProps) {
     ({ bot, commands }) => {
       if (bot !== shownBot) {
         shownBot = bot;
+        actionGeneration += 1;
         setOpenPage(null);
         setAnswer(null);
         setFilter("all");
+        setFileNotice(null);
+        setBusyFile(null);
         setPins(untrack(() => readPins(pinStorageKey(props.account.id, bot))));
       }
       void load(bot, commands);
@@ -247,44 +256,79 @@ export default function BotLibrary(props: BotLibraryProps) {
   }
 
   // The shell opens the File, or reveals an executable kind in the file
-  // manager instead of running it. A refusal and a dismissed save dialog stay
-  // quiet, so a Library row never grows an error of its own.
+  // manager instead of running it, saying so in one quiet line. A failure
+  // says what went wrong in the shell's own words; a dismissed save dialog
+  // leaves the Library as it was.
   async function openFile(file: FileSummary) {
-    if (!desktopFiles()) return;
+    if (!desktopFiles() || busyFile() !== null) return;
+    const generation = ++actionGeneration;
+    setBusyFile(file.id);
     setFileNotice(null);
-    const answer = await openSpaceFileInDesktop(file.id, file.name);
-    if (answer.revealed) setFileNotice(t("file.revealed"));
+    try {
+      const answer = await openSpaceFileInDesktop(file.id, file.name);
+      if (generation !== actionGeneration) return;
+      if (answer.ok === false) {
+        setFileNotice(
+          answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      } else if (answer.revealed) {
+        setFileNotice(t("file.revealed"));
+      }
+    } finally {
+      if (generation === actionGeneration) setBusyFile(null);
+    }
   }
 
   async function saveFileAs(file: FileSummary) {
-    if (!desktopFiles()) return;
+    if (!desktopFiles() || busyFile() !== null) return;
+    const generation = ++actionGeneration;
+    setBusyFile(file.id);
     setFileNotice(null);
-    await saveSpaceFileAsInDesktop(file.id, file.name);
+    try {
+      const answer = await saveSpaceFileAsInDesktop(file.id, file.name);
+      if (generation !== actionGeneration) return;
+      if (answer.ok === false && !answer.canceled) {
+        setFileNotice(
+          answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      }
+    } finally {
+      if (generation === actionGeneration) setBusyFile(null);
+    }
   }
 
   function fileRow(file: FileSummary) {
     if (desktopFiles()) {
       return (
         <div class="bot-library__item" data-library-file={file.id}>
-          <span class="bot-library__glyph">
-            <Icon name="file" size="sm" />
-          </span>
-          <span class="bot-library__text">
-            <span class="bot-library__name">{file.name}</span>
-            <span class="bot-library__meta">
-              <span>{formatBytes(file.size)}</span>
-              <span class="bot-library__dot" aria-hidden="true">
-                ·
-              </span>
-              <span>{`${dayLabel(file.at, locale())} · ${timeOfDay(file.at)}`}</span>
+          <button
+            class="bot-library__open"
+            type="button"
+            aria-label={t("file.openNamed", { name: file.name })}
+            disabled={busyFile() !== null}
+            onClick={() => void openFile(file)}
+          >
+            <span class="bot-library__glyph">
+              <Icon name="file" size="sm" />
             </span>
-          </span>
-          <Button variant="ghost" size="sm" onClick={() => void openFile(file)}>
-            {t("file.open")}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => void saveFileAs(file)}>
-            {t("file.saveAs")}
-          </Button>
+            <span class="bot-library__text">
+              <span class="bot-library__name">{file.name}</span>
+              <span class="bot-library__meta">
+                <span>{formatBytes(file.size)}</span>
+                <span>{`${dayLabel(file.at, locale())} · ${timeOfDay(file.at)}`}</span>
+              </span>
+            </span>
+          </button>
+          <button
+            class="bot-library__save"
+            type="button"
+            aria-label={t("file.saveAsNamed", { name: file.name })}
+            title={t("file.saveAsNamed", { name: file.name })}
+            disabled={busyFile() !== null}
+            onClick={() => void saveFileAs(file)}
+          >
+            <Icon name="download" size="sm" />
+          </button>
         </div>
       );
     }

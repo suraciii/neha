@@ -11,6 +11,7 @@
 //! reader reserves each start where it receives the frame, so a `StopRun` or
 //! a `Cancel` it serves next finds the start in the registry.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, RwLock};
@@ -34,6 +35,9 @@ use super::channel::{
 pub(super) struct ProcessContext {
     /// The Workspace this Computer serves when the start opens its runtime.
     pub(super) active_workspace: Arc<RwLock<PathBuf>>,
+    /// Workspace roots this Computer previously served, which pinned Runs may
+    /// still name.
+    pub(super) workspace_history: Arc<Mutex<HashSet<PathBuf>>>,
     pub(super) hidden: Vec<PathBuf>,
     pub(super) denied: Vec<PathBuf>,
     pub(super) runtimes: Runtimes,
@@ -386,6 +390,7 @@ async fn serve(
             let workspace = match request_workspace(
                 requested_workspace.as_deref(),
                 &context.active_workspace,
+                &context.workspace_history,
                 &context.hidden,
                 &context.denied,
                 context.worker,
@@ -682,9 +687,10 @@ fn session_answer(id: u64, result: Result<crate::ProcessReply, String>) -> Devic
 // pipes and its own Job, which `local::process_sessions` covers instead.
 #[cfg(all(test, unix, feature = "test-support"))]
 mod tests {
+    use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicUsize;
-    use std::sync::{Arc, RwLock};
+    use std::sync::{Arc, Mutex, RwLock};
     use std::time::Duration;
 
     use tokio::sync::{mpsc, watch};
@@ -707,6 +713,7 @@ mod tests {
         std::fs::create_dir_all(workspace.join(bot)).unwrap();
         ProcessContext {
             active_workspace: Arc::new(RwLock::new(workspace.to_path_buf())),
+            workspace_history: Arc::new(Mutex::new(HashSet::new())),
             hidden: Vec::new(),
             denied: Vec::new(),
             // A worker's runtime needs no machine probe: its container is the
@@ -1346,8 +1353,9 @@ mod tests {
 
 #[cfg(all(test, unix, feature = "test-support"))]
 mod fallback_tests {
+    use std::collections::HashSet;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::{Arc, RwLock};
+    use std::sync::{Arc, Mutex, RwLock};
 
     use tokio::sync::{mpsc, watch};
 
@@ -1374,6 +1382,7 @@ mod fallback_tests {
         let tasks = Arc::new(ProcessTasks::default());
         let context = ProcessContext {
             active_workspace: Arc::new(RwLock::new(workspace.to_path_buf())),
+            workspace_history: Arc::new(Mutex::new(HashSet::new())),
             hidden: Vec::new(),
             denied: Vec::new(),
             runtimes: Arc::default(),
@@ -1458,6 +1467,7 @@ mod fallback_tests {
         let tasks = Arc::new(ProcessTasks::default());
         let context = ProcessContext {
             active_workspace: Arc::new(RwLock::new(workspace.to_path_buf())),
+            workspace_history: Arc::new(Mutex::new(HashSet::new())),
             hidden: Vec::new(),
             denied: Vec::new(),
             runtimes: Arc::default(),
