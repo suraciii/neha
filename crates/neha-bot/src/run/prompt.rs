@@ -2686,7 +2686,11 @@ mod tests {
             Some(fixture.chat),
             None,
         );
-        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES {
+        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES
+            .iter()
+            .copied()
+            .chain(std::iter::once(neha_loop::tools::PRESENT_ACTION))
+        {
             assert!(
                 !tools.iter().any(|tool| tool.name == name),
                 "the Primary Bot loads {name} on demand: {:?}",
@@ -2785,14 +2789,18 @@ mod tests {
         );
         let group_line = format!(
             "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
-            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1
         );
         assert_eq!(
             prompt.matches(&group_line).count(),
             1,
             "the group is one summary line: {prompt}"
         );
-        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES {
+        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES
+            .iter()
+            .copied()
+            .chain(std::iter::once(neha_loop::tools::PRESENT_ACTION))
+        {
             assert!(
                 !prompt.contains(&format!("- {name}")),
                 "the opening dumps no {name} line: {prompt}"
@@ -2914,6 +2922,13 @@ mod tests {
             "computer",
             "ephemeral_only",
             "manage_bots",
+            // Invitation arguments and action targets used by the Primary
+            // Bot guide.
+            "landing_kind",
+            "landing_id",
+            "label",
+            "max_uses",
+            "remote_access",
             // Application-control action kinds and argument names used by
             // `app_observe` and `app_act` in the computer-use guide.
             "app",

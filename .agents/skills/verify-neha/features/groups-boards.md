@@ -13,6 +13,7 @@
 - A compact **Waiting for you** entry appears at the top of the roster only while the Space holds waiting requests or unread finished Board Tasks, and opens the Space-wide waiting sheet over Chats, Groups, and Boards. The Board head keeps its own request list; choosing a Board request lands in its Task when the Thread relation is known. On a wide screen the Task list stays visible beside the Thread.
 - Group rows open the Group conversation; Thread roots promote to Tasks shown on the Group's attached Board (`ui/src/pages/boards/ui/BoardsPage.tsx`).
 - In a personal Local Space (one Member), **New Group** offers the name, description, and Bots only, and the members sheet lists Bots only; **New Board** and **Board settings** keep name, description, labels, Bots, and claimants while hiding Users, Everyone, and the public checkbox, and the Board header action reads **Board settings** instead of **Share**. A multi-member Local Space and every Hosted Deployment keep the full collaboration sharing surfaces.
+- A Space Owner or Admin on a multi-member Space sees **Copy invite link (outside colleagues)** in **Board settings** (for a Board they manage) and in the **Group members** sheet (for a Group they manage); it creates a link that lands the new Member on that Board or Group after joining.
 - CLI entry points:
   - `neha chat send --group <id> [--bot <name> | --all-bots] [--reply-to <msg>] "<text>"`
   - `neha board create <name> [--bot <name>] [--tag <tag>]`, `neha board list`, `neha board attach <group> <board>`, `neha board detach <group>`

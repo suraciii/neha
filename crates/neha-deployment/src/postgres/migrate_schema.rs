@@ -29,7 +29,7 @@ use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema, ensure_host_schema,
     grant_gateway_host_role, host_v11_schema_present, host_v12_schema_present,
     host_v13_schema_present, host_v14_schema_present, host_v15_schema_present,
-    host_v16_schema_present,
+    host_v16_schema_present, host_v17_schema_present,
 };
 
 /// The rollout phase to run.
@@ -448,9 +448,10 @@ async fn verify_contract_objects_present(
         || !host_v14_schema_present(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
+        || !host_v17_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16/17 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -1740,6 +1741,29 @@ mod tests {
             "{incomplete_host_plugins_contract}"
         );
         sqlx::query("ROLLBACK TO SAVEPOINT missing_v16_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        // 2e) A missing schema 17 Host object is refused before any change.
+        sqlx::query("SAVEPOINT missing_v17_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE space_invitations DROP COLUMN landing_kind")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let incomplete_host_landing_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            incomplete_host_landing_contract
+                .to_string()
+                .contains("migrate-schema --expand"),
+            "{incomplete_host_landing_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT missing_v17_object_check")
             .execute(&mut *transaction)
             .await
             .unwrap();

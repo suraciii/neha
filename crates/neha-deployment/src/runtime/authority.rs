@@ -616,6 +616,52 @@ impl SpaceControl for RuntimeSeam {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn enter_space_from_invitation<'a>(
+        &'a self,
+        account: &'a HostAccount,
+        session: &'a HostSession,
+        space_id: Id,
+        display_name: Option<&'a str>,
+        invitation_id: Option<Id>,
+        landing_kind: Option<&'a str>,
+        landing_id: Option<Id>,
+        inviter_subject: Option<&'a str>,
+    ) -> seam::BoxFuture<'a, Result<String, HostingError>> {
+        Box::pin(async move {
+            self.upgrade()?
+                .enter_space_from_invitation(
+                    account,
+                    session,
+                    space_id,
+                    display_name,
+                    invitation_id,
+                    landing_kind,
+                    landing_id,
+                    inviter_subject,
+                )
+                .await
+        })
+    }
+
+    fn invitation_landing_title<'a>(
+        &'a self,
+        space_id: Id,
+        landing_kind: &'a str,
+        landing_id: Id,
+    ) -> seam::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            match self.0.upgrade() {
+                Some(runtime) => {
+                    runtime
+                        .landing_title(space_id, landing_kind, landing_id)
+                        .await
+                }
+                None => None,
+            }
+        })
+    }
+
     fn ensure_space_open<'a>(
         &'a self,
         address: &'a str,

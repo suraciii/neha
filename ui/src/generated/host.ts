@@ -1298,7 +1298,24 @@ kind: string,
 /**
  * The normalized email or username a direct invitation addresses.
  */
-recipient?: string, };
+recipient?: string,
+/**
+ * The kind of container a link invitation lands its recipient in
+ * (`board` or `group`), when it names one.
+ */
+landing_kind?: string,
+/**
+ * The container a link invitation lands its recipient in, when it names one.
+ */
+landing_id?: string,
+/**
+ * The readable title of the landing target, when it still exists.
+ */
+landing_title?: string,
+/**
+ * Whether the caller may copy or revoke this invitation.
+ */
+can_manage: boolean, };
 
 /**
  * The one-time answer that creates a Space invitation.
@@ -1314,6 +1331,15 @@ url: string | null,
  * The invitation's secret-free metadata.
  */
 invitation: SpaceDirectoryInvitation, };
+
+/**
+ * The root-origin invitation link, including its fragment, for one invitation.
+ */
+export type SpaceDirectoryInvitationUrl = {
+/**
+ * The shareable invitation link, including its one-time fragment.
+ */
+url: string, };
 
 /**
  * One Space Member projected through the existing Account-to-local-id mapping.
@@ -1384,7 +1410,21 @@ inviter: string,
 /**
  * The role the invitation grants.
  */
-role: string, };
+role: string,
+/**
+ * The kind of container the invitation lands its recipient in, when the
+ * target still exists and is readable.
+ */
+landing_kind?: string,
+/**
+ * The container the invitation lands its recipient in, when the target
+ * still exists and is readable.
+ */
+landing_id?: string,
+/**
+ * The readable title of the landing target, when it still exists.
+ */
+landing_title?: string, };
 
 /**
  * Whether a Space invitation is a reusable link or addresses one recipient.

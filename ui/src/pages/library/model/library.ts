@@ -49,6 +49,25 @@ function skillDocument(name: string, description: string, body: string): string 
 export type LibrarySection = "plugins";
 export type PluginsTab = "discover" | "added";
 
+// A one-shot focus request from a Card or deep link. The Library consumes it
+// after its lists and busy state settle, so a queued request is never lost to
+// a read that was already in flight.
+const [pendingPluginFocusSignal, setPendingPluginFocus] = createSignal<string[]>([]);
+
+export function pendingPluginFocus(): readonly string[] {
+  return pendingPluginFocusSignal();
+}
+
+export function requestPluginFocus(plugin: string): void {
+  const value = plugin.trim();
+  if (value === "") return;
+  setPendingPluginFocus((queue) => [...queue, value]);
+}
+
+export function clearPendingPluginFocus(): void {
+  setPendingPluginFocus([]);
+}
+
 export interface LibraryDeps {
   commands: Commands;
   section: Accessor<LibrarySection | null>;
@@ -137,9 +156,64 @@ export function createLibrary(deps: LibraryDeps) {
   );
 
   createEffect(
+    () => ({
+      active: section(),
+      busy: libraryBusy(),
+      loaded: packagesLoaded(),
+      browseBusy: browseLoading(),
+      queue: pendingPluginFocusSignal(),
+      installed: packages(),
+      browse: browseView(),
+      activeTab: tab(),
+    }),
+    (state) => {
+      if (state.active !== "plugins" || state.busy) return;
+      const plugin = state.queue[0];
+      if (plugin === undefined) return;
+      // The installed list tells an id or name apart from a built-in entry.
+      if (!state.loaded) return;
+      const installed = state.installed.find(
+        (candidate) => candidate.plugin === plugin || candidate.name === plugin,
+      );
+      if (installed !== undefined) {
+        const id = installed.plugin;
+        setPendingPluginFocus((current) => current.filter((_, index) => index !== 0));
+        // The open functions read the live library signals; run them outside
+        // the effect callback so those reads stay untracked diagnostics-free.
+        queueMicrotask(() => {
+          if (disposed) return;
+          void openPackageDetail(id);
+        });
+        return;
+      }
+      if (state.browseBusy) return;
+      const entry = state.browse?.packages.find((candidate) => candidate.name === plugin);
+      setPendingPluginFocus((current) => current.filter((_, index) => index !== 0));
+      if (entry !== undefined) {
+        const discover = state.activeTab !== "discover";
+        queueMicrotask(() => {
+          if (disposed) return;
+          if (discover) setTab("discover");
+          void openBrowsePreview(entry);
+        });
+        return;
+      }
+      // A failed or absent directory read must not hold the queue forever.
+      // The card may name an installed id the list did not carry, or a target
+      // the detail read refuses on its own; either way the detail read is the
+      // final authority.
+      queueMicrotask(() => {
+        if (disposed) return;
+        void openPackageDetail(plugin);
+      });
+    },
+  );
+
+  createEffect(
     () => section() !== "plugins",
     (away) => {
       if (!away) return;
+      clearPendingPluginFocus();
       closePackageDetail();
       closeBrowsePreview();
       closeSourcePreview();
@@ -159,6 +233,7 @@ export function createLibrary(deps: LibraryDeps) {
 
   onCleanup(() => {
     disposed = true;
+    clearPendingPluginFocus();
     browseRefreshPending = false;
     initialRefreshPending = false;
     libraryRefreshInFlight = false;

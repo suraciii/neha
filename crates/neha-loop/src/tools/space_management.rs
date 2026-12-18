@@ -65,12 +65,16 @@ pub const SPACE_UNGRANT_COMPUTER: &str = "space_ungrant_computer";
 pub const SPACE_MOVE_BOT: &str = "space_move_bot";
 /// Summarizes what waits for the acting User and their recent Task outcomes.
 pub const SPACE_ATTENTION_SUMMARY: &str = "space_attention_summary";
+/// Lists the active members of the Space without any contact details.
+pub const SPACE_LIST_MEMBERS: &str = "space_list_members";
+/// Creates a restricted Space invitation link and shows it as a Card.
+pub const SPACE_CREATE_INVITE: &str = "space_create_invite";
 
 /// Every Space management tool, in offer order.
 ///
 /// A Run's declared tool list is append-only: a new tool joins the end of the
 /// family, so adding one never reorders a schema the Model already read.
-pub const SPACE_MANAGEMENT_NAMES: [&str; 28] = [
+pub const SPACE_MANAGEMENT_NAMES: [&str; 30] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -99,6 +103,8 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 28] = [
     SPACE_UNGRANT_COMPUTER,
     SPACE_MOVE_BOT,
     SPACE_ATTENTION_SUMMARY,
+    SPACE_LIST_MEMBERS,
+    SPACE_CREATE_INVITE,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -121,6 +127,7 @@ pub fn is_space_management_read(name: &str) -> bool {
             | SPACE_LIST_CAPABILITIES
             | SPACE_INFO
             | SPACE_ATTENTION_SUMMARY
+            | SPACE_LIST_MEMBERS
     )
 }
 
@@ -148,6 +155,8 @@ impl SpaceManagementCall {
             Self::ListCapabilities => SPACE_LIST_CAPABILITIES,
             Self::Info => SPACE_INFO,
             Self::AttentionSummary => SPACE_ATTENTION_SUMMARY,
+            Self::ListMembers => SPACE_LIST_MEMBERS,
+            Self::CreateInvite(_) => SPACE_CREATE_INVITE,
             Self::CreateBot(_) => SPACE_CREATE_BOT,
             Self::UpdateBot(_) => SPACE_UPDATE_BOT,
             Self::DeleteBot { .. } => SPACE_DELETE_BOT,
@@ -184,6 +193,7 @@ impl SpaceManagementCall {
                 | Self::ListCapabilities
                 | Self::Info
                 | Self::AttentionSummary
+                | Self::ListMembers
         )
     }
 
@@ -257,6 +267,8 @@ impl SpaceManagementCall {
             | Self::ListCapabilities
             | Self::Info
             | Self::AttentionSummary
+            | Self::ListMembers
+            | Self::CreateInvite(_)
             | Self::CreateBot(_)
             | Self::UpdateGroup(_)
             | Self::DeleteBoard { .. }
@@ -486,6 +498,7 @@ pub fn space_management_tool_always_asks(name: &str) -> bool {
             | SPACE_ADD_COMPUTER
             | SPACE_ADD_SSH_COMPUTER
             | SPACE_UNGRANT_COMPUTER
+            | SPACE_CREATE_INVITE
     )
 }
 
@@ -596,6 +609,10 @@ pub enum SpaceManagementCall {
     Info,
     /// Summarizes the acting User's waiting requests and recent Task outcomes.
     AttentionSummary,
+    /// Lists the active members of the Space without contact details.
+    ListMembers,
+    /// Creates a restricted Space invitation link and shows it as a Card.
+    CreateInvite(CreateInviteArguments),
     /// Creates a Bot with management off on the owner's Space Computer.
     CreateBot(CreateBotArguments),
     /// Changes a Bot's name, Model, or thinking level.
@@ -704,6 +721,24 @@ pub struct MoveBotArguments {
     pub bot: Id,
     /// The Computer that becomes its Home Computer.
     pub computer: Id,
+}
+
+/// The arguments of `space_create_invite`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInviteArguments {
+    /// The kind of container the invitation lands its recipient in.
+    #[serde(default)]
+    pub landing_kind: Option<String>,
+    /// The Board or Group the invitation lands its recipient in together with `landing_kind`.
+    #[serde(default)]
+    pub landing_id: Option<Id>,
+    /// The optional note naming the invitation's intended recipient.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// How many Accounts the invitation may admit; omitted means one, at most ten.
+    #[serde(default)]
+    pub max_uses: Option<u32>,
 }
 
 /// The arguments of `space_create_bot`.
@@ -1417,6 +1452,45 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
+        ToolSpec {
+            name: SPACE_LIST_MEMBERS.to_owned(),
+            description: "List the active members of this Space with their id, display name, and role. Read-only; this never exposes emails, usernames, passwords, devices, or operator details."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
+        ToolSpec {
+            name: SPACE_CREATE_INVITE.to_owned(),
+            description: "Create a restricted Space invitation link in a Hosted Space, optionally landing the invited member in a Board or Group you manage. The link is never returned here; the User copies it from the invitation card. This always asks once and can never be covered by a lasting allow."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "landing_kind": {
+                        "type": "string",
+                        "enum": ["board", "group"],
+                        "description": "The kind of container the invitation lands its recipient in; name landing_id with it."
+                    },
+                    "landing_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "The Board or Group the invitation lands its recipient in; name landing_kind with it."
+                    },
+                    "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "An optional note naming the intended recipient."
+                    },
+                    "max_uses": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10,
+                        "description": "How many Accounts the invitation may admit; defaults to 1."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -1447,7 +1521,8 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
         | SPACE_LIST_BOARDS
         | SPACE_LIST_CAPABILITIES
         | SPACE_INFO
-        | SPACE_ATTENTION_SUMMARY => {
+        | SPACE_ATTENTION_SUMMARY
+        | SPACE_LIST_MEMBERS => {
             parse_value::<super::EmptyArguments>(arguments)?;
             return Ok(match name {
                 SPACE_LIST_BOTS => SpaceManagementCall::ListBots,
@@ -1456,9 +1531,11 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
                 SPACE_LIST_BOARDS => SpaceManagementCall::ListBoards,
                 SPACE_LIST_CAPABILITIES => SpaceManagementCall::ListCapabilities,
                 SPACE_ATTENTION_SUMMARY => SpaceManagementCall::AttentionSummary,
+                SPACE_LIST_MEMBERS => SpaceManagementCall::ListMembers,
                 _ => SpaceManagementCall::Info,
             });
         }
+        SPACE_CREATE_INVITE => SpaceManagementCall::CreateInvite(parse_value(arguments)?),
         SPACE_READ_BOARD => SpaceManagementCall::ReadBoard(parse_value(arguments)?),
         SPACE_READ_CONTEXT => SpaceManagementCall::ReadContext(parse_value(arguments)?),
         SPACE_CREATE_BOT => SpaceManagementCall::CreateBot(parse_value(arguments)?),
@@ -1671,6 +1748,38 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
             if arguments.canvas.is_some() == arguments.task.is_some() =>
         {
             return Err("a Board route names either Canvas content or one Task".to_owned());
+        }
+        SpaceManagementCall::CreateInvite(arguments) => {
+            match (&arguments.landing_kind, arguments.landing_id) {
+                (None, None) => {}
+                (Some(kind), Some(_)) => {
+                    if !matches!(kind.as_str(), "board" | "group") {
+                        return Err("an invitation landing kind is board or group".to_owned());
+                    }
+                }
+                _ => {
+                    return Err(
+                        "landing_kind and landing_id are named together or not at all".to_owned(),
+                    );
+                }
+            }
+            if let Some(label) = &arguments.label {
+                let trimmed = label.trim();
+                if trimmed.is_empty()
+                    || trimmed.chars().count() > neha::record::MAX_INVITATION_LABEL_CHARS
+                    || label.chars().any(char::is_control)
+                {
+                    return Err(format!(
+                        "an invitation label is 1 to {} characters without control characters",
+                        neha::record::MAX_INVITATION_LABEL_CHARS
+                    ));
+                }
+            }
+            if let Some(max_uses) = arguments.max_uses
+                && !(1..=10).contains(&max_uses)
+            {
+                return Err("an invitation admits between 1 and 10 uses".to_owned());
+            }
         }
         SpaceManagementCall::RouteToBoard(arguments)
             if arguments.canvas.as_ref().is_some_and(|canvas| {
@@ -2223,6 +2332,8 @@ mod tests {
                 SPACE_UNGRANT_COMPUTER,
                 SPACE_MOVE_BOT,
                 SPACE_ATTENTION_SUMMARY,
+                SPACE_LIST_MEMBERS,
+                SPACE_CREATE_INVITE,
             ]
         );
     }
@@ -3077,5 +3188,99 @@ mod tests {
         assert_eq!(spec.parameters["additionalProperties"], false);
         assert_eq!(spec.parameters.get("required"), None);
         assert!(spec.description.contains("Read-only"));
+    }
+
+    #[test]
+    fn space_list_members_is_a_read_and_create_invite_always_asks() {
+        let call = parse(SPACE_LIST_MEMBERS, "{}").expect("list members takes an empty object");
+        assert_eq!(call, SpaceManagementCall::ListMembers);
+        assert_eq!(call.name(), SPACE_LIST_MEMBERS);
+        assert!(call.is_read());
+        assert!(is_space_management_read(SPACE_LIST_MEMBERS));
+        assert!(call.named_bots().is_empty());
+        assert_eq!(
+            space_management_risk(&call, SpaceManagementApproval::default()),
+            SpaceManagementRisk::Allow
+        );
+        assert!(!space_management_always_asks(
+            &call,
+            SpaceManagementApproval::default()
+        ));
+        assert!(space_management_lasting_scope(&call).is_none());
+        assert!(
+            parse(SPACE_LIST_MEMBERS, r#"{"email":"a@b.c"}"#).is_err(),
+            "the list tool takes no arguments"
+        );
+        let spec = space_management_specs()
+            .into_iter()
+            .find(|spec| spec.name == SPACE_LIST_MEMBERS)
+            .expect("the list members tool has a schema");
+        assert_eq!(spec.parameters["properties"], json!({}));
+        assert_eq!(spec.parameters["additionalProperties"], false);
+        assert_eq!(spec.parameters.get("required"), None);
+        assert!(spec.description.contains("Read-only"));
+
+        let board = Id::new();
+        for (arguments, valid) in [
+            (json!({}), true),
+            (json!({"max_uses": 10}), true),
+            (
+                json!({"landing_kind": "board", "landing_id": board, "label": " For Li "}),
+                true,
+            ),
+            (json!({"max_uses": 0}), false),
+            (json!({"max_uses": 11}), false),
+            (json!({"landing_kind": "board"}), false),
+            (json!({"landing_id": board}), false),
+            (json!({"landing_kind": "chat", "landing_id": board}), false),
+            (json!({"label": "   "}), false),
+            (json!({"label": "a".repeat(65)}), false),
+            (json!({"label": "a\nb"}), false),
+            (json!({"url": "https://example.com"}), false),
+            (json!({"token": "secret"}), false),
+        ] {
+            assert_eq!(
+                space_management_call(SPACE_CREATE_INVITE, &arguments).is_ok(),
+                valid,
+                "space_create_invite {arguments}"
+            );
+        }
+        let invite = space_management_call(
+            SPACE_CREATE_INVITE,
+            &json!({"landing_kind": "board", "landing_id": board, "max_uses": 2}),
+        )
+        .unwrap();
+        assert_eq!(invite.name(), SPACE_CREATE_INVITE);
+        assert!(!invite.is_read());
+        assert!(invite.named_bots().is_empty());
+        assert!(space_management_tool_always_asks(SPACE_CREATE_INVITE));
+        assert!(space_management_tool_never_covered(SPACE_CREATE_INVITE));
+        for approval in [
+            clean_private(),
+            unattended(),
+            SpaceManagementApproval {
+                tainted: true,
+                ..clean_private()
+            },
+        ] {
+            assert_eq!(
+                space_management_risk(&invite, approval),
+                SpaceManagementRisk::Ask,
+                "space_create_invite cannot be skipped by context"
+            );
+            assert!(space_management_always_asks(&invite, approval));
+            assert!(!space_management_rule_may_cover(&invite, approval));
+        }
+        assert!(space_management_lasting_scope(&invite).is_none());
+        let spec = space_management_specs()
+            .into_iter()
+            .find(|spec| spec.name == SPACE_CREATE_INVITE)
+            .expect("the create invite tool has a schema");
+        assert_eq!(spec.parameters["additionalProperties"], false);
+        assert_eq!(
+            spec.parameters["properties"]["landing_kind"]["enum"],
+            json!(["board", "group"])
+        );
+        assert_eq!(spec.parameters["properties"]["max_uses"]["maximum"], 10);
     }
 }

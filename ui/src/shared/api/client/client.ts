@@ -14,6 +14,7 @@ import type {
   SessionView,
   SpaceDirectoryInvitation,
   SpaceDirectoryInvitationCreated,
+  SpaceDirectoryInvitationUrl,
   SpaceDirectoryMember,
   SpaceInvitationComplete,
   SpaceInvitationInfo,
@@ -203,14 +204,19 @@ export type SpaceInvitationKind = WireSpaceInvitationKind;
  * names the one recipient it admits. Older Spaces omit both new fields, so the
  * client derives the kind from the recipient.
  */
-export type SpaceInvitation = Omit<SpaceDirectoryInvitation, "kind" | "recipient"> & {
+export type SpaceInvitation = Omit<
+  SpaceDirectoryInvitation,
+  "kind" | "recipient" | "can_manage"
+> & {
   kind?: SpaceInvitationKind;
   recipient?: string | null;
+  can_manage?: boolean;
 };
 export type CreatedSpaceInvitation = Omit<SpaceDirectoryInvitationCreated, "invitation"> & {
   invitation: SpaceInvitation;
 };
 export type SpaceInvitationLookup = SpaceInvitationInfo;
+export type SpaceInvitationUrl = SpaceDirectoryInvitationUrl;
 export type SpaceInvitationRegistration = SpaceInvitationComplete;
 export type Session = SessionView;
 
@@ -633,7 +639,13 @@ export const api = {
   leaveImpact: () => apiRequest<DepartureImpact>("/api/space/leave-impact", { method: "POST" }),
   leaveSpace: () => apiRequestVoid("/api/space/leave", { method: "POST" }),
   spaceInvitations: () => apiRequest<SpaceInvitation[]>("/api/space/invitations"),
-  createSpaceInvitation: (label: string, requestId: string, maxUses?: number, recipient?: string) =>
+  createSpaceInvitation: (
+    label: string,
+    requestId: string,
+    maxUses?: number,
+    recipient?: string,
+    landing?: { kind: string; id: string },
+  ) =>
     apiRequest<CreatedSpaceInvitation>("/api/space/invitations", {
       method: "POST",
       body: JSON.stringify({
@@ -641,8 +653,13 @@ export const api = {
         request_id: requestId,
         ...(maxUses !== undefined ? { max_uses: maxUses } : {}),
         ...(recipient !== undefined ? { recipient } : {}),
+        ...(landing !== undefined ? { landing_kind: landing.kind, landing_id: landing.id } : {}),
       }),
     }),
+  spaceInvitationStatus: (id: string) =>
+    apiRequest<SpaceInvitation>(`/api/space/invitations/${encodeURIComponent(id)}`),
+  spaceInvitationUrl: (id: string) =>
+    apiRequest<SpaceInvitationUrl>(`/api/space/invitations/${encodeURIComponent(id)}/url`),
   revokeSpaceInvitation: (id: string) =>
     apiRequestVoid(`/api/space/invitations/${encodeURIComponent(id)}/revoke`, {
       method: "POST",

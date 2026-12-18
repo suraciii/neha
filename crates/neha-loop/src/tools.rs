@@ -19,7 +19,7 @@ use neha::computer::{
 };
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{MAX_GROUP_CANVAS_BYTES, PlanEntry, PlanState, QuestionInput};
+use neha::record::{ActionCardInput, MAX_GROUP_CANVAS_BYTES, PlanEntry, PlanState, QuestionInput};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::{VaultKind, VaultSchema, VaultTemplate, VaultVariable};
@@ -29,25 +29,27 @@ use serde_json::json;
 use crate::model::ToolSpec;
 
 mod browser;
+mod present_action;
 mod space_management;
 
 pub use browser::MAX_BROWSER_ACTIONS;
+pub use present_action::{PRESENT_ACTION, present_action_spec};
 pub use space_management::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
-    BoardTaskArguments, ComputerGrantArguments, CreateBoardArguments, MoveBotArguments,
-    ReadBoardArguments, ReadContextArguments, RouteToBoardArguments, SPACE_ADD_COMPUTER,
-    SPACE_ADD_GROUP_MEMBER, SPACE_ADD_SSH_COMPUTER, SPACE_ATTENTION_SUMMARY, SPACE_CREATE_BOARD,
-    SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT,
-    SPACE_GRANT_COMPUTER, SPACE_INFO, SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES,
-    SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT,
-    SPACE_READ_BOARD, SPACE_READ_CONTEXT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
-    SPACE_ROUTE_TO_BOARD, SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER,
-    SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP, SpaceManagementApproval,
-    SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments, UpdateGroupArguments,
-    is_space_management, is_space_management_read, space_management_always_asks,
-    space_management_call, space_management_lasting_scope, space_management_risk,
-    space_management_rule_may_cover, space_management_specs, space_management_tool_always_asks,
-    space_management_tool_never_covered,
+    BoardTaskArguments, ComputerGrantArguments, CreateBoardArguments, CreateInviteArguments,
+    MoveBotArguments, ReadBoardArguments, ReadContextArguments, RouteToBoardArguments,
+    SPACE_ADD_COMPUTER, SPACE_ADD_GROUP_MEMBER, SPACE_ADD_SSH_COMPUTER, SPACE_ATTENTION_SUMMARY,
+    SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_CREATE_INVITE,
+    SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER, SPACE_INFO, SPACE_LIST_BOARDS,
+    SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS,
+    SPACE_LIST_MEMBERS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT, SPACE_READ_BOARD,
+    SPACE_READ_CONTEXT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_ROUTE_TO_BOARD,
+    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
+    SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP, SpaceManagementApproval, SpaceManagementCall,
+    SpaceManagementRisk, UpdateBoardArguments, UpdateGroupArguments, is_space_management,
+    is_space_management_read, space_management_always_asks, space_management_call,
+    space_management_lasting_scope, space_management_risk, space_management_rule_may_cover,
+    space_management_specs, space_management_tool_always_asks, space_management_tool_never_covered,
 };
 
 pub use neha::tool::{
@@ -186,7 +188,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// every Bot has. The version-gated legacy application tools live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
 /// slots in this current vocabulary.
-pub const NAMES: [&str; 75] = [
+pub const NAMES: [&str; 78] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -251,6 +253,8 @@ pub const NAMES: [&str; 75] = [
     SPACE_UNGRANT_COMPUTER,
     SPACE_MOVE_BOT,
     SPACE_ATTENTION_SUMMARY,
+    SPACE_LIST_MEMBERS,
+    SPACE_CREATE_INVITE,
     SCREENSHOT,
     SCREEN_ACT,
     BROWSER_NAVIGATE,
@@ -262,6 +266,7 @@ pub const NAMES: [&str; 75] = [
     LOAD_TOOLS,
     LIST_COMPUTERS,
     TRANSFER_FILE,
+    PRESENT_ACTION,
 ];
 
 /// Whether a built-in name is a Board Task operation.
@@ -328,6 +333,12 @@ pub fn is_memory(name: &str) -> bool {
 #[must_use]
 pub fn is_plan(name: &str) -> bool {
     name == PLAN
+}
+
+/// Returns whether a tool is the navigation-only action bar tool.
+#[must_use]
+pub fn is_present_action(name: &str) -> bool {
+    name == PRESENT_ACTION
 }
 
 /// Returns whether a tool is a credential tool, which runs no Computer action.
@@ -2174,6 +2185,8 @@ pub enum SpaceCall {
     StandingWork(StandingWorkCall),
     /// Manages the acting User's Bots and Groups.
     SpaceManagement(SpaceManagementCall),
+    /// Presents a navigation-only action bar in the conversation.
+    PresentAction(ActionCardInput),
 }
 
 /// One step inside a `screen_act` batch.
@@ -2608,6 +2621,8 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
     let arguments = stripped.as_deref().unwrap_or(arguments);
     match name {
         LIST_COMPUTERS => Ok(Call::Space(SpaceCall::ListComputers)),
+        PRESENT_ACTION => present_action::parse(arguments)
+            .map(|input| Call::Space(SpaceCall::PresentAction(input))),
         TRANSFER_FILE => {
             let arguments: TransferFileArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
@@ -4057,10 +4072,10 @@ mod tests {
         SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
         TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
         action, granted_output, is_automation, is_builtin, is_computer, is_credential,
-        is_load_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
-        is_takeover, list_output, load_tools_spec, multi_computer_specs, observes_screen,
-        observes_screen_result, parse, plan_output, request_output, screen_specs,
-        space_management_specs, specs, takeover_spec, vault,
+        is_load_tools, is_memory, is_plan, is_present_action, is_question, is_screen,
+        is_space_management, is_takeover, list_output, load_tools_spec, multi_computer_specs,
+        observes_screen, observes_screen_result, parse, plan_output, present_action_spec,
+        request_output, screen_specs, space_management_specs, specs, takeover_spec, vault,
     };
 
     #[test]
@@ -4072,6 +4087,7 @@ mod tests {
         declared.extend(super::app_specs().into_iter().map(|spec| spec.name));
         declared.extend(std::iter::once(load_tools_spec()).map(|spec| spec.name));
         declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
+        declared.extend(std::iter::once(present_action_spec()).map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
 
         for name in NAMES {
@@ -4112,6 +4128,7 @@ mod tests {
                 is_question(name),
                 is_automation(name),
                 is_space_management(name),
+                is_present_action(name),
                 is_load_tools(name),
                 matches!(
                     name,
@@ -4399,6 +4416,9 @@ mod tests {
         assert_eq!(specs().len(), 36);
         assert_eq!(screen_specs().len(), 2);
         assert_eq!(super::browser_specs().len(), 3);
+        let present = present_action_spec();
+        assert_eq!(present.parameters["additionalProperties"], false);
+        assert!(present.description.len() < 300, "{}", present.name);
         for target in [
             ShellTarget::Posix,
             ShellTarget::PowerShell,
@@ -4936,6 +4956,7 @@ mod tests {
                 .chain(super::app_specs())
                 .chain(std::iter::once(load_tools_spec()))
                 .chain(std::iter::once(takeover_spec()))
+                .chain(std::iter::once(present_action_spec()))
             {
                 let summary = spec.parameters["properties"].get("summary");
                 assert_eq!(
@@ -5228,8 +5249,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            75,
-            "replacing the seven legacy app tools with app_windows, app_observe, and app_act plus the browser tools, and space_attention_summary leaves 75 built-in slots"
+            78,
+            "the built-in vocabulary plus space_list_members, space_create_invite, and present_action leaves 78 built-in slots"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {
@@ -6907,6 +6928,7 @@ mod tests {
             .chain(super::space_management_specs())
             .chain(std::iter::once(super::load_tools_spec()))
             .chain(std::iter::once(super::takeover_spec()))
+            .chain(std::iter::once(super::present_action_spec()))
         {
             assert!(
                 all_names.contains(spec.name.as_str()),

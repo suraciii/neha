@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::postgres::{
     HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, HOST_V16_SCHEMA, host_v12_schema_present,
     host_v13_schema_present, host_v14_schema_present, host_v15_schema_present,
-    host_v16_schema_present, initialize, test_admin_pool, test_pool, test_pool_shared_host,
-    verify_schema_versions,
+    host_v16_schema_present, host_v17_schema_present, initialize, test_admin_pool, test_pool,
+    test_pool_shared_host, verify_schema_versions,
 };
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -30,6 +30,17 @@ async fn drop_v16_host_tables(admin: &sqlx::PgPool) {
             .execute(admin)
             .await
             .unwrap();
+    }
+}
+
+async fn drop_v17_host_columns(admin: &sqlx::PgPool) {
+    for column in ["landing_kind", "landing_id"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS {column}"
+        )))
+        .execute(admin)
+        .await
+        .unwrap();
     }
 }
 
@@ -702,6 +713,7 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
         .await
         .unwrap();
     drop_v16_host_tables(&admin).await;
+    drop_v17_host_columns(&admin).await;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
         .bind(HOST_SCHEMA_VERSION - 2)
         .execute(&admin)
@@ -714,6 +726,7 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     assert!(host_v14_schema_present(&mut connection).await.unwrap());
     assert!(!host_v15_schema_present(&mut connection).await.unwrap());
     assert!(!host_v16_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v17_schema_present(&mut connection).await.unwrap());
     drop(connection);
     let error = initialize(&admin).await.unwrap_err();
     assert!(
@@ -738,6 +751,7 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     assert_eq!(expanded, (HOST_SCHEMA_VERSION - 2, HOST_SCHEMA_VERSION - 2));
     assert!(host_v15_schema_present(&mut connection).await.unwrap());
     assert!(host_v16_schema_present(&mut connection).await.unwrap());
+    assert!(host_v17_schema_present(&mut connection).await.unwrap());
     drop(connection);
     grant_v16_host_tables_to_runtime(&admin, &schema).await;
     verify_schema_versions(&pool).await.unwrap();
@@ -819,6 +833,7 @@ async fn postgres_host_v14_with_v15_objects_expands_to_v16_without_advancing() {
     let (pool, schema) = test_pool(&url).await.unwrap();
     let admin = test_admin_pool(&url, &schema).await.unwrap();
     drop_v16_host_tables(&admin).await;
+    drop_v17_host_columns(&admin).await;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
         .bind(HOST_SCHEMA_VERSION - 2)
         .execute(&admin)
@@ -830,6 +845,7 @@ async fn postgres_host_v14_with_v15_objects_expands_to_v16_without_advancing() {
     assert!(host_v14_schema_present(&mut connection).await.unwrap());
     assert!(host_v15_schema_present(&mut connection).await.unwrap());
     assert!(!host_v16_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v17_schema_present(&mut connection).await.unwrap());
     drop(connection);
     assert!(initialize(&admin).await.is_err());
     assert!(verify_schema_versions(&pool).await.is_err());
@@ -839,6 +855,7 @@ async fn postgres_host_v14_with_v15_objects_expands_to_v16_without_advancing() {
         .await
         .unwrap();
     assert!(host_v16_schema_present(&mut connection).await.unwrap());
+    assert!(host_v17_schema_present(&mut connection).await.unwrap());
     drop(connection);
     grant_v16_host_tables_to_runtime(&admin, &schema).await;
     verify_schema_versions(&pool).await.unwrap();
@@ -854,6 +871,61 @@ async fn postgres_host_v14_with_v15_objects_expands_to_v16_without_advancing() {
         .unwrap();
     assert_eq!(host.schema_version(), HOST_SCHEMA_VERSION - 2);
     drop(host);
+    admin.close().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_host_v16_baseline_expands_landing_columns_without_advancing() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = test_pool(&url).await.unwrap();
+    let admin = test_admin_pool(&url, &schema).await.unwrap();
+    drop_v17_host_columns(&admin).await;
+    sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+        .bind(HOST_SCHEMA_VERSION - 1)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut connection = admin.acquire().await.unwrap();
+    assert!(host_v16_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v17_schema_present(&mut connection).await.unwrap());
+    drop(connection);
+    let error = initialize(&admin).await.unwrap_err();
+    assert!(
+        error.to_string().contains("run migrate-schema --expand"),
+        "{error}"
+    );
+    let error = verify_schema_versions(&pool).await.unwrap_err();
+    assert!(
+        error.to_string().contains("run migrate-schema --expand"),
+        "{error}"
+    );
+
+    let mut connection = admin.acquire().await.unwrap();
+    crate::postgres::migrate_schema::expand(&mut connection)
+        .await
+        .unwrap();
+    assert!(host_v17_schema_present(&mut connection).await.unwrap());
+    let expanded: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    assert_eq!(expanded, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
+    drop(connection);
+    verify_schema_versions(&pool).await.unwrap();
+    initialize(&admin).await.unwrap();
+    let retained: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(retained, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
     admin.close().await;
     pool.close().await;
     neha_space::postgres::drop_test_schema(&url, &schema)

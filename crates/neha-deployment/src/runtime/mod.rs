@@ -1380,6 +1380,21 @@ impl RunningHosting {
         space_id: impl std::fmt::Display,
         label: Option<&str>,
     ) -> Result<serde_json::Value, HostingError> {
+        self.create_space_invitation_with_landing_for_test(root_cookie, space_id, label, None, None)
+            .await
+    }
+
+    /// Creates one Space invitation link with an optional landing target as
+    /// the root Account a cookie names.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn create_space_invitation_with_landing_for_test(
+        &self,
+        root_cookie: &str,
+        space_id: impl std::fmt::Display,
+        label: Option<&str>,
+        landing_kind: Option<&str>,
+        landing_id: Option<Id>,
+    ) -> Result<serde_json::Value, HostingError> {
         let space_id: Id = space_id
             .to_string()
             .parse()
@@ -1405,7 +1420,15 @@ impl RunningHosting {
         let (url, invitation) = self
             .hosting
             .cp
-            .create_space_invitation_idempotent(&account, space_id, label, 1, None)
+            .create_space_invitation_idempotent(
+                &account,
+                space_id,
+                label,
+                1,
+                landing_kind,
+                landing_id,
+                None,
+            )
             .await?;
         Ok(serde_json::json!({"url": url, "invitation": invitation}))
     }

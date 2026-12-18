@@ -89,6 +89,12 @@ pub(super) enum InvitationCommand {
         /// The invitation identifier.
         invitation: String,
     },
+    /// Print a pending link invitation's link again; only its creator, a
+    /// Space Owner, or an Admin may.
+    Link {
+        /// The invitation identifier from `neha invitation list`.
+        invitation: String,
+    },
     /// List Space invitations sent to your Account.
     Received {
         /// Print the deployment's JSON answer instead of a table.
@@ -1507,7 +1513,7 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 .map(str::trim)
                 .filter(|label| !label.is_empty());
             let (url, invitation) =
-                host::create_space_invitation(&credential, label, max_uses, to.as_deref())
+                host::create_space_invitation(&credential, label, max_uses, to.as_deref(), None)
                     .await
                     .map_err(|error| invitation_refusal(error, InvitationList::Sent))?;
             if json {
@@ -1596,6 +1602,19 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 .await
                 .map_err(|error| invitation_refusal(error, InvitationList::Sent))?;
             println!("Revoked the invitation {invitation}.");
+        }
+        InvitationCommand::Link { invitation } => {
+            let credential = Credential::load()?;
+            let invitation = invitation
+                .parse::<Id>()
+                .context("an invitation identifier looks like an Id")?;
+            let url = host::space_invitation_url(&credential, &invitation.to_string())
+                .await
+                .map_err(|error| invitation_refusal(error, InvitationList::Sent))?;
+            println!("Invitation: {url}");
+            println!(
+                "Share it with the intended recipient; it stops working once the invitation is used, expires, or is revoked."
+            );
         }
         InvitationCommand::Received { json } => {
             let credential = HostCredential::load()?;
@@ -1759,11 +1778,26 @@ fn invitation_refusal(error: anyhow::Error, list: InvitationList) -> anyhow::Err
                 "this Space has reached its limit of pending direct invitations; wait for one to be accepted, declined, or expired",
             );
         }
+        "invitation_not_link" => {
+            return error.context(
+                "a direct invitation has no link to copy; make a link invitation with `neha invitation create`",
+            );
+        }
+        "invitation_url_unavailable" => {
+            return error.context(
+                "the Space cannot reissue this link; make a new link invitation with `neha invitation create`",
+            );
+        }
         _ => {}
     }
     if refusal.is_unauthorized() {
         return error.context(
             "the saved deployment session is no longer valid; run `neha login --url <root>`",
+        );
+    }
+    if refusal.status() == reqwest::StatusCode::FORBIDDEN {
+        return error.context(
+            "only the invitation's creator or a Space Owner or Admin manages it; run `neha whoami` for your role",
         );
     }
     if refusal.status() == reqwest::StatusCode::NOT_FOUND {
@@ -1998,7 +2032,8 @@ mod tests {
             format!("{:#}", invitation_refusal(error, list))
         };
 
-        // Sent-invitation refusals (`invitation create --to` and `invitation revoke`).
+        // Sent-invitation refusals (`invitation create --to`, `invitation revoke`,
+        // and `invitation link`).
         for (status, code, message, hint) in [
             (
                 StatusCode::BAD_REQUEST,
@@ -2041,6 +2076,24 @@ mod tests {
                 "not_found",
                 "the invitation was not found",
                 "the invitation was not found; run `neha invitation list`",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "invitation_not_link",
+                "a direct invitation has no shareable link",
+                "make a link invitation with `neha invitation create`",
+            ),
+            (
+                StatusCode::CONFLICT,
+                "invitation_url_unavailable",
+                "the invitation link cannot be reissued",
+                "make a new link invitation with `neha invitation create`",
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "only the invitation creator or a Space Owner or Admin can copy this link",
+                "run `neha whoami` for your role",
             ),
         ] {
             let rendered = map(status, code, message, InvitationList::Sent);

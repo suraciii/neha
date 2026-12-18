@@ -15,6 +15,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { ActionTarget } from "@/shared/lib/actionTarget";
 import type { BoardFocusRequest } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
@@ -80,6 +81,12 @@ interface BoardsPageProps {
   onOpenBoard: (board: string) => void;
   onCloseBoard: () => void;
   onOpenTask: (task: TaskView) => void;
+  // Moves when the record reports an invitation or member change.
+  peopleEvents?: () => number;
+  // Opens an action Card's target.
+  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  // Consumes a Board focus request once the open Board applied it.
+  onClearBoardFocus?: () => void;
 }
 
 // The Boards surface: the readable Boards and the Tasks they hold, plus the
@@ -119,6 +126,9 @@ export default function BoardsPage(props: BoardsPageProps) {
             onNotificationMute={props.onNotificationMute}
             refreshBoards={props.refreshBoards}
             onBack={props.onCloseBoard}
+            peopleEvents={props.peopleEvents?.() ?? 0}
+            onOpenAction={props.onOpenAction}
+            onClearBoardFocus={props.onClearBoardFocus}
           />
         )}
       </Show>
@@ -320,6 +330,10 @@ function AllTasks(props: {
   bots: Bot[];
   onNavigate: (next: "chats" | "boards" | "all-tasks") => void;
   onOpenTask: (task: TaskView) => void;
+  // Moves when the record reports an invitation or member change.
+  peopleEvents?: () => number;
+  // Opens an action Card's target.
+  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
 }) {
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [titles, setTitles] = createSignal<Record<string, string>>({});

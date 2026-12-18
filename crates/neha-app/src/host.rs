@@ -25,7 +25,8 @@ pub use neha_host_api::{
 };
 pub use neha_space::commands::plane::DepartureImpact;
 use neha_space::server::{
-    SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
+    SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryInvitationUrl,
+    SpaceDirectoryMember,
 };
 
 use neha::id::Id;
@@ -2326,6 +2327,228 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_space_invitation_carries_its_landing_and_returns_its_link_once() {
+        use std::sync::{Arc, Mutex};
+
+        // The body the route reads; an unexpected key fails the extraction.
+        #[derive(serde::Deserialize, serde::Serialize)]
+        #[serde(deny_unknown_fields)]
+        struct Sent {
+            label: Option<String>,
+            max_uses: u32,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            landing_kind: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            landing_id: Option<Id>,
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let recorder = seen.clone();
+        let app = axum::Router::new().route(
+            "/api/space/invitations",
+            axum::routing::post(move |axum::Json(sent): axum::Json<Sent>| {
+                let recorder = recorder.clone();
+                async move {
+                    recorder
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::to_value(&sent).expect("a JSON body"));
+                    // A label the test chooses names the answer it wants.
+                    let (status, url) = match sent.label.as_deref() {
+                        Some("Ghost") => (reqwest::StatusCode::FORBIDDEN, None),
+                        Some("Replay") => (reqwest::StatusCode::OK, None),
+                        _ => (
+                            reqwest::StatusCode::OK,
+                            Some("https://work.example.com/space-invite#one-time"),
+                        ),
+                    };
+                    if status == reqwest::StatusCode::FORBIDDEN {
+                        return (
+                            status,
+                            axum::Json(json!({"code": "forbidden", "message": "no such Board"})),
+                        );
+                    }
+                    let invitation = json!({
+                        "id": "01890a5d-ac96-774b-bcce-b302099a8061",
+                        "created_at": 1,
+                        "expires_at": 2,
+                        "status": "pending",
+                        "label": sent.label,
+                        "max_uses": sent.max_uses,
+                        "use_count": 0,
+                        "kind": "link",
+                        "landing_kind": sent.landing_kind,
+                        "landing_id": sent.landing_id,
+                        "can_manage": true,
+                    });
+                    (
+                        status,
+                        axum::Json(json!({"url": url, "invitation": invitation})),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = Credential {
+            url: format!("http://{address}"),
+            token: "space-token".to_owned(),
+            account: SignedIn {
+                id: "01890a5d-ac96-774b-bcce-b302099a8057"
+                    .parse()
+                    .expect("an Account"),
+                display_name: "Owner".to_owned(),
+                is_admin: true,
+                role: Some(neha::role::Role::Owner),
+            },
+            space_id: Some("01890a5d-ac96-774b-bcce-b302099a805c".to_owned()),
+            address: Some("work".to_owned()),
+        };
+        let board = "01890a5d-ac96-774b-bcce-b302099a805d"
+            .parse()
+            .expect("a Board");
+
+        let (url, invitation) = create_space_invitation(
+            &credential,
+            Some("Ada"),
+            3,
+            None,
+            Some(InvitationLanding {
+                kind: InvitationLandingKind::Board,
+                id: board,
+            }),
+        )
+        .await
+        .expect("the invitation");
+        assert_eq!(
+            url.as_deref(),
+            Some("https://work.example.com/space-invite#one-time")
+        );
+        assert_eq!(invitation.label.as_deref(), Some("Ada"));
+        assert_eq!(invitation.max_uses, 3);
+        assert_eq!(invitation.status, "pending");
+        // The answer's landing and management facts reach the CLI typed.
+        assert_eq!(invitation.landing_kind.as_deref(), Some("board"));
+        assert_eq!(invitation.landing_id, Some(board));
+        assert!(invitation.can_manage);
+
+        let (url, plain) = create_space_invitation(&credential, Some("Replay"), 1, None, None)
+            .await
+            .expect("the invitation");
+        assert!(url.is_none(), "a replay returns no link");
+        assert_eq!(plain.landing_kind, None, "a plain invitation lands nowhere");
+
+        let refused = create_space_invitation(&credential, Some("Ghost"), 1, None, None)
+            .await
+            .expect_err("a refused invitation");
+        assert_eq!(
+            refused
+                .downcast_ref::<HostRefusal>()
+                .map(|refusal| refusal.code()),
+            Some("forbidden")
+        );
+        assert!(
+            !refused.to_string().contains("one-time"),
+            "a refusal never carries a token: {refused}"
+        );
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                json!({
+                    "label": "Ada",
+                    "max_uses": 3,
+                    "landing_kind": "board",
+                    "landing_id": "01890a5d-ac96-774b-bcce-b302099a805d",
+                }),
+                json!({"label": "Replay", "max_uses": 1}),
+                json!({"label": "Ghost", "max_uses": 1}),
+            ],
+            "a landing is sent as one pair and omitted otherwise"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_space_invitation_link_is_fetched_by_id_and_refused_without_a_secret() {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorder = calls.clone();
+        let app = axum::Router::new().route(
+            "/api/space/invitations/{invitation_id}/url",
+            axum::routing::get(
+                move |axum::extract::Path(invitation_id): axum::extract::Path<String>| {
+                    let recorder = recorder.clone();
+                    async move {
+                        recorder.lock().unwrap().push(invitation_id.clone());
+                        if invitation_id.ends_with("ff") {
+                            return (
+                                reqwest::StatusCode::CONFLICT,
+                                axum::Json(
+                                    json!({"code": "invitation_not_pending", "message": "used"}),
+                                ),
+                            );
+                        }
+                        (
+                            reqwest::StatusCode::OK,
+                            axum::Json(json!({
+                                "url": "https://work.example.com/space-invite#one-time"
+                            })),
+                        )
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = Credential {
+            url: format!("http://{address}"),
+            token: "space-token".to_owned(),
+            account: SignedIn {
+                id: "01890a5d-ac96-774b-bcce-b302099a8057"
+                    .parse()
+                    .expect("an Account"),
+                display_name: "Owner".to_owned(),
+                is_admin: true,
+                role: Some(neha::role::Role::Owner),
+            },
+            space_id: Some("01890a5d-ac96-774b-bcce-b302099a805c".to_owned()),
+            address: Some("work".to_owned()),
+        };
+        let pending = "01890a5d-ac96-774b-bcce-b302099a8061";
+        assert_eq!(
+            space_invitation_url(&credential, pending)
+                .await
+                .expect("the link"),
+            "https://work.example.com/space-invite#one-time"
+        );
+        let used = "01890a5d-ac96-774b-bcce-b302099a80ff";
+        let error = space_invitation_url(&credential, used)
+            .await
+            .expect_err("a used invitation");
+        let refusal = error.downcast_ref::<HostRefusal>().expect("a refusal");
+        assert_eq!(refusal.code(), "invitation_not_pending");
+        assert!(!error.to_string().contains("one-time"), "{error}");
+        // An identifier that is not one path segment never reaches the Space.
+        assert!(
+            space_invitation_url(&credential, "../revoke")
+                .await
+                .is_err()
+        );
+        assert_eq!(*calls.lock().unwrap(), [pending, used]);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn a_credit_adjustment_reads_the_typed_answer_and_keeps_its_body() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorder = seen.clone();
@@ -2731,17 +2954,29 @@ pub async fn space_members(credential: &Credential) -> Result<Vec<SpaceDirectory
 }
 
 /// Creates one Space invitation and returns its link once.
+///
+/// A `landing` asks the Space to grant the Account the invitation admits its
+/// least role on that Board or Group once it joins. The Space refuses a
+/// target that is missing from this Space or that the caller does not manage.
 pub async fn create_space_invitation(
     credential: &Credential,
     label: Option<&str>,
     max_uses: u32,
     recipient: Option<&str>,
+    landing: Option<InvitationLanding>,
 ) -> Result<(Option<String>, SpaceDirectoryInvitation)> {
     let mut body = serde_json::json!({"label": label, "max_uses": max_uses});
-    if let Some(recipient) = recipient
-        && let Some(object) = body.as_object_mut()
-    {
-        object.insert("recipient".to_owned(), serde_json::json!(recipient));
+    if let Some(object) = body.as_object_mut() {
+        if let Some(recipient) = recipient {
+            object.insert("recipient".to_owned(), serde_json::json!(recipient));
+        }
+        if let Some(landing) = landing {
+            object.insert(
+                "landing_kind".to_owned(),
+                serde_json::json!(landing.kind.as_str()),
+            );
+            object.insert("landing_id".to_owned(), serde_json::json!(landing.id));
+        }
     }
     let response = client()
         .post(format!("{}/api/space/invitations", credential.url))
@@ -2759,6 +2994,34 @@ pub async fn create_space_invitation(
     Ok((body.url, body.invitation))
 }
 
+/// Where a Space invitation lands the Account it admits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvitationLanding {
+    /// Whether the target is a Board or a Group.
+    pub kind: InvitationLandingKind,
+    /// The Board or Group in the selected Space.
+    pub id: Id,
+}
+
+/// The container a Space invitation can land on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvitationLandingKind {
+    /// A Board.
+    Board,
+    /// A Group.
+    Group,
+}
+
+impl InvitationLandingKind {
+    /// The `landing_kind` value the Space's invitation route reads.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Board => "board",
+            Self::Group => "group",
+        }
+    }
+}
+
 /// Lists the selected Space's invitation metadata.
 pub async fn space_invitations(credential: &Credential) -> Result<Vec<SpaceDirectoryInvitation>> {
     let response = client()
@@ -2773,6 +3036,31 @@ pub async fn space_invitations(credential: &Credential) -> Result<Vec<SpaceDirec
         .json()
         .await
         .context("the Space did not answer with JSON")
+}
+
+/// Returns one pending link invitation's link for its creator or a Space
+/// Owner or Admin.
+///
+/// The Space re-derives the link from its key and the invitation id, so the
+/// call carries no secret in either direction; the link is the answer alone.
+pub async fn space_invitation_url(credential: &Credential, invitation_id: &str) -> Result<String> {
+    let invitation_id = path_segment(invitation_id)?;
+    let response = client()
+        .get(format!(
+            "{}/api/space/invitations/{invitation_id}/url",
+            credential.url
+        ))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context(client::SPACE_UNREACHABLE)?;
+    let body: SpaceDirectoryInvitationUrl = accepted_space_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
+    Ok(body.url)
 }
 
 /// Revokes one pending invitation in the selected Space.

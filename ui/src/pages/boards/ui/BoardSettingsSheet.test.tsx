@@ -4,11 +4,12 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Bot, Commands, Computer, User } from "@/shared/api";
+import { api, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import BoardSettingsSheet from "./BoardSettingsSheet";
 
-const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" };
+const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 const twins = [botOf("bot-1", "Scout"), botOf("bot-2", "Scout")];
 
 const localComputer: Computer = {
@@ -83,6 +84,7 @@ function renderSheet(
     bots?: Bot[];
     users?: User[];
     soloLocal?: boolean;
+    account?: Account;
   } = {},
 ) {
   const command = vi.fn(async () => ({}));
@@ -90,7 +92,7 @@ function renderSheet(
   const view = render(() => (
     <BoardSettingsSheet
       board={() => board}
-      account={account}
+      account={options.account ?? account}
       users={options.users ?? []}
       soloLocal={options.soloLocal}
       bots={options.bots ?? twins}
@@ -106,9 +108,140 @@ function renderSheet(
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 
 describe("BoardSettingsSheet", () => {
+  it("creates a one-use board invitation, copies its link, and never shows the URL", async () => {
+    const url = "https://neha.test/space-invite#board-secret";
+    const create = vi.spyOn(api, "createSpaceInvitation").mockResolvedValue({
+      url,
+      invitation: {
+        id: "inv1",
+        created_at: 1,
+        expires_at: 2,
+        status: "pending",
+        label: "Launch Board",
+        max_uses: 1,
+        use_count: 0,
+        kind: "link",
+      },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    renderSheet(boardOf());
+    const copy = await waitFor(() =>
+      within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("settings.invite.copy"),
+      }),
+    );
+    flush(() => fireEvent.click(copy));
+
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith("Launch Board", expect.any(String), 1, undefined, {
+        kind: "board",
+        id: "board1",
+      }),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(url));
+    await waitFor(() => expect(document.body.textContent).toContain(t("settings.people.copied")));
+    expect(document.querySelector(".board-settings__invite [role='status']")?.textContent).toBe(
+      t("settings.people.copied"),
+    );
+    expect(document.body.textContent).not.toContain("board-secret");
+    expect(document.body.textContent).not.toContain(url);
+  });
+
+  it("hides the copy-invite entry in a solo Local Space and for a non-manager", () => {
+    renderSheet(boardOf(), { soloLocal: true });
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>("button")].some((known) =>
+        known.textContent?.includes(t("settings.invite.copy")),
+      ),
+    ).toBe(false);
+    cleanup();
+    document.body.replaceChildren();
+
+    const memberManager: Account = {
+      id: "u1",
+      display_name: "Ada",
+      is_admin: false,
+      role: "member",
+    };
+    const memberSheet = renderSheet(boardOf({ owner: "u1" }), { account: memberManager });
+    expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
+    memberSheet.view.unmount();
+    document.body.replaceChildren();
+
+    const nonManager: Account = {
+      id: "u9",
+      display_name: "Guest",
+      is_admin: false,
+      role: "member",
+    };
+    const outsiderSheet = renderSheet(boardOf(), { account: nonManager });
+    expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
+    outsiderSheet.view.unmount();
+  });
+
+  it("reports a quiet server refusal when creating the invitation fails", async () => {
+    const create = vi
+      .spyOn(api, "createSpaceInvitation")
+      .mockRejectedValue(
+        new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User"),
+      );
+    renderSheet(boardOf());
+    const copy = await waitFor(() =>
+      within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("settings.invite.copy"),
+      }),
+    );
+    flush(() => fireEvent.click(copy));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(t("settings.invite.createFailed")),
+    );
+    expect(create).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(copy.disabled).toBe(false));
+  });
+
+  it("reports a clipboard refusal and never renders the link", async () => {
+    const url = "https://neha.test/space-invite#board-secret";
+    vi.spyOn(api, "createSpaceInvitation").mockResolvedValue({
+      url,
+      invitation: {
+        id: "inv1",
+        created_at: 1,
+        expires_at: 2,
+        status: "pending",
+        label: "Launch Board",
+        max_uses: 1,
+        use_count: 0,
+        kind: "link",
+      },
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error("clipboard refused")) },
+    });
+    renderSheet(boardOf());
+    const copy = await waitFor(() =>
+      within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("settings.invite.copy"),
+      }),
+    );
+    flush(() => fireEvent.click(copy));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(t("settings.invite.copyFailed")),
+    );
+    expect(document.body.textContent).not.toContain("board-secret");
+    expect(document.body.textContent).not.toContain(url);
+    await waitFor(() => expect(copy.disabled).toBe(false));
+  });
+
   it("grants the Bot whose ID the User chose, not one sharing its name", async () => {
     const { command } = renderSheet(boardOf());
 

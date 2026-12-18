@@ -264,7 +264,7 @@ mod tests {
         for (name, cap) in [
             ("computers", 6144usize),
             ("collaboration", 5120),
-            ("primary-bot", 5120),
+            ("primary-bot", 6144),
             ("computer-use", 4096),
         ] {
             let reference = get_reference(&DOC, name).expect("a named reference");
@@ -378,6 +378,39 @@ mod tests {
         assert!(
             reference.body.contains("progress"),
             "the reference tells the Bot when to call it"
+        );
+    }
+
+    #[test]
+    fn the_primary_bot_reference_keeps_invitation_tokens_out_of_the_run() {
+        let reference = get_reference(&DOC, "primary-bot").expect("the Primary Bot reference");
+        // Markdown wraps at prose width, so compare across line breaks.
+        let body = reference
+            .body
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for tool in [
+            "space_list_members",
+            "space_create_invite",
+            "present_action",
+        ] {
+            assert!(
+                body.contains(tool),
+                "the Primary Bot reference names {tool}"
+            );
+        }
+        assert!(
+            body.contains("carries no link or token"),
+            "the invitation Card never hands the Bot a token"
+        );
+        assert!(
+            body.contains("So does `space_create_invite`: Never Ask, Allow rules, and Auto review cannot skip it"),
+            "space_create_invite always asks and no rule can skip it"
+        );
+        assert!(
+            body.contains("submits nothing, needs no Approval"),
+            "present_action only navigates"
         );
     }
 }

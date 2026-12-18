@@ -12,7 +12,9 @@ use super::{CommandContext, Locks, LoopCall, McpToolsCache};
 use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
-use crate::config::{CatalogConfig, LimitsConfig, SecurityPolicy, SpaceConfig, Storage};
+use crate::config::{
+    CatalogConfig, DeploymentMode, LimitsConfig, SecurityPolicy, SpaceConfig, Storage,
+};
 use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
@@ -93,11 +95,47 @@ impl TestSpace {
         .await
     }
 
+    /// Opens a Space in the given deployment with the given Control Plane
+    /// directory seam.
+    pub(crate) async fn open_with_directory(
+        deployment: DeploymentMode,
+        directory: Arc<dyn crate::seam::SpaceDirectory>,
+    ) -> Self {
+        Self::open_with_parts(
+            None,
+            Arc::new(crate::server::test_support::TestSessionAuthority),
+            None,
+            None,
+            directory,
+            deployment,
+        )
+        .await
+    }
+
     async fn open_with(
         worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
         authority: Arc<dyn crate::seam::SessionAuthority>,
         assist_timeout: Option<std::time::Duration>,
         delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
+    ) -> Self {
+        Self::open_with_parts(
+            worker_runtime,
+            authority,
+            assist_timeout,
+            delegated_models,
+            Arc::new(crate::server::test_support::TestSpaceDirectory),
+            DeploymentMode::Local,
+        )
+        .await
+    }
+
+    async fn open_with_parts(
+        worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
+        authority: Arc<dyn crate::seam::SessionAuthority>,
+        assist_timeout: Option<std::time::Duration>,
+        delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
+        directory_seam: Arc<dyn crate::seam::SpaceDirectory>,
+        deployment: DeploymentMode,
     ) -> Self {
         let hosted_workers = worker_runtime.is_some();
         let directory = tempfile::tempdir().unwrap();
@@ -179,7 +217,7 @@ impl TestSpace {
             presence: crate::presence::Presence::default(),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             locks: Arc::new(Locks::default()),
-            deployment: crate::config::DeploymentMode::Local,
+            deployment,
             worker_runtime,
             compute_meter: None,
             mcp_tools: McpToolsCache::default(),
@@ -197,7 +235,7 @@ impl TestSpace {
             signins: tokio::sync::Mutex::new(HashMap::new()),
             oauth: crate::oauth::OAuthClient::new(),
             authority,
-            directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
+            directory: directory_seam,
             space_id: Id::new().to_string(),
             models: delegated_models,
             deployment_plugins: None,

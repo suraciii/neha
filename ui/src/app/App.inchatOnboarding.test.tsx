@@ -250,6 +250,54 @@ describe("In-chat Primary Bot onboarding", () => {
     });
   });
 
+  it("guides a non-admin with no shared model to the Space Admin instead of a dead end", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.allowPersonalProviders = true;
+    seedPreSetupNeha();
+    // A Bot shared with the Member (not privately owned) cannot switch to a
+    // Personal Model, and the only Model visible is Personal while the Space
+    // has no shared default.
+    space.bot.access = { kind: "named", users: [space.account.id] };
+    space.providers = [
+      {
+        id: "p-personal",
+        protocol: "chat_completions",
+        base_url: "https://api.openai.com/v1",
+        vendor: "openai",
+        enabled: true,
+        scope: "personal",
+      },
+    ];
+    space.models = [
+      {
+        id: "m-personal",
+        provider: "p-personal",
+        name: "gpt-4o",
+        display_name: "GPT-4o",
+        context_limit: 128_000,
+        max_output: 16_384,
+        reads_images: true,
+        thinks: false,
+        tools: true,
+        thinking: null,
+        thinking_levels: [],
+        is_default: true,
+        scope: "personal",
+      },
+    ];
+
+    const view = renderApp();
+    await waitFor(() =>
+      expect(element(view, '[data-chat-onboarding="model_unavailable"]').textContent).toContain(
+        "Ask the Space Admin to configure a shared model.",
+      ),
+    );
+    expect(view.container.querySelector("[data-onboarding-switch-model]")).toBeNull();
+    expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
+    expect(element<HTMLTextAreaElement>(view, ".composer__input").disabled).toBe(true);
+  });
+
   it("hides personal Provider onboarding when Space policy disables Personal Providers", async () => {
     space.account.is_admin = false;
     space.account.role = "member";

@@ -117,6 +117,15 @@ pub use page::{
     PageTransferred, check_page_title,
 };
 
+#[path = "record/data/card.rs"]
+mod card;
+pub use card::{
+    ACTION_CARD_KIND, ActionCardInput, ActionTarget, BoardOpen, GroupOpen, INVITATION_CARD_KIND,
+    InvitationCardReference, MAX_ACTION_DESCRIPTION_CHARS, MAX_ACTION_LABEL_CHARS,
+    MAX_ACTION_PLUGIN_CHARS, MAX_INVITATION_LABEL_CHARS, MAX_LANDING_TITLE_CHARS, PluginsTab,
+    SettingsSection,
+};
+
 mod kinds;
 pub use kinds::{EventData, EventKind};
 
@@ -2810,7 +2819,41 @@ impl CardData {
                 }
             }
         }
-        if self.kind == PAGE_CARD_KIND {
+        if self.kind == INVITATION_CARD_KIND {
+            if self.file.is_some()
+                || self.result.is_some()
+                || self.csp.is_some()
+                || self.question.is_some()
+                || self.task.is_some()
+            {
+                return Err(EventDataError::Data(
+                    "an invitation Card carries only its input".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "an invitation Card must carry its input".to_owned(),
+                ));
+            };
+            InvitationCardReference::from_json_value(input)?;
+        } else if self.kind == ACTION_CARD_KIND {
+            if self.file.is_some()
+                || self.result.is_some()
+                || self.csp.is_some()
+                || self.question.is_some()
+                || self.task.is_some()
+            {
+                return Err(EventDataError::Data(
+                    "an action Card carries only its input".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "an action Card must carry its input".to_owned(),
+                ));
+            };
+            ActionCardInput::from_json_value(input)?;
+        } else if self.kind == PAGE_CARD_KIND {
             if self.file.is_some() || self.result.is_some() || self.csp.is_some() {
                 return Err(EventDataError::Data(
                     "a page Card carries only its Page reference".to_owned(),

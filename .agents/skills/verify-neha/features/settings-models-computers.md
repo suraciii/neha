@@ -5,7 +5,7 @@
 - `settings-sections`: Opening Settings over the current shell view (`preferences`, `usage`, `models`, `space-usage`, `computers`, `space-computers`, `general`, `vault`, `members`, `notifications`, `channels`, `account`). A single-Member Local Space (a personal Local Space, including one with Remote Access on) renders one flat list without Personal/Space headings in the order Preferences, Models, Computers, Approvals, Channels, Vault, Notifications, Usage, Devices & security; General, Members, Usage & Limits, and Space Computers stay hidden, and the Automations pause switch lives in Preferences → Synced across all devices. In that flat space the Computers and Usage rows drop their Personal/My prefixes. A Local Space with more than one Member and every Hosted Deployment keep the two groups.
 - `providers-models`: Adding, previewing, probing, refreshing, and enabling Space or Personal Providers and setting the default Model and thinking level.
 - `computers-pairing`: Managing Local, Hosted, and SSH Computers; adding this computer to a Space from the desktop app or another machine with a pairing code; setting a Local Computer's working directory online and opening it from the desktop app; renaming a Computer everywhere; the three-tier execution policy; running `neha computer run`; removing a Computer from a Space.
-- `people-invitations`: Managing Space Members, roles, Space invitation links, and direct invitations on a Hosted Deployment that sends email or offers external sign-in (Space Owner / Admin only).
+- `people-invitations`: Managing Space Members, roles, Space invitation links, and direct invitations on a Hosted Deployment that sends email or offers external sign-in (Space Owner / Admin only). A Hosted (and multi-member Local) Board settings sheet and Group members sheet offer **Copy invite link (outside colleagues)** to a manager; the link carries an optional Board/Group landing that grants the minimal collaborator role on acceptance and lands the person on that Board or Group. A Primary Bot on a Hosted Space may create the same link only through an always-asking Approval whose invitation Card shows no link or token; copying or revoking it stays with the creator or an Owner/Admin, and WeChat approval sends the link once to that admin.
 
 ## How to get to it (user POV)
 
@@ -27,6 +27,7 @@
   - `neha provider preview [--vendor <id> | --base-url <url> (--model <name> | --discover)]`
   - `neha computer pair [--space <url>] [--pairing-code]`, `neha computer pairings`, `neha computer unpair --space <url>`, `neha computer add <code>`, `neha computer create --name <name> [--shared | --exclusive]`, `neha computer policy <computer-id> allow|ask-first|ask-every`, `neha computer revoke <computer-id>`
   - `neha computer update <id> --workspace <path>` (Local Computer working directory or SSH default remote directory)
+  - `neha space invite [--board <id> | --group <id>] [--max-uses <n>] [--label <text>]` creates a Shareable link invitation that lands the new Member on that Board or Group (link shown once)
 
 ## Driving it with control-neha
 

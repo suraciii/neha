@@ -2,12 +2,14 @@
 
 use std::io::{BufRead, IsTerminal as _, Write};
 
-use crate::host::{self, HostCredential};
+use crate::host::{self, HostCredential, InvitationLanding, InvitationLandingKind};
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
+use neha::id::Id;
 use neha::surface::CommandCall;
 use neha_host::SpaceView;
 use neha_space::commands::responses::SpaceInfoResult;
+use neha_space::server::SpaceDirectoryInvitation;
 
 use crate::client::{self, Credential};
 
@@ -57,6 +59,27 @@ pub(super) enum SpaceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Make an invitation link for the selected Space; the link appears once.
+    Invite {
+        /// Land the new Member on this Board, which you manage;
+        /// `neha board list` prints identifiers.
+        #[arg(long, value_name = "ID", conflicts_with = "group")]
+        board: Option<Id>,
+        /// Land the new Member on this Group, which you manage.
+        #[arg(long, value_name = "ID")]
+        group: Option<Id>,
+        /// A short label naming who the invitation is for, shown by
+        /// `neha invitation list`.
+        #[arg(long)]
+        label: Option<String>,
+        /// Maximum Accounts this link may admit.
+        #[arg(
+            long,
+            default_value_t = 1,
+            value_parser = clap::value_parser!(u32).range(1..=10)
+        )]
+        max_uses: u32,
+    },
 }
 
 pub(super) async fn run(command: SpaceCommand) -> Result<()> {
@@ -68,6 +91,107 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
         SpaceCommand::Leave { space, yes } => leave(&space, yes).await,
         SpaceCommand::Delete { space, name } => delete(&space, name.as_deref()).await,
         SpaceCommand::Info { json } => info(json).await,
+        SpaceCommand::Invite {
+            board,
+            group,
+            label,
+            max_uses,
+        } => invite(board, group, label.as_deref(), max_uses).await,
+    }
+}
+
+/// The longest label a Space invitation carries, in characters.
+const INVITATION_LABEL_MAX_CHARS: usize = 64;
+
+/// Makes one invitation link for the selected Space and prints it once.
+///
+/// A landing names the Board or Group the Space gives the new Member its
+/// least role on once it joins; the Space checks that target itself.
+async fn invite(
+    board: Option<Id>,
+    group: Option<Id>,
+    label: Option<&str>,
+    max_uses: u32,
+) -> Result<()> {
+    let landing = board
+        .map(|id| InvitationLanding {
+            kind: InvitationLandingKind::Board,
+            id,
+        })
+        .or(group.map(|id| InvitationLanding {
+            kind: InvitationLandingKind::Group,
+            id,
+        }));
+    let label = invitation_label(label)?;
+    let credential = Credential::load()?;
+    let (url, invitation) =
+        host::create_space_invitation(&credential, label, max_uses, None, landing)
+            .await
+            .map_err(invite_refusal)?;
+    let mut output = std::io::stdout().lock();
+    write_invitation_link(&mut output, url.as_deref(), &invitation, landing)
+}
+
+/// Trims an invitation label; a blank label means none.
+fn invitation_label(label: Option<&str>) -> Result<Option<&str>> {
+    let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) else {
+        return Ok(None);
+    };
+    if label.chars().count() > INVITATION_LABEL_MAX_CHARS {
+        bail!("--label is at most {INVITATION_LABEL_MAX_CHARS} characters");
+    }
+    Ok(Some(label))
+}
+
+/// Prints the link once, then what it admits.
+fn write_invitation_link(
+    output: &mut impl Write,
+    url: Option<&str>,
+    invitation: &SpaceDirectoryInvitation,
+    landing: Option<InvitationLanding>,
+) -> Result<()> {
+    match url {
+        Some(url) => writeln!(output, "Invitation: {url}")?,
+        None => writeln!(
+            output,
+            "The Space made the invitation without returning a link; run `neha invitation list` to see it."
+        )?,
+    }
+    let expires = neha::time::Timestamp::from_microseconds(invitation.expires_at)
+        .map_or_else(|| "unknown".to_owned(), |at| at.to_string());
+    writeln!(output, "Expires: {expires}")?;
+    let admits = match invitation.max_uses {
+        1 => "one Account".to_owned(),
+        max_uses => format!("up to {max_uses} Accounts"),
+    };
+    let lands = match landing.map(|landing| landing.kind) {
+        Some(InvitationLandingKind::Board) => " and lands on that Board",
+        Some(InvitationLandingKind::Group) => " and lands on that Group",
+        None => "",
+    };
+    writeln!(
+        output,
+        "The link admits {admits} as a Member{lands} and is shown only once."
+    )?;
+    Ok(())
+}
+
+/// Adds the cause a refused `space invite` most often has.
+fn invite_refusal(error: anyhow::Error) -> anyhow::Error {
+    let Some(refusal) = error.downcast_ref::<host::HostRefusal>() else {
+        return error;
+    };
+    match refusal.status() {
+        reqwest::StatusCode::NOT_FOUND => error.context(
+            "the Space answers not found when --board or --group names nothing you can read here, when your Account is not this Space's Owner or Admin, or when this Space has no invitation directory (run `neha whoami` for your role and `neha board list` or `neha group list` for identifiers)",
+        ),
+        reqwest::StatusCode::FORBIDDEN => {
+            error.context("the Board or Group must be one you manage in this Space")
+        }
+        reqwest::StatusCode::BAD_REQUEST => error.context(format!(
+            "check that --max-uses is 1 to 10 and --label is at most {INVITATION_LABEL_MAX_CHARS} characters"
+        )),
+        _ => error,
     }
 }
 
@@ -541,17 +665,23 @@ fn confirm_space_name(name: &str, space_name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use clap::Parser as _;
+    use serde_json::json;
 
     use super::{
-        SpaceCommand, confirm_space_delete, confirm_space_leave, confirm_space_name,
-        write_space_info,
+        INVITATION_LABEL_MAX_CHARS, InvitationLanding, InvitationLandingKind, SpaceCommand,
+        confirm_space_delete, confirm_space_leave, confirm_space_name, invitation_label,
+        invite_refusal, write_invitation_link, write_space_info,
     };
     use crate::cli::{Cli, Top};
     use neha_space::commands::responses::{SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh};
+    use neha_space::server::SpaceDirectoryInvitation;
 
     /// The name and address the confirmations read.
     const NAME: &str = "Work";
     const ADDRESS: &str = "work";
+    /// One Board and one Group identifier an invitation can land on.
+    const BOARD: &str = "01890a5d-ac96-774b-bcce-b302099a805d";
+    const GROUP: &str = "01890a5d-ac96-774b-bcce-b302099a805e";
 
     #[test]
     fn space_lifecycle_commands_parse_without_the_retired_aliases() {
@@ -564,9 +694,7 @@ mod tests {
                 command: SpaceCommand::Delete { space, name }
             } if space == "work" && name.as_deref() == Some("Work")
         ));
-        for retired in [
-            "invite", "members", "member", "accept", "register", "logout",
-        ] {
+        for retired in ["members", "member", "accept", "register", "logout"] {
             assert!(
                 Cli::try_parse_from(["neha", "space", retired]).is_err(),
                 "{retired} is retired"
@@ -590,6 +718,174 @@ mod tests {
                 command: SpaceCommand::Info { json: false }
             }
         ));
+    }
+
+    #[test]
+    fn space_invite_parses_one_landing_and_bounded_uses() {
+        let invite = |arguments: &[&str]| {
+            let mut argv = vec!["neha", "space", "invite"];
+            argv.extend(arguments);
+            let command = Cli::try_parse_from(argv).unwrap().command;
+            let Top::Space {
+                command:
+                    SpaceCommand::Invite {
+                        board,
+                        group,
+                        label,
+                        max_uses,
+                    },
+            } = command
+            else {
+                panic!("`neha space invite` is the Invite command");
+            };
+            (board, group, label, max_uses)
+        };
+        let board: neha::id::Id = BOARD.parse().unwrap();
+        let group: neha::id::Id = GROUP.parse().unwrap();
+        // Bare, the link admits one Account and lands on nothing.
+        assert_eq!(invite(&[]), (None, None, None, 1));
+        assert_eq!(invite(&["--board", BOARD]), (Some(board), None, None, 1));
+        assert_eq!(
+            invite(&["--group", GROUP, "--max-uses", "10", "--label", " Ada "]),
+            (None, Some(group), Some(" Ada ".to_owned()), 10)
+        );
+        for refused in [
+            vec!["--board", BOARD, "--group", GROUP],
+            vec!["--max-uses", "0"],
+            vec!["--max-uses", "11"],
+            vec!["--board", "not-an-id"],
+            vec!["--board", "01890A5D-AC96-774B-BCCE-B302099A805D"],
+            vec!["--to", "ada@example.com"],
+        ] {
+            let mut argv = vec!["neha", "space", "invite"];
+            argv.extend(refused.iter().copied());
+            assert!(
+                Cli::try_parse_from(argv).is_err(),
+                "{refused:?} must not parse"
+            );
+        }
+    }
+
+    #[test]
+    fn space_invite_trims_its_label_and_bounds_its_length() {
+        assert_eq!(invitation_label(None).unwrap(), None);
+        assert_eq!(invitation_label(Some("   ")).unwrap(), None);
+        assert_eq!(
+            invitation_label(Some(" Ada Lovelace ")).unwrap(),
+            Some("Ada Lovelace")
+        );
+        let longest = "a".repeat(INVITATION_LABEL_MAX_CHARS);
+        assert_eq!(
+            invitation_label(Some(longest.as_str())).unwrap(),
+            Some(longest.as_str())
+        );
+        let error = invitation_label(Some(&format!("{longest}b")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--label is at most 64 characters"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn space_invite_refusal_names_the_likely_cause() {
+        use crate::host::HostRefusal;
+        use reqwest::StatusCode;
+
+        let explained = |status: StatusCode, code: &str| {
+            format!(
+                "{:#}",
+                invite_refusal(anyhow::Error::new(HostRefusal::for_test_code(
+                    status,
+                    code,
+                    "the Space's own sentence",
+                )))
+            )
+        };
+        let not_found = explained(StatusCode::NOT_FOUND, "not_found");
+        assert!(
+            not_found.contains("the Space's own sentence"),
+            "{not_found}"
+        );
+        assert!(
+            not_found.contains("names nothing you can read here")
+                && not_found.contains("not this Space's Owner or Admin")
+                && not_found.contains("no invitation directory"),
+            "{not_found}"
+        );
+        let forbidden = explained(StatusCode::FORBIDDEN, "forbidden");
+        assert!(forbidden.contains("one you manage"), "{forbidden}");
+        let invalid = explained(StatusCode::BAD_REQUEST, "invalid_argument");
+        assert!(invalid.contains("--max-uses is 1 to 10"), "{invalid}");
+        assert!(
+            invalid.contains("--label is at most 64 characters"),
+            "{invalid}"
+        );
+        // A refusal with no known cause keeps only the Space's sentence.
+        assert_eq!(
+            explained(StatusCode::CONFLICT, "invitation_not_pending"),
+            "the deployment refused (invitation_not_pending): the Space's own sentence"
+        );
+    }
+
+    #[test]
+    fn space_invite_prints_the_link_once_with_what_it_admits() {
+        let board = Some(InvitationLanding {
+            kind: InvitationLandingKind::Board,
+            id: BOARD.parse().unwrap(),
+        });
+        let invitation = |max_uses: u32| {
+            serde_json::from_value::<SpaceDirectoryInvitation>(json!({
+                "id": "01890a5d-ac96-774b-bcce-b302099a8061",
+                "created_at": 1,
+                "expires_at": 0,
+                "status": "pending",
+                "label": null,
+                "max_uses": max_uses,
+                "use_count": 0,
+                "kind": "link",
+                "landing_kind": "board",
+                "landing_id": BOARD,
+                "can_manage": true,
+            }))
+            .expect("an invitation")
+        };
+        let render = |url: Option<&str>, invitation: &SpaceDirectoryInvitation, landing| {
+            let mut output = Vec::new();
+            write_invitation_link(&mut output, url, invitation, landing).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let link = "https://work.example.com/space-invite#one-time";
+        let text = render(Some(link), &invitation(1), board);
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert_eq!(
+            lines[0],
+            "Invitation: https://work.example.com/space-invite#one-time"
+        );
+        assert!(lines[1].starts_with("Expires: "), "{}", lines[1]);
+        assert_eq!(
+            lines[2],
+            "The link admits one Account as a Member and lands on that Board and is shown only once."
+        );
+        assert_eq!(text.matches("one-time").count(), 1, "the link prints once");
+        let group = Some(InvitationLanding {
+            kind: InvitationLandingKind::Group,
+            id: GROUP.parse().unwrap(),
+        });
+        let text = render(Some(link), &invitation(1), group);
+        assert!(text.contains("lands on that Group"), "{text}");
+        let text = render(Some(link), &invitation(3), None);
+        assert!(
+            text.ends_with(
+                "The link admits up to 3 Accounts as a Member and is shown only once.\n"
+            ),
+            "{text}"
+        );
+        let text = render(None, &invitation(1), None);
+        assert!(text.contains("without returning a link"), "{text}");
+        assert!(!text.contains("Invitation:"), "{text}");
     }
 
     fn info(

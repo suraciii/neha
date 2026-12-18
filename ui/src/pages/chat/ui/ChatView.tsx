@@ -1671,6 +1671,7 @@ export default function ChatView(props: ChatViewProps) {
         {...props}
         membersOpen={membersOpen()}
         groupAction={groupAction()}
+        onOpenMembersRequest={openMembers}
         onOpenThreads={openThreadsFromMembers}
         onCloseMembers={closeMembers}
         onCloseGroupAction={closeGroupAction}

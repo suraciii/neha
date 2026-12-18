@@ -105,6 +105,11 @@ const core = {
   "auth.spaceInvite.desktopHint":
     "Needs the Neha desktop app. You can also continue in the browser.",
   "auth.spaceInvite.joinWithName": "Join Space with this name",
+  "auth.spaceInvite.landing": "Collaboration target",
+  "auth.spaceInvite.landing.board": "Board “{title}”",
+  "auth.spaceInvite.landing.boardUntitled": "Board",
+  "auth.spaceInvite.landing.group": "Group “{title}”",
+  "auth.spaceInvite.landing.groupUntitled": "Group",
   "auth.spaceInvite.lookupFailed": "The invitation could not be read. Try again.",
   "auth.spaceInvite.lookupLoading": "Reading invitation…",
   "auth.spaceInvite.nameTaken":

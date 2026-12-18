@@ -71,6 +71,59 @@ describe("the API transport", () => {
     expect(init?.body).toBe(JSON.stringify({ token }));
   });
 
+  it("sends an invitation create landing and reads live status and URL", async () => {
+    const invitationId = "0190a5b0-0000-7000-8000-000000000010";
+    const boardId = "0190a5b0-0000-7000-8000-000000000012";
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ url: "https://neha.test/space-invite#x", invitation: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: invitationId, status: "pending" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ url: "https://neha.test/space-invite#fresh" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+    await api.createSpaceInvitation("Launch Board", "req-1", 1, undefined, {
+      kind: "board",
+      id: boardId,
+    });
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe("/api/space/invitations");
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(fetchSpy.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({
+        label: "Launch Board",
+        request_id: "req-1",
+        max_uses: 1,
+        landing_kind: "board",
+        landing_id: boardId,
+      }),
+    );
+
+    await expect(api.spaceInvitationStatus(invitationId)).resolves.toMatchObject({
+      id: invitationId,
+      status: "pending",
+    });
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe(`/api/space/invitations/${invitationId}`);
+    expect(fetchSpy.mock.calls[1]?.[1]?.method).toBeUndefined();
+
+    await expect(api.spaceInvitationUrl(invitationId)).resolves.toEqual({
+      url: "https://neha.test/space-invite#fresh",
+    });
+    expect(fetchSpy.mock.calls[2]?.[0]).toBe(`/api/space/invitations/${invitationId}/url`);
+  });
+
   it("sends an invitation in the start request body and never in its URL", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(JSON.stringify({ url: "https://accounts.google.test/o/oauth2/auth" }), {

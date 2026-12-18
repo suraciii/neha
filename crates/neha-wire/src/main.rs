@@ -506,6 +506,7 @@ fn main() {
         neha_space_api::directory::ReceivedInvitationCount,
         neha_space_api::directory::SpaceDirectoryInvitation,
         neha_space_api::directory::SpaceDirectoryInvitationCreated,
+        neha_space_api::directory::SpaceDirectoryInvitationUrl,
         // Response helpers named only through a list result in the map.
         neha_space_api::responses::ApprovalCard,
         neha_space_api::responses::ApprovalCardFull,

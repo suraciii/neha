@@ -4660,6 +4660,128 @@ async fn a_chat_send_follows_every_resumed_target() {
     space.abort();
 }
 
+// A reply's action or invitation Card reaches a terminal as a line under the
+// text: where to open in the app and the CLI commands that reach the same
+// place, and for an invitation the commands that manage it, never its link.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_send_prints_the_reply_cards_as_cli_steps() {
+    use neha::surface::CommandCall;
+
+    let bot = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let key_run = neha::id::Id::new();
+    let key_reply = neha::id::Id::new();
+    let invite_run = neha::id::Id::new();
+    let invite_reply = neha::id::Id::new();
+    let invitation = neha::id::Id::new();
+    let board = neha::id::Id::new();
+    let key_card = serde_json::json!({
+        "kind": "action",
+        "input": {
+            "target": {"kind": "settings", "section": "models"},
+            "label": "Add your key",
+            "description": "then I continue",
+        },
+    });
+    let invite_card = serde_json::json!({
+        "kind": "invitation",
+        "input": {
+            "invitation_id": invitation,
+            "created_by": neha::id::Id::new(),
+            "max_uses": 1,
+            "expires_at": 1_800_000_000_000_000_i64,
+            "landing_kind": "board",
+            "landing_id": board,
+            "landing_title": "Launch",
+            "label": "For Li",
+        },
+    });
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::MessageSend(send) => {
+            let run = if send.text.contains("key") {
+                key_run
+            } else {
+                invite_run
+            };
+            Ok(serde_json::json!({
+                "message": neha::id::Id::new(),
+                "sender": neha::id::Id::new(),
+                "targets": [
+                    {"kind": "answered", "bot": bot, "run": run, "question": neha::id::Id::new()},
+                ],
+            }))
+        }
+        CommandCall::RunShow { run } => Ok(finished_run_view(
+            run,
+            if run == key_run {
+                key_reply
+            } else {
+                invite_reply
+            },
+        )),
+        CommandCall::ChatRead { message, .. } | CommandCall::ConversationRead { message, .. } => {
+            let mut view = match message {
+                Some(id) if id == key_reply => message_view(key_reply, "I paused here."),
+                _ => message_view(invite_reply, ""),
+            };
+            view["card"] = if message == Some(key_reply) {
+                key_card.clone()
+            } else {
+                invite_card.clone()
+            };
+            Ok(serde_json::json!({"messages": [view], "has_more": false}))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+
+    let output = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat.to_string(), "key"],
+    );
+    assert!(
+        output.contains(
+            "I paused here.\n  Action: Add your key (then I continue) — open Settings → Models in Neha, or run: neha provider list / neha model list"
+        ),
+        "{output} {commands:?}"
+    );
+
+    // A Card-only reply prints its line alone, and an invitation never shows a link.
+    let output = run(
+        &home,
+        &credential,
+        &["chat", "send", "--chat", &chat.to_string(), "invite"],
+    );
+    let line = output
+        .lines()
+        .find(|line| line.contains("Invitation "))
+        .unwrap_or_else(|| panic!("the invitation Card prints a line:\n{output}"));
+    assert!(
+        line.starts_with(&format!(
+            "  Invitation {invitation} for Board \"Launch\", label \"For Li\", expires "
+        )),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(&format!(
+            "manage with: neha invitation list / neha invitation link {invitation} / neha invitation revoke {invitation}"
+        )),
+        "{line}"
+    );
+    assert!(!output.contains("space-invite#"), "{output}");
+    assert!(
+        !output.lines().any(|line| line.trim().is_empty()),
+        "a Card-only reply prints no blank line: {output:?}"
+    );
+    space.abort();
+}
+
 // A terminal answers a Bot's takeover request: the Card's sentence, then
 // `n`, which the CLI sends as a declined decision, and the run continues.
 #[tokio::test(flavor = "multi_thread")]

@@ -97,6 +97,8 @@ pub(crate) fn space_invitation_from_row(row: &DbRow) -> Result<HostSpaceInvitati
         recipient: row.get_opt_str("recipient_identifier")?,
         declined_at: row.get_opt_i64("declined_at")?,
         kind,
+        landing_kind: row.get_opt_str("landing_kind")?,
+        landing_id: row.get_opt_id("landing_id")?,
     })
 }
 
