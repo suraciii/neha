@@ -446,7 +446,7 @@ pub fn encode_vision(bytes: &[u8]) -> Result<Picture, String> {
 ///
 /// The standard cache is a JPEG within [`VISION_MAX_EDGE`] and
 /// [`VISION_MAX_PICTURE_BYTES`]. A fallback original may be larger in both
-/// bounds, up to [`VISION_FALLBACK_MAX_EDGE`] and
+/// bounds, up to `VISION_FALLBACK_MAX_EDGE` and
 /// [`VISION_FALLBACK_MAX_BYTES`], and its EXIF orientation is applied so the
 /// Model reads the same orientation a viewer shows. Non-JPEG bytes and bytes
 /// outside those bounds yield `None`.

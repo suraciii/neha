@@ -1032,7 +1032,8 @@ async fn the_retired_message_cursor_table_is_absent_fresh_and_dropped_on_upgrade
     migrate(&mut connection).await.unwrap();
     assert!(!table_exists(&mut connection, "proj_message_cursors").await);
 
-    // Simulate a schema 50 database that still carries `proj_message_cursors`.
+    // Simulate an N-2 (schema 51) database that still carries
+    // `proj_message_cursors`.
     sqlx::query(
         "CREATE TABLE proj_message_cursors (\
              chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, \
@@ -1044,11 +1045,11 @@ async fn the_retired_message_cursor_table_is_absent_fresh_and_dropped_on_upgrade
     .execute(&mut connection)
     .await
     .unwrap();
-    sqlx::query("PRAGMA user_version = 50")
+    sqlx::query("PRAGMA user_version = 51")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '50' WHERE key = 'min_reader_version'")
+    sqlx::query("UPDATE meta SET value = '51' WHERE key = 'min_reader_version'")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -3270,13 +3271,14 @@ async fn upgrades_a_version_forty_nine_database_to_schema_fifty_and_backfills_v5
 }
 
 #[tokio::test]
-async fn upgrades_a_version_fifty_database_to_schema_fifty_one_and_backfills_v51_tables() {
+async fn upgrades_a_version_fifty_one_database_and_backfills_v51_tables() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
 
-    // Roll back to a schema 50 state: drop all 9 v51 tables, recreate
-    // `proj_message_cursors`, and populate all 7 Batch 1 kinds in `space_entities`
-    // alongside an unrelated `user` row that must be preserved.
+    // Roll the v51 tables back so the upgrade must rebuild them: drop all 9
+    // v51 tables, recreate `proj_message_cursors`, and populate all 7 Batch 1
+    // kinds in `space_entities` alongside an unrelated `user` row that must be
+    // preserved.
     for table in [
         "board_grants",
         "group_members",
@@ -3470,11 +3472,11 @@ async fn upgrades_a_version_fifty_database_to_schema_fifty_one_and_backfills_v51
         .await
         .unwrap();
     }
-    sqlx::query("PRAGMA user_version = 50")
+    sqlx::query("PRAGMA user_version = 51")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '50' WHERE key = 'min_reader_version'")
+    sqlx::query("UPDATE meta SET value = '51' WHERE key = 'min_reader_version'")
         .execute(&mut connection)
         .await
         .unwrap();

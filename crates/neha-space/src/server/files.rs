@@ -1451,6 +1451,19 @@ pub(super) async fn page_content(
 const FILE_CACHE_CONTROL: &str = "private, no-cache, no-transform";
 const PDF_INLINE_CSP: &str = "default-src 'none'; sandbox";
 
+/// Applies the headers an inline response needs on every status, including a
+/// `304` revalidation: a cached PDF must keep its sandboxing policy instead of
+/// falling back to the Space-wide document policy.
+fn add_inline_headers(headers: &mut HeaderMap, media_type: &str) {
+    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    if normalized_media_type(media_type) == "application/pdf" {
+        headers.insert(
+            "content-security-policy",
+            HeaderValue::from_static(PDF_INLINE_CSP),
+        );
+    }
+}
+
 /// Returns the media type without parameters, trimmed and lowercased.
 fn normalized_media_type(media_type: &str) -> String {
     media_type
@@ -1570,6 +1583,9 @@ async fn blob_response(
         headers.insert(ETAG, etag);
         headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
         headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if inline {
+            add_inline_headers(headers, media_type);
+        }
         return Ok(response);
     }
 
@@ -1596,6 +1612,9 @@ async fn blob_response(
         headers.insert(ETAG, etag);
         headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
         headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if inline {
+            add_inline_headers(headers, media_type);
+        }
         return Ok(response);
     }
     let (status, length, content_range, body) = match range {
@@ -1636,16 +1655,7 @@ async fn blob_response(
     headers.insert(CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE_CONTROL));
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if inline {
-        headers.insert(
-            "x-content-type-options",
-            HeaderValue::from_static("nosniff"),
-        );
-        if normalized_media_type(media_type) == "application/pdf" {
-            headers.insert(
-                "content-security-policy",
-                HeaderValue::from_static(PDF_INLINE_CSP),
-            );
-        }
+        add_inline_headers(headers, media_type);
     }
 
     Ok(response)

@@ -931,7 +931,7 @@ impl Blobs {
     ///
     /// Derived objects are caches, so a write replaces the previous bytes. A
     /// local store writes a scratch file and renames it into place; a remote
-    /// store writes the object. `name` is validated by [`derived_key`], so a
+    /// store writes the object. `name` is validated by `derived_key`, so a
     /// caller can only address one file directly under the kind's prefix.
     pub async fn put_derived(
         &self,

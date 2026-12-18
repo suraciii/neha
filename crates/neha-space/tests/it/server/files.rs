@@ -266,6 +266,30 @@ async fn inline_download_only_accepts_safe_images_audio_and_pdfs() {
             .and_then(|value| value.to_str().ok());
         if sandboxed {
             assert_eq!(policy, Some(pdf_policy), "{name}");
+            // A conditional revalidation keeps the sandboxing policy on its
+            // 304 as well, so a cached PDF never inherits the Space-wide CSP.
+            let etag = inline.headers()["etag"].to_str().unwrap().to_owned();
+            let revalidated = client
+                .get(format!("{}/api/files/{file}", running.url()))
+                .bearer_auth(&token)
+                .query(&[("inline", "1")])
+                .header("if-none-match", etag)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(revalidated.status(), reqwest::StatusCode::NOT_MODIFIED, "{name}");
+            assert_eq!(
+                revalidated.headers()["x-content-type-options"], "nosniff",
+                "{name}"
+            );
+            assert_eq!(
+                revalidated
+                    .headers()
+                    .get("content-security-policy")
+                    .and_then(|value| value.to_str().ok()),
+                Some(pdf_policy),
+                "{name}"
+            );
         } else {
             assert_ne!(policy, Some(pdf_policy), "{name}");
         }
