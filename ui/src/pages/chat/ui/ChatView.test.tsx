@@ -23,8 +23,9 @@ import type {
 } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
-import { botUsageOf } from "@/test/fakeSpace";
+import { botUsageOf, pageOf } from "@/test/fakeSpace";
 import { requestGroupView } from "../model/groupView";
+import { clearPageOpenRequest, pageOpenRequest, requestPageOpen } from "../model/pageOpen";
 import ChatView from "./ChatView";
 
 const desktopBridge = vi.hoisted(() => ({
@@ -3323,5 +3324,119 @@ describe("ChatView Group Canvas", () => {
     await settle();
     expect(screen.container.querySelector(".group-canvas")).toBeNull();
     expect(element(screen.container, "#group-stream-panel")).toBeTruthy();
+  });
+});
+
+// A Page a search result or another surface asked this conversation to open.
+describe("a Page another surface asked for", () => {
+  // Lets the effect's microtask chains run before the test reads the view.
+  async function settle() {
+    for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+  }
+
+  // The transport answers `page_show` with the Page it was asked for.
+  function pageCommands() {
+    const command = vi.fn(async (name: string, args: { page?: string }) =>
+      name === "page_show" ? pageOf({ id: args.page ?? "", title: `Page ${args.page}` }) : {},
+    );
+    return { command } as unknown as Commands;
+  }
+
+  afterEach(() => {
+    clearPageOpenRequest();
+  });
+
+  it("opens the Page once, leaves other conversations' requests alone, and swaps in a later Page", async () => {
+    requestPageOpen("h1", "pg1");
+    const screen = view({ commands: pageCommands() });
+    const viewer = () => screen.container.querySelector("[data-page-viewer]");
+    await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg1"));
+    await waitFor(() =>
+      expect(screen.container.querySelector(".page-viewer__head h1")?.textContent).toBe("Page pg1"),
+    );
+    // Consumed: nothing reopens it when the reader closes the viewer.
+    expect(pageOpenRequest()).toBeNull();
+    flush(() =>
+      fireEvent.click(
+        screen.container.querySelector<HTMLButtonElement>(".page-viewer__head .icon-btn")!,
+      ),
+    );
+    await waitFor(() => expect(viewer()).toBeNull());
+
+    // A request for another conversation is not this Chat's to take.
+    requestPageOpen("h2", "pg9");
+    await settle();
+    expect(viewer()).toBeNull();
+    expect(pageOpenRequest()?.page).toBe("pg9");
+    clearPageOpenRequest();
+
+    // A later Page takes the open viewer's place rather than stacking.
+    requestPageOpen("h1", "pg2");
+    await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe("pg2"));
+    expect(screen.container.querySelectorAll(".page-viewer")).toHaveLength(1);
+  });
+
+  it("drops a request that waited too long for its conversation", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      requestPageOpen("h1", "pg1");
+      vi.setSystemTime(new Date("2026-01-01T00:00:11Z"));
+      const screen = view({ commands: pageCommands() });
+      await settle();
+      expect(screen.container.querySelector(".page-viewer")).toBeNull();
+      expect(pageOpenRequest()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes a sheet over the Chat first, and opens over an open Thread", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "bot", id: "b1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const command = vi.fn(async (name: string, args: { page?: string; group?: string }) => {
+      if (name === "page_show") return pageOf({ id: args.page ?? "" });
+      if (name === "group_threads_list" || name === "task_list") return [];
+      return {};
+    });
+    const screen = view({
+      conversationId: "g1",
+      group,
+      bots: [bot],
+      messages: [message("reply to this", "bot", "2026-01-01T09:00:00.000Z", "m1")],
+      commands: { command } as unknown as Commands,
+    });
+    await waitFor(() => expect(screen.container.querySelector(".chat__reply")).toBeTruthy());
+    // The Members sheet covers the Chat: the request closes it, the way its own
+    // Back would, and then opens the Page.
+    flush(() => fireEvent.click(screen.container.querySelector(".chat__name--group")!));
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
+    requestPageOpen("g1", "pg1");
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-page-viewer='pg1']")).toBeTruthy(),
+    );
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
+
+    // With a Thread open, the Page opens above it and the Thread stays beneath.
+    flush(() =>
+      fireEvent.click(
+        screen.container.querySelector<HTMLButtonElement>(".page-viewer__head .icon-btn")!,
+      ),
+    );
+    await waitFor(() => expect(screen.container.querySelector(".page-viewer")).toBeNull());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".chat__reply")));
+    await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
+    requestPageOpen("g1", "pg2");
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-page-viewer='pg2']")).toBeTruthy(),
+    );
+    expect(screen.container.querySelector(".thread-view")).toBeTruthy();
   });
 });

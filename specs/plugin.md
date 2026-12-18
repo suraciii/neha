@@ -21,7 +21,7 @@ Users want their Bots to reach external services, follow reusable workflows, and
 
 ## Gaps
 
-- Selecting or restoring Group or Board sharing directly from the Page viewer and syncing Library pins across devices are not yet available.
+- Selecting or restoring Group or Board sharing directly from the Page viewer is not yet available.
 
 ## User stories
 

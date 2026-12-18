@@ -45,6 +45,7 @@ import {
   groupViewRequest,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
+import { clearPageOpenRequest, PAGE_OPEN_REQUEST_TTL_MS, pageOpenRequest } from "../model/pageOpen";
 import type { ModelPickerHandle } from "./BotModelPicker";
 import { COMPUTER_PANEL_MEDIA } from "./ComputerPanel";
 import ChatHeader from "./chat/ChatHeader";
@@ -544,6 +545,46 @@ export default function ChatView(props: ChatViewProps) {
       }
       setMainGroupView(asked.asked.view === "threads" ? "stream" : asked.asked.view);
       setGroupView(asked.asked.view);
+    },
+  );
+  // A search result or another surface asks for one Page of this conversation
+  // to open in its viewer. The request lands here so an open Chat opens the
+  // Page at once and a Chat that mounts for it opens it as it arrives. It is
+  // consumed once: reopening the conversation never reopens the Page.
+  createEffect(
+    () =>
+      [
+        props.conversationId,
+        props.retiring === true,
+        pageOpenRequest(),
+        // The overlays decide what gives way; each is a signal, so a sheet
+        // that closes re-offers the request.
+        openPage(),
+        threadId(),
+        membersOpen(),
+        groupAction(),
+      ] as const,
+    ([conversationId, retiring, asked]) => {
+      if (asked === null || asked.conversation !== conversationId || retiring) return;
+      if (Date.now() - asked.at > PAGE_OPEN_REQUEST_TTL_MS) {
+        clearPageOpenRequest();
+        return;
+      }
+      // A Page already open gives way to the asked one.
+      if (currentOverlay?.kind === "page") {
+        clearPageOpenRequest();
+        setOpenPage(asked.page);
+        return;
+      }
+      // A sheet over the Chat closes first, the way its own Back would close
+      // it; a Thread stays beneath the viewer.
+      if (currentOverlay !== null && currentOverlay.kind !== "thread") {
+        const closer = overlayClosers.at(-1);
+        if (closer !== undefined) closeOverlay(closer);
+        return;
+      }
+      clearPageOpenRequest();
+      untrack(() => showPage(asked.page));
     },
   );
   createEffect(

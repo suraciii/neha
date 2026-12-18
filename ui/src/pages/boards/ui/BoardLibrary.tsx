@@ -5,6 +5,7 @@ import type {
   BoardView,
   Commands,
   FileSummary,
+  LibraryPinKey,
   PageSummary,
   User,
 } from "@/shared/api";
@@ -20,6 +21,7 @@ import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageViewer from "@/shared/ui/PageViewer";
+import SearchInput from "@/shared/ui/SearchInput";
 import { LoadingState } from "@/shared/ui/Spinner";
 import { boardCommandError } from "../model/errors";
 import { createBoardPageOverlay } from "../model/pageOverlay";
@@ -30,7 +32,9 @@ type LibraryFilter = "all" | "pages" | "files";
 // The Board's bidirectional Library: reference Files uploaded by members and
 // Pages or Files delivered by Bots. Writable members can upload Files (button
 // or drag-and-drop) and remove their own uploads; Board managers can remove
-// any File from the Board Library.
+// any File from the Board Library. A search box narrows the loaded rows by
+// name at once, and a pin is the reader's own choice, which the Space keeps
+// for them on every device.
 interface BoardLibraryProps {
   board: BoardView;
   boards: BoardView[];
@@ -46,13 +50,29 @@ interface BoardLibraryProps {
   pageEvents: number;
   // The File a Search result named, highlighted once Library shows it.
   focusFile?: string | null;
+  // The Page a Search result named, opened in the viewer once Library has
+  // loaded. The request number lets the same Page open again.
+  focusPage?: { page: string; request: number } | null;
 }
 
+// The same `kind:id` identity the Space names a pin by, so a Page and a File
+// that share an identifier stay apart.
+function keyOf(kind: LibraryPinKey["item_kind"], id: string): string {
+  return `${kind}:${id}`;
+}
+
+const EMPTY: BoardLibraryResult = { pages: [], files: [], pins: [] };
+
 export default function BoardLibrary(props: BoardLibraryProps) {
-  const [library, setLibrary] = createSignal<BoardLibraryResult>({ pages: [], files: [] });
+  const [library, setLibrary] = createSignal<BoardLibraryResult>(EMPTY);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [filter, setFilter] = createSignal<LibraryFilter>("all");
+  const [query, setQuery] = createSignal("");
+  // The reader's pins as the Space last named them. A toggle shows at once
+  // and the Space confirms it; a refusal puts the row back.
+  const [pins, setPins] = createSignal<ReadonlySet<string>>(new Set());
+  const [pinError, setPinError] = createSignal<string | null>(null);
   const [uploading, setUploading] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
@@ -64,8 +84,10 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   let generation = 0;
   let uploadGeneration = 0;
   let deleteGeneration = 0;
+  let pinWrites = 0;
   let dragDepth = 0;
   let scrolledFor: string | null = null;
+  let openedFocus: number | null = null;
   let disposed = false;
 
   onCleanup(() => {
@@ -86,7 +108,9 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       if (disposed || current !== generation || props.board.board !== targetBoard) return;
       const pages = Array.isArray(answer.pages) ? answer.pages : [];
       const files = Array.isArray(answer.files) ? answer.files : [];
-      setLibrary({ pages, files });
+      const listed = Array.isArray(answer.pins) ? answer.pins : [];
+      if (pinWrites === 0) setPins(new Set(listed.map((pin) => keyOf(pin.item_kind, pin.item_id))));
+      setLibrary({ pages, files, pins: listed });
       const armed = untrack(armedFile);
       if (armed !== null && !files.some((known) => known.id === armed)) {
         setArmedFile(null);
@@ -122,6 +146,21 @@ export default function BoardLibrary(props: BoardLibraryProps) {
     },
   );
 
+  // A Page a Search result named opens in the viewer once Library has
+  // loaded, so the viewer's own read lands on a Board that is already showing.
+  // Each request is consumed once.
+  createEffect(
+    () => [props.focusPage, loading()] as const,
+    ([focus, isLoading]) => {
+      if (focus === null || focus === undefined || isLoading) return;
+      if (openedFocus === focus.request) return;
+      openedFocus = focus.request;
+      queueMicrotask(() => {
+        if (!disposed) pageOverlay.open(focus.page);
+      });
+    },
+  );
+
   // If the Board becomes archived or read-only mid-drag, clear the drop state.
   createEffect(
     () => writable(),
@@ -141,12 +180,16 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         deleteGeneration += 1;
         dragDepth = 0;
         scrolledFor = null;
+        openedFocus = null;
         setLoading(true);
-        setLibrary({ pages: [], files: [] });
+        setLibrary(EMPTY);
+        setPins(new Set<string>());
         setFilter("all");
+        setQuery("");
         setUploading(false);
         setDragging(false);
         setActionError(null);
+        setPinError(null);
         setArmedFile(null);
         setDeletingFile(null);
       }
@@ -264,11 +307,159 @@ export default function BoardLibrary(props: BoardLibraryProps) {
     }
   }
 
-  const showPages = () =>
-    (filter() === "all" || filter() === "pages") && library().pages.length > 0;
-  const showFiles = () =>
-    (filter() === "all" || filter() === "files") && library().files.length > 0;
+  // Whether the words keep a row: the Page title or the File name carries
+  // them, whatever the case. Empty words keep every row.
+  const needle = () => query().trim().toLowerCase();
+  const matches = (text: string) => text.toLowerCase().includes(needle());
+  const kindAllows = (kind: "page" | "file") =>
+    filter() === "all" ||
+    (kind === "page" && filter() === "pages") ||
+    (kind === "file" && filter() === "files");
+  const pinnedKey = (kind: "page" | "file", id: string) => keyOf(kind, id);
+  const isPinned = (kind: "page" | "file", id: string) => pins().has(pinnedKey(kind, id));
+
+  // A pinned item sits in the Pinned group and nowhere else.
+  const pinnedPages = () =>
+    library().pages.filter(
+      (page) => kindAllows("page") && matches(page.title) && isPinned("page", page.id),
+    );
+  const pinnedFiles = () =>
+    library().files.filter(
+      (file) => kindAllows("file") && matches(file.name) && isPinned("file", file.id),
+    );
+  const pages = () =>
+    library().pages.filter(
+      (page) => kindAllows("page") && matches(page.title) && !isPinned("page", page.id),
+    );
+  const files = () =>
+    library().files.filter(
+      (file) => kindAllows("file") && matches(file.name) && !isPinned("file", file.id),
+    );
   const hasItems = () => library().pages.length > 0 || library().files.length > 0;
+  const hasRows = () =>
+    pinnedPages().length + pinnedFiles().length + pages().length + files().length > 0;
+
+  function clearNarrowing() {
+    setFilter("all");
+    setQuery("");
+  }
+
+  // Pins or unpins one item. The row moves at once; the Space confirms it, and
+  // a refusal puts it back with the reason.
+  async function togglePin(kind: LibraryPinKey["item_kind"], id: string, _name: string) {
+    const before = pins();
+    const wasPinned = isPinned(kind, id);
+    const next = new Set(before);
+    if (wasPinned) next.delete(pinnedKey(kind, id));
+    else next.add(pinnedKey(kind, id));
+    const board = props.board.board;
+    setPins(next);
+    setPinError(null);
+    pinWrites += 1;
+    try {
+      await props.commands.command("library_pin_set", {
+        scope: board,
+        item_kind: kind,
+        item_id: id,
+        pinned: !wasPinned,
+      });
+    } catch (reason) {
+      if (disposed || props.board.board !== board) return;
+      setPins((current) => {
+        const next = new Set(current);
+        const key = pinnedKey(kind, id);
+        if (next.has(key) === !wasPinned) {
+          if (wasPinned) next.add(key);
+          else next.delete(key);
+        }
+        return next;
+      });
+      setPinError(boardCommandError(reason));
+    } finally {
+      pinWrites -= 1;
+    }
+  }
+
+  function pinButton(kind: "page" | "file", id: string, name: string) {
+    const pinned = () => isPinned(kind, id);
+    return (
+      <button
+        class={`board-library__pin${pinned() ? " is-pinned" : ""}`}
+        type="button"
+        aria-pressed={pinned() ? "true" : "false"}
+        aria-label={t(pinned() ? "boards.library.unpin" : "boards.library.pin", { name })}
+        data-pin-key={pinnedKey(kind, id)}
+        onClick={() => void togglePin(kind, id, name)}
+      >
+        <Icon name="pin" size="sm" />
+      </button>
+    );
+  }
+
+  function pageRow(page: PageSummary) {
+    return (
+      <li class="board-library__item">
+        <button
+          class="board-library__row"
+          type="button"
+          aria-label={t("boards.library.page", { name: page.title })}
+          onClick={(event) => pageOverlay.open(page.id, event.currentTarget)}
+        >
+          <span class="board-library__row-icon" aria-hidden="true">
+            <Icon name="presentation" size="sm" />
+          </span>
+          <span class="board-library__row-text">
+            <span class="board-library__row-name">{page.title}</span>
+            <span class="board-library__row-meta">
+              {t("page.version", { version: page.current_version })}
+              <span aria-hidden="true"> · </span>
+              {t("boards.library.updated", { when: dateTimeLabel(page.updated) })}
+            </span>
+          </span>
+          <span class="board-library__row-open" aria-hidden="true">
+            <span class="board-library__row-open-label">{t("boards.library.open")}</span>
+            <Icon name="chevron-right" size="sm" />
+          </span>
+        </button>
+        {pinButton("page", page.id, page.title)}
+      </li>
+    );
+  }
+
+  function fileRow(file: FileSummary) {
+    return (
+      <div
+        class={`board-library__file${props.focusFile === file.id ? " is-focused" : ""}${
+          armedFile() === file.id ? " is-arming" : ""
+        }`}
+        data-file={file.id}
+      >
+        <div class="board-library__file-main">
+          <FileCard id={file.id} file={file} variant="row" />
+        </div>
+        <div class="board-library__file-actions">
+          {pinButton("file", file.id, file.name)}
+          <Show when={canDeleteBoardFile(props.board, props.account, file)}>
+            <InlineConfirm
+              armed={armedFile() === file.id}
+              label={t("boards.library.remove")}
+              ariaLabel={t("boards.library.removeFile", { name: file.name })}
+              confirmLabel={t("boards.library.remove")}
+              hint={t("boards.library.removeConfirm", { name: file.name })}
+              disabled={deletingFile() !== null && deletingFile() !== file.id}
+              working={deletingFile() === file.id}
+              onArm={() => {
+                setActionError(null);
+                setArmedFile(file.id);
+              }}
+              onCancel={() => setArmedFile((current) => (current === file.id ? null : current))}
+              onConfirm={() => removeFile(file)}
+            />
+          </Show>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <section
@@ -298,6 +489,14 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       </Show>
 
       <Show when={actionError()}>
+        {(said) => (
+          <Banner tone="error" class="board-library__banner">
+            {said()}
+          </Banner>
+        )}
+      </Show>
+
+      <Show when={pinError()}>
         {(said) => (
           <Banner tone="error" class="board-library__banner">
             {said()}
@@ -351,6 +550,14 @@ export default function BoardLibrary(props: BoardLibraryProps) {
           }
         >
           <div class="board-library__toolbar">
+            <SearchInput
+              class="board-library__search"
+              size="sm"
+              ariaLabel={t("boards.library.search")}
+              placeholder={t("boards.library.search")}
+              value={query()}
+              onInput={setQuery}
+            />
             <fieldset class="board-library__filters" aria-label={t("boards.library.filters")}>
               <FilterChip
                 active={filter() === "all"}
@@ -387,97 +594,52 @@ export default function BoardLibrary(props: BoardLibraryProps) {
           </div>
 
           <Show
-            when={showPages() || showFiles()}
+            when={hasRows()}
             fallback={
               <EmptyState
                 align="start"
                 live
-                title={t("boards.library.empty.filter")}
+                title={t(
+                  needle() !== "" ? "boards.library.empty.search" : "boards.library.empty.filter",
+                )}
                 action={
-                  <Button variant="quiet" onClick={() => setFilter("all")}>
+                  <Button variant="quiet" onClick={clearNarrowing}>
                     {t("boards.library.clearFilter")}
                   </Button>
                 }
               />
             }
           >
-            <Show when={showPages()}>
+            <Show when={pinnedPages().length + pinnedFiles().length > 0}>
+              <section class="board-library__group" aria-label={t("boards.library.pinned")}>
+                <h2 class="board-library__title">{t("boards.library.pinned")}</h2>
+                <Show when={pinnedPages().length > 0}>
+                  <ul class="board-library__rows">
+                    <For each={pinnedPages()}>{(page) => pageRow(page)}</For>
+                  </ul>
+                </Show>
+                <Show when={pinnedFiles().length > 0}>
+                  <div class="board-library__files">
+                    <For each={pinnedFiles()}>{(file) => fileRow(file)}</For>
+                  </div>
+                </Show>
+              </section>
+            </Show>
+
+            <Show when={pages().length > 0}>
               <section class="board-library__group" aria-label={t("boards.library.pages")}>
                 <h2 class="board-library__title">{t("boards.library.pages")}</h2>
                 <ul class="board-library__rows">
-                  <For each={library().pages}>
-                    {(page: PageSummary) => (
-                      <li>
-                        <button
-                          class="board-library__row"
-                          type="button"
-                          aria-label={t("boards.library.page", { name: page.title })}
-                          onClick={(event) => pageOverlay.open(page.id, event.currentTarget)}
-                        >
-                          <span class="board-library__row-icon" aria-hidden="true">
-                            <Icon name="presentation" size="sm" />
-                          </span>
-                          <span class="board-library__row-text">
-                            <span class="board-library__row-name">{page.title}</span>
-                            <span class="board-library__row-meta">
-                              {t("page.version", { version: page.current_version })}
-                              <span aria-hidden="true"> · </span>
-                              {t("boards.library.updated", { when: dateTimeLabel(page.updated) })}
-                            </span>
-                          </span>
-                          <span class="board-library__row-open" aria-hidden="true">
-                            <span class="board-library__row-open-label">
-                              {t("boards.library.open")}
-                            </span>
-                            <Icon name="chevron-right" size="sm" />
-                          </span>
-                        </button>
-                      </li>
-                    )}
-                  </For>
+                  <For each={pages()}>{(page) => pageRow(page)}</For>
                 </ul>
               </section>
             </Show>
 
-            <Show when={showFiles()}>
+            <Show when={files().length > 0}>
               <section class="board-library__group" aria-label={t("boards.library.files")}>
                 <h2 class="board-library__title">{t("boards.library.files")}</h2>
                 <div class="board-library__files">
-                  <For each={library().files}>
-                    {(file: FileSummary) => (
-                      <div
-                        class={`board-library__file${props.focusFile === file.id ? " is-focused" : ""}${
-                          armedFile() === file.id ? " is-arming" : ""
-                        }`}
-                        data-file={file.id}
-                      >
-                        <div class="board-library__file-main">
-                          <FileCard id={file.id} file={file} variant="row" />
-                        </div>
-                        <Show when={canDeleteBoardFile(props.board, props.account, file)}>
-                          <div class="board-library__file-actions">
-                            <InlineConfirm
-                              armed={armedFile() === file.id}
-                              label={t("boards.library.remove")}
-                              ariaLabel={t("boards.library.removeFile", { name: file.name })}
-                              confirmLabel={t("boards.library.remove")}
-                              hint={t("boards.library.removeConfirm", { name: file.name })}
-                              disabled={deletingFile() !== null && deletingFile() !== file.id}
-                              working={deletingFile() === file.id}
-                              onArm={() => {
-                                setActionError(null);
-                                setArmedFile(file.id);
-                              }}
-                              onCancel={() =>
-                                setArmedFile((current) => (current === file.id ? null : current))
-                              }
-                              onConfirm={() => removeFile(file)}
-                            />
-                          </div>
-                        </Show>
-                      </div>
-                    )}
-                  </For>
+                  <For each={files()}>{(file) => fileRow(file)}</For>
                 </div>
               </section>
             </Show>

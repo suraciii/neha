@@ -266,7 +266,7 @@ enum Top {
         #[command(subcommand)]
         command: board::BoardCommand,
     },
-    /// Inspect the Bot shell's Conversation or Board Library.
+    /// Inspect the Bot shell's Library, or pin and unpin Library items for this account.
     Library {
         #[command(subcommand)]
         command: pages::LibraryCommand,

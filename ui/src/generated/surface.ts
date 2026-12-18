@@ -830,7 +830,23 @@ page: string, } } | { "name": "page_library", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "page_sharing", "args": {
+bot: string, } } | { "name": "library_pin_set", "args": {
+/**
+ * The Bot or Board whose Library holds the item.
+ */
+scope: string,
+/**
+ * Whether the item is a File or a Page.
+ */
+item_kind: LibraryPinKind,
+/**
+ * The pinned File or Page.
+ */
+item_id: string,
+/**
+ * Whether the item is pinned or unpinned.
+ */
+pinned: boolean, } } | { "name": "page_sharing", "args": {
 /**
  * The Page.
  */
@@ -1764,6 +1780,24 @@ installed_version: string | null,
 update_available: boolean, };
 
 /**
+ * One pinned File or Page in a Library scope.
+ */
+export type LibraryPinKey = {
+/**
+ * Whether the item is a File or a Page.
+ */
+item_kind: LibraryPinKind,
+/**
+ * The pinned File or Page.
+ */
+item_id: string, };
+
+/**
+ * What kind of Library item a pin names.
+ */
+export type LibraryPinKind = "file" | "page";
+
+/**
  * The parameters of `mcp_add`.
  */
 export type McpAdd = {
@@ -2361,7 +2395,11 @@ pages: Array<PageSummary>,
 /**
  * The Files the Bot delivered in Chats the caller may read.
  */
-files: Array<FileSummary>, };
+files: Array<FileSummary>,
+/**
+ * The caller's pins among the currently readable Pages and Files.
+ */
+pins: Array<LibraryPinKey>, };
 
 /**
  * One Page's active public read-only link as its owner reads it.
@@ -3434,7 +3472,7 @@ more: boolean, };
 /**
  * The kind of thing a search matched.
  */
-export type SearchKind = "message" | "file" | "bot" | "group" | "board" | "canvas";
+export type SearchKind = "message" | "file" | "page" | "bot" | "group" | "board" | "canvas";
 
 /**
  * One match, and the place to open it.

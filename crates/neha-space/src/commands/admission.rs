@@ -330,6 +330,9 @@ command_specs! {
         CommandCall::PageDelete { .. } => Spec::write(),
         CommandCall::PagePublicLinkEnable { .. } => Spec::write(),
         CommandCall::PagePublicLinkRevoke { .. } => Spec::write(),
+        // A pin is the caller's own row and appends no event, but it changes
+        // shared state the next Library read shows.
+        CommandCall::LibraryPinSet { .. } => Spec::write(),
         CommandCall::MessageSend(_) => Spec::write(),
         CommandCall::RunStop { .. } => Spec::write(),
         CommandCall::SubagentStop { .. } => Spec::write(),

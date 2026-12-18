@@ -1,8 +1,9 @@
 // What one Bot's Library shows: the Pages the caller may read, the Files the
-// Bot delivered in Chats the caller may read, and the viewer's own pins. The
-// record is the Space's; a pin is this browser's preference and writes nothing.
+// Bot delivered in Chats the caller may read, and the reader's own pins. The
+// record is the Space's, and so is a pin: the Space keeps it for the reader
+// across every device, and the Library only asks for it to change.
 
-import type { FileSummary, PageSummary } from "@/shared/api";
+import type { FileSummary, LibraryPinKey, PageSummary } from "@/shared/api";
 import { zonedDayNumber } from "@/shared/lib/format";
 import { effectiveTimeZone } from "@/shared/lib/timeZone";
 
@@ -33,10 +34,15 @@ export function libraryItems(pages: PageSummary[], files: FileSummary[]): Librar
   ];
 }
 
-// The item's identity in the viewer's pins. The kind keeps a Page and a File
-// that share an identifier apart.
+// The item's identity among the reader's pins. The kind keeps a Page and a
+// File that share an identifier apart.
 export function itemKey(item: LibraryItem): string {
   return `${item.kind}:${item.id}`;
+}
+
+// The same identity for a pin as the Space names it.
+export function pinKey(pin: LibraryPinKey): string {
+  return `${pin.item_kind}:${pin.item_id}`;
 }
 
 // What the record last said about the item: a Page's save or rename, or when
@@ -63,6 +69,15 @@ export function filterLibrary(
   if (filter === "pages") return items.filter((item) => item.kind === "page");
   if (filter === "files") return items.filter((item) => item.kind === "file");
   return items.filter((item) => item.kind === "page" && item.page.owner !== viewer);
+}
+
+// The items whose Page title or File name carries the words, whatever the
+// case, so a reader finds "Report" by typing "rep". Empty words keep every
+// item.
+export function searchLibrary(items: LibraryItem[], query: string): LibraryItem[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return items;
+  return items.filter((item) => itemName(item).toLowerCase().includes(needle));
 }
 
 // The newest first, with the pin key as a stable tie-break.
@@ -131,36 +146,52 @@ export function groupLibrary(
   return groups;
 }
 
-// Where one viewer's pins for one Bot live. The account and the Bot are both
-// named, so two readers on one browser profile keep their own pins.
+// Where an earlier build kept one viewer's pins for one Bot, in this browser
+// alone. The Space keeps pins now; the key is read once to carry those pins
+// over and then cleared.
 export function pinStorageKey(account: string, bot: string): string {
   return `neha.library.pins:${account}:${bot}`;
 }
 
-// The pins this viewer left for one Bot. A browser that blocks storage, keeps
-// another shape, or holds a broken value simply has no pins: a pin is a
-// preference, so a read never fails the Library.
-export function readPins(key: string): Set<string> {
+// The pins an earlier build left in this browser, as `kind:id` keys, or null
+// when the browser keeps none for the key. A browser that blocks storage or
+// holds a broken value simply has no pins to carry over.
+export function readLegacyPins(key: string): string[] | null {
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return new Set();
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter((value): value is string => typeof value === "string"));
+    raw = localStorage.getItem(key);
   } catch {
-    return new Set();
+    return null;
+  }
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((value): value is string => typeof value === "string");
+  } catch {
+    return [];
   }
 }
 
-// Keeps the pins for the next visit. Storage may be full or blocked; a pin that
-// cannot be kept still holds for this visit because the caller keeps its own
-// copy in memory.
-export function writePins(key: string, pins: ReadonlySet<string>): void {
+// Forgets the pins an earlier build kept, once the Space holds them. Storage
+// may be blocked; the key then simply stays, and the next visit tries again.
+export function clearLegacyPins(key: string): void {
   try {
-    localStorage.setItem(key, JSON.stringify([...pins].sort()));
+    localStorage.removeItem(key);
   } catch {
-    // The preference stays in memory for this visit.
+    // The key stays for the next visit.
   }
+}
+
+// The pin a `kind:id` key names, or null when the key names no kind the Space
+// knows.
+export function pinOfKey(key: string): LibraryPinKey | null {
+  const at = key.indexOf(":");
+  if (at <= 0) return null;
+  const kind = key.slice(0, at);
+  const id = key.slice(at + 1);
+  if (id === "" || (kind !== "page" && kind !== "file")) return null;
+  return { item_kind: kind, item_id: id };
 }
 
 // Where one File downloads from. The row links to this same-origin route; the

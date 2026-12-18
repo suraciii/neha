@@ -39,6 +39,13 @@
     border: 0;
   }
 
+  /* The search takes the toolbar's spare room up to a comfortable width, and
+     wraps under the filters on a phone. */
+  .board-library__search {
+    flex: 1 1 200px;
+    max-width: 280px;
+  }
+
   .board-library__group {
     display: grid;
     gap: var(--sp-2);
@@ -60,16 +67,69 @@
     list-style: none;
   }
 
+  /* A Page row is the item's own control, with its pin beside it and never
+     inside it. */
+  .board-library__item {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
   .board-library__row {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
+    flex: 1;
     column-gap: var(--sp-3);
-    width: 100%;
+    min-width: 0;
     padding: var(--sp-3) var(--sp-2);
-    border-bottom: 1px solid var(--line);
     color: var(--ink);
     text-align: start;
+  }
+
+  /* The pin control, for a Page row and a File row alike: quiet until pinned,
+     when it holds the shared active fill. */
+  .board-library__pin {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .board-library__pin:hover:not(:disabled):not(.is-pinned),
+  .board-library__pin:focus-visible:not(:disabled):not(.is-pinned) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .board-library__pin:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .board-library__pin.is-pinned {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  @media (max-width: 900px) {
+    /* The pin keeps a finger's target beside the row's own control. */
+    .board-library__pin {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
   }
 
   .board-library__row:hover {

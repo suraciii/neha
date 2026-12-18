@@ -5,7 +5,7 @@
 //! record they seed, so an answer proves the command a client sends.
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::{Author, EventDraft, EventKind, PageAccess};
 use neha::role::Role;
 use neha::surface::{CommandCall, Search, SearchKind, SearchResults};
 use neha::time::Timestamp;
@@ -17,7 +17,8 @@ use neha_space::{Home, Running, start};
 use serde_json::json;
 
 /// A Space whose record holds two Users, each with a Bot, a Chat, a Message
-/// and a File that carry the same word.
+/// and a File that carry the same word, and a Pages word spread over a
+/// private Page, a Space-shared Page, a Group Page, and Eve's private Page.
 struct Seeded {
     // Dropped after the Space: it holds the directories the Space uses.
     directory: tempfile::TempDir,
@@ -26,8 +27,17 @@ struct Seeded {
     eve: Account,
     scout: Id,
     scout_chat: Id,
+    eve_bot: Id,
     /// Ada's private Group, whose Canvas carries the word "harbor".
     group: Id,
+    /// Ada's private Page in her Chat with Scout.
+    ada_page: Id,
+    /// Ada's Page in the same Chat, shared with every member of the Space.
+    shared_page: Id,
+    /// Eve's private Page in her own Chat.
+    eve_page: Id,
+    /// The Page Ada's Bot authored in her Group.
+    group_page: Id,
 }
 
 async fn seeded() -> Seeded {
@@ -70,6 +80,10 @@ async fn seeded() -> Seeded {
     let report = Id::new();
     let carrier = Id::new();
     let group = Id::new();
+    let ada_page = Id::new();
+    let shared_page = Id::new();
+    let eve_page = Id::new();
+    let group_page = Id::new();
     let drafts = vec![
         EventDraft::new(
             EventKind::UserJoined,
@@ -178,6 +192,23 @@ async fn seeded() -> Seeded {
                 "content": "The harbor release review is on Friday.",
             }),
         ),
+        page_created(ada_page, ada, scout, scout_chat, "Budget Portfolio"),
+        page_saved(ada_page, scout, ada),
+        page_created(shared_page, ada, scout, scout_chat, "Portfolio Space Draft"),
+        page_saved(shared_page, scout, ada),
+        EventDraft::new(
+            EventKind::PageAccessChanged,
+            Author::User(ada),
+            json!({
+                "page": shared_page,
+                "previous": PageAccess::OwnerOnly,
+                "access": PageAccess::Space,
+            }),
+        ),
+        page_created(eve_page, eve, eve_bot, eve_chat, "Eve Portfolio Notes"),
+        page_saved(eve_page, eve_bot, eve),
+        page_created(group_page, ada, scout, group, "Portfolio Group Plan"),
+        page_saved(group_page, scout, ada),
     ];
     running
         .append_for_test(AppendRequest::new(Id::new(), "search-seed", drafts))
@@ -191,8 +222,58 @@ async fn seeded() -> Seeded {
         eve: account(eve, "Eve", Role::Member),
         scout,
         scout_chat,
+        eve_bot,
         group,
+        ada_page,
+        shared_page,
+        eve_page,
+        group_page,
     }
+}
+
+/// A Bot's Page in the Chat it shares with the Page's owner.
+fn page_created(page: Id, owner: Id, bot: Id, chat: Id, title: &str) -> EventDraft {
+    EventDraft::new(
+        EventKind::PageCreated,
+        Author::Bot(bot),
+        json!({
+            "page": page,
+            "owner": owner,
+            "bot": bot,
+            "source_chat": chat,
+            "title": title,
+        }),
+    )
+    .acting(owner)
+}
+
+/// The first saved version of a Bot's Page.
+fn page_saved(page: Id, bot: Id, owner: Id) -> EventDraft {
+    EventDraft::new(
+        EventKind::PageSaved,
+        Author::Bot(bot),
+        json!({
+            "page": page,
+            "version": 1,
+            "media_type": "text/html",
+            "size": 5,
+            "sha256": "a".repeat(64),
+        }),
+    )
+    .acting(owner)
+}
+
+/// Appends events the record holds at `at`, which the wall clock may never
+/// reach during a test.
+async fn append_at(seeded: &Seeded, fingerprint: &str, at: Timestamp, drafts: Vec<EventDraft>) {
+    seeded
+        .running
+        .append_for_test(AppendRequest {
+            at: Some(at),
+            ..AppendRequest::new(Id::new(), fingerprint, drafts)
+        })
+        .await
+        .unwrap();
 }
 
 fn account(id: Id, display_name: &str, role: Role) -> Account {
@@ -280,8 +361,13 @@ async fn a_search_names_each_kind_it_matched() {
             .iter()
             .map(|group| group.kind)
             .collect::<Vec<_>>(),
-        [SearchKind::Message, SearchKind::File, SearchKind::Bot],
-        "the answer groups Messages, Files, and Bots"
+        [
+            SearchKind::Message,
+            SearchKind::File,
+            SearchKind::Page,
+            SearchKind::Bot
+        ],
+        "the answer groups Messages, Files, Pages, and Bots"
     );
     assert_eq!(
         titles(&answer, SearchKind::Message),
@@ -301,6 +387,15 @@ async fn a_search_names_each_kind_it_matched() {
     assert!(
         bots.at.is_some(),
         "a Bot result names when the record created it"
+    );
+    let pages = &group(&answer, SearchKind::Page).unwrap().results[0];
+    assert_eq!(pages.id, seeded.ada_page);
+    assert_eq!(pages.title.as_deref(), Some("Budget Portfolio"));
+    assert_eq!(pages.place, Some(seeded.scout_chat));
+    assert_eq!(pages.author, Some(Author::Bot(seeded.scout)));
+    assert!(
+        pages.at.is_some() && pages.message.is_none() && pages.snippet.is_none(),
+        "a Page result names its title, its place, its Bot, and its update"
     );
 }
 
@@ -328,6 +423,293 @@ async fn a_search_never_reads_another_users_record() {
         group(&ada, SearchKind::File).is_some(),
         "Ada reads the File her Chat holds"
     );
+    assert!(
+        group(&eve, SearchKind::Page).is_none(),
+        "another User's private Page is never returned"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_finds_pages_by_title_for_readers_only() {
+    let seeded = seeded().await;
+    let portfolio = Search {
+        query: "PORTFOLIO".to_owned(),
+        ..query()
+    };
+
+    // The owner finds every Page they read by its title, whatever case the
+    // words were typed in, and the answer groups Pages by themselves.
+    let ada = search(&seeded, &seeded.ada, portfolio.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        ada.groups
+            .iter()
+            .map(|group| group.kind)
+            .collect::<Vec<_>>(),
+        [SearchKind::Page]
+    );
+    let mut found = titles(&ada, SearchKind::Page);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "Budget Portfolio",
+            "Portfolio Group Plan",
+            "Portfolio Space Draft"
+        ]
+    );
+    assert!(!group(&ada, SearchKind::Page).unwrap().more);
+
+    // A Space-shared Page is read without its source Chat: Eve finds it and
+    // her own Page, but neither Ada's private Page nor the Group's.
+    let eve = search(&seeded, &seeded.eve, portfolio.clone())
+        .await
+        .unwrap();
+    let mut found = titles(&eve, SearchKind::Page);
+    found.sort();
+    assert_eq!(found, ["Eve Portfolio Notes", "Portfolio Space Draft"]);
+    assert!(
+        group(&eve, SearchKind::Page)
+            .unwrap()
+            .results
+            .iter()
+            .any(|row| row.id == seeded.eve_page
+                && row.author == Some(Author::Bot(seeded.eve_bot))),
+        "a Page result names the Bot that authored it"
+    );
+
+    // The newest Page comes first, and a time range narrows by the last
+    // update: a rename dated in the next century moves Ada's Page there,
+    // past every Page the seed wrote on the wall clock.
+    let before = Timestamp::from_microseconds(4_102_444_799_000_000).unwrap();
+    let later = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+    append_at(
+        &seeded,
+        "search-page-rename",
+        later,
+        vec![EventDraft::new(
+            EventKind::PageRenamed,
+            Author::User(seeded.ada.id),
+            json!({"page": seeded.ada_page, "title": "Renamed Portfolio"}),
+        )],
+    )
+    .await;
+    let ada = search(&seeded, &seeded.ada, portfolio.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        titles(&ada, SearchKind::Page)[0],
+        "Renamed Portfolio",
+        "the newest Page comes first"
+    );
+    let since = Search {
+        since: Some(later),
+        ..portfolio.clone()
+    };
+    assert_eq!(
+        titles(
+            &search(&seeded, &seeded.ada, since).await.unwrap(),
+            SearchKind::Page
+        ),
+        ["Renamed Portfolio"]
+    );
+    let until = Search {
+        until: Some(before),
+        ..portfolio.clone()
+    };
+    let mut found = titles(
+        &search(&seeded, &seeded.ada, until).await.unwrap(),
+        SearchKind::Page,
+    );
+    found.sort();
+    assert_eq!(found, ["Portfolio Group Plan", "Portfolio Space Draft"]);
+
+    // A revoked share leaves the Page in its owner's answer alone.
+    seeded
+        .running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "search-page-revoke",
+            vec![EventDraft::new(
+                EventKind::PageAccessChanged,
+                Author::User(seeded.ada.id),
+                json!({
+                    "page": seeded.shared_page,
+                    "previous": PageAccess::Space,
+                    "access": PageAccess::OwnerOnly,
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    let eve = search(&seeded, &seeded.eve, portfolio.clone())
+        .await
+        .unwrap();
+    assert_eq!(titles(&eve, SearchKind::Page), ["Eve Portfolio Notes"]);
+
+    // A deleted Page leaves the search with its record.
+    seeded
+        .running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "search-page-delete",
+            vec![EventDraft::new(
+                EventKind::PageDeleted,
+                Author::User(seeded.ada.id),
+                json!({"page": seeded.ada_page, "access": PageAccess::OwnerOnly}),
+            )],
+        ))
+        .await
+        .unwrap();
+    let ada = search(&seeded, &seeded.ada, portfolio).await.unwrap();
+    let mut found = titles(&ada, SearchKind::Page);
+    found.sort();
+    assert_eq!(
+        found,
+        ["Portfolio Group Plan", "Portfolio Space Draft"],
+        "a deleted Page is not searchable"
+    );
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_narrows_pages_by_chat_bot_and_file() {
+    let seeded = seeded().await;
+    let portfolio = Search {
+        query: "portfolio".to_owned(),
+        ..query()
+    };
+
+    // A Chat scope keeps the Pages that came from that Conversation.
+    let in_group = Search {
+        chat: Some(seeded.group),
+        ..portfolio.clone()
+    };
+    assert_eq!(
+        titles(
+            &search(&seeded, &seeded.ada, in_group).await.unwrap(),
+            SearchKind::Page
+        ),
+        ["Portfolio Group Plan"]
+    );
+    let in_chat = Search {
+        chat: Some(seeded.scout_chat),
+        ..portfolio.clone()
+    };
+    let mut found = titles(
+        &search(&seeded, &seeded.ada, in_chat).await.unwrap(),
+        SearchKind::Page,
+    );
+    found.sort();
+    assert_eq!(found, ["Budget Portfolio", "Portfolio Space Draft"]);
+
+    // A Bot narrowing keeps the Pages that Bot authored, and a Bot the
+    // caller may not use matches nothing at all.
+    let eve_bot = Search {
+        bot: Some(seeded.eve_bot),
+        ..portfolio.clone()
+    };
+    assert_eq!(
+        titles(
+            &search(&seeded, &seeded.eve, eve_bot).await.unwrap(),
+            SearchKind::Page
+        ),
+        ["Eve Portfolio Notes"]
+    );
+    let unknown_bot = Search {
+        bot: Some(Id::new()),
+        ..portfolio.clone()
+    };
+    assert!(
+        search(&seeded, &seeded.eve, unknown_bot)
+            .await
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+
+    // A File narrowing holds Messages and Files alone.
+    let files = Search {
+        file: true,
+        ..portfolio
+    };
+    assert!(
+        group(
+            &search(&seeded, &seeded.ada, files).await.unwrap(),
+            SearchKind::Page
+        )
+        .is_none(),
+        "a File-only search names no Page"
+    );
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_pages_the_newest_pages_and_reports_more() {
+    let seeded = seeded().await;
+    // Twenty-one newer Pages push Ada's matches past the newest page of 20.
+    let drafts = (0..21)
+        .flat_map(|n| {
+            let page = Id::new();
+            [
+                page_created(
+                    page,
+                    seeded.ada.id,
+                    seeded.scout,
+                    seeded.scout_chat,
+                    &format!("Portfolio {n}"),
+                ),
+                page_saved(page, seeded.scout, seeded.ada.id),
+            ]
+        })
+        .collect();
+    seeded
+        .running
+        .append_for_test(AppendRequest::new(Id::new(), "search-page-more", drafts))
+        .await
+        .unwrap();
+    let portfolio = Search {
+        query: "portfolio".to_owned(),
+        ..query()
+    };
+
+    let answer = search(&seeded, &seeded.ada, portfolio.clone())
+        .await
+        .unwrap();
+    let pages = group(&answer, SearchKind::Page).unwrap();
+    assert_eq!(pages.results.len(), 20);
+    assert!(pages.more, "a twenty-first match waits behind the page");
+    let at = pages.results[0].at;
+    assert!(
+        pages.results.iter().all(|row| row.at == at),
+        "the newest page holds only the newest batch"
+    );
+
+    let widened = Search {
+        older: true,
+        ..portfolio
+    };
+    let answer = search(&seeded, &seeded.ada, widened).await.unwrap();
+    let pages = group(&answer, SearchKind::Page).unwrap();
+    assert_eq!(pages.results.len(), 24, "every readable Page matches");
+    assert!(!pages.more, "no match waits behind the widened page");
+    let mut ats: Vec<_> = pages.results.iter().map(|row| row.at).collect();
+    let sorted = ats.clone();
+    ats.sort_by(|left, right| right.cmp(left));
+    assert_eq!(ats, sorted, "the newest Page comes first");
+    let mut older: Vec<_> = pages.results[21..].iter().map(|row| row.id).collect();
+    older.sort();
+    let mut seeded_ids = vec![seeded.ada_page, seeded.shared_page, seeded.group_page];
+    seeded_ids.sort();
+    assert_eq!(older, seeded_ids, "the seeded Pages follow the newer batch");
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]

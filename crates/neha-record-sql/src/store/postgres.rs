@@ -3265,6 +3265,37 @@ impl RecordBackend for PostgresStore {
         })
     }
 
+    fn set_library_pin(
+        &self,
+        user: Id,
+        scope: Id,
+        item_kind: neha::surface::LibraryPinKind,
+        item_id: Id,
+        pinned: bool,
+        pinned_at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                let _write = self.write_lock.lock().await;
+                let (mut tx, _) = self.begin_fenced_write().await?;
+                let set = auxiliary::set_library_pin(
+                    &mut tx.exec(),
+                    user,
+                    scope,
+                    item_kind,
+                    item_id,
+                    pinned,
+                    pinned_at,
+                )
+                .await?;
+                tx.commit().await?;
+                Ok(set)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
     fn continuation(
         &self,
         run: Id,

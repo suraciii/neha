@@ -1,11 +1,12 @@
 //! The Search command: bounded, permission-filtered matches across the
-//! record's Messages, Files, Bots, and Groups.
+//! record's Messages, Files, Pages, Bots, and Groups.
 //!
 //! Search is a pure projection read. It never writes, and every result is
 //! filtered by the same conversation and Bot access rules as the views the
 //! caller reads directly.
 
 use neha::id::Id;
+use neha::record::Author;
 use neha::surface::{Search, SearchGroup, SearchKind, SearchResult, SearchResults};
 
 use crate::error::ApiError;
@@ -109,6 +110,21 @@ pub(super) async fn search(
         )
         .await
         .map_err(store_error)?;
+    // A Page is matched by its title alone. Its access is independent of the
+    // Conversation it came from, so the Page group never reads the Chat
+    // list: a Space-shared or archived Page stays searchable after a reader
+    // loses, or never had, access to its source Chat. A File narrowing holds
+    // Messages and Files alone, so it names no Page.
+    let pages = if arguments.file {
+        Vec::new()
+    } else {
+        context
+            .store
+            .reader()
+            .search_pages(&needle, arguments.chat, arguments.since, arguments.until)
+            .await
+            .map_err(store_error)?
+    };
     let state = context
         .state
         .read()
@@ -176,6 +192,57 @@ pub(super) async fn search(
             results: files,
             more: files_more,
         });
+    }
+
+    // The store returns every Page whose title matched, newest first; the
+    // Page ACL, the time range, and the Bot narrowing decide what the caller
+    // sees, so the page size and `more` are derived after those filters.
+    // A Bot narrowing keeps the Pages that Bot authored, which is the set
+    // its Library lists for the caller, rather than the caller's Chat with
+    // it: a Page's audience never follows its source Chat.
+    if !arguments.file {
+        let mut matched = pages
+            .iter()
+            .filter(|page| in_range(page.updated))
+            .filter(|page| arguments.chat.is_none_or(|named| named == page.chat))
+            .filter(|page| match scoped_bot {
+                Some(Some(scope)) => scope == page.bot,
+                Some(None) => false,
+                None => true,
+            })
+            .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, viewer))
+            // The store matches on its own collation; the shared fold is the
+            // one rule that decides whether the words really match.
+            .filter(|page| crate::search::fold_search_text(&page.title).contains(&needle))
+            .collect::<Vec<_>>();
+        matched.sort_by(|left, right| {
+            right
+                .updated
+                .cmp(&left.updated)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let more = matched.len() > limit;
+        matched.truncate(limit);
+        if !matched.is_empty() {
+            let results = matched
+                .into_iter()
+                .map(|page| SearchResult {
+                    id: page.id,
+                    place: Some(page.chat),
+                    message: None,
+                    title: Some(page.title.clone()),
+                    snippet: None,
+                    author: Some(Author::Bot(page.bot)),
+                    acting: None,
+                    at: Some(page.updated),
+                })
+                .collect();
+            groups.push(SearchGroup {
+                kind: SearchKind::Page,
+                results,
+                more,
+            });
+        }
     }
 
     // A Chat scope holds that Chat's record, and a File narrowing holds

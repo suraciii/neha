@@ -2271,6 +2271,33 @@ impl RecordBackend for SqliteStore {
         })
     }
 
+    fn set_library_pin(
+        &self,
+        user: Id,
+        scope: Id,
+        item_kind: neha::surface::LibraryPinKind,
+        item_id: Id,
+        pinned: bool,
+        pinned_at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::set_library_pin(
+                                &mut exec, user, scope, item_kind, item_id, pinned, pinned_at,
+                            )
+                            .await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
     fn continuation(
         &self,
         run: Id,

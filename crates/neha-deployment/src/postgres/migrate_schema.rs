@@ -16,6 +16,7 @@ use neha_space::postgres::schema::{
     v44_tables_present, v45_tables_present, v46_schema_present, v48_schema_present,
     v49_schema_present, v50_schema_present, v51_schema_present, v52_schema_present,
     v54_clean_indexes_valid, v54_schema_present, v55_schema_present, v56_schema_present,
+    v57_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -434,6 +435,7 @@ async fn verify_contract_objects_present(
         || !v54_schema_present(connection).await?
         || !v55_schema_present(connection).await?
         || !v56_schema_present(connection).await?
+        || !v57_schema_present(connection).await?
         || !v54_clean_indexes_valid(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
@@ -443,7 +445,7 @@ async fn verify_contract_objects_present(
         || !host_v16_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57 (including valid clean indexes and mirror triggers when proj_* exists), and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -580,7 +582,7 @@ mod tests {
     };
     use neha_space::postgres::{PostgresError, drop_test_schema};
     use neha_space::schema::{
-        SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES, V45_TABLES,
+        SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES, V45_TABLES, V57_TABLES,
     };
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
@@ -1786,14 +1788,15 @@ mod tests {
             .await
             .unwrap();
 
-        // Put one synthetic row in every new table so purge proves that the
-        // shared catalog, not only the legacy tables, is fully cleared.
+        // Put one synthetic row in every new table (and the schema 57 pin
+        // table, the newest additive table) so purge proves that the shared
+        // catalog, not only the legacy tables, is fully cleared.
         sqlx::query("SELECT set_config('neha.space_id', $1, true)")
             .bind(space.to_string())
             .execute(&mut *transaction)
             .await
             .unwrap();
-        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES).chain(V57_TABLES) {
             let columns: Vec<(String, String)> = sqlx::query_as(
                 "SELECT column_name, data_type FROM information_schema.columns \
                  WHERE table_schema = current_schema() AND table_name = $1 \
@@ -1854,7 +1857,7 @@ mod tests {
         transaction.rollback().await.unwrap();
 
         purge(&admin, space).await.unwrap();
-        for table in V37_TABLES.into_iter().chain(V38_TABLES) {
+        for table in V37_TABLES.into_iter().chain(V38_TABLES).chain(V57_TABLES) {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
             )))
@@ -2553,17 +2556,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v54_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51() {
+    async fn v55_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51() {
         use neha::id::Id;
 
         let Some(url) = test_database_url() else {
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V54_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V55_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "v54_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51",
+                    "v55_expand_preserves_space_entities_and_contract_drops_it_while_refusing_v51",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -2573,7 +2576,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v54 migrate-schema child failed:\n{}\n{}",
+                "v55 migrate-schema child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -2612,22 +2615,22 @@ mod tests {
             "expected v51 contract refusal: {contract_err}"
         );
 
-        // 2. On a contracted `54/54` cluster (the oldest baseline this build
+        // 2. On a contracted `55/55` cluster (the oldest baseline this build
         //    expands) that still carries `space_entities` alongside live
         //    canonical rows, `--expand` preserves `space_entities` with forced
-        //    RLS and keeps `54/54`.
+        //    RLS and keeps `55/55`.
         sqlx::raw_sql(CREATE_RETIRED_TABLES_SQL)
             .execute(&mut *conn)
             .await
             .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 54, min_reader_version = 54")
+        sqlx::query("UPDATE neha_schema SET version = 55, min_reader_version = 55")
             .execute(&mut *conn)
             .await
             .unwrap();
         let space = Id::new();
         let owner = Id::new();
         sqlx::query(
-            "INSERT INTO host_spaces              (id, address, name, owner_account_id, status, created_at)              VALUES ($1, 'v54-retire', 'V54 Retire', 'owner', 'active', 0)",
+            "INSERT INTO host_spaces              (id, address, name, owner_account_id, status, created_at)              VALUES ($1, 'v55-retire', 'V55 Retire', 'owner', 'active', 0)",
         )
         .bind(space.to_string())
         .execute(&mut *conn)
@@ -2658,8 +2661,8 @@ mod tests {
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(expanded.space_version, 54);
-        assert_eq!(expanded.space_min_reader_version, 54);
+        assert_eq!(expanded.space_version, 55);
+        assert_eq!(expanded.space_min_reader_version, 55);
         assert!(
             super::table_exists(&mut conn, "space_entities")
                 .await

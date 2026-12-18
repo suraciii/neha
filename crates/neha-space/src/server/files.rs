@@ -938,7 +938,13 @@ async fn bot_library_items(
             .map(|page| crate::store::read::page_summary(page, token.acting))
             .collect::<Vec<_>>()
     };
-    Ok(commands::responses::BoardLibraryResult { pages, files })
+    // Pins are a User's own marks, kept per Library scope; a Bot's run token
+    // carries none of them.
+    Ok(commands::responses::BoardLibraryResult {
+        pages,
+        files,
+        pins: Vec::new(),
+    })
 }
 
 /// The most Tasks one Bot pull lists, matching the management Board read.

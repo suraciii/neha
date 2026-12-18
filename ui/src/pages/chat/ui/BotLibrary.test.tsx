@@ -238,3 +238,40 @@ describe("the Bot Library's File rows", () => {
     expect(view.container.querySelector(".bot-library__open")).not.toBeNull();
   });
 });
+
+describe("the Bot Library's search", () => {
+  it("stacks a full-width search over the kind filters once the Library has rows, and hides it when empty", async () => {
+    const { view } = renderLibrary();
+    await waitFor(() => expect(view.container.querySelector("[data-library-file]")).toBeTruthy());
+    // The search and the filters are one column: the search never squeezes
+    // the four-way control beside it in the narrow drawer.
+    const tools = view.container.querySelector(".bot-library__tools");
+    expect(tools).toBeTruthy();
+    expect(tools?.children[0]?.classList.contains("bot-library__search")).toBe(true);
+    expect(tools?.children[1]?.classList.contains("bot-library__filters")).toBe(true);
+    expect(tools?.querySelector(".search-input--sm")).toBeTruthy();
+
+    // An empty Library keeps its quiet state with nothing to search.
+    const empty = {
+      command: vi.fn(async (name: string, args: { bot: string }) => ({
+        bot: args.bot,
+        pages: [],
+        files: [],
+        pins: [],
+      })),
+    } as unknown as Commands;
+    const bare = render(() => (
+      <BotLibrary
+        bot={bot}
+        account={account}
+        users={[] as User[]}
+        boards={[] as BoardView[]}
+        commands={empty}
+        pageEvents={0}
+        fileEvents={0}
+      />
+    ));
+    await waitFor(() => expect(bare.container.querySelector(".bot-library__empty")).toBeTruthy());
+    expect(bare.container.querySelector(".bot-library__search")).toBeNull();
+  });
+});

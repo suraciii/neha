@@ -7,7 +7,7 @@ import type { DeploymentMode } from "./deployment";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
-import type { BotPicture, BotResponseMode, FileSummary, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, FileSummary, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
 /**
@@ -330,7 +330,11 @@ pages: Array<PageSummary>,
 /**
  * The Files in this Board.
  */
-files: Array<FileSummary>, };
+files: Array<FileSummary>,
+/**
+ * The caller's pins among the currently readable Pages and Files.
+ */
+pins: Array<LibraryPinKey>, };
 
 /**
  * The Board a write names.
@@ -1624,6 +1628,31 @@ skill: string,
  * Its name.
  */
 name: string, };
+
+/**
+ * The caller's pin choice for one Library item.
+ */
+export type LibraryPinSetResult = {
+/**
+ * The User who asked.
+ */
+user: string,
+/**
+ * The Bot or Board whose Library holds the item.
+ */
+scope: string,
+/**
+ * Whether the item is a File or a Page.
+ */
+item_kind: LibraryPinKind,
+/**
+ * The pinned File or Page.
+ */
+item_id: string,
+/**
+ * Whether the item is now pinned.
+ */
+pinned: boolean, };
 
 /**
  * The server a `mcp_add` registered, or the probe it ran.
@@ -4454,6 +4483,7 @@ export type CommandResultMap = {
   page_delete: PageDeleteResult;
   page_public_link_enable: PageWriteResult;
   page_public_link_revoke: PageWriteResult;
+  library_pin_set: LibraryPinSetResult;
   chat_read: MessagePage;
   conversation_read: MessagePage;
   search: SearchResults;

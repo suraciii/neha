@@ -592,6 +592,14 @@
     min-width: 0;
   }
 
+  /* The narrowing tools stack: the search takes the drawer's full width over
+     the kind filters, so neither squeezes the other in a narrow column. */
+  .bot-library__tools {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
   .bot-library__filters {
     justify-self: start;
     max-width: 100%;

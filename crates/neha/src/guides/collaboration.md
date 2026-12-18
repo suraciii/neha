@@ -61,6 +61,10 @@ shell injection; use the Space-side tools there instead.
 Use the Workspace for intermediate files and the Library for durable output.
 Never print the run token or write it to a file.
 
+To find a File or Page by name across the Conversations you share with the
+acting User, call the read-only `library_search` tool instead of shelling
+out; it matches names and titles only, so fetch the item to read its contents.
+
 ## Guides
 
 `neha guide` lists the built-in guide `neha:doc` and its references;

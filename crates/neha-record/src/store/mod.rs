@@ -181,6 +181,11 @@ pub struct ContinuationWrite {
 pub const MAX_REASONING_BYTES: usize = 64 * 1024;
 /// The most characters a folded reasoning preview carries.
 pub const MAX_REASONING_PREVIEW_CHARS: usize = 160;
+/// The most items one User may pin in one Library scope.
+///
+/// [`RecordBackend::set_library_pin`] refuses a new pin past this limit and
+/// leaves the stored pins unchanged.
+pub const MAX_LIBRARY_PINS_PER_SCOPE: usize = 50;
 
 /// One Run step's normalized reasoning text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1391,6 +1396,21 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         fingerprint: String,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Pins or unpins one File or Page in a User's Library scope without
+    /// appending events.
+    ///
+    /// Returns `false` only when pinning a new item would push the User past
+    /// the per-scope pin limit; unpinning and re-pinning an existing key always
+    /// return `true`. The write is transaction-atomic on the backend.
+    fn set_library_pin(
+        &self,
+        user: Id,
+        scope: Id,
+        item_kind: neha::surface::LibraryPinKind,
+        item_id: Id,
+        pinned: bool,
+        pinned_at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
     fn continuation(
         &self,
         run: Id,
@@ -2010,6 +2030,45 @@ impl StoreReader {
             .projection_read(read::ReadRequest::PagePublicLinks)
             .await?
             .page_public_links()
+    }
+
+    /// Reads one User's pins in one Library scope, most recently pinned first,
+    /// then by item kind and identifier.
+    ///
+    /// A pin outlives the item it names: the caller filters the keys against
+    /// the Library items it can read right now.
+    pub async fn library_pins(
+        &self,
+        user: Id,
+        scope: Id,
+    ) -> Result<Vec<neha::surface::LibraryPinKey>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::LibraryPins { user, scope })
+            .await?
+            .library_pins()
+    }
+
+    /// Reads the Pages whose title holds `needle_folded`, case-insensitively,
+    /// newest update first.
+    ///
+    /// `chat` narrows the read to one Conversation. The caller applies the
+    /// search fold and the Page ACL to every row before showing it.
+    pub async fn search_pages(
+        &self,
+        needle_folded: &str,
+        chat: Option<Id>,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+    ) -> Result<Vec<PageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::SearchPages {
+                needle_folded: needle_folded.to_owned(),
+                chat,
+                since,
+                until,
+            })
+            .await?
+            .pages()
     }
 
     /// Reads a Bot's Pages and delivered Files in their established order.
@@ -2728,6 +2787,17 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         (**self).record_command_result(command, fingerprint, result)
+    }
+    fn set_library_pin(
+        &self,
+        user: Id,
+        scope: Id,
+        item_kind: neha::surface::LibraryPinKind,
+        item_id: Id,
+        pinned: bool,
+        pinned_at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        (**self).set_library_pin(user, scope, item_kind, item_id, pinned, pinned_at)
     }
     fn continuation(
         &self,

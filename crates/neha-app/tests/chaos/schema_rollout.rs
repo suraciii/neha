@@ -18,7 +18,7 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 55 baseline, which already writes Host schema 16 (matching this build).
+// 56 baseline, which already writes Host schema 16 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -113,11 +113,12 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 56 baseline and rewinds
-        // only the additive schema 56 projection so it matches the real N-1
-        // schema 55 database (no `page_public_links` table) that the pinned
-        // N-1 schema 55 binary serves directly.
-        sqlx::query("DROP TABLE IF EXISTS page_public_links")
+        // The fixture starts from the current schema 57 baseline and rewinds
+        // only the additive schema 57 preference table so it matches the real
+        // N-1 schema 56 database (which keeps `page_public_links` but has no
+        // `library_pins` table) that the pinned N-1 schema 56 binary serves
+        // directly.
+        sqlx::query("DROP TABLE IF EXISTS library_pins")
             .execute(&admin)
             .await?;
         let mut setup_sql = String::from(CREATE_RETIRED_V39_SQL);
@@ -142,7 +143,7 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned N-1 Space 55 / Host 16 baseline.
+        // The old binary is the pinned N-1 Space 56 / Host 16 baseline.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -354,6 +355,11 @@ impl Rollout {
         Ok(neha_space::postgres::v56_schema_present(&mut conn).await?)
     }
 
+    async fn v57_objects_present(&self) -> Result<bool> {
+        let mut conn = self.admin.acquire().await?;
+        Ok(neha_space::postgres::v57_schema_present(&mut conn).await?)
+    }
+
     async fn cleanup(self) -> Result<()> {
         self.runtime.close().await;
         self.admin.close().await;
@@ -379,11 +385,15 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     let rollout = Rollout::start().await?;
     assert!(
         rollout.v54_objects_present().await?,
-        "the unexpanded N-1 schema 55 fixture must have the clean tables and indexes"
+        "the unexpanded N-1 schema 56 fixture must have the clean tables and indexes"
     );
     assert!(
-        !rollout.v56_objects_present().await?,
-        "the unexpanded N-1 schema 55 fixture must not have the schema 56 projection"
+        rollout.v56_objects_present().await?,
+        "the N-1 schema 56 fixture keeps its public-link projection"
+    );
+    assert!(
+        !rollout.v57_objects_present().await?,
+        "the unexpanded N-1 schema 56 fixture must not have the schema 57 pin table"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -424,8 +434,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "expand must keep all 14 clean tables and valid indexes"
     );
     assert!(
-        rollout.v56_objects_present().await?,
-        "expand must install the schema 56 page_public_links projection"
+        rollout.v57_objects_present().await?,
+        "expand must install the schema 57 library_pins table"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -538,8 +548,8 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
         "{output}"
     );
     assert!(
-        rollout.v56_objects_present().await?,
-        "expand must install the schema 56 projection on the oldest supported baseline"
+        rollout.v57_objects_present().await?,
+        "expand must install the schema 57 pin table on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -748,7 +758,7 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded N-1 fixture lacks the schema 56 public-link projection.
+    // The unexpanded N-1 fixture lacks the schema 57 pin table.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

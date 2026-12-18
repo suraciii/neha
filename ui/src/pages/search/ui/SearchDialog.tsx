@@ -56,6 +56,7 @@ const RANGE_LABELS: Record<SearchRange, MessageKey> = {
 const KIND_LABELS: Record<SearchKind, MessageKey> = {
   message: "search.kind.message",
   file: "search.kind.file",
+  page: "search.kind.page",
   bot: "search.kind.bot",
   group: "search.kind.group",
   board: "search.kind.board",
@@ -112,6 +113,7 @@ function kindIcon(kind: SearchKind): IconName {
   // Every labelled kind keeps its own mark; a kind this build does not know
   // stays the neutral dot rather than borrowing another kind's icon.
   if (kind === "file") return "file";
+  if (kind === "page") return "presentation";
   if (kind === "group") return "users";
   if (kind === "board") return "columns";
   if (kind === "canvas") return "book";
@@ -420,7 +422,7 @@ export default function SearchDialog(props: SearchDialogProps) {
   // What one row says about where it is, who wrote it, and when.
   function meta(kind: SearchKind, result: SearchResult): string {
     const parts: string[] = [];
-    if (kind === "message" || kind === "file" || kind === "canvas") {
+    if (kind === "message" || kind === "file" || kind === "page" || kind === "canvas") {
       const place = placeName(result.place);
       if (place !== null) parts.push(t("search.result.in", { place }));
       const author = authorName(result.author);
@@ -677,8 +679,9 @@ export default function SearchDialog(props: SearchDialogProps) {
             </section>
           </Show>
           <p class="search__state search__state-text search__hint">
-            {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.bot")} ·{" "}
-            {t("search.kind.group")} · {t("search.kind.board")} · {t("search.kind.canvas")}
+            {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.page")} ·{" "}
+            {t("search.kind.bot")} · {t("search.kind.group")} · {t("search.kind.board")} ·{" "}
+            {t("search.kind.canvas")}
           </p>
         </Show>
         <Show when={error()}>

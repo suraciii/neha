@@ -289,8 +289,8 @@ pub(crate) use oauth_sign_in::{
 use oauth_sign_in::{mcp_sign_in_finish, mcp_sign_in_start, mcp_sign_in_status};
 pub(crate) use page::public_link_token_hash;
 use page::{
-    page_delete, page_library, page_public_link_enable, page_public_link_revoke, page_rename,
-    page_sharing, page_show,
+    library_pin_set, page_delete, page_library, page_public_link_enable, page_public_link_revoke,
+    page_rename, page_sharing, page_show,
 };
 pub(crate) use plugins::migrate_installed_packages;
 #[cfg(test)]
@@ -1116,6 +1116,26 @@ async fn execute_inner(
         }
         CommandCall::PagePublicLinkRevoke { page } => {
             page_public_link_revoke(context, account, command_id, fingerprint, page).await
+        }
+        CommandCall::LibraryPinSet {
+            scope,
+            item_kind,
+            item_id,
+            pinned,
+        } => {
+            library_pin_set(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                scope,
+                item_kind,
+                item_id,
+                pinned,
+            )
+            .await
         }
         CommandCall::ChatRead {
             chat,

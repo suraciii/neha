@@ -102,6 +102,7 @@ import {
 } from "@/shared/lib/pwa";
 import { failureLooksLikeOfflineComputer } from "@/shared/lib/runFailure";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/soloContainer";
+import PageViewer from "@/shared/ui/PageViewer";
 
 const ConsoleApp = lazy(() => import("@/pages/console"));
 
@@ -411,11 +412,16 @@ export default function App() {
     if (previous !== undefined && next === undefined) void enterWorkspace();
   };
 
+  // A Page the shell's own viewer shows: one a search result named whose
+  // Chat, Group, and Board are all gone, so no surface of its own can open it.
+  const [strayPage, setStrayPage] = createSignal<string | null>(null);
   // The route first: it owns the signals and history the chat runtime reads,
   // and the chat it asks for is the runtime created just below.
   const route = createRoute({
     chat: () => chatRuntime,
     chatState,
+    boards: () => allBoards(),
+    showPage: (page) => setStrayPage(page),
     shell: shellState,
     hostedSpaceName: () =>
       hostedSpace()?.name ??
@@ -2109,6 +2115,24 @@ export default function App() {
                               />
                             </Show>
                             <ChatSurface deps={chatPageDeps} account={account} />
+                            {/* A Page whose own Chat, Group, and Board are gone opens
+                                over the main area in the shell's viewer, as a reader
+                                does. */}
+                            <Show when={strayPage()}>
+                              {(page) => (
+                                <PageViewer
+                                  page={page()}
+                                  commands={commands}
+                                  account={account()}
+                                  users={chatState.users}
+                                  boards={allBoards()}
+                                  soloLocal={soloLocal()}
+                                  publicPagesEnabled={publicPagesEnabled()}
+                                  pageEvents={pageEvents()}
+                                  onClose={() => setStrayPage(null)}
+                                />
+                              )}
+                            </Show>
                             <Show when={runDetails.run()} keyed>
                               {(run) => (
                                 <RunDetailsView

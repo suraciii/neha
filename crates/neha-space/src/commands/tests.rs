@@ -13,6 +13,7 @@ mod computer_grants;
 mod computer_pairing;
 mod computer_policy;
 mod computer_working_dir;
+mod library_search;
 mod mcp;
 mod memory;
 mod oauth;

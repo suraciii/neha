@@ -1048,6 +1048,17 @@ pub enum CommandCall {
         /// The Bot.
         bot: Id,
     },
+    /// Pins or unpins one File or Page in the caller's Library scope.
+    LibraryPinSet {
+        /// The Bot or Board whose Library holds the item.
+        scope: Id,
+        /// Whether the item is a File or a Page.
+        item_kind: LibraryPinKind,
+        /// The pinned File or Page.
+        item_id: Id,
+        /// Whether the item is pinned or unpinned.
+        pinned: bool,
+    },
     /// Changes who may read a Page. Only its owner may call this.
     PageSharing {
         /// The Page.
@@ -3603,6 +3614,8 @@ pub enum SearchKind {
     Message,
     /// A File, matched by its name.
     File,
+    /// A Page, matched by its title.
+    Page,
     /// A Bot, matched by its name.
     Bot,
     /// A Group, matched by its name.
@@ -4593,6 +4606,41 @@ pub struct PageLibraryView {
     pub pages: Vec<PageSummary>,
     /// The Files the Bot delivered in Chats the caller may read.
     pub files: Vec<FileSummary>,
+    /// The caller's pins among the currently readable Pages and Files.
+    #[serde(default)]
+    pub pins: Vec<LibraryPinKey>,
+}
+
+/// What kind of Library item a pin names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryPinKind {
+    /// A File.
+    File,
+    /// A Page.
+    Page,
+}
+
+impl LibraryPinKind {
+    /// Returns the wire and stored slug.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Page => "page",
+        }
+    }
+}
+
+/// One pinned File or Page in a Library scope.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct LibraryPinKey {
+    /// Whether the item is a File or a Page.
+    pub item_kind: LibraryPinKind,
+    /// The pinned File or Page.
+    pub item_id: Id,
 }
 
 /// Which audience a `usage_summary` query aggregates.

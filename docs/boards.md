@@ -92,13 +92,14 @@ neha board canvas write "$BOARD" --file plan.md
 neha board library list "$BOARD"
 neha board library upload "$BOARD" --file brief.pdf
 neha board library remove "$BOARD" "$FILE"
+neha library pin --board "$BOARD" --page "$PAGE"
 neha search release --board "$BOARD"
 neha page share "$PAGE" --board "$BOARD"
 ```
 
 `neha board canvas write` reads the current revision first unless `--expected-revision` names one. If another writer saves first, read the latest revision and retry your edit. A Canvas holds up to 64 KiB of Markdown.
 
-The Library lists the Pages and Files you can read in the Board. `neha board library upload` adds a reference File directly to the Board without posting a Message, and Bots in the Board can inspect the Library with `neha library list`, `neha file get`, and `neha page get`. A Page created in a Board initially follows its Grants. As the Page owner, you can make it private with `neha page share "$PAGE"` and later share it again with its original Board. You cannot use this command to move a Page to another Board.
+The Library lists the Pages and Files you can read in the Board. `neha board library upload` adds a reference File directly to the Board without posting a Message, and Bots in the Board can inspect the Library with `neha library list`, `neha file get`, and `neha page get`. `neha library pin --board` and `neha library unpin --board` keep one Page (`--page`) or File (`--file`) at the top of the Board's Library for your account on every device; a Board's Library keeps at most 50 of your pins. A Page created in a Board initially follows its Grants. As the Page owner, you can make it private with `neha page share "$PAGE"` and later share it again with its original Board. You cannot use this command to move a Page to another Board.
 
 ## Archive or delete
 

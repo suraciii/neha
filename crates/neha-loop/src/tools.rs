@@ -53,12 +53,13 @@ pub use space_management::{
 pub use neha::tool::{
     APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, BROWSER_ACT, BROWSER_NAMES,
     BROWSER_NAVIGATE, BROWSER_SNAPSHOT, CANVAS_READ, DELETE_CREDENTIAL, FORGET, GROUP_READ,
-    GROUP_SEARCH, LEGACY_LOAD_MCP_TOOLS, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS,
-    PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
-    READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT,
-    SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
-    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WRITE_FILE, clears_observation,
-    is_browser, is_screen, is_subagent, observes_screen, observes_screen_result,
+    GROUP_SEARCH, LEGACY_LOAD_MCP_TOOLS, LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES,
+    LIST_MEMORIES, LOAD_TOOLS, PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP,
+    PROCESS_WRITE, READ_FILE, READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER,
+    RUN_SKILL_SCRIPT, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
+    SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST,
+    WRITE_FILE, clears_observation, is_browser, is_screen, is_subagent, observes_screen,
+    observes_screen_result,
 };
 
 /// The largest path a file tool accepts.
@@ -186,7 +187,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// every Bot has. The version-gated legacy application tools live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
 /// slots in this current vocabulary.
-pub const NAMES: [&str; 75] = [
+pub const NAMES: [&str; 76] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -207,6 +208,7 @@ pub const NAMES: [&str; 75] = [
     GROUP_SEARCH,
     CANVAS_READ,
     CANVAS_EDIT,
+    LIBRARY_SEARCH,
     PLAN,
     ASK_USER,
     REQUEST_CREDENTIAL,
@@ -270,7 +272,7 @@ pub fn is_task(name: &str) -> bool {
 }
 
 /// The Record tools, which the loop answers itself without a Computer action.
-pub const RECORD_NAMES: [&str; 9] = [
+pub const RECORD_NAMES: [&str; 10] = [
     REMEMBER,
     FORGET,
     LIST_MEMORIES,
@@ -280,6 +282,7 @@ pub const RECORD_NAMES: [&str; 9] = [
     GROUP_SEARCH,
     CANVAS_READ,
     CANVAS_EDIT,
+    LIBRARY_SEARCH,
 ];
 
 /// The credential tools, which the Space answers from its Vault.
@@ -889,6 +892,37 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["expected_revision", "new_text"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: LIBRARY_SEARCH.to_owned(),
+            description: "Find the Files you delivered and the Pages you wrote by name or \
+                          title, in the Conversations the acting User reads and you take \
+                          part in. Metadata only, never document text: read contents on \
+                          the Computer with `neha file get` or `neha page get`. Read-only; \
+                          no approval."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "description": "Text to find in a File name or Page title; omit to list recent items."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["all", "file", "page"],
+                        "description": "Files, Pages, or both; default all."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many items, newest first; default 10."
+                    }
+                },
                 "additionalProperties": false
             }),
         },
@@ -1942,6 +1976,8 @@ pub enum MemoryCall {
     GroupRead(GroupReadCall),
     /// Search a Group's history.
     GroupSearch(GroupSearchCall),
+    /// Find the Bot's Files and Pages by name or title.
+    LibrarySearch(LibrarySearchCall),
     /// Read a Group's shared Markdown Canvas.
     CanvasRead,
     /// Edit a Group's shared Markdown Canvas under its revision.
@@ -2034,6 +2070,36 @@ pub struct GroupSearchCall {
     /// The words every match must hold, in the order the Model wrote them.
     pub terms: Vec<String>,
     /// How many matches to return.
+    pub limit: usize,
+}
+
+/// The most items one `library_search` call returns.
+pub const MAX_LIBRARY_RESULTS: usize = 20;
+
+/// The items one `library_search` call returns when it names no limit.
+pub const DEFAULT_LIBRARY_RESULTS: usize = 10;
+
+/// The Library items one `library_search` call looks through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryKind {
+    /// Files and Pages.
+    All,
+    /// Files only.
+    File,
+    /// Pages only.
+    Page,
+}
+
+/// What one `library_search` call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibrarySearchCall {
+    /// The text a File name or Page title must hold, trimmed; empty lists
+    /// the recent items instead.
+    pub query: String,
+    /// Which kinds of items to return.
+    pub kind: LibraryKind,
+    /// How many items to return.
     pub limit: usize,
 }
 
@@ -2844,6 +2910,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         READ_HISTORY => Ok(Call::Memory(read_history(arguments)?)),
         GROUP_READ => Ok(Call::Memory(group_read(arguments)?)),
         GROUP_SEARCH => Ok(Call::Memory(group_search(arguments)?)),
+        LIBRARY_SEARCH => Ok(Call::Memory(library_search(arguments)?)),
         CANVAS_READ => {
             serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
             Ok(Call::Memory(MemoryCall::CanvasRead))
@@ -3775,6 +3842,40 @@ fn group_search(arguments: &str) -> Result<MemoryCall, String> {
     Ok(MemoryCall::GroupSearch(GroupSearchCall { terms, limit }))
 }
 
+/// Turns one raw `library_search` call into what it asks for.
+fn library_search(arguments: &str) -> Result<MemoryCall, String> {
+    let arguments: LibrarySearchArguments =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    // The byte limit and NUL check judge the query as the Model wrote it:
+    // trimming must not let an oversized query through.
+    let query = match &arguments.query {
+        Some(query) => {
+            if query.contains('\0') {
+                return Err("a library search cannot contain NUL".to_owned());
+            }
+            if query.len() > MAX_HISTORY_QUERY_BYTES {
+                return Err(format!(
+                    "a library search looks for at most {MAX_HISTORY_QUERY_BYTES} bytes"
+                ));
+            }
+            query.trim().to_owned()
+        }
+        None => String::new(),
+    };
+    let limit = arguments.limit.unwrap_or(DEFAULT_LIBRARY_RESULTS);
+    if !(1..=MAX_LIBRARY_RESULTS).contains(&limit) {
+        return Err(format!(
+            "library_search returns 1 to {MAX_LIBRARY_RESULTS} items"
+        ));
+    }
+
+    Ok(MemoryCall::LibrarySearch(LibrarySearchCall {
+        query,
+        kind: arguments.kind.unwrap_or(LibraryKind::All),
+        limit,
+    }))
+}
+
 /// Turns one raw `canvas_edit` call into what it asks for.
 fn canvas_edit(arguments: &str) -> Result<MemoryCall, String> {
     let arguments: CanvasEditArguments =
@@ -3913,6 +4014,17 @@ struct GroupReadArguments {
 #[serde(deny_unknown_fields)]
 struct GroupSearchArguments {
     query: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LibrarySearchArguments {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    kind: Option<LibraryKind>,
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -4396,7 +4508,7 @@ mod tests {
     fn every_tool_has_a_strict_schema() {
         use super::{ShellTarget, specs_for};
 
-        assert_eq!(specs().len(), 36);
+        assert_eq!(specs().len(), 37);
         assert_eq!(screen_specs().len(), 2);
         assert_eq!(super::browser_specs().len(), 3);
         for target in [
@@ -4405,7 +4517,7 @@ mod tests {
             ShellTarget::Mixed,
         ] {
             let declared = specs_for(target);
-            assert_eq!(declared.len(), 36);
+            assert_eq!(declared.len(), 37);
             for spec in declared
                 .iter()
                 .chain(screen_specs().iter())
@@ -5228,8 +5340,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            75,
-            "replacing the seven legacy app tools with app_windows, app_observe, and app_act plus the browser tools, and space_attention_summary leaves 75 built-in slots"
+            76,
+            "replacing the seven legacy app tools with app_windows, app_observe, and app_act plus the browser tools, space_attention_summary, and library_search leaves 76 built-in slots"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {
@@ -6913,6 +7025,139 @@ mod tests {
                 "offered ToolSpec missing from registered built-in set: {}",
                 spec.name
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use serde_json::json;
+
+    use super::{
+        Call, DEFAULT_LIBRARY_RESULTS, LIBRARY_SEARCH, LibraryKind, LibrarySearchCall,
+        MAX_HISTORY_QUERY_BYTES, MAX_LIBRARY_RESULTS, MemoryCall, NAMES, RECORD_NAMES, is_memory,
+        parse, specs,
+    };
+
+    /// Parses a library search that must be accepted, and keeps its call.
+    fn library_call(arguments: serde_json::Value) -> LibrarySearchCall {
+        let Call::Memory(MemoryCall::LibrarySearch(call)) =
+            parse(LIBRARY_SEARCH, &arguments.to_string()).expect("a library search call")
+        else {
+            panic!("a library search call is a memory read");
+        };
+
+        call
+    }
+
+    #[test]
+    fn library_search_is_declared_strict_and_runs_as_a_record_call() {
+        let spec = specs()
+            .into_iter()
+            .find(|spec| spec.name == LIBRARY_SEARCH)
+            .expect("library_search has a schema");
+        let parameters = &spec.parameters;
+        assert_eq!(
+            parameters["additionalProperties"], false,
+            "library_search refuses a field it does not declare"
+        );
+        assert_eq!(
+            parameters["properties"]["kind"]["enum"],
+            json!(["all", "file", "page"])
+        );
+        assert_eq!(parameters["properties"]["limit"]["minimum"], 1);
+        assert_eq!(
+            parameters["properties"]["limit"]["maximum"],
+            MAX_LIBRARY_RESULTS
+        );
+        assert_eq!(
+            parameters["properties"]["query"]["maxLength"],
+            MAX_HISTORY_QUERY_BYTES
+        );
+        assert!(
+            parameters.get("required").is_none(),
+            "every argument is optional"
+        );
+        // The tool carries its own usage guidance, so no prompt has to: it
+        // reads names and titles only and hands content reading to the
+        // Computer.
+        assert!(
+            spec.description.contains("Metadata only"),
+            "{}",
+            spec.description
+        );
+        assert!(spec.description.contains("`neha file get`"));
+        assert!(spec.description.contains("`neha page get`"));
+        assert!(
+            NAMES.contains(&LIBRARY_SEARCH),
+            "library_search is a built-in tool"
+        );
+        assert!(
+            RECORD_NAMES.contains(&LIBRARY_SEARCH),
+            "library_search runs as a Record call"
+        );
+        assert!(is_memory(LIBRARY_SEARCH));
+    }
+
+    #[test]
+    fn a_library_search_defaults_and_keeps_its_filters() {
+        assert_eq!(
+            library_call(json!({})),
+            LibrarySearchCall {
+                query: String::new(),
+                kind: LibraryKind::All,
+                limit: DEFAULT_LIBRARY_RESULTS,
+            }
+        );
+        assert_eq!(
+            library_call(json!({"query": "  Q3\tReport  ", "kind": "page", "limit": 3})),
+            LibrarySearchCall {
+                query: "Q3\tReport".to_owned(),
+                kind: LibraryKind::Page,
+                limit: 3,
+            }
+        );
+        assert_eq!(
+            library_call(json!({"query": "   "})).query,
+            "",
+            "a blank query lists the recent items"
+        );
+        assert_eq!(
+            library_call(json!({"kind": "file"})).kind,
+            LibraryKind::File
+        );
+        assert_eq!(
+            library_call(json!({"query": "x".repeat(MAX_HISTORY_QUERY_BYTES)}))
+                .query
+                .len(),
+            MAX_HISTORY_QUERY_BYTES,
+            "a query at the bound is accepted"
+        );
+    }
+
+    #[test]
+    fn a_library_search_refuses_what_it_does_not_declare() {
+        for arguments in [
+            json!({"limit": 0}),
+            json!({"limit": MAX_LIBRARY_RESULTS + 1}),
+            json!({"limit": -1}),
+            json!({"limit": 2.5}),
+            json!({"limit": "10"}),
+            json!({"kind": "pages"}),
+            json!({"kind": "ALL"}),
+            json!({"query": 7}),
+            json!({"chat": "a chat"}),
+            json!({"before_seq": 5}),
+            json!({"query": format!("before{}after", '\0')}),
+            json!({"query": "x".repeat(MAX_HISTORY_QUERY_BYTES + 1)}),
+        ] {
+            assert!(
+                parse(LIBRARY_SEARCH, &arguments.to_string()).is_err(),
+                "{arguments}"
+            );
+        }
+        for arguments in ["not json", "null", "", "{"] {
+            assert!(parse(LIBRARY_SEARCH, arguments).is_err(), "{arguments}");
         }
     }
 }

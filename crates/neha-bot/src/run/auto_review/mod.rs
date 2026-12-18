@@ -422,6 +422,7 @@ fn may_name_a_target(tool: &str, server: Option<&str>) -> bool {
             | neha_loop::tools::LIST_MEMORIES
             | neha_loop::tools::SEARCH_HISTORY
             | neha_loop::tools::READ_HISTORY
+            | neha_loop::tools::LIBRARY_SEARCH
             | neha_loop::tools::SPACE_READ_CONTEXT
             | "space_read_board"
             | neha_loop::tools::BROWSER_NAVIGATE
@@ -1164,6 +1165,7 @@ mod tests {
         assert!(!may_name_a_target("read_file", None));
         assert!(!may_name_a_target("app_observe", None));
         assert!(!may_name_a_target("browser_snapshot", None));
+        assert!(!may_name_a_target("library_search", None));
         assert!(may_name_a_target("write_file", None));
         assert!(may_name_a_target("shell", None));
         assert!(may_name_a_target("create_issue", Some("docs")));

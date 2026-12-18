@@ -145,6 +145,12 @@ A summary stands in for earlier Messages only in the context. The Bot can search
 
 A Subagent has the same two tools, under the parent Run's boundary.
 
+## Find a File or Page in the Library
+
+`library_search` finds a File by name or a Page by title across the Conversations the Acting User reads and the Bot takes part in. It reads only names and titles, newest first, and never document text; the Bot fetches the item with `neha file get` or `neha page get` to read its contents. With no query it lists the recent items. `kind` narrows the result to Files or Pages, and `limit` keeps the newest 1 to 20 items.
+
+The rows are the Bot's own Library: the Pages it wrote and the Files it delivered. A Page must also stay readable by the Acting User, and a deleted Group or Board, another Bot's Chat, and another User's Chat never appear. The tool needs no approval, runs nothing on the Computer, and a Subagent has it too.
+
 ## Limits
 
 The runtime enforces these limits, and an action that breaks one returns an error to the Model instead of failing the whole run:
