@@ -439,7 +439,9 @@ function ForMcp(props: { servers: McpServer[]; soloLocal?: boolean; onOpenPlugin
                 · {server.by_name} ·{" "}
               </Show>
               {server.connected ? t("vault.mcp.connected") : t("vault.mcp.disconnected")}
-              <Show when={server.credential}>{(kind) => <> · {credentialLabel(kind())}</>}</Show>
+              <Show when={!props.soloLocal ? server.credential : null}>
+                {(kind) => <> · {credentialLabel(kind())}</>}
+              </Show>
             </span>
           </span>
           <Button variant="ghost" size="sm" iconEnd="external" onClick={props.onOpenPlugins}>

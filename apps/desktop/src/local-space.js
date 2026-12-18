@@ -260,6 +260,8 @@ module.exports = function createLocalSpace({ ctx, electron, lib }) {
   const pendingTicketExchanges = new Map();
   /** The Page preview poller for the running Local Space origin. */
   let pagePreviews = null;
+  /** Whether the Local Space child was stopped; a stale address must not revive polling. */
+  let localSpaceStopped = false;
 
 /** Whether a start or restart is still in flight. */
 function localSpaceTransitionsPending() {
@@ -303,6 +305,21 @@ function startLocalPagePreviews(origin) {
   } catch (error) {
     ctx.log("Page previews could not start:", error?.message ?? error);
   }
+}
+
+/**
+ * Starts Page previews for the signed-in Local Space when none is running.
+ *
+ * A password-protected or multi-member Local Space cold-starts on the
+ * sign-in page with no Host Session, so its start leaves no preview poller
+ * behind. A later sign-in or a renewed session starts the poller once; a
+ * stopped, stopping, or replaced Local Space is never polled.
+ */
+function ensureLocalPagePreviews(origin) {
+  if (pagePreviews !== null) return;
+  if (origin !== ctx.localOrigin) return;
+  if (ctx.quitting || ctx.spaceStopTask !== null || localSpaceStopped) return;
+  startLocalPagePreviews(origin);
 }
 
 /** Forgets the address of a Local Space that is no longer answering. */
@@ -761,9 +778,16 @@ function readDesktopSessionTicket(origin) {
   return body.ticket;
 }
 
+/** Whether the User deliberately signed out of this origin during this child. */
+function explicitlySignedOut(origin) {
+  return explicitlySignedOutOrigins.has(origin);
+}
+
 /** Exchanges the one-use desktop Session ticket for a Host Session cookie. */
 function exchangeDesktopSessionTicket(origin) {
-  if (typeof origin !== "string" || origin === "") return Promise.resolve(false);
+  if (typeof origin !== "string" || origin === "" || explicitlySignedOut(origin)) {
+    return Promise.resolve(false);
+  }
   const pending = pendingTicketExchanges.get(origin);
   if (pending) return pending;
   const task = exchangeDesktopSessionTicketOnce(origin).finally(() => {
@@ -818,7 +842,9 @@ async function exchangeDesktopSessionTicketOnce(origin) {
  * Session ticket is exchanged once. Returns whether a cookie is now present.
  */
 function ensureLocalSession(origin) {
-  if (typeof origin !== "string" || origin === "") return Promise.resolve(false);
+  if (typeof origin !== "string" || origin === "" || explicitlySignedOut(origin)) {
+    return Promise.resolve(false);
+  }
   const pending = pendingSessionEnsures.get(origin);
   if (pending) return pending;
   const task = ensureLocalSessionOnce(origin).finally(() => {
@@ -902,7 +928,7 @@ async function setupLocalDesktopAccount(origin, setupUrl) {
  * reloads the Local view. The guard keeps a rejected ticket from looping.
  */
 async function recoverLocalSession(origin) {
-  if (unauthorizedRecoveryAttempts.has(origin) || explicitlySignedOutOrigins.has(origin)) return;
+  if (unauthorizedRecoveryAttempts.has(origin) || explicitlySignedOut(origin)) return;
   unauthorizedRecoveryAttempts.add(origin);
   ctx.log("the Local Space session was refused; restoring it from the desktop ticket");
   const restored = await exchangeDesktopSessionTicket(origin);
@@ -913,6 +939,7 @@ async function recoverLocalSession(origin) {
   // A restart or reconnect may have replaced the Local origin while the
   // ticket exchange ran; never reload a view for the old one.
   if (origin !== ctx.localOrigin) return;
+  ensureLocalPagePreviews(origin);
   const entry = ctx.spaces.get(selection.LOCAL_KEY);
   const contents = entry?.view?.webContents;
   if (!contents || contents.isDestroyed?.() || typeof contents.reload !== "function") return;
@@ -924,6 +951,14 @@ async function recoverLocalSession(origin) {
 /** The session-probe routes whose 401 may mean the Local Host Session expired. */
 const SESSION_PROBE_PATHS = new Set(["/api/me", "/api/host/me", "/api/space/bootstrap"]);
 
+/** The Local sign-in routes whose 2xx response may establish a Host Session. */
+const SIGN_IN_PATHS = new Set([
+  "/api/host/login",
+  "/api/host/login/totp",
+  "/api/host/setup",
+  "/api/host/passkeys/login/finish",
+]);
+
 /** The pathname of one request URL, or null when it cannot be parsed. */
 function requestPathname(url) {
   try {
@@ -934,11 +969,36 @@ function requestPathname(url) {
 }
 
 /**
- * Watches Local Space responses for a refused session probe or a sign-out.
+ * Whether one response sets a live Host Session cookie.
+ *
+ * A sign-in that still needs a second factor answers 2xx without a Host
+ * Session, so the response headers, not the route alone, prove the session
+ * exists.
+ */
+function responseSetsHostSession(responseHeaders) {
+  if (!responseHeaders || typeof responseHeaders !== "object") return false;
+  for (const [name, raw] of Object.entries(responseHeaders)) {
+    if (name.toLowerCase() !== "set-cookie") continue;
+    const values = Array.isArray(raw) ? raw : [raw];
+    for (const value of values) {
+      if (typeof value !== "string") continue;
+      for (const header of value.split(/,\s*(?=[^;,\s=]+=)/)) {
+        const cookie = parseSessionCookie(header);
+        if (cookie !== null && selection.isHostCookie(cookie.name)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Watches Local Space responses for a sign-in, a refused session probe, or a
+ * sign-out.
  *
  * Only a GET 401 on a session-probe route can restore the session. A 2xx
  * `POST /api/host/logout` marks the origin as explicitly signed out so later
- * 401s never silently sign the User back in.
+ * 401s never silently sign the User back in. A 2xx sign-in that establishes
+ * the Host Session starts Page previews when the cold start left them off.
  */
 function observeLocalSessionResponse(details) {
   const status = details?.statusCode;
@@ -957,14 +1017,25 @@ function observeLocalSessionResponse(details) {
     explicitlySignedOutOrigins.add(origin);
     return;
   }
+  if (
+    method === "POST" &&
+    typeof status === "number" &&
+    status >= 200 &&
+    status < 300 &&
+    SIGN_IN_PATHS.has(pathname) &&
+    responseSetsHostSession(details?.responseHeaders)
+  ) {
+    ensureLocalPagePreviews(origin);
+    return;
+  }
   if (status !== 401 || method !== "GET") return;
   if (!SESSION_PROBE_PATHS.has(pathname)) return;
-  if (explicitlySignedOutOrigins.has(origin)) return;
+  if (explicitlySignedOut(origin)) return;
   void recoverLocalSession(origin);
 }
 
 /**
- * Watches for a refused Local Space response and runs the guarded recovery.
+ * Watches Local Space responses for sign-ins, sign-outs, and refused sessions.
  *
  * Registered on the first Local Space start rather than at module load, when
  * Electron's default session does not exist yet.
@@ -1017,6 +1088,9 @@ async function closeSpace(child) {
 
 function stopSpace() {
   stopPagePreviews();
+  // A stale origin stays readable after the child is gone; remember the stop
+  // so a late sign-in or ticket response can never restart preview polling.
+  localSpaceStopped = true;
   if (ctx.spaceStopTask !== null) return ctx.spaceStopTask;
   const child = ctx.server;
   if (!child || child.exitCode !== null || child.signalCode !== null) {
@@ -1092,6 +1166,7 @@ async function abortStart(started) {
 /** Starts the bundled Local Space once and remembers the page it serves. */
 async function startLocalSpaceOnce() {
   if (ctx.quitting) throw new Error("Neha is quitting");
+  localSpaceStopped = false;
   ctx.log("starting the local Space");
   const started = await ctx.startSpace();
   if (ctx.quitting) await abortStart(started);

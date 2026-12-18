@@ -934,6 +934,145 @@ async fn a_second_member_withdraws_the_desktop_session_ticket() {
 }
 
 #[tokio::test]
+async fn registering_through_a_space_invitation_withdraws_the_desktop_session_ticket() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let (cookie, account) = desktop_setup(&fixture, "Owner").await;
+    let owner: Id = serde_json::from_value(account["id"].clone()).expect("an Owner id");
+    let space_id = default_space_id(&fixture, &cookie).await;
+    let ticket_path = desktop_ticket_path(&fixture, space_id);
+    let _cleanup = TicketCleanup(ticket_path.clone());
+    let cp = &fixture._running.hosting.cp;
+    let owner_account = cp
+        .store()
+        .account(owner)
+        .await
+        .expect("the Owner lookup")
+        .expect("the Owner Account");
+    let (url, _invitation) = cp
+        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None)
+        .await
+        .expect("a Space invitation");
+    let token = reqwest::Url::parse(url.as_deref().expect("an invitation URL"))
+        .expect("an invitation URL")
+        .fragment()
+        .expect("the invitation token")
+        .to_owned();
+    let outstanding = read_ticket_file(&ticket_path)["ticket"]
+        .as_str()
+        .expect("a ticket")
+        .to_owned();
+
+    let registered = post(
+        &fixture,
+        "/api/host/space-invitations/register",
+        &fixture.authority,
+        Some(&fixture.origin),
+        &[],
+        None,
+        Some(json!({
+            "token": token,
+            "username": "member",
+            "display_name": "Member",
+            "password": "correct horse battery",
+        })),
+    )
+    .await;
+    assert_eq!(registered.status(), StatusCode::OK);
+    assert!(
+        !ticket_path.exists(),
+        "registering through a Space invitation removes the ticket file promptly"
+    );
+    assert!(
+        cp.auth_state
+            .entries(DESKTOP_SESSION_TICKET_KIND)
+            .await
+            .expect("the ticket state")
+            .is_empty(),
+        "registering through a Space invitation clears every live ticket"
+    );
+    let refused = desktop_post(
+        &fixture,
+        "/api/host/session/desktop",
+        None,
+        json!({"ticket": outstanding}),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        cp.refresh_desktop_session_ticket(space_id, owner)
+            .await
+            .expect("a ticket refresh")
+            .is_none(),
+        "a Space invitation registration withdraws automatic Desktop restore"
+    );
+}
+
+#[tokio::test]
+async fn open_registration_withdraws_the_desktop_session_ticket() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let (cookie, account) = desktop_setup(&fixture, "Owner").await;
+    let owner: Id = serde_json::from_value(account["id"].clone()).expect("an Owner id");
+    let space_id = default_space_id(&fixture, &cookie).await;
+    let ticket_path = desktop_ticket_path(&fixture, space_id);
+    let _cleanup = TicketCleanup(ticket_path.clone());
+    let cp = &fixture._running.hosting.cp;
+    let outstanding = read_ticket_file(&ticket_path)["ticket"]
+        .as_str()
+        .expect("a ticket")
+        .to_owned();
+    let opened = fixture
+        .patch(
+            "/api/host/admin/admission",
+            &cookie,
+            json!({"registration_mode": "open"}),
+        )
+        .await;
+    assert_eq!(opened.status(), StatusCode::OK);
+
+    let registered = fixture
+        .post(
+            "/api/host/register",
+            None,
+            json!({
+                "username": "newcomer",
+                "display_name": "Newcomer",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(registered.status(), StatusCode::CREATED);
+    assert!(
+        !ticket_path.exists(),
+        "open registration removes the ticket file promptly when the newcomer joins"
+    );
+    assert!(
+        cp.auth_state
+            .entries(DESKTOP_SESSION_TICKET_KIND)
+            .await
+            .expect("the ticket state")
+            .is_empty(),
+        "open registration clears every live ticket"
+    );
+    let refused = desktop_post(
+        &fixture,
+        "/api/host/session/desktop",
+        None,
+        json!({"ticket": outstanding}),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        cp.refresh_desktop_session_ticket(space_id, owner)
+            .await
+            .expect("a ticket refresh")
+            .is_none(),
+        "a newcomer joining through open registration withdraws automatic Desktop restore"
+    );
+}
+
+#[tokio::test]
 async fn setting_a_password_withdraws_the_desktop_session_ticket() {
     let fixture =
         SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
@@ -1244,6 +1383,10 @@ async fn a_disabled_owner_cannot_redeem_the_desktop_session_ticket() {
     .await;
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     assert!(
+        !ticket_path.exists(),
+        "a refused redemption removes the spent ticket file"
+    );
+    assert!(
         cp.refresh_desktop_session_ticket(space_id, owner)
             .await
             .expect("a ticket refresh")
@@ -1367,6 +1510,63 @@ async fn require_origin_fails_closed_on_repeated_or_unreadable_origin_headers() 
     assert!(
         require(&repeated, cp).is_err(),
         "a repeated Origin fails closed instead of looking absent"
+    );
+    let mut unreadable = axum::http::HeaderMap::new();
+    hosts(&mut unreadable);
+    unreadable.append(
+        axum::http::header::ORIGIN,
+        axum::http::HeaderValue::from_bytes(b"\xff\xfe").expect("an opaque header value"),
+    );
+    assert!(
+        require(&unreadable, cp).is_err(),
+        "a non-UTF-8 Origin fails closed instead of looking absent"
+    );
+}
+
+#[tokio::test]
+async fn require_admin_origin_requires_one_readable_origin_header() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let cp = &fixture._running.hosting.cp;
+    let hosts = |map: &mut axum::http::HeaderMap| {
+        map.insert(
+            axum::http::header::HOST,
+            fixture.authority.parse().expect("the Host header"),
+        );
+    };
+    let require = neha_host::control_plane::routes::require_admin_origin;
+
+    let mut absent = axum::http::HeaderMap::new();
+    hosts(&mut absent);
+    assert!(
+        require(&absent, cp).is_err(),
+        "an admin request without Origin is refused"
+    );
+    let mut valid = axum::http::HeaderMap::new();
+    hosts(&mut valid);
+    valid.insert(
+        axum::http::header::ORIGIN,
+        fixture.origin.parse().expect("the Origin header"),
+    );
+    assert!(
+        require(&valid, cp).is_ok(),
+        "the deployment's own Origin passes"
+    );
+    let mut repeated = axum::http::HeaderMap::new();
+    hosts(&mut repeated);
+    repeated.append(
+        axum::http::header::ORIGIN,
+        fixture.origin.parse().expect("an Origin header"),
+    );
+    repeated.append(
+        axum::http::header::ORIGIN,
+        "https://attacker.example"
+            .parse()
+            .expect("a foreign Origin"),
+    );
+    assert!(
+        require(&repeated, cp).is_err(),
+        "a repeated Origin fails closed instead of reading the first"
     );
     let mut unreadable = axum::http::HeaderMap::new();
     hosts(&mut unreadable);

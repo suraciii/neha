@@ -445,28 +445,34 @@ mod tests {
 
     #[tokio::test]
     async fn an_at_sign_username_resolves_after_the_email_miss() {
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let store = HostStore::open(directory.path()).await.expect("a store");
-        let token_hash = [9; 32];
-        store
-            .create_operator_token(
-                &token_hash,
-                neha::time::Timestamp::now().as_microseconds() + 600_000_000,
-            )
-            .await
-            .expect("a setup token");
-        let owner = store
-            .claim_local_operator(&token_hash, "alice@contoso.com", "Alice", "", 1)
-            .await
-            .expect("the Local Owner");
-        let found = store
-            .account_by_identifier("alice@contoso.com")
-            .await
-            .expect("a lookup")
-            .expect("the Local Owner by username");
-        assert_eq!(found.id, owner.id);
+        // A Local username may be an RFC email, a non-RFC `user@host` name, or
+        // a leading `@` handle; each must resolve to the Owner.
+        for username in ["alice@contoso.com", "alice@workstation", "@alice"] {
+            let directory = tempfile::tempdir().expect("a temporary directory");
+            let store = HostStore::open(directory.path()).await.expect("a store");
+            let token_hash = [9; 32];
+            store
+                .create_operator_token(
+                    &token_hash,
+                    neha::time::Timestamp::now().as_microseconds() + 600_000_000,
+                )
+                .await
+                .expect("a setup token");
+            let owner = store
+                .claim_local_operator(&token_hash, username, "Alice", "", 1)
+                .await
+                .expect("the Local Owner");
+            let found = store
+                .account_by_identifier(username)
+                .await
+                .expect("a lookup")
+                .expect("the Local Owner by username");
+            assert_eq!(found.id, owner.id, "{username}");
+        }
 
         // An email Account still resolves by email first.
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path()).await.expect("a store");
         let emailed = store
             .create_account("bob@example.com", "Bob", "", false, 1)
             .await

@@ -277,23 +277,48 @@ impl ControlPlane {
         else {
             return Err(desktop_session_refused());
         };
-        let owner = std::str::from_utf8(&stored)
-            .ok()
-            .and_then(|value| value.parse::<Id>().ok())
-            .ok_or_else(desktop_session_refused)?;
-        let Some(account) = self.store.account(owner).await? else {
-            return Err(desktop_session_refused());
-        };
-        if self.desktop_session_space(owner).await?.is_none() {
-            return Err(desktop_session_refused());
+        // The ticket is spent from here on: eligibility is read after the
+        // consume, and every answer drops the file on disk too so no stale
+        // restore credential outlives the attempt.
+        let redeemed: Result<(HostAccount, String), HostingError> = async {
+            let owner = std::str::from_utf8(&stored)
+                .ok()
+                .and_then(|value| value.parse::<Id>().ok())
+                .ok_or_else(desktop_session_refused)?;
+            let account = self
+                .store
+                .account(owner)
+                .await?
+                .ok_or_else(desktop_session_refused)?;
+            if self.desktop_session_space(owner).await?.is_none() {
+                return Err(desktop_session_refused());
+            }
+            let token = self
+                .issue_host_session(account.id, DESKTOP_SESSION_CLIENT, "")
+                .await?;
+            Ok((account, token))
         }
-        let token = self
-            .issue_host_session(account.id, DESKTOP_SESSION_CLIENT, "")
-            .await?;
-        // The redeemed ticket is spent; no other copy may restore the Desktop
-        // or stay on disk.
-        self.withdraw_desktop_session_tickets().await?;
-        Ok((account, token))
+        .await;
+        match redeemed {
+            Ok(redeemed) => {
+                // The redeemed ticket is spent; no other copy may restore the
+                // Desktop or stay on disk.
+                self.withdraw_desktop_session_tickets().await?;
+                Ok(redeemed)
+            }
+            Err(error) => {
+                // Best-effort: the refusal or failure stays the answer.
+                if let Err(withdraw) = self.withdraw_desktop_session_tickets().await {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.desktop_session.withdraw_failed",
+                        error = %withdraw,
+                        "the spent Desktop session ticket file could not be withdrawn after a refusal"
+                    );
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Issues one short-lived one-use code that signs a browser in as `account`.

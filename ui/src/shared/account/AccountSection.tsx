@@ -214,7 +214,10 @@ export default function AccountSection(props: {
   const [localHostIdentity, setLocalHostIdentity] = createSignal<HostMe | null>(null);
   const hostIdentity = () =>
     props.hostIdentity !== undefined ? props.hostIdentity : localHostIdentity();
+  let hostIdentityRefresh = 0;
   function applyHostIdentity(next: HostMe | null): void {
+    // A newer credential state supersedes every section read still in flight.
+    hostIdentityRefresh += 1;
     if (props.hostIdentity !== undefined) props.onHostIdentityChange?.(next);
     else setLocalHostIdentity(next);
   }
@@ -268,15 +271,22 @@ export default function AccountSection(props: {
   const emailResendReady = () => emailRequestReady() && !emailCooldown.active();
 
   async function refreshHostIdentity(): Promise<void> {
+    const request = ++hostIdentityRefresh;
     try {
-      applyHostIdentity(await api.hostMe());
+      const identity = await api.hostMe();
+      // A slower response from before a newer credential change must not
+      // restore the old passkey/password facts.
+      if (request !== hostIdentityRefresh) return;
+      applyHostIdentity(identity);
     } catch {
-      applyHostIdentity(null);
+      // A transient refresh failure keeps the identity already known: clearing
+      // it would re-arm the fail-closed lockout and hide controls that worked
+      // a moment ago. Only the shell's sign-out clears the identity.
     }
   }
 
   createEffect(
-    () => props.shown && props.hostIdentity === undefined,
+    () => props.shown && props.hostIdentity === undefined && localHostIdentity() === null,
     (ownsRead) => {
       if (ownsRead) void refreshHostIdentity();
     },
@@ -713,7 +723,19 @@ export default function AccountSection(props: {
                 <AccountPasskeys
                   state={props.state}
                   onSessionExpired={props.onSessionExpired}
-                  onChanged={() => void refreshHostIdentity()}
+                  onChanged={(hasPasskeys) => {
+                    const next = hasPasskeys === true;
+                    const current = hostIdentity();
+                    if (current && current.has_passkey === next) return;
+                    // Apply the credential change before the re-read: if that
+                    // read fails, removing the last passkey must not leave the
+                    // known identity saying a passkey still exists. An unknown
+                    // remaining set fails closed (no confirmed passkey).
+                    if (current) {
+                      applyHostIdentity({ ...current, has_passkey: next });
+                    }
+                    void refreshHostIdentity();
+                  }}
                 />
               </div>
             </Show>

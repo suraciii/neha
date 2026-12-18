@@ -130,9 +130,29 @@ describe("PreferencesSection", () => {
     });
 
     expect(view.getByText("This could not be read.")).toBeTruthy();
+    const banner = view.getByText("This could not be read.").closest<HTMLElement>(".banner");
+    expect(banner).toBeTruthy();
+    expect(banner?.closest(".detail-row__value")).toBeNull();
     const retry = view.getByRole("button", { name: "Try again" });
+    expect(retry.closest(".detail-row__value")).toBeNull();
     flush(() => fireEvent.click(retry));
     expect(onRefreshPolicies).toHaveBeenCalledOnce();
+  });
+
+  it("shows the Automations read failure without an empty Retry when no refresh is supplied", () => {
+    const view = renderSection({
+      soloLocal: true,
+      standingWorkPaused: false,
+      standingLoaded: false,
+      standingStatus: "error",
+      canManageStanding: true,
+      onStandingWorkPaused: vi.fn(async () => true),
+    });
+
+    const banner = view.getByText("This could not be read.").closest<HTMLElement>(".banner");
+    expect(banner).toBeTruthy();
+    expect(banner?.closest(".detail-row__value")).toBeNull();
+    expect(view.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("groups choices by where they survive in the app and in a browser", () => {

@@ -1109,12 +1109,15 @@ impl HostStore {
     ) -> Result<Option<HostAccount>, HostError> {
         let identifier = identifier.trim();
         if identifier.contains('@') {
-            if let Some((account, _)) = self.account_by_email(identifier).await? {
-                return Ok(Some(account));
-            }
             // A Local username may itself contain '@' (for example a Windows
-            // UPN). Resolve it as an email only when one matches, then fall
-            // back to the username so offline recovery still finds the Owner.
+            // UPN), so an email-shaped identifier that is not an RFC email or
+            // that names no email Account falls back to the username. Only a
+            // real email hit wins; every other database error still surfaces.
+            match self.account_by_email(identifier).await {
+                Ok(Some((account, _))) => return Ok(Some(account)),
+                Ok(None) | Err(HostError::InvalidEmail) => {}
+                Err(error) => return Err(error),
+            }
             Ok(self
                 .account_by_username(identifier)
                 .await?

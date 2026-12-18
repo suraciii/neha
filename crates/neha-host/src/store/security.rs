@@ -450,7 +450,8 @@ impl HostStore {
         let mut exec = read.exec();
         let mut q = exec.sql();
         q.push("SELECT 1 FROM host_passkeys WHERE account_id = ")
-            .bind(account);
+            .bind(account)
+            .push(" LIMIT 1");
         Ok(exec.fetch_optional(q).await?.is_some())
     }
 
