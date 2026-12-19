@@ -105,6 +105,7 @@ credential, a path, or an unbounded identity.
 | `neha::runs` | run execution |
 | `neha::computer` | Computer pairing and channel |
 | `neha::computer::status` | Local daemon connection and screen activity for the desktop application menu |
+| `neha::screen` | Screen viewer lifecycle |
 | `neha::worker` | worker lifecycle |
 | `neha::supervisor` | the Docker Supervisor (Local and Standalone) and its Local bridge |
 | `neha::push` | Web Push delivery |
@@ -141,6 +142,10 @@ identifiers that connect it to the record, and no content.
 | `computer.disconnected` | debug | `computer_id` | a Computer channel closed |
 | `computer.screen.opened`, `computer.screen.closed` | info | `viewers`, `controlled` | a Local viewer bridge opens or ends |
 | `computer.control.changed` | info | `viewers`, `controlled` | the Local daemon updates a remote input route |
+| `screen.viewer.refused` | warn | `bot_id`, `computer_id`, `is_local`, `code`, `elapsed_ms` | a viewer watch was refused (`code` is the stable client refusal code, including Hosted Compute drain and billing codes) |
+| `screen.viewer.live` | info | `bot_id`, `computer_id`, `is_local`, `elapsed_ms` | a viewer watch received its first non-empty picture bytes |
+| `screen.viewer.not_started` | warn | `bot_id`, `computer_id`, `is_local`, `elapsed_ms` | a viewer watch ended before the screen started |
+| `screen.viewer.failed` | warn | `bot_id`, `computer_id`, `is_local`, `error_message`, `elapsed_ms` | a viewer watch ended because the Computer reported a failure (already scrubbed by `scrub_error`) |
 | `computer.action` | debug | `bot_id`, `phase`, and `status` when it finished | a Computer Action starts, finishes, or is cancelled |
 | `worker.operation` | debug or warn | `computer_id`, `operation`, `outcome` | one Supervisor request ends |
 | `worker.demand.wake` | debug | `computer_id`, `run_id`, `reason`, `outcome`, `wait_ms` | the first lazy Computer bind of a Run settles, including a hot channel that binds at `wait_ms = 0` |

@@ -7,6 +7,87 @@ use neha_space::screens::{
     FLOW_SOFT_WRITE_COUNT, FLOW_SOFT_WRITE_LATENCY,
 };
 
+/// Captures structured screen lifecycle events for the assertions below.
+///
+/// The subscriber is thread-local and these tests run on a current-thread
+/// runtime, so the server task and the test share the captured events.
+mod screen_logs {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::Subscriber;
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+    #[derive(Clone, Default)]
+    pub(super) struct Captured(Arc<Mutex<Vec<Vec<String>>>>);
+
+    struct Recorded(Vec<String>);
+
+    impl Visit for Recorded {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_u64(&mut self, field: &Field, value: u64) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_bool(&mut self, field: &Field, value: bool) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+    }
+
+    impl<S: Subscriber> Layer<S> for Captured {
+        fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+            let mut record = Recorded(vec![
+                format!("level={}", event.metadata().level()),
+                format!("target={}", event.metadata().target()),
+            ]);
+            event.record(&mut record);
+            self.0.lock().unwrap().push(record.0);
+        }
+    }
+
+    /// Installs the capture on this test thread and returns its handle.
+    pub(super) fn capture() -> (Captured, tracing::subscriber::DefaultGuard) {
+        let events = Captured::default();
+        let subscriber = tracing_subscriber::registry().with(events.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        (events, guard)
+    }
+
+    impl Captured {
+        pub(super) fn events(&self) -> Vec<Vec<String>> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// Returns the captured events whose `event` field equals `name`.
+    pub(super) fn named<'a>(events: &'a [Vec<String>], name: &str) -> Vec<&'a Vec<String>> {
+        let wanted = format!("event={name}");
+        events
+            .iter()
+            .filter(|record| record.iter().any(|field| field == &wanted))
+            .collect()
+    }
+
+    pub(super) fn recorded<'a>(record: &'a [String], name: &str) -> Option<&'a str> {
+        record
+            .iter()
+            .find_map(|field| field.strip_prefix(&format!("{name}=")))
+    }
+
+    pub(super) fn field_names(record: &[String]) -> Vec<&str> {
+        let mut names: Vec<&str> = record
+            .iter()
+            .filter_map(|field| field.split_once('=').map(|(name, _)| name))
+            .collect();
+        names.sort_unstable();
+        names
+    }
+}
+
 /// Takes the Computer's screen request and connects the picture for it.
 async fn attach_picture(
     running: &Running,
@@ -544,10 +625,13 @@ async fn a_replacement_viewer_inherits_control_after_a_delayed_teardown() {
 // reads the picture from the Space.
 #[tokio::test]
 async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
+    let (logs, _guard) = screen_logs::capture();
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, account_token) = admin(&running, &invite).await;
     let (bot, _chat, computer, mut device, provider_task) =
         worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+    let bot_id = bot.to_string();
+    let computer_id = computer.to_string();
 
     // The viewer's connection: the Space answers by asking the Computer.
     let viewer_url = format!("ws://{}/api/screens/{bot}", running.addr);
@@ -588,6 +672,36 @@ async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
     let seen = viewer.next().await.unwrap().unwrap();
     assert_eq!(seen, Message::Binary(vec![1, 2, 3].into()));
 
+    // The first picture bytes are one live milestone, not a per-frame log.
+    let events = logs.events();
+    let live = screen_logs::named(&events, "screen.viewer.live");
+    assert_eq!(live.len(), 1, "one live milestone is logged: {events:?}");
+    let live = live[0];
+    assert_eq!(screen_logs::recorded(live, "level"), Some("INFO"));
+    assert_eq!(screen_logs::recorded(live, "target"), Some("neha::screen"));
+    assert_eq!(screen_logs::recorded(live, "bot_id"), Some(bot_id.as_str()));
+    assert_eq!(
+        screen_logs::recorded(live, "computer_id"),
+        Some(computer_id.as_str())
+    );
+    assert_eq!(screen_logs::recorded(live, "is_local"), Some("false"));
+    assert!(
+        screen_logs::recorded(live, "elapsed_ms").is_some_and(|value| value.parse::<u64>().is_ok())
+    );
+    assert_eq!(
+        screen_logs::field_names(live),
+        vec![
+            "bot_id",
+            "computer_id",
+            "elapsed_ms",
+            "event",
+            "is_local",
+            "level",
+            "message",
+            "target",
+        ]
+    );
+
     // The viewer's own messages reach the Computer's connection unchanged.
     viewer
         .send(Message::Binary(vec![9, 8].into()))
@@ -611,6 +725,60 @@ async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
     };
     let told: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(told["error"], "the screen did not start");
+
+    // The Computer's failure is logged once with its scrubbed reason.
+    let events = logs.events();
+    let failed = screen_logs::named(&events, "screen.viewer.failed");
+    assert_eq!(
+        failed.len(),
+        1,
+        "one failed milestone is logged: {events:?}"
+    );
+    let failed = failed[0];
+    assert_eq!(screen_logs::recorded(failed, "level"), Some("WARN"));
+    assert_eq!(
+        screen_logs::recorded(failed, "target"),
+        Some("neha::screen")
+    );
+    assert_eq!(
+        screen_logs::recorded(failed, "bot_id"),
+        Some(bot_id.as_str())
+    );
+    assert_eq!(
+        screen_logs::recorded(failed, "computer_id"),
+        Some(computer_id.as_str())
+    );
+    assert_eq!(screen_logs::recorded(failed, "is_local"), Some("false"));
+    assert_eq!(
+        screen_logs::recorded(failed, "error_message"),
+        Some("the screen did not start")
+    );
+    assert!(
+        screen_logs::recorded(failed, "elapsed_ms")
+            .is_some_and(|value| value.parse::<u64>().is_ok())
+    );
+    assert_eq!(
+        screen_logs::field_names(failed),
+        vec![
+            "bot_id",
+            "computer_id",
+            "elapsed_ms",
+            "error_message",
+            "event",
+            "is_local",
+            "level",
+            "message",
+            "target",
+        ]
+    );
+    assert!(
+        !events
+            .iter()
+            .filter(|record| record.iter().any(|field| field == "target=neha::screen"))
+            .flatten()
+            .any(|field| field.contains(account_token.as_str())),
+        "no screen viewer log carries the account token: {events:?}"
+    );
 
     viewer.close(None).await.unwrap();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
@@ -677,9 +845,12 @@ async fn a_viewer_closes_when_its_sign_in_ends() {
 // attach limit for a channel that cannot come.
 #[tokio::test]
 async fn a_process_local_hosted_computer_refuses_a_screen_at_once() {
+    let (logs, _guard) = screen_logs::capture();
     let (_dir, running, invite) = running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (bot, _chat, computer) = hosted_bot(&mut socket).await;
+    let bot_id = bot.to_string();
+    let computer_id = computer.to_string();
 
     // The Chat gates its Screen control on this view.
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
@@ -701,6 +872,52 @@ async fn a_process_local_hosted_computer_refuses_a_screen_at_once() {
     assert!(
         running.test_fields().screens.watched_bots().is_empty(),
         "the refusal opens no screen session"
+    );
+
+    let events = logs.events();
+    let refused = screen_logs::named(&events, "screen.viewer.refused");
+    assert_eq!(
+        refused.len(),
+        1,
+        "one refusal milestone is logged: {events:?}"
+    );
+    let refused = refused[0];
+    assert_eq!(screen_logs::recorded(refused, "level"), Some("WARN"));
+    assert_eq!(
+        screen_logs::recorded(refused, "target"),
+        Some("neha::screen")
+    );
+    assert_eq!(
+        screen_logs::recorded(refused, "bot_id"),
+        Some(bot_id.as_str())
+    );
+    assert_eq!(
+        screen_logs::recorded(refused, "computer_id"),
+        Some(computer_id.as_str())
+    );
+    assert_eq!(screen_logs::recorded(refused, "is_local"), Some("false"));
+    assert_eq!(screen_logs::recorded(refused, "code"), Some("no_screen"));
+    assert!(
+        screen_logs::recorded(refused, "elapsed_ms")
+            .is_some_and(|value| value.parse::<u64>().is_ok())
+    );
+    assert_eq!(
+        screen_logs::field_names(refused),
+        vec![
+            "bot_id",
+            "code",
+            "computer_id",
+            "elapsed_ms",
+            "event",
+            "is_local",
+            "level",
+            "message",
+            "target",
+        ]
+    );
+    assert!(
+        !refused.iter().any(|field| field.contains(owner.as_str())),
+        "a refusal log never carries the account token: {refused:?}"
     );
 
     viewer.close(None).await.ok();

@@ -7,6 +7,7 @@ import { computerCanControl } from "../../model/computer";
 import {
   loadScreenPanel,
   preloadScreenPanelWhenIdle,
+  SCREEN_PANEL_LOAD_TIMEOUT_MS,
   screenAvailable,
 } from "../preloadScreenPanel";
 import type { ScreenPanelProps } from "../ScreenPanel";
@@ -237,6 +238,12 @@ export default function ChatScreen(props: ChatScreenProps) {
       history.back();
     }
   });
+  // An open Screen waits a bounded time for the panel's chunk, so a chunk that
+  // never arrives becomes a retryable failure instead of the starting note
+  // forever. Only this explicit open is timed; the idle warm-up stays silent.
+  // Closing the screen, changing Bot, or unmounting cancels this open's wait
+  // and ignores its answer, while the shared load keeps its promise so a chunk
+  // that arrives after the wait mounts on the next open.
   createEffect(
     () => {
       const bot = props.bot;
@@ -245,14 +252,27 @@ export default function ChatScreen(props: ChatScreenProps) {
     },
     (request) => {
       if (!request) return;
+      let cancelled = false;
+      const timer = setTimeout(() => {
+        if (!cancelled) setScreenPanelFailed(true);
+      }, SCREEN_PANEL_LOAD_TIMEOUT_MS);
+      const cancel = () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
       setScreenPanelFailed(false);
       void loadScreenPanel()
         .then((module) => {
+          if (cancelled) return;
+          cancel();
           setScreenPanel(() => module.default);
         })
         .catch(() => {
+          if (cancelled) return;
+          cancel();
           setScreenPanelFailed(true);
         });
+      return cancel;
     },
   );
 

@@ -2,7 +2,9 @@ import RFB from "@novnc/novnc";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  connectScreen,
   openScreen,
+  SCREEN_WS_OPEN_TIMEOUT_MS,
   type ScreenCapabilities,
   type ScreenFrame,
   type ScreenOptions,
@@ -829,5 +831,284 @@ describe("the real noVNC viewer", () => {
         textarea.remove();
       }
     });
+  });
+});
+
+// The raw channel connectScreen hands to noVNC's buffering layer.
+interface SocketChannel {
+  onopen: ((event: Event) => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onmessage: ((event: MessageEvent) => void) | null;
+  close(): void;
+}
+
+// A WebSocket stand-in whose browser events a test drives by hand, so the
+// client's bounded handshake wait is checked without a network or a server.
+class FakeSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+
+  readonly url: string;
+  readyState = FakeSocket.CONNECTING;
+  binaryType = "blob";
+  protocol = "";
+  closeCalls = 0;
+  private readonly listeners = new Map<string, ((event: Event) => void)[]>();
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  addEventListener(name: string, listener: (event: Event) => void) {
+    const listeners = this.listeners.get(name) ?? [];
+    listeners.push(listener);
+    this.listeners.set(name, listeners);
+  }
+
+  send(_data: unknown) {}
+
+  close() {
+    this.closeCalls += 1;
+    if (this.readyState !== FakeSocket.CLOSED) this.readyState = FakeSocket.CLOSING;
+  }
+
+  open() {
+    this.readyState = FakeSocket.OPEN;
+    this.dispatch("open", new Event("open"));
+  }
+
+  arriveClose(event = new CloseEvent("close", { code: 1006, wasClean: false, reason: "" })) {
+    this.readyState = FakeSocket.CLOSED;
+    this.dispatch("close", event);
+  }
+
+  private dispatch(name: string, event: Event) {
+    for (const listener of this.listeners.get(name) ?? []) listener(event);
+  }
+}
+
+function withFakeWebSocket<T>(run: (sockets: FakeSocket[]) => T): T {
+  const sockets: FakeSocket[] = [];
+  class StubWebSocket extends FakeSocket {
+    constructor(url: string) {
+      super(url);
+      sockets.push(this);
+    }
+  }
+  vi.stubGlobal("WebSocket", StubWebSocket);
+  try {
+    return run(sockets);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
+function onlySocket(sockets: FakeSocket[]): FakeSocket {
+  const [socket] = sockets;
+  if (!socket) throw new Error("connectScreen did not open a WebSocket");
+  return socket;
+}
+
+describe("the WebSocket handshake", () => {
+  it("gives up on a handshake that never opens and reports one unclean close", () => {
+    vi.useFakeTimers();
+    try {
+      withFakeWebSocket((sockets) => {
+        const transport = connectScreen("ws://example.test/api/screens/bot-1", () => {});
+        const channel = transport.channel as SocketChannel;
+        const onclose = vi.fn();
+        channel.onclose = onclose;
+        const socket = onlySocket(sockets);
+        expect(socket.readyState).toBe(FakeSocket.CONNECTING);
+
+        vi.advanceTimersByTime(SCREEN_WS_OPEN_TIMEOUT_MS - 1);
+        expect(socket.closeCalls).toBe(0);
+        expect(onclose).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(1);
+        expect(socket.closeCalls).toBe(1);
+        expect(onclose).toHaveBeenCalledTimes(1);
+        expect(onclose).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "close", code: 1006, wasClean: false }),
+        );
+
+        // The browser's own close event arrives later and must not report the
+        // same drop a second time, and no timer remains to fire again either.
+        socket.arriveClose();
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(socket.closeCalls).toBe(1);
+        expect(onclose).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves an open socket waiting for the picture without a client timeout", () => {
+    vi.useFakeTimers();
+    try {
+      withFakeWebSocket((sockets) => {
+        const transport = connectScreen("ws://example.test/api/screens/bot-1", () => {});
+        const channel = transport.channel as SocketChannel;
+        const onopen = vi.fn();
+        const onclose = vi.fn();
+        channel.onopen = onopen;
+        channel.onclose = onclose;
+        const socket = onlySocket(sockets);
+
+        vi.advanceTimersByTime(SCREEN_WS_OPEN_TIMEOUT_MS - 1);
+        socket.open();
+        expect(onopen).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+
+        // The Space may wait minutes before sending the picture; the client
+        // keeps the open connection and reports no close.
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(socket.closeCalls).toBe(0);
+        expect(socket.readyState).toBe(FakeSocket.OPEN);
+        expect(onclose).not.toHaveBeenCalled();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still reports the timeout when the socket refuses to close", () => {
+    vi.useFakeTimers();
+    try {
+      withFakeWebSocket((sockets) => {
+        const transport = connectScreen("ws://example.test/api/screens/bot-1", () => {});
+        const channel = transport.channel as SocketChannel;
+        const onclose = vi.fn();
+        channel.onclose = onclose;
+        const socket = onlySocket(sockets);
+        socket.close = () => {
+          throw new Error("the socket is already closed");
+        };
+
+        vi.advanceTimersByTime(SCREEN_WS_OPEN_TIMEOUT_MS);
+        expect(onclose).toHaveBeenCalledTimes(1);
+        expect(onclose).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "close", code: 1006, wasClean: false }),
+        );
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the handshake timer when the screen closes the connection", () => {
+    vi.useFakeTimers();
+    try {
+      withFakeWebSocket((sockets) => {
+        const transport = connectScreen("ws://example.test/api/screens/bot-1", () => {});
+        const channel = transport.channel as SocketChannel;
+        const onclose = vi.fn();
+        channel.onclose = onclose;
+        const socket = onlySocket(sockets);
+
+        transport.close();
+        expect(socket.closeCalls).toBe(1);
+        expect(vi.getTimerCount()).toBe(0);
+        vi.advanceTimersByTime(SCREEN_WS_OPEN_TIMEOUT_MS * 2);
+        expect(onclose).not.toHaveBeenCalled();
+
+        // The socket's own close event is still delivered, and exactly once.
+        const close = new CloseEvent("close", { code: 1006, wasClean: false, reason: "" });
+        socket.arriveClose(close);
+        expect(onclose).toHaveBeenCalledTimes(1);
+        expect(onclose).toHaveBeenCalledWith(close);
+        vi.advanceTimersByTime(SCREEN_WS_OPEN_TIMEOUT_MS);
+        expect(socket.closeCalls).toBe(1);
+        expect(onclose).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("moves a screen whose handshake stalls to a retryable failure", () => {
+    vi.useFakeTimers();
+    try {
+      withFakeWebSocket((sockets) => {
+        const states: ScreenState[] = [];
+        const details: (string | null)[] = [];
+        let viewer: FakeViewer | null = null;
+        const screen = openScreen(
+          document.createElement("div"),
+          "bot-1",
+          {
+            onState: (state, detail) => {
+              states.push(state);
+              details.push(detail);
+            },
+            onControl: () => {},
+            onError: () => {},
+          },
+          {
+            create: (_target, channel) => {
+              viewer = new FakeViewer();
+              const raw = channel as SocketChannel;
+              raw.onopen = () => viewer?.emit("connect");
+              raw.onclose = () => viewer?.emit("disconnect", { clean: false });
+              return viewer;
+            },
+          },
+        );
+        const socket = onlySocket(sockets);
+        expect(states).toEqual(["starting"]);
+        expect(socket.url).toBe("ws://localhost:3000/api/screens/bot-1");
+
+        vi.advanceTimersByTime(SCREEN_WS_OPEN_TIMEOUT_MS);
+        expect(socket.closeCalls).toBe(1);
+        expect(states).toEqual(["starting", "failed"]);
+        expect(details).toEqual([null, "disconnected"]);
+
+        // The browser's late close event changes nothing.
+        socket.arriveClose();
+        expect(states).toEqual(["starting", "failed"]);
+        screen.close();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps an open screen starting for as long as the Space takes", () => {
+    vi.useFakeTimers();
+    try {
+      withFakeWebSocket((sockets) => {
+        const states: ScreenState[] = [];
+        const screen = openScreen(
+          document.createElement("div"),
+          "bot-1",
+          {
+            onState: (state) => {
+              states.push(state);
+            },
+            onControl: () => {},
+            onError: () => {},
+          },
+          {
+            create: () => new FakeViewer(),
+          },
+        );
+        const socket = onlySocket(sockets);
+        socket.open();
+        // The WebSocket is open but the picture has not connected yet: the
+        // screen stays starting and no client timeout closes or fails it.
+        vi.advanceTimersByTime(10 * 60_000);
+        expect(socket.closeCalls).toBe(0);
+        expect(socket.readyState).toBe(FakeSocket.OPEN);
+        expect(states).toEqual(["starting"]);
+        screen.close();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

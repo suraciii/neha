@@ -65,6 +65,83 @@ const MAX_BUFFERED_VIEWER_BYTES: usize = 256 * 1024;
 /// limit before teardown.
 const FLOW_RECONNECT_WRITE_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long a viewer's wait has run, in milliseconds, for its lifecycle log.
+fn elapsed_ms(started: std::time::Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Records a watch the Space refused or could not serve.
+///
+/// The event carries only diagnostic metadata: the Bot and Computer ids,
+/// whether the screen is Local, the stable refusal code, and the elapsed
+/// wait. Picture bytes, credentials, request headers, and viewer input never
+/// enter a lifecycle log.
+fn log_viewer_refused(
+    bot: Id,
+    computer: Id,
+    is_local: bool,
+    code: &str,
+    started: std::time::Instant,
+) {
+    tracing::warn!(
+        target: "neha::screen",
+        event = "screen.viewer.refused",
+        bot_id = %bot,
+        computer_id = %computer,
+        is_local,
+        code,
+        elapsed_ms = elapsed_ms(started),
+        "a viewer watch was refused"
+    );
+}
+
+/// Records the first non-empty picture bytes a watch received.
+fn log_viewer_live(bot: Id, computer: Id, is_local: bool, started: std::time::Instant) {
+    tracing::info!(
+        target: "neha::screen",
+        event = "screen.viewer.live",
+        bot_id = %bot,
+        computer_id = %computer,
+        is_local,
+        elapsed_ms = elapsed_ms(started),
+        "a viewer watch received its first picture bytes"
+    );
+}
+
+/// Records a watch whose screen did not start within the attach limit.
+fn log_viewer_not_started(bot: Id, computer: Id, is_local: bool, started: std::time::Instant) {
+    tracing::warn!(
+        target: "neha::screen",
+        event = "screen.viewer.not_started",
+        bot_id = %bot,
+        computer_id = %computer,
+        is_local,
+        elapsed_ms = elapsed_ms(started),
+        "a viewer watch ended before the screen started"
+    );
+}
+
+/// Records a watch whose Computer reported a failure.
+fn log_viewer_failed(
+    bot: Id,
+    computer: Id,
+    is_local: bool,
+    reason: &str,
+    started: std::time::Instant,
+) {
+    let error = scrub_error(reason);
+    tracing::warn!(
+        target: "neha::screen",
+        event = "screen.viewer.failed",
+        bot_id = %bot,
+        computer_id = %computer,
+        is_local,
+        error_message = error.as_str(),
+        elapsed_ms = elapsed_ms(started),
+        "a viewer watch failed"
+    );
+}
+
 /// Serves one Bot's screen to a viewer.
 ///
 /// Only the Bot's owner watches it. The session exists for as long as this
@@ -144,6 +221,9 @@ async fn attach_viewer(
     credential: crate::identity::Session,
     live_socket: Arc<AcceptedSocket>,
 ) {
+    // A refusal decided before the watch's own wait begins is still timed
+    // from the moment the viewer reached this handler.
+    let attach_started = std::time::Instant::now();
     // Registration and a move cannot interleave: the move holds this lock
     // while it commits, so a watch either registered before the move (and ends
     // with it) or reads the new assignment here.
@@ -193,7 +273,13 @@ async fn attach_viewer(
         None
     };
     if let Some(text) = refusal {
+        let code = if current != Some(computer) {
+            "moved"
+        } else {
+            "no_screen"
+        };
         drop(_assignment);
+        log_viewer_refused(bot, computer, is_local, code, attach_started);
         let (mut sink, _) = socket.split();
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         return;
@@ -208,6 +294,7 @@ async fn attach_viewer(
         && let Some(drain) = workers.drain(computer)
     {
         drop(_assignment);
+        log_viewer_refused(bot, computer, is_local, drain.code.as_str(), attach_started);
         let (mut sink, _) = socket.split();
         let text = draining_refusal(&drain);
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
@@ -226,6 +313,13 @@ async fn attach_viewer(
         && let Err(refusal) = meter.check_allowed(owner, account_id).await
     {
         drop(_assignment);
+        log_viewer_refused(
+            bot,
+            computer,
+            is_local,
+            refusal_code(&refusal),
+            attach_started,
+        );
         let (mut sink, _) = socket.split();
         let text = serde_json::json!({
             "error": refusal.message(),
@@ -336,6 +430,7 @@ async fn serve_viewer(
         .await
         .unwrap_or(false)
     {
+        log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
         refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
         end_session(&server, &session).await;
         return;
@@ -382,12 +477,14 @@ async fn serve_viewer(
             // The Worker will not start while the policy refuses it: say why
             // now instead of reporting the Computer as merely offline after
             // the attach limit.
+            log_viewer_refused(bot, computer, is_local, drain.code.as_str(), wait_started);
             let text = draining_refusal(&drain);
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             return;
         }
         LinkWait::Removed => {
+            log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
             refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
             end_session(&server, &session).await;
             return;
@@ -396,6 +493,7 @@ async fn serve_viewer(
             // The image download is what the watch was waiting for, and it
             // stopped. Saying so ends the watch now instead of leaving the
             // viewer on a screen that cannot start until someone retries.
+            log_viewer_refused(bot, computer, is_local, "image_pull_failed", wait_started);
             let text = serde_json::json!({
                 "error": "the computer runtime image could not be downloaded",
                 "code": "image_pull_failed",
@@ -424,6 +522,8 @@ async fn serve_viewer(
                 };
                 state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
             };
+            let code = if moved { "moved" } else { "offline" };
+            log_viewer_refused(bot, computer, is_local, code, wait_started);
             let text = if moved {
                 serde_json::json!({
                     "error": "the Bot moved",
@@ -454,6 +554,7 @@ async fn serve_viewer(
             state.bots.get(&bot).map(|bot| bot.computer)
         };
         if current != Some(computer) || *cancelled.borrow() {
+            log_viewer_refused(bot, computer, is_local, "moved", wait_started);
             let text = serde_json::json!({
                 "error": "the Bot moved",
                 "code": "moved",
@@ -466,6 +567,7 @@ async fn serve_viewer(
         // An asleep worker's screen was a deployment default. The channel
         // that actually woke must offer the screen before it gets this request.
         if link.declared_screen() == Some(false) || (is_local && !link.supports_local_viewing()) {
+            log_viewer_refused(bot, computer, is_local, "no_screen", wait_started);
             end_session(&server, &session).await;
             refuse_viewer(&mut sink, "this Computer has no screen", Some("no_screen")).await;
             return;
@@ -474,6 +576,7 @@ async fn serve_viewer(
             session: session.clone(),
             bot: bot.to_string(),
         }) {
+            log_viewer_refused(bot, computer, is_local, "not_taking_work", wait_started);
             let text = serde_json::json!({
                 "error": "the Computer is not taking new work",
                 "code": "not_taking_work",
@@ -546,6 +649,8 @@ async fn serve_viewer(
         login: credential,
         computer,
         bot,
+        is_local,
+        wait_started,
         sink,
         pointer: crate::screens::PointerThrottle::new(server.screens.pointer_interval()),
         flushing: false,
@@ -581,6 +686,7 @@ async fn serve_viewer(
             biased;
             event = control_events.recv() => match event {
                 Some(crate::screens::ScreenEvent::Failed(reason)) => {
+                    log_viewer_failed(bot, computer, is_local, &reason, wait_started);
                     let text = serde_json::json!({ "error": reason }).to_string();
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
                     break;
@@ -597,6 +703,7 @@ async fn serve_viewer(
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
                 }
                 Some(crate::screens::ScreenEvent::Moved) => {
+                    log_viewer_refused(bot, computer, is_local, "moved", wait_started);
                     let text = serde_json::json!({
                         "error": "the Bot moved",
                         "code": "moved",
@@ -607,6 +714,7 @@ async fn serve_viewer(
                 }
                 Some(crate::screens::ScreenEvent::Stopped) | None => {
                     if is_local && !link.supports_local_control() {
+                        log_viewer_refused(bot, computer, is_local, "no_screen", wait_started);
                         watch
                             .refuse("the Local screen is unavailable", Some("no_screen"))
                             .await;
@@ -628,6 +736,7 @@ async fn serve_viewer(
                 let removed =
                     super::sessions::revocation_ends(&server, account, &watch.login, revoked).await;
                 if removed {
+                    log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
                     watch
                         .refuse("this session was removed", Some("unauthorized"))
                         .await;
@@ -701,6 +810,7 @@ async fn serve_viewer(
                 }
             }
             () = &mut deadline, if attaching => {
+                log_viewer_not_started(bot, computer, is_local, wait_started);
                 let text = serde_json::json!({
                     "error": "the screen did not start",
                     "code": "not_started",
@@ -724,6 +834,7 @@ async fn serve_viewer(
                     state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
                 };
                 if moved {
+                    log_viewer_refused(bot, computer, is_local, "moved", wait_started);
                     let text = serde_json::json!({
                         "error": "the Bot moved",
                         "code": "moved",
@@ -735,6 +846,11 @@ async fn serve_viewer(
             }
             bytes = to_viewer.recv() => match bytes {
                 Some(bytes) => {
+                    // The first non-empty picture bytes are the one live
+                    // milestone; `attaching` flips only once.
+                    if attaching && !bytes.is_empty() {
+                        log_viewer_live(bot, computer, is_local, wait_started);
+                    }
                     attaching = false;
                     let bytes_len = bytes.len();
                     // Time the write to the viewer. A chunk the viewer's
@@ -945,6 +1061,10 @@ struct ViewerSession {
     login: crate::identity::Session,
     computer: Id,
     bot: Id,
+    /// Whether this watch shows a Local Computer's screen.
+    is_local: bool,
+    /// When the watch's wait began, for its lifecycle logs.
+    wait_started: std::time::Instant,
     sink: futures_util::stream::SplitSink<WebSocket, Message>,
     /// Coalesces pointer motion: a timer sends the freshest waiting position
     /// once the interval passes, and every other event flushes it first.
@@ -1246,6 +1366,13 @@ impl ViewerSession {
     async fn on_flush(&mut self, account: Id) -> FlushOutcome {
         self.flushing = false;
         if !viewer_session_alive(&self.server, account, &self.login).await {
+            log_viewer_refused(
+                self.bot,
+                self.computer,
+                self.is_local,
+                "unauthorized",
+                self.wait_started,
+            );
             self.refuse("this session was removed", Some("unauthorized"))
                 .await;
             return FlushOutcome::Ended;
@@ -1309,6 +1436,13 @@ impl ViewerSession {
         if viewer_session_alive(&self.server, account, &self.login).await {
             return false;
         }
+        log_viewer_refused(
+            self.bot,
+            self.computer,
+            self.is_local,
+            "unauthorized",
+            self.wait_started,
+        );
         self.refuse("this session was removed", Some("unauthorized"))
             .await;
         true
@@ -1793,6 +1927,189 @@ fn screen_phase(phase: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::{Arc, Mutex};
+
+    use tracing::Subscriber;
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+    /// Captures structured lifecycle events for the assertions below.
+    #[derive(Clone, Default)]
+    struct CapturedEvents(Arc<Mutex<Vec<Vec<String>>>>);
+
+    struct RecordedFields(Vec<String>);
+
+    impl Visit for RecordedFields {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_u64(&mut self, field: &Field, value: u64) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_bool(&mut self, field: &Field, value: bool) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+    }
+
+    impl<S: Subscriber> Layer<S> for CapturedEvents {
+        fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+            let mut record = RecordedFields(vec![
+                format!("level={}", event.metadata().level()),
+                format!("target={}", event.metadata().target()),
+            ]);
+            event.record(&mut record);
+            self.0.lock().unwrap().push(record.0);
+        }
+    }
+
+    fn capture_events() -> (CapturedEvents, tracing::subscriber::DefaultGuard) {
+        let events = CapturedEvents::default();
+        let subscriber = tracing_subscriber::registry().with(events.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        (events, guard)
+    }
+
+    fn recorded<'a>(record: &'a [String], name: &str) -> Option<&'a str> {
+        record
+            .iter()
+            .find_map(|field| field.strip_prefix(&format!("{name}=")))
+    }
+
+    fn field_names(record: &[String]) -> Vec<&str> {
+        let mut names: Vec<&str> = record
+            .iter()
+            .filter_map(|field| field.split_once('=').map(|(name, _)| name))
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Lifecycle events carry only the catalog's diagnostic fields: a refusal
+    /// names its code, and a watch going live or never starting carries no
+    /// viewer content.
+    #[test]
+    fn screen_viewer_lifecycle_events_carry_only_diagnostic_fields() {
+        let (events, _guard) = capture_events();
+        let bot = Id::new();
+        let computer = Id::new();
+        let bot_id = bot.to_string();
+        let computer_id = computer.to_string();
+        let started = std::time::Instant::now();
+
+        log_viewer_refused(bot, computer, false, "moved", started);
+        log_viewer_refused(bot, computer, true, "quota_exceeded", started);
+        log_viewer_live(bot, computer, false, started);
+        log_viewer_not_started(bot, computer, true, started);
+
+        let events = events.0.lock().unwrap();
+        assert_eq!(events.len(), 4, "{events:?}");
+        let refused_fields = vec![
+            "bot_id",
+            "code",
+            "computer_id",
+            "elapsed_ms",
+            "event",
+            "is_local",
+            "level",
+            "message",
+            "target",
+        ];
+        let watch_fields = vec![
+            "bot_id",
+            "computer_id",
+            "elapsed_ms",
+            "event",
+            "is_local",
+            "level",
+            "message",
+            "target",
+        ];
+
+        let moved = &events[0];
+        assert_eq!(field_names(moved), refused_fields, "{moved:?}");
+        assert_eq!(recorded(moved, "level"), Some("WARN"));
+        assert_eq!(recorded(moved, "target"), Some("neha::screen"));
+        assert_eq!(recorded(moved, "event"), Some("screen.viewer.refused"));
+        assert_eq!(recorded(moved, "bot_id"), Some(bot_id.as_str()));
+        assert_eq!(recorded(moved, "computer_id"), Some(computer_id.as_str()));
+        assert_eq!(recorded(moved, "is_local"), Some("false"));
+        assert_eq!(recorded(moved, "code"), Some("moved"));
+        assert!(recorded(moved, "elapsed_ms").is_some_and(|value| value.parse::<u64>().is_ok()));
+
+        let billing = &events[1];
+        assert_eq!(field_names(billing), refused_fields, "{billing:?}");
+        assert_eq!(recorded(billing, "is_local"), Some("true"));
+        assert_eq!(recorded(billing, "code"), Some("quota_exceeded"));
+
+        let live = &events[2];
+        assert_eq!(field_names(live), watch_fields, "{live:?}");
+        assert_eq!(recorded(live, "level"), Some("INFO"));
+        assert_eq!(recorded(live, "target"), Some("neha::screen"));
+        assert_eq!(recorded(live, "event"), Some("screen.viewer.live"));
+        assert_eq!(recorded(live, "bot_id"), Some(bot_id.as_str()));
+        assert_eq!(recorded(live, "computer_id"), Some(computer_id.as_str()));
+        assert_eq!(recorded(live, "is_local"), Some("false"));
+        assert!(recorded(live, "elapsed_ms").is_some_and(|value| value.parse::<u64>().is_ok()));
+
+        let not_started = &events[3];
+        assert_eq!(field_names(not_started), watch_fields, "{not_started:?}");
+        assert_eq!(recorded(not_started, "level"), Some("WARN"));
+        assert_eq!(
+            recorded(not_started, "event"),
+            Some("screen.viewer.not_started")
+        );
+        assert_eq!(recorded(not_started, "is_local"), Some("true"));
+        assert!(
+            recorded(not_started, "elapsed_ms").is_some_and(|value| value.parse::<u64>().is_ok())
+        );
+    }
+
+    /// A failed watch logs the scrubbed error, never the raw Computer reason.
+    #[test]
+    fn a_failed_watch_logs_a_scrubbed_reason() {
+        let (events, _guard) = capture_events();
+        let bot = Id::new();
+        let computer = Id::new();
+        let started = std::time::Instant::now();
+        let reason =
+            "https://user:pass@example.com/screen?token=CANARY_SECRET password=CANARY_PASSWORD";
+
+        log_viewer_failed(bot, computer, true, reason, started);
+
+        let events = events.0.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let failed = &events[0];
+        assert_eq!(recorded(failed, "level"), Some("WARN"));
+        assert_eq!(recorded(failed, "target"), Some("neha::screen"));
+        assert_eq!(recorded(failed, "event"), Some("screen.viewer.failed"));
+        assert_eq!(recorded(failed, "is_local"), Some("true"));
+        assert_eq!(
+            recorded(failed, "error_message"),
+            Some("https://example.com/[redacted] password=[redacted]")
+        );
+        assert!(
+            !failed.iter().any(|field| field.contains("CANARY")),
+            "a raw Computer reason must not enter the log: {failed:?}"
+        );
+        assert_eq!(
+            field_names(failed),
+            vec![
+                "bot_id",
+                "computer_id",
+                "elapsed_ms",
+                "error_message",
+                "event",
+                "is_local",
+                "level",
+                "message",
+                "target",
+            ]
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_held_pull_extends_past_the_attach_limit_and_then_restarts_the_window() {
