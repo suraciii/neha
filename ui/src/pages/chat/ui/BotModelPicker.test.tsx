@@ -101,8 +101,11 @@ function renderPicker(
     privateBot?: boolean;
     allowPersonalProviders?: boolean;
     variant?: "row" | "pill";
+    isAdmin?: boolean;
     onModel?: (model: string) => void;
     onThinking?: (thinking: string) => void;
+    onOpenModelsSettings?: () => void;
+    onOpenPersonalModelsSettings?: () => void;
     models?: Model[];
     providers?: Provider[];
     handle?: () => ModelPickerHandle | undefined;
@@ -131,6 +134,9 @@ function renderPicker(
       onModel={onModel}
       onThinking={onThinking}
       handle={options.handle?.()}
+      isAdmin={options.isAdmin}
+      onOpenModelsSettings={options.onOpenModelsSettings}
+      onOpenPersonalModelsSettings={options.onOpenPersonalModelsSettings}
     />
   ));
   return { ...view, setModelId, setThinking, onModel, onThinking };
@@ -472,6 +478,160 @@ describe("BotModelPicker", () => {
     });
     expect(open().textContent).toContain("Personal Model");
     allowed.unmount();
+  });
+
+  it("marks a Personal Model the Space policy turned off in the capsule and the chooser", () => {
+    const personal = model("personal", "personal-model", "p1", {
+      display: "Personal Model",
+      scope: "personal",
+    });
+    renderPicker({
+      variant: "pill",
+      model: "personal",
+      models: [...models, personal],
+      privateBot: true,
+      allowPersonalProviders: false,
+    });
+    const button = trigger();
+    expect(button.textContent).toContain("Personal Model · disabled");
+    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-alert");
+    // A marked capsule must show the alert icon at full width too; the compact
+    // glyph is hidden outside compact/mobile layouts.
+    expect(button.querySelector(".bot-model__alert-icon")).not.toBeNull();
+    expect(button.querySelector(".bot-model__compact-icon")).toBeNull();
+    const surface = open();
+    expect(surface.querySelector(".bot-model__warn")?.textContent).toContain(
+      "This Space turned off Personal Models. Choose another Model to keep working.",
+    );
+    const names = [...surface.querySelectorAll(".bot-model__name")].map(
+      (entry) => entry.textContent,
+    );
+    expect(names).not.toContain("Personal Model");
+    expect(names).toContain("Claude Sonnet 4");
+  });
+
+  it("replaces a chooser with no usable Models by an empty state with the Admin exit", async () => {
+    const personal = model("personal", "personal-model", "p1", {
+      display: "Personal Model",
+      scope: "personal",
+    });
+    const onOpenModelsSettings = vi.fn();
+    renderPicker({
+      model: "personal",
+      models: [personal],
+      privateBot: true,
+      allowPersonalProviders: false,
+      isAdmin: true,
+      onOpenModelsSettings,
+    });
+    const surface = open();
+    expect(surface.querySelector('input[type="search"]')).toBeNull();
+    expect(surface.querySelector(".bot-model__row--follow")).toBeNull();
+    expect(surface.querySelector(".bot-model__effort")).toBeNull();
+    expect(surface.querySelector(".bot-model__warn")?.textContent).toContain(
+      "This Space turned off Personal Models.",
+    );
+    expect(surface.textContent).toContain("No Space Model is available yet.");
+    const action = surface.querySelector<HTMLButtonElement>(".bot-model__empty-actions button");
+    if (!action) throw new Error("no empty-state action");
+    await waitFor(() => expect(document.activeElement).toBe(action));
+    expect(action.textContent).toBe("Open Models settings");
+    flush(() => fireEvent.click(action));
+    expect(onOpenModelsSettings).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(picker()).toBeNull());
+
+    // Reopening focuses the empty state's action, and Escape puts the keyboard
+    // back on the trigger that opened it.
+    flush(() => fireEvent.click(trigger()));
+    const reopened = picker();
+    if (!reopened) throw new Error("the empty chooser did not reopen");
+    const reopenedAction = reopened.querySelector<HTMLButtonElement>(
+      ".bot-model__empty-actions button",
+    );
+    if (!reopenedAction) throw new Error("no empty-state action");
+    await waitFor(() => expect(document.activeElement).toBe(reopenedAction));
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (closeShortcutLayer()) event.preventDefault();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    try {
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(picker()).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(trigger()));
+    } finally {
+      document.removeEventListener("keydown", onKeyDown);
+    }
+  });
+
+  it("tells a Member with no usable Space Model to ask a Space Admin, with no dead control", () => {
+    const personal = model("personal", "personal-model", "p1", {
+      display: "Personal Model",
+      scope: "personal",
+    });
+    const onOpenPersonalModelsSettings = vi.fn();
+    renderPicker({
+      model: "personal",
+      models: [personal],
+      privateBot: true,
+      allowPersonalProviders: false,
+      onOpenModelsSettings: vi.fn(),
+      // The callback is present, but the Space turned Personal Models off, so
+      // the Member still gets the Admin contact path instead of a dead exit.
+      onOpenPersonalModelsSettings,
+    });
+    const surface = open();
+    expect(surface.querySelector(".bot-model__empty button")).toBeNull();
+    expect(surface.textContent).toContain(
+      "No Space Model is available yet. Ask a Space Admin to configure one.",
+    );
+    expect(onOpenPersonalModelsSettings).not.toHaveBeenCalled();
+  });
+
+  it("tells a Member with a shared Bot to ask a Space Admin even when Personal Models are allowed", () => {
+    const personal = model("personal", "personal-model", "p1", {
+      display: "Personal Model",
+      scope: "personal",
+    });
+    const onOpenPersonalModelsSettings = vi.fn();
+    renderPicker({
+      model: "personal",
+      models: [personal],
+      privateBot: false,
+      allowPersonalProviders: true,
+      onOpenPersonalModelsSettings,
+    });
+    const surface = open();
+    expect(surface.querySelector(".bot-model__empty button")).toBeNull();
+    expect(surface.textContent).toContain(
+      "No Space Model is available yet. Ask a Space Admin to configure one.",
+    );
+    expect(onOpenPersonalModelsSettings).not.toHaveBeenCalled();
+  });
+
+  it("lets a Member with a private Bot open Personal Models settings from the empty state", () => {
+    const personal = model("personal", "personal-model", "p1", {
+      display: "Personal Model",
+      scope: "personal",
+      enabled: false,
+    });
+    const onOpenPersonalModelsSettings = vi.fn();
+    renderPicker({
+      model: "personal",
+      models: [personal],
+      privateBot: true,
+      allowPersonalProviders: true,
+      onOpenPersonalModelsSettings,
+    });
+    const surface = open();
+    expect(surface.textContent).toContain(
+      "No Model is available yet. Connect or restore a Personal Model, or ask a Space Admin.",
+    );
+    const action = surface.querySelector<HTMLButtonElement>(".bot-model__empty-actions button");
+    if (!action) throw new Error("no empty-state action");
+    expect(action.textContent).toBe("Open personal model settings");
+    flush(() => fireEvent.click(action));
+    expect(onOpenPersonalModelsSettings).toHaveBeenCalledTimes(1);
   });
 
   it("steps from search into the first and last available radio", async () => {

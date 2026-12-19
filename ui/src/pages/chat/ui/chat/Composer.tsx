@@ -29,6 +29,8 @@ type ComposerProps = Pick<
   | "busy"
   | "onBotModel"
   | "allowPersonalProviders"
+  | "onOpenModelsSettings"
+  | "onOpenPersonalModelsSettings"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -311,6 +313,8 @@ export default function Composer(props: ComposerProps) {
                 onModel={value().onModel}
                 modelPicker={props.modelPicker}
                 onError={setModelError}
+                onOpenModelsSettings={props.onOpenModelsSettings}
+                onOpenPersonalModelsSettings={props.onOpenPersonalModelsSettings}
               />
             )}
           </Show>

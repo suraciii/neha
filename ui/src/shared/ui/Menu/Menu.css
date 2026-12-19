@@ -89,6 +89,34 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* An item that carries a hint keeps the label and its quiet reason stacked in
+     the text column, so the reason wraps beside the icon at any menu width. */
+
+  .action-menu__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .action-menu__label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .action-menu__hint {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .action-menu__item:disabled .action-menu__hint,
+  .action-menu__item[aria-disabled="true"] .action-menu__hint {
+    color: var(--ink-4);
+  }
+
   .action-menu__item--danger {
     color: var(--danger);
   }

@@ -5,6 +5,11 @@ import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 
 export default function RosterNewMenu(props: {
   canCreateBot: boolean;
+  // Whether the workspace's Models have been read. Until they are, the menu
+  // hides New Bot instead of guessing why it cannot be created.
+  modelsLoaded?: boolean;
+  // Why a loaded workspace cannot create a Bot yet; shown on the disabled item.
+  createBotBlockedReason?: string;
   onCreateGroup?: () => void;
   onCreateBoard?: () => void;
   naming: boolean;
@@ -15,9 +20,9 @@ export default function RosterNewMenu(props: {
   const [open, setOpen] = createSignal(false);
   let reported = false;
   let trigger: HTMLButtonElement | undefined;
+  const showsBotItem = () => props.canCreateBot || props.modelsLoaded === true;
   const hasActions = () =>
-    (props.canCreateBot ? 1 : 0) + (props.onCreateGroup ? 1 : 0) + (props.onCreateBoard ? 1 : 0) >
-    0;
+    (showsBotItem() ? 1 : 0) + (props.onCreateGroup ? 1 : 0) + (props.onCreateBoard ? 1 : 0) > 0;
 
   createEffect(
     () => open(),
@@ -67,14 +72,16 @@ export default function RosterNewMenu(props: {
           onClose={() => setOpen(false)}
           align="end"
           minWidth={184}
-          maxWidth={240}
+          maxWidth={264}
         >
-          <Show when={props.canCreateBot}>
+          <Show when={showsBotItem()}>
             <MenuItem
               icon="plus"
               label={t("bots.new")}
-              ariaKeyshortcuts="Meta+Alt+N Control+Alt+N"
-              onSelect={props.onNewBot}
+              ariaKeyshortcuts={props.canCreateBot ? "Meta+Alt+N Control+Alt+N" : undefined}
+              ariaDisabled={!props.canCreateBot}
+              hint={props.canCreateBot ? undefined : props.createBotBlockedReason}
+              onSelect={props.canCreateBot ? props.onNewBot : undefined}
             />
           </Show>
           <Show when={props.onCreateGroup}>

@@ -6,6 +6,8 @@ import { useMenu } from "./MenuPanel";
 
 export interface MenuItemProps {
   label: string;
+  /** A quiet second line under the label, such as why an item is unavailable. */
+  hint?: string;
   ariaLabel?: string;
   /** The keyboard shortcut a reader can press instead, as the platform spells it. */
   ariaKeyshortcuts?: string;
@@ -32,7 +34,14 @@ function MenuItemContent(props: MenuItemProps) {
   return (
     <>
       {props.icon ? <Icon name={props.icon} size="sm" /> : null}
-      {props.label}
+      {props.hint ? (
+        <span class="action-menu__text">
+          <span class="action-menu__label">{props.label}</span>
+          <span class="action-menu__hint">{props.hint}</span>
+        </span>
+      ) : (
+        props.label
+      )}
       {props.count !== undefined && props.count > 0 ? (
         <span class="action-menu__count" aria-hidden="true">
           {props.count}
@@ -73,6 +82,7 @@ export default function MenuItem(props: MenuItemProps) {
         >
           <MenuItemContent
             label={props.label}
+            hint={props.hint}
             icon={props.icon}
             count={props.count}
             iconEnd={props.iconEnd}
@@ -100,6 +110,7 @@ export default function MenuItem(props: MenuItemProps) {
       >
         <MenuItemContent
           label={props.label}
+          hint={props.hint}
           icon={props.icon}
           count={props.count}
           iconEnd={props.iconEnd}

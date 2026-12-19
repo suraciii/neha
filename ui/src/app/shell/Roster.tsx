@@ -141,6 +141,9 @@ interface RosterProps {
   // Whether the Space has a Model a new Bot can run with: the client creates
   // no Bot before one exists.
   canCreateBot: boolean;
+  // The Personal Model a new Bot binds to when the Space has no default Model,
+  // named in the New Bot form so the binding is never silent.
+  defaultPersonalModelLabel?: string;
   // Whether the viewport shows one surface at a time, so the New Bot form
   // rises from the bottom as a sheet.
   mobile: boolean;
@@ -752,6 +755,12 @@ export default function Roster(props: RosterProps) {
         </button>
         <RosterNewMenu
           canCreateBot={props.canCreateBot}
+          modelsLoaded={props.models !== undefined}
+          createBotBlockedReason={
+            props.models === undefined || props.canCreateBot
+              ? undefined
+              : t(props.account.is_admin ? "roster.new.blocked.admin" : "roster.new.blocked.member")
+          }
           onCreateGroup={props.onCreateGroup ? openNewGroup : undefined}
           onCreateBoard={props.onCreateBoard}
           naming={naming()}
@@ -786,6 +795,7 @@ export default function Roster(props: RosterProps) {
           <Show when={naming()}>
             <NewBotForm
               computers={props.computers}
+              defaultPersonalModelLabel={props.defaultPersonalModelLabel}
               onCreate={(name, computer, picture, instructions, description) =>
                 props.onCreateBot(name, computer, picture, instructions, description)
               }

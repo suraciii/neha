@@ -1,7 +1,12 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import RosterNewMenu from "./RosterNewMenu";
+
+afterEach(() => {
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("RosterNewMenu", () => {
   it("reports closed when the trigger is hidden", async () => {
@@ -23,5 +28,41 @@ describe("RosterNewMenu", () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenLastCalledWith(false));
 
     view.unmount();
+  });
+
+  it("keeps New Bot as a disabled item with its reason and keeps the trigger visible", async () => {
+    const onNewBot = vi.fn();
+    const view = render(() => (
+      <RosterNewMenu
+        canCreateBot={false}
+        modelsLoaded
+        createBotBlockedReason="Set a Space default Model first"
+        naming={false}
+        onNewBot={onNewBot}
+      />
+    ));
+    const trigger = view.container.querySelector<HTMLButtonElement>(".roster__new");
+    if (!trigger) throw new Error("no New trigger");
+    flush(() => fireEvent.click(trigger));
+    const item = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[role="menuitem"]');
+      if (!found) throw new Error("no menu item");
+      return found;
+    });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.getAttribute("aria-keyshortcuts")).toBeNull();
+    expect(item.textContent).toContain("New Bot");
+    expect(item.textContent).toContain("Set a Space default Model first");
+    flush(() => fireEvent.click(item));
+    expect(onNewBot).not.toHaveBeenCalled();
+    // A refused press keeps the menu open so the reason stays readable.
+    expect(document.querySelector(".action-menu")).toBeTruthy();
+  });
+
+  it("does not name a reason while the workspace's Models are still loading", () => {
+    const view = render(() => (
+      <RosterNewMenu canCreateBot={false} naming={false} onNewBot={() => {}} />
+    ));
+    expect(view.container.querySelector(".roster__new")).toBeNull();
   });
 });

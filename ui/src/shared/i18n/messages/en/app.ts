@@ -475,6 +475,10 @@ const app = {
   "bot.model.default": "Space default",
   "bot.model.disabled.hint": "This Model is disabled. Choose another Model to keep working.",
   "bot.model.empty": "No Model is connected yet.",
+  "bot.model.empty.admin": "No Space Model is available yet.",
+  "bot.model.empty.member": "No Space Model is available yet. Ask a Space Admin to configure one.",
+  "bot.model.empty.personal":
+    "No Model is available yet. Connect or restore a Personal Model, or ask a Space Admin.",
   "bot.model.follow": "Follow Space default",
   "bot.model.follow.current": "Follow default · {model}",
   "bot.model.noDefault": "The Space has no default Model.",
@@ -482,7 +486,11 @@ const app = {
   "bot.model.noImages": "No images",
   "bot.model.noTools": "Cannot call tools",
   "bot.model.none": "No default Model",
+  "bot.model.openPersonalSettings": "Open personal model settings",
   "bot.model.ownerOnly": "Only the Bot owner can change its Model.",
+  "bot.model.personalDisabled.empty": "This Space turned off Personal Models.",
+  "bot.model.personalDisabled.hint":
+    "This Space turned off Personal Models. Choose another Model to keep working.",
   "bot.model.personalPrivateOnly": "Private Bots only",
   "bot.model.picker": "Model and thinking level",
   "bot.model.paused.hint": "This Model's Provider is paused. Choose another Model to keep working.",
@@ -667,6 +675,8 @@ const app = {
   "bots.new.nameRequired": "Give the Bot a name first.",
   "bots.new.noProvider":
     "This Space has no Provider yet, so it has no Model for a Bot to work with.",
+  "bots.new.personalModel":
+    "Uses your Personal Model {model} (no Space default; you can change it later)",
   "bots.new.title": "Create new Bot",
   "browse.category.communication": "Communication",
   "browse.category.design": "Design",
@@ -920,6 +930,8 @@ const app = {
   "chat.onboarding.personalHint": "Only your private Chats use a Personal Provider.",
   "chat.onboarding.personalDisabled":
     "Personal models are turned off in this Space. Switch to a Space model to continue.",
+  "chat.onboarding.personalDisabledNoSpace":
+    "This Space turned off Personal Models, and no Space Model is available yet.",
   "chat.onboarding.contactAdmin": "Ask the Space Admin to configure a shared model.",
   "chat.onboarding.ready": "Model connected — we're ready to chat.",
   "chat.onboarding.readyContinue": "Model is ready — you can continue chatting.",
@@ -1703,6 +1715,8 @@ const app = {
   "roster.menu.detailsFor": "Bot settings for {name}",
   "roster.nav": "Primary navigation",
   "roster.new": "New",
+  "roster.new.blocked.admin": "Set a Space default Model first",
+  "roster.new.blocked.member": "No Model available; ask a Space Admin",
   "roster.noLongerAvailable": "No longer available",
   "roster.openChat": "Open Chat",
   "roster.expand": "Expand Bot list",

@@ -943,6 +943,25 @@
     gap: var(--sp-3);
   }
 
+  /* A quiet note under the form names the Personal Model a new Bot binds to
+     when the Space has no default Model, so the binding never surprises. */
+
+  .create-bot__model-note {
+    display: flex;
+    align-items: start;
+    gap: var(--gap-cluster);
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .roster-create .create-bot__model-note .icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-4);
+  }
+
   /* The New Bot form is one stacked column: every row keeps the same 16px
      breath, so the roll control never presses against the field it follows
      or the colour palette it precedes. */

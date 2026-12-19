@@ -65,8 +65,14 @@ describe("live policies in App", () => {
     flush(() => fireEvent.click(switchButton));
     const picker = document.querySelector<HTMLElement>(".bot-model__picker");
     if (!picker) throw new Error("picker did not open");
-    expect(picker.textContent).not.toContain("Personal Model");
-    expect(picker.textContent).toContain("Atlas");
+    // The policy warning names Personal Models, while the chooser's list offers
+    // only the Space's own Models.
+    expect(picker.querySelector(".bot-model__warn")?.textContent).toContain(
+      "This Space turned off Personal Models.",
+    );
+    const rows = [...picker.querySelectorAll(".bot-model__name")].map((entry) => entry.textContent);
+    expect(rows).not.toContain("Personal Model");
+    expect(rows).toContain("Atlas");
   });
 
   it("disables Run now and shows paused status when a SpaceUpdated event pauses Automations", async () => {

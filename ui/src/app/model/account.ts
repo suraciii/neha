@@ -178,6 +178,14 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     chooseSettingsSection("models");
   }
 
+  // A Personal Model the member's own setup no longer serves sends that member
+  // to the one place that can reconnect or restore it.
+  function openPersonalModelsSettings() {
+    runDetails.close();
+    openSettings();
+    chooseSettingsSection("personal-models");
+  }
+
   // An Approval Card's quiet footer opens Settings → Approvals, leaving the
   // waiting Run where it is.
   function openApprovalsSettings() {
@@ -290,6 +298,7 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     previewProvider,
     testProviderDraft,
     openModelsSettings,
+    openPersonalModelsSettings,
     openApprovalsSettings,
     openComputerPairing,
     openDeviceSessions,

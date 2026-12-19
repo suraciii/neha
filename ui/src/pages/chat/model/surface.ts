@@ -114,6 +114,7 @@ export interface ChatShellPorts {
     onOpenRun: (run: string, trigger: HTMLElement) => void;
     onOpenPlugins: () => void;
     onOpenModelsSettings: () => void;
+    onOpenPersonalModelsSettings: () => void;
     onOpenApprovalsSettings: () => void;
     // Opens Settings → Computers and asks it for the pairing-add flow.
     onOpenComputers: () => void;

@@ -392,6 +392,29 @@ describe("i18n", () => {
     );
   });
 
+  it("keeps the Model policy exits in the product's Space terms", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    // The Space is never localized into 空间, and the Blocked personal-Model
+    // copy names the Space Admin exactly.
+    expect(chinese["chat.onboarding.contactAdmin"]).toBe("请联系 Space 管理员配置共享模型。");
+    expect(chinese["chat.onboarding.personalDisabledNoSpace"]).toBe(
+      "当前 Space 已停用个人模型，且还没有可用的 Space 模型。",
+    );
+    expect(english["chat.onboarding.personalDisabledNoSpace"]).toBe(
+      "This Space turned off Personal Models, and no Space Model is available yet.",
+    );
+    expect(chinese["bot.model.personalDisabled.hint"]).toBe(
+      "当前 Space 已停用个人模型，请选择其他模型继续工作。",
+    );
+    expect(chinese["bot.model.personalDisabled.empty"]).toBe("当前 Space 已停用个人模型。");
+    expect(chinese["bot.model.empty.member"]).toContain("Space 管理员");
+    expect(chinese["bot.model.empty.personal"]).toContain("Space 管理员");
+    expect(chinese["roster.new.blocked.admin"]).toBe("需先配置 Space 默认模型");
+    expect(chinese["roster.new.blocked.member"]).toContain("Space 管理员");
+    expect(chinese["bots.new.personalModel"]).toContain("Space 未设默认模型");
+  });
+
   it("remembers the chosen locale", () => {
     flush(() => setLocale("zh-CN"));
     expect(localStorage.getItem("neha.locale")).toBe("zh-CN");

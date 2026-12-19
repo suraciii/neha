@@ -14,6 +14,7 @@ import BotAvatar, {
 } from "@/shared/ui/BotAvatar";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
+import Icon from "@/shared/ui/Icon";
 
 // Naming a Bot and choosing its picture in the standard dialog.
 // The form opens on a fresh random picture from the user's preferred avatar
@@ -27,6 +28,9 @@ import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 // Cancel and Create stay in reach under them.
 export default function NewBotForm(props: {
   computers: Computer[];
+  // The Personal Model a new Bot binds to when the Space has no default Model,
+  // named so the binding is never silent. Absent when the Space has a default.
+  defaultPersonalModelLabel?: string;
   onCreate: (
     name: string,
     computer?: string,
@@ -239,6 +243,14 @@ export default function NewBotForm(props: {
             </For>
           </Select>
         </Field>
+      </Show>
+      <Show when={props.defaultPersonalModelLabel}>
+        {(label) => (
+          <p class="create-bot__model-note">
+            <Icon name="cpu" size="sm" />
+            <span>{t("bots.new.personalModel", { model: label() })}</span>
+          </p>
+        )}
       </Show>
     </>
   );

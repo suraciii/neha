@@ -81,6 +81,7 @@ import {
 } from "@/shared/lib/browser";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import { modelSourceLabel } from "@/shared/lib/models";
 import { createHistoryDialog, parseActionDsl, parseLandingQuery } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import PageViewer from "@/shared/ui/PageViewer";
@@ -722,6 +723,7 @@ export default function App() {
     previewProvider,
     testProviderDraft,
     openModelsSettings,
+    openPersonalModelsSettings,
     openApprovalsSettings,
     openComputerPairing,
     openDeviceSessions,
@@ -730,6 +732,16 @@ export default function App() {
     signOut,
     completeSpaceLeave,
   } = accountActions;
+  // A new Bot binds to the reader's own Personal Model when the Space has no
+  // default Model. Name that Model beside the form fields so the binding is
+  // never silent.
+  const defaultPersonalModelLabel = () => {
+    const id = newBotModel();
+    if (id === undefined) return undefined;
+    const model = shellState.models.find((known) => known.id === id);
+    if (model === undefined) return undefined;
+    return modelSourceLabel(model, shellState.models, shellState.providers, vendors());
+  };
   // A signed-in entry returns to the workspace, not to the page the browser
   // still shows: /login and /setup hold no content once the sign-in lands.
   function afterAuthed(): void {
@@ -1112,6 +1124,7 @@ export default function App() {
         onOpenRun: runDetails.open,
         onOpenPlugins: () => openPluginsTab("added"),
         onOpenModelsSettings: openModelsSettings,
+        onOpenPersonalModelsSettings: openPersonalModelsSettings,
         onOpenApprovalsSettings: openApprovalsSettings,
         onOpenComputers: openComputerPairing,
         onOpenAttentionSheet: () => boardInbox.show(),
@@ -1250,6 +1263,7 @@ export default function App() {
                           models={shellState.workspace === "ready" ? shellState.models : undefined}
                           providers={shellState.providers}
                           canCreateBot={canCreateBot()}
+                          defaultPersonalModelLabel={defaultPersonalModelLabel()}
                           mobile={isMobile()}
                           collapsed={paneWidths.layout().rosterCollapsed}
                           onExpand={() => paneWidths.setRosterCollapsed(false)}
@@ -1515,6 +1529,8 @@ export default function App() {
                                   openSettings();
                                   chooseSettingsSection("channels");
                                 }}
+                                onOpenModelsSettings={openModelsSettings}
+                                onOpenPersonalModelsSettings={openPersonalModelsSettings}
                                 settingsOpen={settingsOpen()}
                                 onRequestDelete={() => {
                                   const bot = chatState.pageBot;

@@ -197,6 +197,10 @@ interface BotPanelProps {
   // Opens Settings → Personal → Channels when this Bot is the WeChat
   // connection's target. Absent where the shell has no Settings route.
   onOpenChannels?: () => void;
+  // Opens Settings → Models from an empty Model chooser.
+  onOpenModelsSettings?: () => void;
+  // Opens Settings → Personal Models from an empty Model chooser.
+  onOpenPersonalModelsSettings?: () => void;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
   // Read-only grants: the folder is readable by the Bot's shell but never
@@ -1363,6 +1367,9 @@ export default function BotPanel(props: BotPanelProps) {
                             busy={props.busy}
                             onModel={(model) => void pickModel(model)}
                             onThinking={(thinking) => void pickThinking(thinking)}
+                            isAdmin={props.account.is_admin}
+                            onOpenModelsSettings={props.onOpenModelsSettings}
+                            onOpenPersonalModelsSettings={props.onOpenPersonalModelsSettings}
                           />
                         </Show>
                       </div>
