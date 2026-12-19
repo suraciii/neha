@@ -238,55 +238,25 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
 /// Loads active-run children (`runs`, `run_actions`), active
 /// non-persistent `vault_run_grants`, and all canonical Hot entity tables
 /// inside the caller's read snapshot.
-fn resolve_table_name(clean: &str, legacy_proj_names: bool) -> &str {
-    if !legacy_proj_names {
-        return clean;
-    }
-    if clean == "messages_fts" {
-        return "proj_messages_fts";
-    }
-    crate::schema::V54_TABLE_RENAMES
-        .iter()
-        .find(|(_, target)| *target == clean)
-        .map_or(clean, |(legacy, _)| *legacy)
-}
-
 pub async fn load_hot_projection_rows(
     exec: &mut DbExec<'_>,
 ) -> Result<HotProjectionRows, StoreError> {
-    load_hot_projection_rows_inner(exec, false).await
-}
-
-async fn load_hot_projection_rows_inner(
-    exec: &mut DbExec<'_>,
-    legacy_proj_names: bool,
-) -> Result<HotProjectionRows, StoreError> {
     let mut rows = HotProjectionRows::default();
-    Box::pin(load_hot_run_children(exec, &mut rows, legacy_proj_names)).await?;
+    Box::pin(load_hot_run_children(exec, &mut rows)).await?;
     Box::pin(load_hot_runtime_entities(exec, &mut rows)).await?;
     Box::pin(load_hot_config_entities(exec, &mut rows)).await?;
     Box::pin(load_hot_pref_and_consent_entities(exec, &mut rows)).await?;
-    Box::pin(load_hot_active_run_entities(
-        exec,
-        &mut rows,
-        legacy_proj_names,
-    ))
-    .await?;
+    Box::pin(load_hot_active_run_entities(exec, &mut rows)).await?;
     Ok(rows)
 }
 
 async fn load_hot_run_children(
     exec: &mut DbExec<'_>,
     rows: &mut HotProjectionRows,
-    legacy_proj_names: bool,
 ) -> Result<(), StoreError> {
-    let runs_table = resolve_table_name("runs", legacy_proj_names);
-    let run_actions_table = resolve_table_name("run_actions", legacy_proj_names);
     let mut active_run_q = exec.sql();
     active_run_q
-        .push("SELECT run_id, status, seq, steps_json FROM ")
-        .push(runs_table)
-        .push(" WHERE ")
+        .push("SELECT run_id, status, seq, steps_json FROM runs WHERE ")
         .where_space()
         .push("status IN ('queued', 'running', 'waiting') ORDER BY run_id");
     rows.active_runs = exec
@@ -307,13 +277,9 @@ async fn load_hot_run_children(
     active_run_actions_q
         .push("SELECT ")
         .push(crate::store::read::ACTION_COLUMNS)
-        .push(" FROM ")
-        .push(run_actions_table)
-        .push(" WHERE ")
+        .push(" FROM run_actions WHERE ")
         .where_space()
-        .push("run_id IN (SELECT run_id FROM ")
-        .push(runs_table)
-        .push(" WHERE ")
+        .push("run_id IN (SELECT run_id FROM runs WHERE ")
         .where_space()
         .push(
             "status IN ('queued', 'running', 'waiting')) \
@@ -330,9 +296,7 @@ async fn load_hot_run_children(
     grants_q
         .push("SELECT run_id, granted_entry_id FROM vault_requests WHERE ")
         .where_space()
-        .push("granted_persistent = 0 AND granted_entry_id IS NOT NULL AND run_id IN (SELECT run_id FROM ")
-        .push(runs_table)
-        .push(" WHERE ")
+        .push("granted_persistent = 0 AND granted_entry_id IS NOT NULL AND run_id IN (SELECT run_id FROM runs WHERE ")
         .where_space()
         .push(
             "status IN ('queued', 'running', 'waiting')) \
@@ -1076,7 +1040,6 @@ async fn load_hot_pref_and_consent_entities(
 async fn load_hot_active_run_entities(
     exec: &mut DbExec<'_>,
     rows: &mut HotProjectionRows,
-    legacy_proj_names: bool,
 ) -> Result<(), StoreError> {
     let mut active_run_records_q = exec.sql();
     active_run_records_q
@@ -1117,17 +1080,14 @@ async fn load_hot_active_run_entities(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
-    let questions_table = resolve_table_name("questions", legacy_proj_names);
     let mut active_questions_q = exec.sql();
     active_questions_q
         .push(
             "SELECT question_id, message_id, run_id, chat_id, bot_id, acting_id, step, \
              call_index, call, input_json, decision_json, answer_id, expired, closed, \
              expires_at, seq, answer_app_context_seq, answer_app_context_json \
-             FROM ",
+             FROM questions WHERE ",
         )
-        .push(questions_table)
-        .push(" WHERE ")
         .where_space()
         .push(
             "((decision_json IS NULL AND expired = 0 AND closed = 0) \
@@ -1177,29 +1137,6 @@ async fn load_hot_active_run_entities(
 pub async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
-    read_projection_metadata_inner(exec, crate::schema::SCHEMA_VERSION).await
-}
-
-/// Reads projection metadata from a stopped SQLite source whose schema version
-/// may be N-1 (schema 53 carrying legacy `proj_*` table names, or schema 55
-/// without the `page_public_links` table) or current.
-pub async fn read_projection_metadata_for_schema(
-    exec: &mut DbExec<'_>,
-    schema_version: i64,
-) -> Result<ProjectionMetadata, StoreError> {
-    read_projection_metadata_inner(exec, schema_version).await
-}
-
-async fn read_projection_metadata_inner(
-    exec: &mut DbExec<'_>,
-    schema_version: i64,
-) -> Result<ProjectionMetadata, StoreError> {
-    let legacy_proj_names = schema_version < crate::schema::PROJ_TABLES_RENAMED_SCHEMA_VERSION;
-    // A source older than the public-link table predates its events too (an
-    // older reader refuses the Authority kinds), so its absence is a correct
-    // empty projection rather than corruption.
-    let predates_page_public_links =
-        schema_version < crate::schema::PAGE_PUBLIC_LINKS_SCHEMA_VERSION;
     let last_seq = auxiliary::read_last_seq(exec).await?;
 
     let mut marker_q = exec.sql();
@@ -1266,16 +1203,12 @@ async fn read_projection_metadata_inner(
         .into_iter()
         .map(|row| row.col_str(0))
         .collect::<Result<HashSet<String>, sqlx::Error>>()?;
-    if let Some(missing) = ProjectionTable::missing_core(|name| {
-        (predates_page_public_links && name == "page_public_links")
-            || tables.contains(resolve_table_name(name, legacy_proj_names))
-    }) {
+    if let Some(missing) = ProjectionTable::missing_core(|name| tables.contains(name)) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
         )));
     }
-    let additive_projections_present =
-        tables.contains(resolve_table_name("file_scopes", legacy_proj_names));
+    let additive_projections_present = tables.contains("file_scopes");
 
     let mut metadata = ProjectionMetadata {
         last_seq,
@@ -1292,14 +1225,13 @@ async fn read_projection_metadata_inner(
     };
 
     if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
-        metadata.hot_projections =
-            Some(Box::pin(load_hot_projection_rows_inner(exec, legacy_proj_names)).await?);
+        metadata.hot_projections = Some(Box::pin(load_hot_projection_rows(exec)).await?);
     }
 
     if metadata.needs_projection_presence() {
         let mut has_projection_rows = false;
         for table in ProjectionTable::ALL {
-            let physical = resolve_table_name(table.name(), legacy_proj_names);
+            let physical = table.name();
             if !tables.contains(physical) {
                 continue;
             }
@@ -1310,16 +1242,10 @@ async fn read_projection_metadata_inner(
                 .push(")");
             has_projection_rows |= exec.fetch_bool(q).await?;
         }
-        if !exec.dialect().is_postgres() {
-            let fts_table = resolve_table_name("messages_fts", legacy_proj_names);
-            if tables.contains(fts_table) {
-                let mut fts_q = exec.sql();
-                fts_q
-                    .push("SELECT EXISTS(SELECT 1 FROM ")
-                    .push(fts_table)
-                    .push(")");
-                has_projection_rows |= exec.fetch_bool(fts_q).await?;
-            }
+        if !exec.dialect().is_postgres() && tables.contains("messages_fts") {
+            let mut fts_q = exec.sql();
+            fts_q.push("SELECT EXISTS(SELECT 1 FROM messages_fts)");
+            has_projection_rows |= exec.fetch_bool(fts_q).await?;
         }
         metadata.has_projection_rows = Some(has_projection_rows);
     }

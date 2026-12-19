@@ -34,11 +34,10 @@ use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
-    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, LIBRARY_PINS_SCHEMA_VERSION,
-    PROJ_TABLES_RENAMED_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES,
-    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
-    V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES,
-    WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, LIBRARY_PINS_SCHEMA_VERSION, RETIRED_V39_TABLES,
+    SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
+    V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES,
+    V58_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -76,29 +75,13 @@ const SPACE_SKIPPED_TABLES: [&str; 12] = [
     "space_entities",
 ];
 
-/// Maps a canonical schema 54 Space table name to the physical table name in a
-/// stopped SQLite source database (`proj_*` for schema 53, clean name for >= 54).
-fn source_table_name(clean_table: &'static str, schema_version: i64) -> &'static str {
-    if schema_version < PROJ_TABLES_RENAMED_SCHEMA_VERSION {
-        V54_TABLE_RENAMES
-            .iter()
-            .find(|(_, clean)| *clean == clean_table)
-            .map_or(clean_table, |(legacy, _)| *legacy)
-    } else {
-        clean_table
-    }
-}
-
 /// Tables every supported source Space carries, in copy and report order.
-fn required_source_tables(schema_version: i64) -> impl Iterator<Item = &'static str> {
-    SPACE_SOURCE_TABLES
-        .into_iter()
-        .chain(V37_TABLES)
-        .map(move |table| source_table_name(table, schema_version))
+fn required_source_tables() -> impl Iterator<Item = &'static str> {
+    SPACE_SOURCE_TABLES.into_iter().chain(V37_TABLES)
 }
 
 /// Tables from additive schema expansions; an older source may lack them.
-fn optional_source_tables(schema_version: i64) -> impl Iterator<Item = &'static str> {
+fn optional_source_tables() -> impl Iterator<Item = &'static str> {
     V38_TABLES
         .into_iter()
         .chain(V38_PROJECTION_TABLES)
@@ -111,15 +94,6 @@ fn optional_source_tables(schema_version: i64) -> impl Iterator<Item = &'static 
         .chain(V52_TABLES)
         .chain(V56_TABLES)
         .chain(V58_TABLES)
-        .map(move |table| source_table_name(table, schema_version))
-}
-
-fn source_fts_prefix(schema_version: i64) -> &'static str {
-    if schema_version < PROJ_TABLES_RENAMED_SCHEMA_VERSION {
-        "proj_messages_fts"
-    } else {
-        "messages_fts"
-    }
 }
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -245,13 +219,7 @@ impl SourceSpace {
             (state.users.len(), state.bots.len(), state.messages.len())
         } else {
             let table_count = |clean: &'static str| {
-                usize::try_from(
-                    self.counts
-                        .get(source_table_name(clean, self.schema_version))
-                        .copied()
-                        .unwrap_or(0),
-                )
-                .unwrap_or(0)
+                usize::try_from(self.counts.get(clean).copied().unwrap_or(0)).unwrap_or(0)
             };
             (
                 table_count("space_users"),
@@ -273,33 +241,6 @@ impl SourceSpace {
 
     fn can_copy_projections(&self, target_minimum: i64) -> bool {
         !self.should_rebuild_projections(target_minimum)
-    }
-
-    fn can_copy_v38(&self) -> bool {
-        self.schema_version >= 38
-    }
-
-    fn can_copy_v40(&self) -> bool {
-        self.schema_version >= 40
-    }
-
-    fn can_copy_v42(&self) -> bool {
-        self.schema_version >= 42
-    }
-
-    fn can_copy_v44(&self) -> bool {
-        self.schema_version >= 44
-    }
-
-    fn can_copy_v45(&self) -> bool {
-        self.schema_version >= 45
-    }
-
-    /// A source older than schema 56 has no public-link table and, because an
-    /// older reader refuses the Authority kinds, no public-link event either:
-    /// the target starts that projection empty.
-    fn can_copy_v56(&self) -> bool {
-        self.schema_version >= crate::schema::PAGE_PUBLIC_LINKS_SCHEMA_VERSION
     }
 
     /// A source older than schema 58 has no pin table; the target starts it
@@ -326,7 +267,7 @@ impl SourceSpace {
         let schema_version =
             verify_source_version(&mut connection, SCHEMA_VERSION, "Space", true).await?;
         let tables = list_tables(&mut connection).await?;
-        for table in required_source_tables(schema_version) {
+        for table in required_source_tables() {
             require(tables.contains(table), || {
                 format!("Space database is missing table {table}")
             })?;
@@ -336,25 +277,19 @@ impl SourceSpace {
                 format!("Space database is missing table {table}")
             })?;
         }
-        // The File-scope table is newer than the first schema 38 build.
-        // An older source may lack it, or may carry rows from a build the
-        // target rebuilds anyway; either way the target rebuilds it from
-        // events rather than trusting the copied shadow rows.
         let file_scopes_present = V38_PROJECTION_TABLES
             .iter()
-            .all(|table| tables.contains(source_table_name(table, schema_version)));
+            .all(|table| tables.contains(*table));
         let has_v50_tables = V50_TABLES.iter().all(|table| tables.contains(*table));
         let has_v51_tables = V51_TABLES.iter().all(|table| tables.contains(*table));
         let has_v52_tables = V52_TABLES.iter().all(|table| tables.contains(*table));
-        let has_v56_tables = schema_version < crate::schema::PAGE_PUBLIC_LINKS_SCHEMA_VERSION
-            || V56_TABLES.iter().all(|table| tables.contains(*table));
-        let fts_prefix = source_fts_prefix(schema_version);
+        let has_v56_tables = V56_TABLES.iter().all(|table| tables.contains(*table));
         for table in &tables {
             require(
-                required_source_tables(schema_version).any(|known| known == table.as_str())
-                    || optional_source_tables(schema_version).any(|known| known == table.as_str())
+                required_source_tables().any(|known| known == table.as_str())
+                    || optional_source_tables().any(|known| known == table.as_str())
                     || SPACE_SKIPPED_TABLES.contains(&table.as_str())
-                    || table.starts_with(fts_prefix)
+                    || table.starts_with("messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
                     format!(
@@ -365,7 +300,7 @@ impl SourceSpace {
         }
         let mut columns = BTreeMap::new();
         let mut counts = BTreeMap::new();
-        for table in required_source_tables(schema_version) {
+        for table in required_source_tables() {
             columns.insert(
                 table.to_owned(),
                 table_columns(&mut connection, table).await?,
@@ -376,9 +311,9 @@ impl SourceSpace {
             );
         }
         // Additive expansions may be absent from older sources. The target
-        // treats the Hosted Compute ledger as synthetic and starts it empty
+        // treats absent optional tables as synthetic and starts them empty
         // instead of refusing.
-        for table in optional_source_tables(schema_version) {
+        for table in optional_source_tables() {
             if tables.contains(table) {
                 columns.insert(
                     table.to_owned(),
@@ -478,18 +413,16 @@ impl SourceSpace {
         }
 
         let has_v49_projection_columns = columns
-            .get(source_table_name("run_actions", schema_version))
+            .get("run_actions")
             .is_some_and(|cols| cols.contains("screenshot_generation"))
             && columns
-                .get(source_table_name("messages", schema_version))
+                .get("messages")
                 .is_some_and(|cols| cols.contains("bot_id"));
-        let has_v52_question_columns = columns
-            .get(source_table_name("questions", schema_version))
-            .is_some_and(|cols| {
-                cols.contains("call_index")
-                    && cols.contains("answer_app_context_seq")
-                    && cols.contains("answer_app_context_json")
-            });
+        let has_v52_question_columns = columns.get("questions").is_some_and(|cols| {
+            cols.contains("call_index")
+                && cols.contains("answer_app_context_seq")
+                && cols.contains("answer_app_context_json")
+        });
         if (!has_v49_projection_columns
             || !has_v50_tables
             || !has_v51_tables
@@ -511,16 +444,13 @@ impl SourceSpace {
             && has_v52_question_columns
             && has_v56_tables
         {
-            let metadata = sqlite::SqliteStore::read_projection_metadata_for_schema(
-                &mut connection,
-                schema_version,
-            )
-            .await
-            .map_err(|error| {
-                invalid(format!(
-                    "cannot read source projection trust metadata: {error}"
-                ))
-            })?;
+            let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
+                .await
+                .map_err(|error| {
+                    invalid(format!(
+                        "cannot read source projection trust metadata: {error}"
+                    ))
+                })?;
             // Accepted schema 57 and 58 sources: rebuild when the source
             // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
             // older source predates any additive projection table/column. Fail
@@ -538,8 +468,7 @@ impl SourceSpace {
         } else {
             true
         };
-        let rebuild_projections = schema_version < 38
-            || trust_requires_rebuild
+        let rebuild_projections = trust_requires_rebuild
             || !file_scopes_present
             || !has_v49_projection_columns
             || !has_v50_tables
@@ -615,14 +544,7 @@ impl SourceSpace {
         build_space_plans(
             connection,
             &self.columns,
-            self.schema_version,
             self.can_copy_projections(target_minimum),
-            self.can_copy_v38(),
-            self.can_copy_v40(),
-            self.can_copy_v42(),
-            self.can_copy_v44(),
-            self.can_copy_v45(),
-            self.can_copy_v56(),
             self.can_copy_v58(),
         )
         .await
@@ -632,7 +554,7 @@ impl SourceSpace {
     pub fn render_source_only(&self, report: &mut String) {
         let space = self;
         writeln!(report, "Space {}:", space.id).ok();
-        for table in required_source_tables(space.schema_version) {
+        for table in required_source_tables() {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -640,7 +562,7 @@ impl SourceSpace {
             )
             .ok();
         }
-        for table in optional_source_tables(space.schema_version) {
+        for table in optional_source_tables() {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -1287,23 +1209,10 @@ const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 3] = [
     ("runs", "finished_at"),
 ];
 
-/// Retired columns present on an N-1 (schema 53) stopped SQLite source that
-/// were dropped in schema 54 and must be ignored when validating and copying
-/// into the canonical schema 54 PostgreSQL target.
-const RETIRED_SOURCE_COLUMNS: [(&str, &str); 1] = [("proj_runs", "actions_json")];
-
-#[allow(clippy::too_many_arguments)]
 async fn build_space_plans(
     connection: &mut PgConnection,
     source_columns: &BTreeMap<String, BTreeSet<String>>,
-    source_schema_version: i64,
     include_projections: bool,
-    include_v38: bool,
-    include_v40: bool,
-    include_v42: bool,
-    include_v44: bool,
-    include_v45: bool,
-    include_v56: bool,
     include_v58: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let tables: Vec<&str> = SPACE_SOURCE_TABLES
@@ -1325,7 +1234,6 @@ async fn build_space_plans(
     let mut columns_by_table = target_columns_map(connection, &tables).await?;
     let mut plans = Vec::with_capacity(tables.len());
     for table in tables {
-        let source_name = source_table_name(table, source_schema_version);
         let columns = columns_by_table.remove(table).ok_or_else(|| {
             MigrationError::Invalid(format!("PostgreSQL table {table} is missing"))
         })?;
@@ -1335,7 +1243,7 @@ async fn build_space_plans(
                 .is_some_and(|column| column.name == "space_id" && column.data_type == "uuid"),
             || format!("PostgreSQL table {table} does not start with space_id UUID"),
         )?;
-        let source_table_columns = source_columns.get(source_name);
+        let source_table_columns = source_columns.get(table);
         let columns: Vec<TargetColumn> = columns
             .into_iter()
             .filter(|column| {
@@ -1362,22 +1270,17 @@ async fn build_space_plans(
             )?;
         }
         plans.push(TablePlan {
-            source: source_name.to_owned(),
+            source: table.to_owned(),
             target: table.to_owned(),
             columns,
             space: true,
             synthetic: SPACE_TARGET_ONLY_TABLES.contains(&table)
                 || (!include_projections && V37_TABLES.contains(&table))
                 || (!include_projections && V38_PROJECTION_TABLES.contains(&table))
-                || (!include_v38 && V38_TABLES.contains(&table))
-                || (!include_v40 && V40_TABLES.contains(&table))
-                || (!include_v42 && V42_TABLES.contains(&table))
-                || (!include_v44 && V44_TABLES.contains(&table))
-                || (!include_v45 && V45_TABLES.contains(&table))
                 || (!include_projections && V50_TABLES.contains(&table))
                 || (!include_projections && V51_TABLES.contains(&table))
                 || (!include_projections && V52_TABLES.contains(&table))
-                || ((!include_projections || !include_v56) && V56_TABLES.contains(&table))
+                || (!include_projections && V56_TABLES.contains(&table))
                 || (!include_v58 && V58_TABLES.contains(&table)),
         });
     }
@@ -1444,10 +1347,7 @@ pub fn validate_source_plan(
     let source = if plan.space {
         source
             .iter()
-            .filter(|column| {
-                column.as_str() != "space_id"
-                    && !RETIRED_SOURCE_COLUMNS.contains(&(plan.source.as_str(), column.as_str()))
-            })
+            .filter(|column| column.as_str() != "space_id")
             .cloned()
             .collect::<BTreeSet<_>>()
     } else {
@@ -1539,33 +1439,21 @@ pub async fn verify_target_space_version(
     Ok((space_version, space_minimum, space_supported))
 }
 
-/// Validates that target Space schema has v37, v38, v40, v42, v44, v45, v46,
-/// v48, v49, v50, v51, v52, v54, v55, v56, v57, and v58 objects present.
+/// Validates that target Space schema has all canonical Space tables, schema
+/// 56, 57, and 58 objects, and valid clean indexes present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
     space_minimum: i64,
 ) -> Result<(), MigrationError> {
-    if !postgres::v37_tables_present(connection).await?
-        || !postgres::v38_tables_present(connection).await?
-        || !postgres::v40_tables_present(connection).await?
-        || !postgres::v42_tables_present(connection).await?
-        || !postgres::v44_tables_present(connection).await?
-        || !postgres::v45_tables_present(connection).await?
-        || !postgres::v46_schema_present(connection).await?
-        || !postgres::v48_schema_present(connection).await?
-        || !postgres::v49_schema_present(connection).await?
-        || !postgres::v50_schema_present(connection).await?
-        || !postgres::v51_schema_present(connection).await?
-        || !postgres::v52_schema_present(connection).await?
-        || !postgres::v54_schema_present(connection).await?
-        || !postgres::v55_schema_present(connection).await?
+    if !postgres::space_tables_present(connection).await?
         || !postgres::v56_schema_present(connection).await?
         || !postgres::v57_schema_present(connection).await?
         || !postgres::v58_schema_present(connection).await?
+        || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57, or 58 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing required Space tables, schema 56/57/58 objects, or valid clean indexes; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -3470,7 +3358,6 @@ mod tests {
             !source.rebuild_projections,
             "certified N-1 schema 57 source copies directly without rebuild"
         );
-        assert!(source.can_copy_v56());
         assert!(
             source
                 .columns

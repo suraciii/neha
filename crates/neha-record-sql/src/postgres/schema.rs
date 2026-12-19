@@ -18,11 +18,6 @@ use crate::schema::{
     V56_TABLES, V58_TABLES,
 };
 
-pub use super::v54_rename::{
-    backfill_v54_renamed_tables, drop_v54_mirror_functions_for_contract,
-    drop_v54_mirror_triggers_for_contract, finalize_v54_expand_mirror, v54_schema_present,
-};
-
 /// Canonical PostgreSQL `to_regprocedure` signatures of the owner-owned
 /// `SECURITY DEFINER` functions that guard all `events` deletions.
 pub const EVENT_DELETE_GUARD_SIGNATURES: [&str; 3] = [
@@ -325,8 +320,7 @@ const V38_AUX_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_member_quotas (space_id UUID NOT NULL, user_id TEXT NOT NULL, mode TEXT NOT NULL, monthly_limit_micro_usd BIGINT, updated_at BIGINT NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(space_id, user_id))",
 ];
 
-/// The additive schema 38 auxiliary and `file_scopes` tables, also used by
-/// `--expand` when no pre-contract `proj_*` bridge is active.
+/// The schema 38 auxiliary and `file_scopes` tables (baseline/convergence DDL).
 const V38_SCHEMA: &[&str] = &[
     V38_AUX_SCHEMA[0],
     V38_AUX_SCHEMA[1],
@@ -343,7 +337,7 @@ const V38_SCHEMA: &[&str] = &[
     V38_AUX_SCHEMA[10],
 ];
 
-/// The additive schema 40 Hosted Compute usage ledger, also used by `--expand`.
+/// The schema 40 Hosted Compute usage ledger (baseline/convergence DDL).
 ///
 /// The ledger is not a projection. Every tenant column comes first, as in every
 /// other Space table, and the partial index serves the reconciliation scan over
@@ -357,7 +351,7 @@ const V40_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS compute_usage_unsynced_deployment ON compute_usage_records(space_id, created_at ASC) WHERE billing_scope = 'deployment' AND deployment_synced = 0",
 ];
 
-/// The additive schema 42 external channel tables, also used by `--expand`.
+/// The schema 42 external channel tables (baseline/convergence DDL).
 ///
 /// `channel_connections` keeps one connection per `(space, user, channel kind)`
 /// and the poll index serves the reconciliation scan. `channel_run_origins`
@@ -375,7 +369,7 @@ const V42_SCHEMA: &[&str] = &[
     "CREATE UNIQUE INDEX IF NOT EXISTS channel_approval_tags_tag ON channel_approval_tags(space_id, connection_id, tag)",
 ];
 
-/// The additive schema 44 background-process metadata, also used by `--expand`.
+/// The schema 44 background-process metadata (baseline/convergence DDL).
 ///
 /// A process belongs to one Computer and one session identifier on it. The
 /// owner and chat indexes mirror the SQLite indexes so the offline logical
@@ -387,7 +381,7 @@ const V44_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS background_processes_chat ON background_processes(space_id, chat_id, thread_id)",
 ];
 
-/// The additive schema 45 Workspace archive ledger, also used by `--expand`.
+/// The schema 45 Workspace archive ledger (baseline/convergence DDL).
 ///
 /// One row per Hosted Computer holds its archive state, last wake instant, the
 /// moment its last Bot was removed, the archive generation, and the verified
@@ -399,8 +393,8 @@ const V45_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS computer_workspace_archives (space_id UUID NOT NULL, computer_id TEXT NOT NULL, state TEXT NOT NULL, last_awake_at BIGINT NOT NULL, unassigned_since BIGINT, archive_generation BIGINT NOT NULL DEFAULT 0, object_key TEXT, sha256 TEXT, bytes BIGINT, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, computer_id))",
 ];
 
-/// The additive schema 50 canonical tables (`memories`, `vault_requests`,
-/// `vault_uses`) and their indexes, also used by `--expand`.
+/// The schema 50 canonical tables (`memories`, `vault_requests`, `vault_uses`)
+/// and their indexes (baseline/convergence DDL).
 const V50_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS memories (space_id UUID NOT NULL, memory_id TEXT NOT NULL, bot_id TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, scope_id TEXT, author_id TEXT NOT NULL, author_bot INTEGER NOT NULL, acting_id TEXT NOT NULL, source_id TEXT NOT NULL, source_kind TEXT NOT NULL, text TEXT NOT NULL, at BIGINT NOT NULL, seq BIGINT NOT NULL, superseded INTEGER NOT NULL DEFAULT 0, superseded_by TEXT, PRIMARY KEY(space_id, memory_id))",
     "CREATE INDEX IF NOT EXISTS memories_bot_seq ON memories(space_id, bot_id, seq ASC)",
@@ -415,10 +409,9 @@ const V50_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS vault_uses_computer ON vault_uses(space_id, computer_id, entry_id)",
 ];
 
-/// The additive schema 51 canonical core runtime entity tables (`bots`,
-/// `computers`, `computer_grants`, `chats`, `groups`, `group_members`,
-/// `boards`, `board_grants`, `standing_works`) and their indexes, also used by
-/// `--expand`.
+/// The schema 51 canonical core runtime entity tables (`bots`, `computers`,
+/// `computer_grants`, `chats`, `groups`, `group_members`, `boards`,
+/// `board_grants`, `standing_works`) and their indexes (baseline/convergence DDL).
 const V51_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS bots (space_id UUID NOT NULL, bot_id TEXT NOT NULL, owner_id TEXT NOT NULL, access_json TEXT NOT NULL, manage_bots INTEGER NOT NULL, name TEXT NOT NULL, description TEXT, instructions TEXT, workspace_dir TEXT, computer_id TEXT NOT NULL, chat_id TEXT NOT NULL, created BIGINT NOT NULL, full_access INTEGER NOT NULL, grants_json TEXT NOT NULL, read_grants_json TEXT NOT NULL, computer_access_json TEXT NOT NULL, thinking TEXT, model_id TEXT, model_name TEXT, skills_json TEXT NOT NULL, mcps_json TEXT NOT NULL, picture_json TEXT, response_mode TEXT NOT NULL, PRIMARY KEY(space_id, bot_id))",
     "CREATE INDEX IF NOT EXISTS bots_owner ON bots(space_id, owner_id)",
@@ -446,9 +439,9 @@ const V51_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS standing_works_next_due ON standing_works(space_id, next_due ASC) WHERE paused = 0 AND done = 0 AND next_due IS NOT NULL",
 ];
 
-/// The additive schema 52 canonical Batch 2 entity tables (promoting all
-/// remaining 31 entity kinds out of `space_entities`) and their indexes, also
-/// used by `--expand`.
+/// The schema 52 canonical Batch 2 entity tables (promoting all remaining 31
+/// entity kinds out of `space_entities`) and their indexes (baseline/convergence
+/// DDL).
 const V52_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_settings (space_id UUID NOT NULL, singleton TEXT NOT NULL, default_thinking TEXT, review_model_id TEXT, welcome_bot_setting INTEGER, standing_work_paused INTEGER NOT NULL, allow_personal_providers_setting INTEGER, desktop_quotas_json TEXT, user_order_json TEXT NOT NULL, computer_order_json TEXT NOT NULL, group_order_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, singleton))",
     "CREATE TABLE IF NOT EXISTS space_users (space_id UUID NOT NULL, user_id TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL, authenticator INTEGER NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, user_id))",
@@ -982,11 +975,11 @@ const CLEAN_TABLE_TRGM_INDEXES: [(&str, &str, &str); 3] = [
     ("file_scopes_name_trgm", "file_scopes", "name_folded"),
 ];
 
-const V54_CLEAN_INDEX_COUNT: usize =
+const CLEAN_SPACE_INDEX_COUNT: usize =
     CLEAN_TABLE_BTREE_INDEXES.len() + CLEAN_TABLE_TRGM_INDEXES.len();
 
-const fn clean_table_index_names() -> [&'static str; V54_CLEAN_INDEX_COUNT] {
-    let mut names = [""; V54_CLEAN_INDEX_COUNT];
+const fn clean_table_index_names() -> [&'static str; CLEAN_SPACE_INDEX_COUNT] {
+    let mut names = [""; CLEAN_SPACE_INDEX_COUNT];
     let mut i = 0;
     while i < CLEAN_TABLE_BTREE_INDEXES.len() {
         names[i] = CLEAN_TABLE_BTREE_INDEXES[i].name;
@@ -1000,44 +993,52 @@ const fn clean_table_index_names() -> [&'static str; V54_CLEAN_INDEX_COUNT] {
     names
 }
 
-const V54_CLEAN_INDEX_NAMES: [&str; V54_CLEAN_INDEX_COUNT] = clean_table_index_names();
+const CLEAN_SPACE_INDEX_NAMES: [&str; CLEAN_SPACE_INDEX_COUNT] = clean_table_index_names();
 
-const CONCURRENT_SPACE_INDEX_COUNT: usize = V54_CLEAN_INDEX_COUNT + 2;
+const CONCURRENT_SPACE_INDEX_COUNT: usize = CLEAN_SPACE_INDEX_COUNT + 2;
 
 const fn concurrent_space_index_names() -> [&'static str; CONCURRENT_SPACE_INDEX_COUNT] {
     let mut names = [""; CONCURRENT_SPACE_INDEX_COUNT];
     let mut i = 0;
-    while i < V54_CLEAN_INDEX_COUNT {
-        names[i] = V54_CLEAN_INDEX_NAMES[i];
+    while i < CLEAN_SPACE_INDEX_COUNT {
+        names[i] = CLEAN_SPACE_INDEX_NAMES[i];
         i += 1;
     }
-    names[V54_CLEAN_INDEX_COUNT] = "events_at";
-    names[V54_CLEAN_INDEX_COUNT + 1] = "commands_created_at";
+    names[CLEAN_SPACE_INDEX_COUNT] = "events_at";
+    names[CLEAN_SPACE_INDEX_COUNT + 1] = "commands_created_at";
     names
 }
 
 const CONCURRENT_SPACE_INDEX_NAMES: [&str; CONCURRENT_SPACE_INDEX_COUNT] =
     concurrent_space_index_names();
 
-/// Additive columns applied to an already expanded schema 37 database.
-const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 7] = [
-    ("subagent", "TEXT"),
-    ("subagent_title", "TEXT"),
-    ("subagent_parent", "TEXT"),
-    ("input", "TEXT"),
-    ("result", "TEXT"),
-    ("delivered", "INTEGER NOT NULL DEFAULT 0"),
-    // The durable taint flag a finished Run carries. A Run that ended before
-    // the column existed keeps NULL, and a reader treats that end as tainted.
-    ("tainted", "INTEGER"),
-];
-
-/// Additive Watcher identity columns kept in the expanded v38 contract.
-const V38_RUN_BASELINE_COLUMN_SCHEMA: [(&str, &str); 4] = [
-    ("standing_command", "TEXT"),
-    ("standing_interval", "BIGINT"),
-    ("standing_generation", "BIGINT"),
-    ("standing_manual", "INTEGER NOT NULL DEFAULT 0"),
+const BASELINE_SPACE_INDEXES: [&str; 26] = [
+    V37_EVENT_INDEX,
+    V37_SEARCH_INDEX,
+    V38_TASK_READY_INDEX,
+    V38_RUN_SEQ_INDEX,
+    V38_SUBAGENT_HISTORY_INDEX,
+    V38_RUN_HISTORY_INDEX,
+    V38_SUBAGENT_THREAD_INDEX,
+    V38_STANDING_BASELINE_INDEX,
+    V38_ACTIVE_BOT_INDEX,
+    V38_PENDING_DELIVERY_INDEX,
+    V38_ACTIVE_SUBAGENT_INDEX,
+    V38_STANDING_ACTIVE_INDEX,
+    V38_STANDING_QUIET_INDEX,
+    V46_APPROVALS_RUN_INDEX,
+    V46_RUNS_CHAT_THREAD_INDEX,
+    V46_RUNS_SUBAGENT_PARENT_INDEX,
+    V47_EVENTS_AT_INDEX,
+    V48_COMMANDS_CREATED_AT_INDEX,
+    V49_STANDING_FIRINGS_ADMITTED_INDEX,
+    V50_TASKS_GROUP_THREAD_INDEX,
+    V50_TASKS_BOUND_INDEX,
+    V50_TASKS_ASSIGNEE_INDEX,
+    V52_QUESTIONS_RUN_INDEX,
+    V57_MESSAGES_BOT_CHAT_INDEX,
+    V57_MESSAGES_HANDOFF_CHAT_INDEX,
+    V57_FILE_SCOPES_AUTHOR_CHAT_INDEX,
 ];
 
 static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -1062,34 +1063,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     {
         push(statement);
     }
-    for statement in [
-        V37_EVENT_INDEX,
-        V37_SEARCH_INDEX,
-        V38_TASK_READY_INDEX,
-        V38_RUN_SEQ_INDEX,
-        V38_SUBAGENT_HISTORY_INDEX,
-        V38_RUN_HISTORY_INDEX,
-        V38_SUBAGENT_THREAD_INDEX,
-        V38_STANDING_BASELINE_INDEX,
-        V38_ACTIVE_BOT_INDEX,
-        V38_PENDING_DELIVERY_INDEX,
-        V38_ACTIVE_SUBAGENT_INDEX,
-        V38_STANDING_ACTIVE_INDEX,
-        V38_STANDING_QUIET_INDEX,
-        V46_APPROVALS_RUN_INDEX,
-        V46_RUNS_CHAT_THREAD_INDEX,
-        V46_RUNS_SUBAGENT_PARENT_INDEX,
-        V47_EVENTS_AT_INDEX,
-        V48_COMMANDS_CREATED_AT_INDEX,
-        V49_STANDING_FIRINGS_ADMITTED_INDEX,
-        V50_TASKS_GROUP_THREAD_INDEX,
-        V50_TASKS_BOUND_INDEX,
-        V50_TASKS_ASSIGNEE_INDEX,
-        V52_QUESTIONS_RUN_INDEX,
-        V57_MESSAGES_BOT_CHAT_INDEX,
-        V57_MESSAGES_HANDOFF_CHAT_INDEX,
-        V57_FILE_SCOPES_AUTHOR_CHAT_INDEX,
-    ] {
+    for statement in BASELINE_SPACE_INDEXES {
         push(statement);
     }
     for statement in [
@@ -1114,23 +1088,6 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
              WITH CHECK (space_id = neha_current_space_id())"
         ));
     }
-    sql
-});
-
-static V37_STATIC_SQL: LazyLock<String> = LazyLock::new(|| {
-    let mut sql = String::with_capacity(16 * 1024);
-    for statement in V37_SCHEMA {
-        sql.push_str(statement);
-        sql.push_str(";\n");
-    }
-    for (column, definition) in V37_RUN_COLUMN_SCHEMA {
-        sql.push_str(&format!(
-            "ALTER TABLE runs ADD COLUMN IF NOT EXISTS {column} {definition};\n"
-        ));
-    }
-    // A Run may name the Computer each action ran on. Rows written before the
-    // column existed keep NULL, and a reader falls back to the Run's Computer.
-    sql.push_str("ALTER TABLE run_actions ADD COLUMN IF NOT EXISTS computer_id TEXT;\n");
     sql
 });
 
@@ -1443,10 +1400,9 @@ fn trgm_index_ddl(
 }
 
 /// Verifies that all 56 indexes (53 B-tree + 3 `pg_trgm` GIN) on the 14
-/// canonical schema 54 renamed tables (including the 3 schema 57 lookup
-/// indexes) exist in `current_schema()` and have `indisvalid = true`. Required
-/// by `--contract` before dropping `proj_*` or completing rollout.
-pub async fn v54_clean_indexes_valid(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+/// canonical Space tables (including the 3 schema 57 lookup indexes) exist in
+/// `current_schema()` and have `indisvalid = true`.
+pub async fn clean_space_indexes_valid(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let valid_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) \
          FROM pg_catalog.pg_index i \
@@ -1456,11 +1412,11 @@ pub async fn v54_clean_indexes_valid(connection: &mut PgConnection) -> Result<bo
            AND c.relname = ANY($1) \
            AND i.indisvalid",
     )
-    .bind(&V54_CLEAN_INDEX_NAMES[..])
+    .bind(&CLEAN_SPACE_INDEX_NAMES[..])
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    Ok(valid_count == V54_CLEAN_INDEX_NAMES.len() as i64)
+    Ok(valid_count == CLEAN_SPACE_INDEX_NAMES.len() as i64)
 }
 
 async fn all_concurrent_space_indexes_valid(
@@ -1656,24 +1612,6 @@ pub async fn ensure_concurrent_space_indexes(
     Ok(())
 }
 
-/// Drops retired Space indexes non-blockingly using `DROP INDEX CONCURRENTLY`
-/// scoped explicitly to `current_schema()` so `search_path` fallthrough never
-/// drops an index in `public` or another schema.
-pub async fn drop_retired_concurrent_space_indexes(
-    connection: &mut PgConnection,
-) -> Result<(), SchemaError> {
-    let schema = current_schema_name(connection).await?;
-    let quoted_schema = quote_pg_identifier(&schema);
-    for index_name in ["events_command", "proj_runs_standing_seq"] {
-        let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {quoted_schema}.{index_name}");
-        sqlx::query(sqlx::AssertSqlSafe(drop_sql))
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
 /// Returns whether the active PostgreSQL schema has no tables or views yet.
 pub async fn schema_is_empty(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     sqlx::query_scalar(
@@ -1727,36 +1665,21 @@ pub async fn verify_existing_space_objects_in_tx(
     connection: &mut PgConnection,
     space: i64,
 ) -> Result<(), SchemaError> {
-    if !space_tables_present(connection).await? {
-        return Err(SchemaError::Database(
-            sqlx::Error::Configuration(
-                format!("the PostgreSQL schema {space} baseline is incomplete").into(),
-            )
-            .to_string(),
-        ));
-    }
-    if !v37_tables_present(connection).await?
-        || !v38_tables_present(connection).await?
-        || !v40_tables_present(connection).await?
-        || !v42_tables_present(connection).await?
-        || !v44_tables_present(connection).await?
-        || !v45_tables_present(connection).await?
-        || !v46_schema_present(connection).await?
-        || !v48_schema_present(connection).await?
-        || !v49_schema_present(connection).await?
-        || !v50_schema_present(connection).await?
-        || !v51_schema_present(connection).await?
-        || !v52_schema_present(connection).await?
-        || !v54_schema_present(connection).await?
-        || !v55_schema_present(connection).await?
+    if !space_tables_present(connection).await?
         || !v56_schema_present(connection).await?
         || !v57_schema_present(connection).await?
         || !v58_schema_present(connection).await?
+        || !clean_space_indexes_valid(connection).await?
     {
-        return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, 57, or 58 objects; run migrate-schema --expand before startup"
+        return Err(SchemaError::Database(
+            sqlx::Error::Configuration(
+                format!(
+                    "the PostgreSQL schema {space} baseline is missing required Space tables, schema 56/57/58 objects, or valid clean indexes; run migrate-schema --expand before startup"
+                )
                 .into(),
-        ).to_string()));
+            )
+            .to_string(),
+        ));
     }
     Ok(())
 }
@@ -1764,25 +1687,9 @@ pub async fn verify_existing_space_objects_in_tx(
 /// Applies idempotent Space-side object upgrades and security policies inside
 /// an existing owner transaction without changing `neha_schema.version`.
 pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    sqlx::query(CREATE_SPACE_MASTER_KEYS)
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
     ensure_cluster_schema(connection).await?;
-    ensure_v37_schema(connection).await?;
-    ensure_v38_schema(connection).await?;
-    ensure_v40_schema(connection).await?;
-    ensure_v42_schema(connection).await?;
-    ensure_v44_schema(connection).await?;
-    ensure_v45_schema(connection).await?;
-    ensure_v48_schema(connection).await?;
-    ensure_v49_schema(connection).await?;
-    ensure_v50_schema(connection).await?;
-    ensure_v51_schema(connection).await?;
-    Box::pin(ensure_v52_schema(connection)).await?;
-    Box::pin(ensure_v55_schema(connection)).await?;
     ensure_v56_schema(connection).await?;
-    Box::pin(ensure_v57_schema(connection)).await?;
+    ensure_v57_schema(connection).await?;
     ensure_v58_schema(connection).await?;
     ensure_event_delete_guard_for_gate(connection).await?;
     ensure_migrate_reader(connection).await?;
@@ -1791,87 +1698,55 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
 }
 
 /// Runs the Space-side expand steps inside an owner transaction.
-///
-/// When any legacy `proj_*` table still exists (rolling upgrade from schema
-/// 52/53 to 54), Phase 1 creates the 14 clean tables with primary keys only
-/// (deferring all 53 secondary indexes to autocommit `CREATE INDEX CONCURRENTLY`
-/// in Phase 3 after Phase 2 backfill) and installs forward mirror triggers plus
-/// the temporary `_neha_v54_delete_log` capture triggers.
 pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let v54_bridge_active = !existing_tables(connection, &super::v54_rename::V54_LEGACY_TABLES)
-        .await?
-        .is_empty();
     ensure_cluster_schema(connection).await?;
-    if v54_bridge_active {
-        for statement in V37_TABLE_STATEMENTS
-            .iter()
-            .copied()
-            .chain(std::iter::once(V38_FILE_SCOPES_TABLE))
-        {
-            sqlx::query(statement)
-                .execute(&mut *connection)
-                .await
-                .map_err(crate::schema::schema_database)?;
-        }
-        ensure_v37_event_index(connection).await?;
-        for statement in V38_AUX_SCHEMA {
-            sqlx::query(*statement)
-                .execute(&mut *connection)
-                .await
-                .map_err(crate::schema::schema_database)?;
-        }
-    } else {
-        ensure_v37_schema(connection).await?;
-        ensure_v38_schema(connection).await?;
-    }
-    ensure_v40_schema(connection).await?;
-    ensure_v42_schema(connection).await?;
-    ensure_v44_schema(connection).await?;
-    ensure_v45_schema(connection).await?;
-    ensure_v48_schema(connection).await?;
-    ensure_v49_schema(connection).await?;
-    ensure_v50_schema(connection).await?;
-    ensure_v51_schema(connection).await?;
-    Box::pin(ensure_v52_schema(connection)).await?;
-    Box::pin(ensure_v55_schema(connection)).await?;
     ensure_v56_schema(connection).await?;
-    Box::pin(ensure_v57_schema(connection)).await?;
+    ensure_v57_schema(connection).await?;
     ensure_v58_schema(connection).await?;
     ensure_event_delete_guard_for_gate(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
-    if v54_bridge_active {
-        super::v54_rename::install_v54_expand_forward_bridge_in_tx(connection).await?;
-    }
     Ok(())
 }
 
 /// Converges all Space-side tables, indexes, version metadata, and RLS policies
 /// inside an existing owner transaction.
 pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
+    for statement in SPACE_SCHEMA
+        .iter()
+        .chain(V37_SCHEMA)
+        .chain(V38_SCHEMA)
+        .chain(V40_SCHEMA)
+        .chain(V42_SCHEMA)
+        .chain(V44_SCHEMA)
+        .chain(V45_SCHEMA)
+        .chain(V50_SCHEMA)
+        .chain(V51_SCHEMA)
+        .chain(V52_SCHEMA)
+    {
         sqlx::query(*statement)
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
     }
-    ensure_v37_event_index(connection).await?;
-    ensure_v37_search_index(connection).await?;
-    ensure_v38_schema(connection).await?;
-    ensure_v40_schema(connection).await?;
-    ensure_v42_schema(connection).await?;
-    ensure_v44_schema(connection).await?;
-    ensure_v45_schema(connection).await?;
-    ensure_v48_schema(connection).await?;
-    ensure_v49_schema(connection).await?;
-    ensure_v50_schema(connection).await?;
-    ensure_v51_schema(connection).await?;
-    Box::pin(ensure_v52_schema(connection)).await?;
-    Box::pin(ensure_v55_schema(connection)).await?;
     ensure_v56_schema(connection).await?;
-    Box::pin(ensure_v57_schema(connection)).await?;
+    ensure_v57_schema(connection).await?;
     ensure_v58_schema(connection).await?;
+    for statement in BASELINE_SPACE_INDEXES {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    let ext = ensure_search_extensions_in_tx(connection).await?;
+    for (index_name, table, col) in CLEAN_TABLE_TRGM_INDEXES {
+        let ddl = trgm_index_ddl(false, index_name, table, col, &ext);
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard_for_gate(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -1976,398 +1851,6 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
     Ok(())
 }
 
-/// Creates the additive schema 37 objects without changing either baseline.
-pub async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    sqlx::raw_sql(sqlx::AssertSqlSafe(V37_STATIC_SQL.as_str()))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    ensure_v37_event_index(connection).await?;
-    ensure_v37_search_index(connection).await?;
-    Ok(())
-}
-
-/// Creates the additive schema 38 auxiliary tables without changing baselines.
-pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let file_scopes_present = table_exists(connection, "file_scopes").await?
-        || table_exists(connection, "proj_file_scopes").await?;
-    for statement in V38_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    // The Automation attribution is an additive column: a baseline created
-    // before it gains it in place, and an N-1 reader names its own explicit
-    // column list, so neither needs a baseline version change.
-    if table_exists(connection, "messages").await? {
-        sqlx::query("ALTER TABLE messages ADD COLUMN IF NOT EXISTS automation_json TEXT")
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    if !file_scopes_present {
-        // A projection marker signed before `file_scopes` existed cannot
-        // certify its rows. Clear only markers that already claim a manifest
-        // promising it; an older marker belongs to a live older writer, which
-        // must keep appending until the new build takes the Space over and
-        // rebuilds it from seq0.
-        reset_stale_manifest_markers(connection).await?;
-    }
-    ensure_v38_task_index(connection).await?;
-    if column_exists(connection, "runs", "seq").await? {
-        sqlx::query(V38_RUN_SEQ_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    if existing_column_count(
-        connection,
-        "runs",
-        &["subagent", "chat_id", "bot_id", "acting_id", "seq"],
-    )
-    .await?
-        == 5
-    {
-        sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    if existing_column_count(
-        connection,
-        "runs",
-        &["acting_id", "subagent", "started_seq", "seq", "status"],
-    )
-    .await?
-        == 5
-    {
-        sqlx::query(V38_RUN_HISTORY_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    if existing_column_count(
-        connection,
-        "runs",
-        &[
-            "chat_id",
-            "thread_id",
-            "bot_id",
-            "acting_id",
-            "subagent",
-            "seq",
-        ],
-    )
-    .await?
-        == 6
-    {
-        sqlx::query(V38_SUBAGENT_THREAD_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    ensure_v38_columns(connection).await?;
-    if existing_column_count(
-        connection,
-        "runs",
-        &["bot_id", "seq", "subagent", "delivered", "status"],
-    )
-    .await?
-        == 5
-    {
-        sqlx::query(V38_ACTIVE_BOT_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-        sqlx::query(V38_PENDING_DELIVERY_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-        sqlx::query(V38_ACTIVE_SUBAGENT_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    if existing_column_count(
-        connection,
-        "runs",
-        &[
-            "origin",
-            "status",
-            "standing_work_id",
-            "standing_scheduled_at",
-            "quiet",
-            "seq",
-        ],
-    )
-    .await?
-        == 6
-    {
-        sqlx::query(V38_STANDING_ACTIVE_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-        sqlx::query(V38_STANDING_QUIET_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    ensure_v38_standing_history_column(connection).await?;
-    Ok(())
-}
-
-/// Creates the additive schema 40 Hosted Compute usage ledger without changing
-/// either baseline.
-///
-/// The ledger extends the schema 38 Model billing tables, so a database that
-/// has not reached schema 38 is left for the normal expand path instead of
-/// being given a half-installed billing schema.
-pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "usage_records").await? {
-        return Ok(());
-    }
-    for statement in V40_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    // An unshipped draft of schema 40 created these columns as `INTEGER`.
-    // Widening them is idempotent and keeps a database expanded by that draft
-    // from silently clamping the immutable amounts once this build writes i64.
-    //
-    // Probe the type first: a bare `ALTER ... TYPE` takes an ACCESS EXCLUSIVE
-    // lock even when the column is already BIGINT, which would stall every
-    // rolling restart of an already-widened database.
-    for column in [
-        "slice_index",
-        "duration_seconds",
-        "rate_micro_usd_per_hour",
-        "cost_micro_usd",
-    ] {
-        let data_type: Option<String> = sqlx::query_scalar(
-            "SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) \
-             FROM pg_catalog.pg_attribute a \
-             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = current_schema() \
-               AND c.relname = 'compute_usage_records' \
-               AND c.relkind IN ('r', 'p', 'v', 'f') \
-               AND a.attname = $1 \
-               AND a.attnum > 0 \
-               AND NOT a.attisdropped \
-               AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                    OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
-        )
-        .bind(column)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-        if data_type
-            .as_deref()
-            .is_none_or(|data_type| data_type == "bigint")
-        {
-            continue;
-        }
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE compute_usage_records ALTER COLUMN {column} TYPE BIGINT"
-        )))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Creates the additive schema 42 external channel tables without changing
-/// either baseline.
-///
-/// The channel tables extend a database that already reached the schema 40
-/// Hosted Compute ledger, so a database that has not reached schema 40 is left
-/// for the normal expand path instead of being given a half-installed channel
-/// schema.
-pub(super) async fn ensure_v42_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "compute_usage_records").await? {
-        return Ok(());
-    }
-    for statement in V42_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Creates the additive schema 44 background-process table without changing
-/// either baseline.
-///
-/// The table extends a database that already reached the schema 42 external
-/// channel tables, so a database that has not reached schema 42 is left for the
-/// normal expand path instead of being given a half-installed schema 44.
-pub(super) async fn ensure_v44_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "channel_connections").await? {
-        return Ok(());
-    }
-    for statement in V44_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Creates the additive schema 45 Workspace archive ledger without changing
-/// either baseline.
-///
-/// The table extends a database that already reached the schema 44
-/// background-process table, so a database that has not reached schema 44 is
-/// left for the normal expand path instead of being given a half-installed
-/// schema 45.
-pub(super) async fn ensure_v45_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "background_processes").await? {
-        return Ok(());
-    }
-    for statement in V45_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Adds `commands.created_at BIGINT NOT NULL DEFAULT 0` in place during
-/// expand/upgrade (metadata-only on PostgreSQL 11+, non-blocking). The
-/// `commands_created_at` index is built non-blockingly outside the transaction
-/// by [`ensure_concurrent_space_indexes`].
-pub(super) async fn ensure_v48_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "commands").await? {
-        return Ok(());
-    }
-    sqlx::query(
-        "ALTER TABLE commands ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0",
-    )
-    .execute(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    Ok(())
-}
-
-/// Adds `run_actions.screenshot_generation BIGINT` and `messages.bot_id TEXT`
-/// in place during expand/upgrade (nullable metadata-only additions on
-/// PostgreSQL 11+, non-blocking). Historical `messages.bot_id` rows are
-/// backfilled in bounded autocommit batches by [`backfill_message_bot_ids`].
-pub(super) async fn ensure_v49_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if table_exists(connection, "run_actions").await?
-        && !column_exists(connection, "run_actions", "screenshot_generation").await?
-    {
-        sqlx::query(
-            "ALTER TABLE run_actions ADD COLUMN IF NOT EXISTS screenshot_generation BIGINT",
-        )
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    }
-    if table_exists(connection, "messages").await?
-        && !column_exists(connection, "messages", "bot_id").await?
-    {
-        sqlx::query("ALTER TABLE messages ADD COLUMN IF NOT EXISTS bot_id TEXT")
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Creates the additive schema 50 canonical tables (`memories`,
-/// `vault_requests`, `vault_uses`) and their indexes without changing either
-/// baseline. The 3 `tasks` indexes are built non-blockingly outside the
-/// transaction by [`ensure_concurrent_space_indexes`].
-pub(super) async fn ensure_v50_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "runs").await? {
-        return Ok(());
-    }
-    for statement in V50_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Creates the additive schema 51 canonical core runtime entity tables (`bots`,
-/// `computers`, `computer_grants`, `chats`, `groups`, `group_members`,
-/// `boards`, `board_grants`, `standing_works`) and their indexes without
-/// changing either baseline.
-pub(super) async fn ensure_v51_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "runs").await? {
-        return Ok(());
-    }
-    for statement in V51_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Creates the 18 additive schema 52 canonical Batch 2 entity tables and adds
-/// `call_index`, `answer_app_context_seq`, and `answer_app_context_json` to
-/// `questions` without changing either baseline.
-pub(super) async fn ensure_v52_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if table_exists(connection, "questions").await? {
-        for (column, statement) in [
-            (
-                "call_index",
-                "ALTER TABLE questions ADD COLUMN IF NOT EXISTS call_index INTEGER NOT NULL DEFAULT 0",
-            ),
-            (
-                "answer_app_context_seq",
-                "ALTER TABLE questions ADD COLUMN IF NOT EXISTS answer_app_context_seq BIGINT",
-            ),
-            (
-                "answer_app_context_json",
-                "ALTER TABLE questions ADD COLUMN IF NOT EXISTS answer_app_context_json TEXT",
-            ),
-        ] {
-            if !column_exists(connection, "questions", column).await? {
-                sqlx::query(statement)
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(crate::schema::schema_database)?;
-            }
-        }
-    }
-    if !table_exists(connection, "runs").await? {
-        return Ok(());
-    }
-    for statement in V52_SCHEMA {
-        sqlx::query(*statement)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Adds `messages.files_json` to an existing schema without changing the
-/// baseline. The column is nullable so N-1 schema 54 readers keep working.
-pub(super) async fn ensure_v55_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "messages").await? {
-        return Ok(());
-    }
-    sqlx::query("ALTER TABLE messages ADD COLUMN IF NOT EXISTS files_json TEXT")
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    Ok(())
-}
-
 /// Creates the additive schema 56 `page_public_links` projection without
 /// changing the baseline.
 ///
@@ -2448,86 +1931,6 @@ async fn list_cursor_spaces(connection: &mut PgConnection) -> Result<Vec<uuid::U
     }
 }
 
-/// Backfills `messages.bot_id` from `author` JSON in bounded 5,000-row
-/// per-Space transactions under `FORCE ROW LEVEL SECURITY`.
-///
-/// Safe to re-run idempotently during both `migrate-schema --expand` (bulk
-/// historical backfill) and `migrate-schema --contract` (final delta catch-up
-/// after N-1 pods have drained and before `min_reader_version` advances).
-pub async fn backfill_message_bot_ids(connection: &mut PgConnection) -> Result<u64, SchemaError> {
-    if !table_exists(connection, "space_cursors").await?
-        || !table_exists(connection, "messages").await?
-        || !column_exists(connection, "messages", "bot_id").await?
-    {
-        return Ok(0);
-    }
-    let spaces = list_cursor_spaces(connection).await?;
-    let mut total_updated = 0_u64;
-    for space_id in spaces {
-        let mut cursor: Option<String> = None;
-        loop {
-            let mut tx = connection
-                .begin()
-                .await
-                .map_err(crate::schema::schema_database)?;
-            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
-                .bind(space_id.to_string())
-                .execute(&mut *tx)
-                .await
-                .map_err(crate::schema::schema_database)?;
-            // Keyset-paginate linearly over PK `(space_id, message_id)` and
-            // join the UPDATE by PK rather than `ctid`: User messages are
-            // scanned at most once (O(N)), and concurrent live updates cannot
-            // cause EPQ skips or early loop termination.
-            let (scanned, last_id, updated): (i64, Option<String>, i64) = sqlx::query_as(
-                "WITH page AS ( \
-                     SELECT message_id \
-                     FROM messages \
-                     WHERE space_id = $1 \
-                       AND ($2::text IS NULL OR message_id > $2) \
-                     ORDER BY message_id ASC \
-                     LIMIT $3 \
-                 ), \
-                 updated AS ( \
-                     UPDATE messages m \
-                     SET bot_id = (m.author::jsonb) ->> 'id' \
-                     FROM page p \
-                     WHERE m.space_id = $1 \
-                       AND m.message_id = p.message_id \
-                       AND m.bot_id IS NULL \
-                       AND ( \
-                           CASE WHEN pg_input_is_valid(m.author, 'jsonb') \
-                           THEN (m.author::jsonb) ->> 'kind' = 'bot' \
-                             AND NULLIF((m.author::jsonb) ->> 'id', '') IS NOT NULL \
-                           ELSE false END \
-                       ) \
-                     RETURNING 1 \
-                 ) \
-                 SELECT \
-                     (SELECT COUNT(*) FROM page) AS scanned, \
-                     (SELECT MAX(message_id) FROM page) AS last_id, \
-                     (SELECT COUNT(*) FROM updated) AS updated_count",
-            )
-            .bind(space_id)
-            .bind(cursor.as_deref())
-            .bind(BACKFILL_BATCH_SIZE as i64)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(crate::schema::schema_database)?;
-            tx.commit().await.map_err(crate::schema::schema_database)?;
-            total_updated = total_updated.saturating_add(u64::try_from(updated).unwrap_or(0));
-            let Some(next_cursor) = last_id else {
-                break;
-            };
-            cursor = Some(next_cursor);
-            if u64::try_from(scanned).unwrap_or(0) < BACKFILL_BATCH_SIZE {
-                break;
-            }
-        }
-    }
-    Ok(total_updated)
-}
-
 /// Backfills `runs.finished_at` from unpruned `events` rows in bounded
 /// 5,000-row per-Space transactions under `FORCE ROW LEVEL SECURITY`.
 ///
@@ -2602,170 +2005,6 @@ pub async fn backfill_run_finished_at(connection: &mut PgConnection) -> Result<u
         }
     }
     Ok(total_updated)
-}
-
-/// Drops the projection marker of each Space that signed a manifest which
-/// promised an additive projection table before that table existed.
-///
-/// A marker reset answers a schema-level question, but `meta` is scoped to one
-/// Space. A temporary permissive policy for the owner role lets this one
-/// statement see every row without disabling forced RLS or touching any other
-/// role. It covers `SELECT` as well, because deleting a row under row-level
-/// security also needs a policy that can see it. The policy is dropped before
-/// the enclosing transaction commits. Version 2 markers are left untouched so
-/// a still-running older writer can append; the new writer rebuilds from seq0
-/// when it sees them.
-async fn reset_stale_manifest_markers(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "meta").await? {
-        return Ok(());
-    }
-    let owner: String = sqlx::query_scalar("SELECT current_user")
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    let owner = quote_pg_identifier(&owner);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE POLICY neha_projection_marker_reset ON meta FOR ALL TO {owner} \
-         USING (true) WITH CHECK (true)"
-    )))
-    .execute(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    let current: u16 = crate::projection::HOT_STATE_MANIFEST_VERSION
-        .parse()
-        .expect("the projection manifest version is a number");
-    // Manifest 3 promised the File-scope table; manifests 3 through the current
-    // one cannot certify a database where `file_scopes` was just created.
-    let stale: Vec<String> = (3..=current)
-        .map(|version| format!("'{version}'"))
-        .collect();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DELETE FROM meta AS marker WHERE marker.key IN \
-         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
-         AND EXISTS (SELECT 1 FROM meta AS signed \
-                     WHERE signed.space_id = marker.space_id \
-                       AND signed.key = 'hot_state_manifest_version' \
-                       AND signed.value IN ({}))",
-        stale.join(", ")
-    )))
-    .execute(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    sqlx::query("DROP POLICY neha_projection_marker_reset ON meta")
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    Ok(())
-}
-
-/// Adds Standing Work history order without advancing either schema baseline.
-async fn ensure_v38_standing_history_column(
-    connection: &mut PgConnection,
-) -> Result<(), SchemaError> {
-    if table_exists(connection, "standing_firings").await? {
-        sqlx::query("ALTER TABLE standing_firings ADD COLUMN IF NOT EXISTS seq BIGINT")
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Adds the ready Task index once an expanded legacy table has its columns.
-async fn ensure_v38_task_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if existing_column_count(
-        connection,
-        "tasks",
-        &["group_id", "task_id", "state", "active_run_id"],
-    )
-    .await?
-        == 4
-    {
-        sqlx::query(V38_TASK_READY_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Adds Watcher baseline identity without advancing either schema baseline.
-async fn ensure_v38_columns(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if !table_exists(connection, "runs").await? {
-        return Ok(());
-    }
-    let mut alters = String::new();
-    for (column, definition) in V38_RUN_BASELINE_COLUMN_SCHEMA {
-        alters.push_str(&format!(
-            "ALTER TABLE runs ADD COLUMN IF NOT EXISTS {column} {definition};\n"
-        ));
-    }
-    sqlx::raw_sql(sqlx::AssertSqlSafe(alters))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    if existing_column_count(
-        connection,
-        "runs",
-        &[
-            "standing_work_id",
-            "standing_scheduled_at",
-            "seq",
-            "quiet",
-            "status",
-        ],
-    )
-    .await?
-        == 5
-    {
-        sqlx::query(V38_STANDING_BASELINE_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Adds the plugin-history index only after the events table has its `kind`
-/// column. Legacy baseline replacement can temporarily present the older
-/// shape; the next normal open finishes this additive index.
-async fn ensure_v37_event_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if column_exists(connection, "events", "kind").await? {
-        sqlx::query(V37_EVENT_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
-}
-
-/// Adds the partial File-carrier index only after `messages` has all of its
-/// lookup columns. An earlier full index is replaced on convergence.
-async fn ensure_v37_search_index(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if existing_column_count(connection, "messages", &["chat_id", "file_id", "seq"]).await? == 3 {
-        let definition: Option<String> = sqlx::query_scalar(
-            "SELECT pg_catalog.pg_get_indexdef(c.oid) \
-             FROM pg_catalog.pg_class c \
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = current_schema() \
-               AND c.relname = 'messages_chat_file_seq' \
-               AND c.relkind IN ('i', 'I')",
-        )
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-        if definition.is_some_and(|sql| !sql.to_ascii_uppercase().contains("FILE_ID IS NOT NULL")) {
-            sqlx::query("DROP INDEX messages_chat_file_seq")
-                .execute(&mut *connection)
-                .await
-                .map_err(crate::schema::schema_database)?;
-        }
-        sqlx::query(V37_SEARCH_INDEX)
-            .execute(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    }
-    Ok(())
 }
 
 /// Adds the Space Cluster placement tables without rewriting an existing baseline.
@@ -2974,7 +2213,6 @@ pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), Sch
     .await
     .map_err(crate::schema::schema_database)?;
     revoke_schema_version_table_mutation(connection, &current_schema, Some(&role)).await?;
-    super::v54_rename::revoke_v54_internal_privileges(connection).await?;
     Ok(())
 }
 
@@ -3409,572 +2647,20 @@ pub async fn table_version(
     Ok(Some(version))
 }
 
-/// Checks only the issued v36 subset so an expanded v36 database is not
-/// mistaken for an incomplete legacy baseline.
-async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    let required: Vec<&str> = BASELINE_V36_TABLES
+/// Checks that every canonical pre-v56 Space table (plus `cluster_nodes`)
+/// exists and is visible to `current_user` in `current_schema()`.
+///
+/// Schema 56 (`page_public_links`) and schema 58 (`library_pins`) are gated
+/// separately by [`v56_schema_present`] and [`v58_schema_present`] so
+/// unexpanded N-1/N-2 databases report the exact rollout requirement.
+pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    let mut required: Vec<&str> = SPACE_TABLES
         .iter()
         .copied()
-        .filter(|table| !matches!(*table, "space_master_keys" | "space_next_wakeups"))
+        .filter(|table| !V56_TABLES.contains(table) && !V58_TABLES.contains(table))
         .collect();
+    required.push("cluster_nodes");
     Ok(existing_table_count(connection, &required).await? == required.len())
-}
-
-pub async fn v37_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    if existing_table_count(connection, &V37_TABLES).await? != V37_TABLES.len() {
-        return Ok(false);
-    }
-    let columns: [&str; V37_RUN_COLUMN_SCHEMA.len()] =
-        std::array::from_fn(|index| V37_RUN_COLUMN_SCHEMA[index].0);
-    Ok(existing_column_count(connection, "runs", &columns).await? == columns.len())
-}
-
-pub async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    // The File-scope table is a runtime read model: a Pod that starts without
-    // the owner URL cannot create it, so admission must refuse an old database
-    // and point the operator at `migrate-schema --expand`.
-    let tables: Vec<&str> = V38_TABLES
-        .into_iter()
-        .chain(V38_PROJECTION_TABLES)
-        .collect();
-    if existing_table_count(connection, &tables).await? != tables.len() {
-        return Ok(false);
-    }
-    let columns: [&str; V38_RUN_BASELINE_COLUMN_SCHEMA.len()] =
-        std::array::from_fn(|index| V38_RUN_BASELINE_COLUMN_SCHEMA[index].0);
-    if existing_column_count(connection, "runs", &columns).await? != columns.len() {
-        return Ok(false);
-    }
-    if !column_exists(connection, "standing_firings", "seq").await? {
-        return Ok(false);
-    }
-    column_exists(connection, "messages", "automation_json").await
-}
-
-pub async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    if existing_table_count(connection, &V40_TABLES).await? != V40_TABLES.len() {
-        return Ok(false);
-    }
-    Ok(existing_column_count(
-        connection,
-        "compute_usage_records",
-        &[
-            "space_id",
-            "id",
-            "idempotency_key",
-            "billing_scope",
-            "deployment_synced",
-        ],
-    )
-    .await?
-        == 5)
-}
-
-pub async fn v42_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    if existing_table_count(connection, &V42_TABLES).await? != V42_TABLES.len() {
-        return Ok(false);
-    }
-    Ok(existing_column_count(
-        connection,
-        "channel_connections",
-        &[
-            "space_id",
-            "id",
-            "user_id",
-            "channel_kind",
-            "poller_lease_until",
-        ],
-    )
-    .await?
-        == 5)
-}
-
-pub async fn v44_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    if existing_table_count(connection, &V44_TABLES).await? != V44_TABLES.len() {
-        return Ok(false);
-    }
-    Ok(existing_column_count(
-        connection,
-        "background_processes",
-        &[
-            "space_id",
-            "computer_id",
-            "session_id",
-            "owner_key",
-            "status",
-            "expires_at",
-        ],
-    )
-    .await?
-        == 6)
-}
-
-/// Returns whether the schema 45 Workspace archive ledger exists with its
-/// portable shape.
-pub async fn v45_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    if existing_table_count(connection, &V45_TABLES).await? != V45_TABLES.len() {
-        return Ok(false);
-    }
-    Ok(existing_column_count(
-        connection,
-        "computer_workspace_archives",
-        &[
-            "space_id",
-            "computer_id",
-            "state",
-            "last_awake_at",
-            "unassigned_since",
-            "archive_generation",
-            "object_key",
-            "sha256",
-            "bytes",
-            "updated_at",
-        ],
-    )
-    .await?
-        == 10)
-}
-
-/// Returns whether the schema 46 Cluster node compute pool column has its
-/// `NOT NULL DEFAULT 'default'` contract and its index keys `compute_pool`.
-pub async fn v46_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    let column: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 \
-                       FROM pg_catalog.pg_attribute a \
-                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                       JOIN pg_catalog.pg_attrdef d \
-                         ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
-                       WHERE n.nspname = current_schema() \
-                         AND c.relname = 'cluster_nodes' \
-                         AND c.relkind IN ('r', 'p', 'v', 'f') \
-                         AND a.attname = 'compute_pool' \
-                         AND a.attnum > 0 \
-                         AND NOT a.attisdropped \
-                         AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text' \
-                         AND a.attnotnull \
-                         AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) = '''default''::text' \
-                         AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                              OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    if !column {
-        return Ok(false);
-    }
-    sqlx::query_scalar(CLUSTER_COMPUTE_POOL_INDEX_PRESENT)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)
-}
-
-/// Checks whether the schema 48 `commands.created_at` column keeps its
-/// `BIGINT NOT NULL DEFAULT 0` contract.
-pub async fn v48_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 \
-                       FROM pg_catalog.pg_attribute a \
-                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                       JOIN pg_catalog.pg_attrdef d \
-                         ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
-                       WHERE n.nspname = current_schema() \
-                         AND c.relname = 'commands' \
-                         AND c.relkind IN ('r', 'p', 'v', 'f') \
-                         AND a.attname = 'created_at' \
-                         AND a.attnum > 0 \
-                         AND NOT a.attisdropped \
-                         AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'bigint' \
-                         AND a.attnotnull \
-                         AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) IN ('0', '0::bigint') \
-                         AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                              OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)
-}
-
-/// Checks whether the schema 49 additive columns (`run_actions.screenshot_generation`
-/// as nullable `BIGINT` and `messages.bot_id` as nullable `TEXT`) are present
-/// and accessible to the active role.
-pub async fn v49_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    let present_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) \
-         FROM pg_catalog.pg_attribute a \
-         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND c.relkind IN ('r', 'p', 'v', 'f') \
-           AND a.attnum > 0 \
-           AND NOT a.attisdropped \
-           AND NOT a.attnotnull \
-           AND ( \
-               (c.relname = 'run_actions' \
-                AND a.attname = 'screenshot_generation' \
-                AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'bigint') \
-               OR \
-               (c.relname = 'messages' \
-                AND a.attname = 'bot_id' \
-                AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text') \
-           ) \
-           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    Ok(present_count == 2)
-}
-
-/// Checks whether the schema 50 canonical tables (`memories`, `vault_requests`,
-/// `vault_uses`) and their key columns are present and accessible to the active role.
-pub async fn v50_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    if existing_table_count(connection, &V50_TABLES).await? != V50_TABLES.len() {
-        return Ok(false);
-    }
-    if existing_column_count(
-        connection,
-        "memories",
-        &["space_id", "memory_id", "bot_id", "seq", "superseded"],
-    )
-    .await?
-        != 5
-    {
-        return Ok(false);
-    }
-    if existing_column_count(
-        connection,
-        "vault_requests",
-        &[
-            "space_id",
-            "request_id",
-            "run_id",
-            "chat_id",
-            "bot_id",
-            "acting_id",
-            "call_index",
-            "call_id",
-            "seq",
-        ],
-    )
-    .await?
-        != 9
-    {
-        return Ok(false);
-    }
-    Ok(existing_column_count(
-        connection,
-        "vault_uses",
-        &["space_id", "entry_id", "computer_id"],
-    )
-    .await?
-        == 3)
-}
-
-/// Checks whether the 9 schema 51 Batch 1 core runtime entity tables and their
-/// key columns are present and accessible to the active role.
-pub async fn v51_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    if existing_table_count(connection, &V51_TABLES).await? != V51_TABLES.len() {
-        return Ok(false);
-    }
-    for (table, columns) in [
-        (
-            "bots",
-            &[
-                "space_id",
-                "bot_id",
-                "owner_id",
-                "name",
-                "computer_id",
-                "chat_id",
-            ][..],
-        ),
-        (
-            "computers",
-            &[
-                "space_id",
-                "computer_id",
-                "owner_id",
-                "kind",
-                "name",
-                "sharing",
-            ][..],
-        ),
-        (
-            "computer_grants",
-            &["space_id", "computer_id", "bot_id"][..],
-        ),
-        (
-            "chats",
-            &["space_id", "chat_id", "owner_id", "bot_id", "failed"][..],
-        ),
-        (
-            "groups",
-            &["space_id", "group_id", "owner_id", "name", "failed"][..],
-        ),
-        (
-            "group_members",
-            &[
-                "space_id",
-                "group_id",
-                "member_kind",
-                "member_id",
-                "role",
-                "ordinal",
-            ][..],
-        ),
-        (
-            "boards",
-            &[
-                "space_id",
-                "board_id",
-                "owner_id",
-                "name",
-                "standalone",
-                "failed",
-            ][..],
-        ),
-        (
-            "board_grants",
-            &[
-                "space_id",
-                "board_id",
-                "principal_kind",
-                "principal_id",
-                "role",
-                "ordinal",
-            ][..],
-        ),
-        (
-            "standing_works",
-            &[
-                "space_id",
-                "work_id",
-                "bot_id",
-                "conversation_id",
-                "creator_id",
-                "next_due",
-                "seq",
-            ][..],
-        ),
-    ] {
-        if existing_column_count(connection, table, columns).await? != columns.len() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Checks whether the 18 schema 52 Batch 2 canonical entity tables, their key
-/// columns, and the 3 additive `questions` columns are present and accessible
-/// to the active role.
-pub async fn v52_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    if existing_table_count(connection, &V52_TABLES).await? != V52_TABLES.len() {
-        return Ok(false);
-    }
-    for (table, columns) in [
-        (
-            "space_settings",
-            &[
-                "space_id",
-                "singleton",
-                "standing_work_paused",
-                "user_order_json",
-                "updated_seq",
-            ][..],
-        ),
-        (
-            "space_users",
-            &[
-                "space_id",
-                "user_id",
-                "display_name",
-                "role",
-                "authenticator",
-                "updated_seq",
-            ][..],
-        ),
-        (
-            "providers",
-            &["space_id", "provider_id", "protocol", "base_url", "scope"][..],
-        ),
-        (
-            "models",
-            &[
-                "space_id",
-                "model_id",
-                "provider_id",
-                "name",
-                "scope",
-                "is_default",
-            ][..],
-        ),
-        (
-            "approval_rules",
-            &[
-                "space_id", "rule_id", "bot_id", "user_id", "effect", "tool", "ordinal",
-            ][..],
-        ),
-        (
-            "skills",
-            &[
-                "space_id",
-                "skill_id",
-                "library",
-                "name",
-                "by_user_id",
-                "ordinal",
-            ][..],
-        ),
-        (
-            "mcps",
-            &[
-                "space_id",
-                "server_id",
-                "name",
-                "scope",
-                "by_user_id",
-                "ordinal",
-            ][..],
-        ),
-        (
-            "plugins",
-            &[
-                "space_id",
-                "plugin_id",
-                "name",
-                "digest",
-                "enabled",
-                "ordinal",
-            ][..],
-        ),
-        (
-            "vault_entries",
-            &[
-                "space_id",
-                "entry_id",
-                "owner_id",
-                "kind",
-                "name",
-                "ordinal",
-                "last_used_at",
-                "last_used_by_bot_id",
-            ][..],
-        ),
-        (
-            "user_preferences",
-            &[
-                "space_id",
-                "user_id",
-                "in_flight_mode",
-                "approval_mode",
-                "primary_bot_id",
-                "primary_bot_initialized",
-            ][..],
-        ),
-        (
-            "notification_mutes",
-            &["space_id", "user_id", "scope_json", "muted"][..],
-        ),
-        (
-            "first_use_consents",
-            &["space_id", "bot_id", "user_id", "computer_id"][..],
-        ),
-        (
-            "script_run_consents",
-            &["space_id", "bot_id", "user_id", "skill_id", "script"][..],
-        ),
-        (
-            "owner_computer_consents",
-            &["space_id", "owner_id", "computer_id"][..],
-        ),
-        (
-            "screen_generations",
-            &["space_id", "computer_id", "bot_key", "generation"][..],
-        ),
-        (
-            "screen_moves",
-            &["space_id", "bot_id", "from_computer_id"][..],
-        ),
-        (
-            "active_runs",
-            &[
-                "space_id",
-                "run_id",
-                "chat_id",
-                "bot_id",
-                "status",
-                "state_json",
-            ][..],
-        ),
-        (
-            "active_run_entries",
-            &["space_id", "run_id", "entry_kind", "entry_key", "data_json"][..],
-        ),
-    ] {
-        if existing_column_count(connection, table, columns).await? != columns.len() {
-            return Ok(false);
-        }
-    }
-    let question_columns: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) \
-         FROM pg_catalog.pg_attribute a \
-         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         LEFT JOIN pg_catalog.pg_attrdef d \
-           ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
-         WHERE n.nspname = current_schema() \
-           AND c.relname = 'questions' \
-           AND c.relkind IN ('r', 'p', 'v', 'f') \
-           AND a.attnum > 0 \
-           AND NOT a.attisdropped \
-           AND ( \
-               (a.attname = 'call_index' \
-                AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'integer' \
-                AND a.attnotnull \
-                AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) IN ('0', '0::integer')) \
-               OR \
-               (a.attname = 'answer_app_context_seq' \
-                AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'bigint' \
-                AND NOT a.attnotnull) \
-               OR \
-               (a.attname = 'answer_app_context_json' \
-                AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text' \
-                AND NOT a.attnotnull) \
-           ) \
-           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    Ok(question_columns == 3)
-}
-
-/// Checks for the additive schema 55 `messages.files_json` column.
-pub async fn v55_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    let present: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) \
-         FROM pg_catalog.pg_attribute a \
-         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND c.relname = 'messages' \
-           AND c.relkind IN ('r', 'p', 'v', 'f') \
-           AND a.attnum > 0 \
-           AND NOT a.attisdropped \
-           AND a.attname = 'files_json' \
-           AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text' \
-           AND NOT a.attnotnull \
-            AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    Ok(present == 1)
 }
 
 /// Creates the additive schema 58 `library_pins` preference table without
@@ -4644,8 +3330,8 @@ mod tests {
         V46_RUNS_SUBAGENT_PARENT_INDEX, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA,
     };
     use crate::schema::{
-        SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
-        V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES,
+        V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES,
+        V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES,
     };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -4671,39 +3357,10 @@ mod tests {
         );
     }
 
-    /// One isolated schema covers the fresh-baseline repair paths that used to
-    /// each initialize their own schema: the ready Task index, expanded Run
-    /// columns, the Message-cursor projection's forced RLS plus manifest
-    /// marker reset, and the Standing firing history column. The Standing
-    /// table is dropped last to prove a legacy partial schema stays partial.
-    #[tokio::test]
-    async fn postgres_fresh_baseline_repairs_are_fresh_expanded_and_legacy_guarded() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-
-        assert_task_ready_index_contract(&admin).await;
-        assert_expanded_run_columns_idempotently(&admin).await;
-        assert_v51_core_tables_rls_and_cursor_retirement(&admin).await;
-        assert_standing_firing_seq_contract(&admin).await;
-
-        runtime.close().await;
-        admin.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
-    }
-
-    /// One isolated schema covers the schema-version gating and expansion
-    /// paths that used to create separate schemas: the schema 46 compute-pool
-    /// contract on a fresh baseline, the schema 42 legacy Run-end upgrade, the
-    /// refusal of a schema missing expanded objects until the owner runs the
-    /// explicit expansion, and the schema 45 archive-ledger column probe. The
-    /// archive probe leaves the schema incomplete and therefore runs last.
+    /// One isolated schema verifies fresh-baseline RLS/retirement invariants
+    /// and confirms that an unexpanded oldest-supported baseline refuses
+    /// startup until `expand_space_in_tx` installs the missing v56/v57/v58
+    /// objects.
     #[tokio::test]
     async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines() {
         let Some(url) = crate::postgres::test_database_url() else {
@@ -4714,12 +3371,8 @@ mod tests {
             .await
             .unwrap();
 
-        assert_v46_cluster_compute_pool_contract(&runtime, &admin).await;
-        assert_v48_commands_created_at_contract(&runtime, &admin).await;
-        assert_v49_schema_contract(&runtime, &admin).await;
-        assert_legacy_run_end_taint_upgrade(&runtime, &admin).await;
+        assert_v51_core_tables_rls_and_cursor_retirement(&admin).await;
         assert_missing_expanded_objects_require_expand(&runtime, &admin).await;
-        assert_v45_archive_table_column_contract(&runtime, &admin).await;
 
         runtime.close().await;
         admin.close().await;
@@ -5175,407 +3828,6 @@ mod tests {
         }
     }
 
-    async fn assert_task_ready_index_contract(admin: &sqlx::PgPool) {
-        let mut connection = admin.acquire().await.unwrap();
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'tasks_group_ready'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(count, 1, "a fresh schema has the ready Task index");
-
-        sqlx::query("DROP INDEX tasks_group_ready")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        super::ensure_v38_schema(&mut connection).await.unwrap();
-        super::ensure_v38_schema(&mut connection).await.unwrap();
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'tasks_group_ready'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(
-            count, 1,
-            "an expanded current schema is repaired idempotently"
-        );
-
-        sqlx::query("DROP INDEX tasks_group_ready")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("DROP INDEX tasks_active_run")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("ALTER TABLE tasks DROP COLUMN active_run_id")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        super::ensure_v38_schema(&mut connection).await.unwrap();
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'tasks_group_ready'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(count, 0, "a legacy table has no active_run_id to index");
-
-        sqlx::query("ALTER TABLE tasks ADD COLUMN active_run_id TEXT")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        super::ensure_v38_schema(&mut connection).await.unwrap();
-        super::ensure_v38_schema(&mut connection).await.unwrap();
-        let definition: String = sqlx::query_scalar(
-            "SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'tasks_group_ready'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        let predicate = definition.to_ascii_uppercase();
-        assert!(predicate.contains("STATE = 'READY'"), "{definition}");
-        assert!(predicate.contains("ACTIVE_RUN_ID IS NULL"), "{definition}");
-        drop(connection);
-    }
-
-    async fn assert_v45_archive_table_column_contract(
-        runtime: &sqlx::PgPool,
-        admin: &sqlx::PgPool,
-    ) {
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(super::v45_tables_present(&mut connection).await.unwrap());
-        sqlx::query("ALTER TABLE computer_workspace_archives DROP COLUMN object_key")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v45_tables_present(&mut connection).await.unwrap(),
-            "a half-shaped archive ledger is not ready"
-        );
-        drop(connection);
-        let error = crate::postgres::verify_schema_versions(runtime)
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("migrate-schema --expand"),
-            "{error}"
-        );
-    }
-
-    async fn assert_v46_cluster_compute_pool_contract(
-        runtime: &sqlx::PgPool,
-        admin: &sqlx::PgPool,
-    ) {
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(super::v46_schema_present(&mut connection).await.unwrap());
-        sqlx::query("DROP INDEX cluster_nodes_compute_pool")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v46_schema_present(&mut connection).await.unwrap(),
-            "the compute pool index is part of schema 46"
-        );
-        super::ensure_cluster_schema(&mut connection).await.unwrap();
-        assert!(super::v46_schema_present(&mut connection).await.unwrap());
-        sqlx::query("DROP INDEX cluster_nodes_compute_pool")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        // The right index name over the wrong key must not satisfy schema 46.
-        sqlx::query("CREATE INDEX cluster_nodes_compute_pool ON cluster_nodes(pod_addr)")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v46_schema_present(&mut connection).await.unwrap(),
-            "a compute pool index on the wrong column must fail the v46 probe"
-        );
-        super::ensure_cluster_schema(&mut connection).await.unwrap();
-        assert!(super::v46_schema_present(&mut connection).await.unwrap());
-        let index_column: String = sqlx::query_scalar(
-            "SELECT a.attname FROM pg_catalog.pg_index i \
-             JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid \
-             JOIN pg_catalog.pg_class tbl ON tbl.oid = i.indrelid \
-             JOIN pg_catalog.pg_namespace n ON n.oid = tbl.relnamespace \
-             JOIN pg_catalog.pg_attribute a \
-               ON a.attrelid = tbl.oid AND a.attnum = i.indkey[0] \
-             WHERE n.nspname = current_schema() \
-               AND idx.relname = 'cluster_nodes_compute_pool'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(index_column, "compute_pool");
-        sqlx::query("ALTER TABLE cluster_nodes ALTER COLUMN compute_pool DROP DEFAULT")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v46_schema_present(&mut connection).await.unwrap(),
-            "a compute pool column without DEFAULT 'default' must fail the v46 probe"
-        );
-        super::ensure_cluster_schema(&mut connection).await.unwrap();
-        assert!(super::v46_schema_present(&mut connection).await.unwrap());
-        sqlx::query("ALTER TABLE cluster_nodes ALTER COLUMN compute_pool DROP NOT NULL")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v46_schema_present(&mut connection).await.unwrap(),
-            "a nullable compute pool column must fail the v46 probe"
-        );
-        super::ensure_cluster_schema(&mut connection).await.unwrap();
-        assert!(super::v46_schema_present(&mut connection).await.unwrap());
-        sqlx::query("DROP INDEX cluster_nodes_compute_pool")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN compute_pool")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v46_schema_present(&mut connection).await.unwrap(),
-            "the compute pool column is part of schema 46"
-        );
-        drop(connection);
-        let error = crate::postgres::verify_schema_versions(runtime)
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("migrate-schema --expand"),
-            "{error}"
-        );
-        let mut connection = admin.acquire().await.unwrap();
-        super::ensure_cluster_schema(&mut connection).await.unwrap();
-        assert!(super::v46_schema_present(&mut connection).await.unwrap());
-        drop(connection);
-        crate::postgres::verify_schema_versions(runtime)
-            .await
-            .unwrap();
-    }
-
-    async fn assert_v48_commands_created_at_contract(runtime: &sqlx::PgPool, admin: &sqlx::PgPool) {
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(super::v48_schema_present(&mut connection).await.unwrap());
-        sqlx::query("ALTER TABLE commands ALTER COLUMN created_at DROP DEFAULT")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v48_schema_present(&mut connection).await.unwrap(),
-            "commands.created_at without DEFAULT 0 must fail the v48 probe"
-        );
-        sqlx::query("ALTER TABLE commands ALTER COLUMN created_at SET DEFAULT 0")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(super::v48_schema_present(&mut connection).await.unwrap());
-        sqlx::query("ALTER TABLE commands ALTER COLUMN created_at DROP NOT NULL")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v48_schema_present(&mut connection).await.unwrap(),
-            "nullable commands.created_at must fail the v48 probe"
-        );
-        sqlx::query("ALTER TABLE commands ALTER COLUMN created_at SET NOT NULL")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("DROP INDEX IF EXISTS commands_created_at")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("ALTER TABLE commands DROP COLUMN created_at")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v48_schema_present(&mut connection).await.unwrap(),
-            "missing commands.created_at must fail the v48 probe"
-        );
-        drop(connection);
-        let error = crate::postgres::verify_schema_versions(runtime)
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("migrate-schema --expand"),
-            "{error}"
-        );
-        let mut connection = admin.acquire().await.unwrap();
-        super::ensure_v48_schema(&mut connection).await.unwrap();
-        assert!(super::v48_schema_present(&mut connection).await.unwrap());
-        super::ensure_concurrent_space_indexes(&mut connection)
-            .await
-            .unwrap();
-        drop(connection);
-        crate::postgres::verify_schema_versions(runtime)
-            .await
-            .unwrap();
-    }
-
-    async fn assert_v49_schema_contract(runtime: &sqlx::PgPool, admin: &sqlx::PgPool) {
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(super::v49_schema_present(&mut connection).await.unwrap());
-
-        // Dropping either v49 column fails `v49_schema_present` and startup verification.
-        sqlx::query("DROP INDEX IF EXISTS standing_firings_admitted")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("ALTER TABLE run_actions DROP COLUMN screenshot_generation")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v49_schema_present(&mut connection).await.unwrap(),
-            "missing run_actions.screenshot_generation must fail the v49 probe"
-        );
-        drop(connection);
-        let error = crate::postgres::verify_schema_versions(runtime)
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("migrate-schema --expand"),
-            "{error}"
-        );
-
-        let mut connection = admin.acquire().await.unwrap();
-        super::ensure_v49_schema(&mut connection).await.unwrap();
-        assert!(super::v49_schema_present(&mut connection).await.unwrap());
-
-        sqlx::query("ALTER TABLE messages DROP COLUMN bot_id")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        assert!(
-            !super::v49_schema_present(&mut connection).await.unwrap(),
-            "missing messages.bot_id must fail the v49 probe"
-        );
-        super::ensure_v49_schema(&mut connection).await.unwrap();
-        assert!(super::v49_schema_present(&mut connection).await.unwrap());
-        super::ensure_concurrent_space_indexes(&mut connection)
-            .await
-            .unwrap();
-
-        // Backfill works across multiple Spaces under FORCE ROW LEVEL SECURITY
-        // while keeping User messages NULL and ignoring malformed JSON safely.
-        let space_a = neha::id::Id::new();
-        let space_b = neha::id::Id::new();
-        for (space, msg_prefix) in [(space_a, "a"), (space_b, "b")] {
-            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 3)")
-                .bind(*space.as_uuid())
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-            sqlx::query("SELECT set_config('neha.space_id', $1, false)")
-                .bind(space.to_string())
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO messages \
-                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
-                  runs_json, mentions_json, all_bots, compacted, bot_id) \
-                 VALUES ($1, $2, 'chat', '{\"kind\":\"bot\",\"id\":\"bot-x\"}', 'hi', 'hi', 1, 1, '[]', '[]', 0, 0, NULL), \
-                        ($1, $3, 'chat', '{\"kind\":\"user\",\"id\":\"user-x\"}', 'yo', 'yo', 2, 2, '[]', '[]', 0, 0, NULL), \
-                        ($1, $4, 'chat', '{bad-json', 'bad', 'bad', 3, 3, '[]', '[]', 0, 0, NULL)",
-            )
-            .bind(*space.as_uuid())
-            .bind(format!("{msg_prefix}-bot"))
-            .bind(format!("{msg_prefix}-user"))
-            .bind(format!("{msg_prefix}-bad"))
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        }
-        sqlx::query("RESET neha.space_id")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        let updated = super::backfill_message_bot_ids(&mut connection)
-            .await
-            .unwrap();
-        assert_eq!(updated, 2, "must backfill one Bot row per Space");
-        assert_eq!(
-            super::backfill_message_bot_ids(&mut connection)
-                .await
-                .unwrap(),
-            0,
-            "second backfill pass must be a no-op"
-        );
-        for (space, msg_prefix) in [(space_a, "a"), (space_b, "b")] {
-            sqlx::query("SELECT set_config('neha.space_id', $1, false)")
-                .bind(space.to_string())
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-            let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-                "SELECT message_id, bot_id FROM messages WHERE space_id = $1 ORDER BY seq",
-            )
-            .bind(*space.as_uuid())
-            .fetch_all(&mut *connection)
-            .await
-            .unwrap();
-            assert_eq!(
-                rows,
-                vec![
-                    (format!("{msg_prefix}-bot"), Some("bot-x".to_owned())),
-                    (format!("{msg_prefix}-user"), None),
-                    (format!("{msg_prefix}-bad"), None),
-                ]
-            );
-            sqlx::query("DELETE FROM messages WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-            sqlx::query("DELETE FROM space_cursors WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-        }
-        sqlx::query("RESET neha.space_id")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-
-        // Retired `proj_runs_standing_seq` is dropped concurrently by contract.
-        sqlx::query(
-            "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
-             ON runs(space_id, standing_work_id, seq DESC)",
-        )
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        super::drop_retired_concurrent_space_indexes(&mut connection)
-            .await
-            .unwrap();
-        let retired_exists: bool =
-            sqlx::query_scalar("SELECT to_regclass('proj_runs_standing_seq') IS NOT NULL")
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-        assert!(
-            !retired_exists,
-            "retired proj_runs_standing_seq must be dropped concurrently"
-        );
-        drop(connection);
-        crate::postgres::verify_schema_versions(runtime)
-            .await
-            .unwrap();
-    }
-
     async fn assert_missing_expanded_objects_require_expand(
         runtime: &sqlx::PgPool,
         admin: &sqlx::PgPool,
@@ -5587,46 +3839,11 @@ mod tests {
             .execute(&mut *connection)
             .await
             .unwrap();
-        for column in [
-            "delivered",
-            "result",
-            "input",
-            "subagent_parent",
-            "subagent_title",
-            "subagent",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE runs DROP COLUMN IF EXISTS {column}"
-            )))
+        sqlx::query("ALTER TABLE runs DROP COLUMN IF EXISTS finished_at")
             .execute(&mut *connection)
             .await
             .unwrap();
-        }
-        for table in V38_TABLES {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-        }
-        for table in V40_TABLES {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-        }
-        for table in V42_TABLES {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-        }
-        for table in V44_TABLES {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
-                .execute(&mut *connection)
-                .await
-                .unwrap();
-        }
-        for table in V45_TABLES {
+        for table in V56_TABLES.into_iter().chain(V58_TABLES) {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&mut *connection)
                 .await
@@ -5650,31 +3867,18 @@ mod tests {
             "{error}"
         );
         let mut connection = admin.acquire().await.unwrap();
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = 'runs' \
-             AND column_name = ANY($1)",
-        )
-        .bind(vec![
-            "subagent",
-            "subagent_title",
-            "subagent_parent",
-            "input",
-            "result",
-            "delivered",
-        ])
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(count, 0, "startup must not add missing expanded columns");
-        for table in V38_TABLES {
-            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-                .bind(table)
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-            assert!(!present, "startup must not add missing schema 38 tables");
-        }
+        assert!(
+            !super::v56_schema_present(&mut connection).await.unwrap(),
+            "startup must not add missing schema 56 table"
+        );
+        assert!(
+            !super::v57_schema_present(&mut connection).await.unwrap(),
+            "startup must not add missing schema 57 column"
+        );
+        assert!(
+            !super::v58_schema_present(&mut connection).await.unwrap(),
+            "startup must not add missing schema 58 table"
+        );
 
         // The explicit owner-side expand remains the repair path. It must not
         // consult the startup presence gate that just refused this database.
@@ -5683,311 +3887,9 @@ mod tests {
         super::initialize(admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
         assert_search_indexes(&mut connection).await;
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM information_schema.columns              WHERE table_schema = current_schema() AND table_name = 'runs'              AND column_name = ANY($1)",
-        )
-        .bind(vec![
-            "subagent",
-            "subagent_title",
-            "subagent_parent",
-            "input",
-            "result",
-            "delivered",
-        ])
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(count, 6);
-        for table in V38_TABLES
-            .into_iter()
-            .chain(V38_PROJECTION_TABLES)
-            .chain(V40_TABLES)
-            .chain(V42_TABLES)
-            .chain(V44_TABLES)
-            .chain(V45_TABLES)
-        {
-            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-                .bind(table)
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-            assert!(present, "expand did not create {table}");
-        }
-    }
-
-    async fn assert_expanded_run_columns_idempotently(admin: &sqlx::PgPool) {
-        use sqlx::Connection as _;
-
-        let mut connection = admin.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
-        for column in [
-            "standing_manual",
-            "standing_generation",
-            "standing_interval",
-            "standing_command",
-            "delivered",
-            "result",
-            "input",
-            "subagent_parent",
-            "subagent_title",
-            "subagent",
-            "tainted",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE runs DROP COLUMN IF EXISTS {column}"
-            )))
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        }
-
-        super::ensure_v37_schema(&mut transaction).await.unwrap();
-        super::ensure_v38_schema(&mut transaction).await.unwrap();
-        super::ensure_v38_schema(&mut transaction).await.unwrap();
-
-        for column in [
-            "subagent",
-            "subagent_title",
-            "subagent_parent",
-            "input",
-            "result",
-        ] {
-            let (data_type, nullable, default): (String, String, Option<String>) = sqlx::query_as(
-                "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
-                 WHERE table_schema = current_schema() AND table_name = 'runs' \
-                 AND column_name = $1",
-            )
-            .bind(column)
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap();
-            assert_eq!(data_type, "text");
-            assert_eq!(nullable, "YES");
-            assert_eq!(default, None);
-        }
-        let (data_type, nullable, default): (String, String, Option<String>) = sqlx::query_as(
-            "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = 'runs' \
-             AND column_name = 'delivered'",
-        )
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap();
-        assert_eq!(data_type, "integer");
-        assert_eq!(nullable, "NO");
-        assert_eq!(default.as_deref(), Some("0"));
-        for (column, data_type, nullable, default) in [
-            ("standing_command", "text", "YES", None),
-            ("standing_interval", "bigint", "YES", None),
-            ("standing_generation", "bigint", "YES", None),
-            ("standing_manual", "integer", "NO", Some("0")),
-            ("tainted", "integer", "YES", None),
-        ] {
-            let shape: (String, String, Option<String>) = sqlx::query_as(
-                "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
-                 WHERE table_schema = current_schema() AND table_name = 'runs' \
-                 AND column_name = $1",
-            )
-            .bind(column)
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap();
-            assert_eq!(
-                shape,
-                (
-                    data_type.to_owned(),
-                    nullable.to_owned(),
-                    default.map(str::to_owned)
-                )
-            );
-        }
-        let baseline_indexes: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_indexes \
-             WHERE schemaname = current_schema() \
-               AND indexname = 'runs_standing_baseline'",
-        )
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap();
-        assert_eq!(baseline_indexes, 1);
-        let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
-        transaction.commit().await.unwrap();
-        drop(connection);
-    }
-
-    async fn assert_legacy_run_end_taint_upgrade(runtime: &sqlx::PgPool, admin: &sqlx::PgPool) {
-        use sqlx::Connection as _;
-
-        let mut connection = admin.acquire().await.unwrap();
-        // Simulate the previous baseline: no taint column yet.
-        sqlx::query("ALTER TABLE runs DROP COLUMN tainted")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        // A Run ended before the column existed.
-        let space = neha::id::Id::new();
-        {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(runtime, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO runs (\
-                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
-                 quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
-                 usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-                 steps_json, plan_json\
-                 ) VALUES ($1, 'run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
-                 'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]')",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-
-        let mut transaction = connection.begin().await.unwrap();
-        super::upgrade_space_tables_in_tx(&mut transaction)
-            .await
-            .unwrap();
-        // A second expand is idempotent.
-        super::upgrade_space_tables_in_tx(&mut transaction)
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-
-        let shape: (String, String, Option<String>) = sqlx::query_as(
-            "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = 'runs' \
-               AND column_name = 'tainted'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(shape, ("integer".to_owned(), "YES".to_owned(), None));
-        let tainted: Option<i32> = {
-            let mut tx = crate::db::ScopedPgTx::begin_read(runtime, space)
-                .await
-                .unwrap();
-            let value = sqlx::query_scalar(
-                "SELECT tainted FROM runs WHERE space_id = $1 AND run_id = 'run'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-            value
-        };
-        assert_eq!(
-            tainted, None,
-            "an end written before the column existed fails closed to tainted"
-        );
-        let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap();
-        assert_eq!(
-            version, 42,
-            "an existing baseline keeps its physical version"
-        );
-    }
-
-    async fn assert_standing_firing_seq_contract(admin: &sqlx::PgPool) {
-        use sqlx::Connection as _;
-
-        let mut connection = admin.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
-        async fn shape(
-            connection: &mut sqlx::postgres::PgConnection,
-        ) -> (String, String, Option<String>) {
-            sqlx::query_as::<_, (String, String, Option<String>)>(
-                "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
-                 WHERE table_schema = current_schema() AND table_name = 'standing_firings' \
-                 AND column_name = 'seq'",
-            )
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap()
-        }
-        assert_eq!(
-            shape(&mut transaction).await,
-            ("bigint".to_owned(), "YES".to_owned(), None)
-        );
-        let space = neha::id::Id::new();
-        sqlx::query(
-            "INSERT INTO standing_firings \
-             (space_id, work_id, scheduled_at, fired_at, outcome_json) \
-             VALUES ($1, 'work', 1, 0, '{\"kind\":\"skipped\",\"reason\":\"paused\"}')",
-        )
-        .bind(*space.as_uuid())
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
-        let before: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
-                .fetch_one(&mut *transaction)
-                .await
-                .unwrap();
-        sqlx::query("ALTER TABLE standing_firings DROP COLUMN seq")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        assert!(!super::v38_tables_present(&mut transaction).await.unwrap());
-
-        super::ensure_v38_schema(&mut transaction).await.unwrap();
-        super::ensure_v38_schema(&mut transaction).await.unwrap();
-        assert!(super::v38_tables_present(&mut transaction).await.unwrap());
-
-        sqlx::query("ALTER TABLE messages DROP COLUMN automation_json")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        assert!(!super::v38_tables_present(&mut transaction).await.unwrap());
-        super::ensure_v38_schema(&mut transaction).await.unwrap();
-        assert!(super::v38_tables_present(&mut transaction).await.unwrap());
-
-        assert_eq!(
-            shape(&mut transaction).await,
-            ("bigint".to_owned(), "YES".to_owned(), None)
-        );
-        let legacy_seq: Option<i64> = sqlx::query_scalar(
-            "SELECT seq FROM standing_firings WHERE space_id = $1 AND work_id = 'work'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap();
-        assert_eq!(legacy_seq, None);
-        let after: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
-                .fetch_one(&mut *transaction)
-                .await
-                .unwrap();
-        assert_eq!(after, before);
-        assert_eq!(after.0, SCHEMA_VERSION);
-
-        sqlx::query("DROP TABLE standing_firings")
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        super::ensure_v38_schema(&mut transaction).await.unwrap();
-        let present: bool =
-            sqlx::query_scalar("SELECT to_regclass('standing_firings') IS NOT NULL")
-                .fetch_one(&mut *transaction)
-                .await
-                .unwrap();
-        assert!(!present, "a legacy partial schema stays partial");
-        transaction.commit().await.unwrap();
-        drop(connection);
+        assert!(super::v56_schema_present(&mut connection).await.unwrap());
+        assert!(super::v57_schema_present(&mut connection).await.unwrap());
+        assert!(super::v58_schema_present(&mut connection).await.unwrap());
     }
 
     async fn assert_v51_core_tables_rls_and_cursor_retirement(admin: &sqlx::PgPool) {
@@ -6024,7 +3926,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_owner_expand_preserves_v2_markers_and_clears_only_v3() {
+    async fn postgres_non_superuser_owner_backfills_run_finished_at() {
         use sqlx::Connection as _;
         use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 
@@ -6072,186 +3974,19 @@ mod tests {
             .unwrap();
         crate::postgres::initialize(&owner).await.unwrap();
 
-        let v2 = neha::id::Id::new();
-        let v3 = neha::id::Id::new();
-        for (space, manifest) in [(v2, "2"), (v3, "3")] {
-            // The old writer gates an append on projection_seq matching its
-            // last_seq, so the fixture models a serving Space.
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
-                .await
-                .unwrap();
-            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 1)")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO meta (space_id, key, value) VALUES \
-                 ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', $2), \
-                 ($1, 'max_authority_kind_version', '36')",
-            )
-            .bind(*space.as_uuid())
-            .bind(manifest)
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-        sqlx::query("DROP TABLE file_scopes")
-            .execute(&owner)
-            .await
-            .unwrap();
-
-        // A failed expansion rolls marker cleanup and DDL back together.
-        let mut connection = owner.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
-        super::ensure_v38_schema(&mut transaction).await.unwrap();
-        assert!(
-            sqlx::query_scalar::<_, bool>("SELECT to_regclass('file_scopes') IS NOT NULL",)
-                .fetch_one(&mut *transaction)
-                .await
-                .unwrap(),
-            "the expansion transaction created the table"
-        );
-        transaction.rollback().await.unwrap();
-        drop(connection);
-        let present: bool = sqlx::query_scalar("SELECT to_regclass('file_scopes') IS NOT NULL")
-            .fetch_one(&owner)
-            .await
-            .unwrap();
-        assert!(!present, "the rolled-back expansion left no table");
-        for space in [v2, v3] {
-            let markers: i64 = {
-                let mut tx = crate::db::ScopedPgTx::begin_read(&owner, space)
-                    .await
-                    .unwrap();
-                sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-                )
-                .bind(*space.as_uuid())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap()
-            };
-            assert_eq!(markers, 1, "the rollback kept every marker");
-        }
-
-        // A committed expansion keeps version 2 for a live old writer and
-        // clears the version 3 marker that cannot certify the missing table.
-        crate::postgres::initialize(&owner).await.unwrap();
-        {
-            let mut tx = crate::db::ScopedPgTx::begin_read(&owner, v2).await.unwrap();
-            let v2_markers: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
-                    .bind(*v2.as_uuid())
-                    .fetch_one(tx.conn_mut())
-                    .await
-                    .unwrap();
-            assert_eq!(v2_markers, 3, "the version 2 triple must survive");
-            let manifest: String = sqlx::query_scalar(
-                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-            )
-            .bind(*v2.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(manifest, "2");
-            // That is exactly the old writer's append gate: the cursor marker is
-            // still present and matches its last cursor.
-            let (cursor, last): (String, i64) = sqlx::query_as(
-                "SELECT m.value AS cursor, c.last_seq AS last FROM meta m \
-                 JOIN space_cursors c ON c.space_id = m.space_id \
-                 WHERE m.space_id = $1 AND m.key = 'projection_seq'",
-            )
-            .bind(*v2.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(cursor, last.to_string(), "the old writer gate would pass");
-            let expected = neha::seq::Seq::from_i64(last).unwrap();
-            assert!(
-                crate::projection::validate_legacy_append_marker(Some(&cursor), expected).is_ok()
-            );
-            assert!(
-                crate::projection::validate_append_marker(Some(&cursor), Some("2"), expected)
-                    .is_err()
-            );
-        }
-        let v3_markers: i64 = {
-            let mut tx = crate::db::ScopedPgTx::begin_read(&owner, v3).await.unwrap();
-            sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
-                .bind(*v3.as_uuid())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap()
-        };
-        assert_eq!(v3_markers, 0, "the stale version 3 marker must be cleared");
-        let residual_policy: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_policies \
-             WHERE schemaname = $1 AND policyname = 'neha_projection_marker_reset'",
-        )
-        .bind(&schema)
-        .fetch_one(&owner)
-        .await
-        .unwrap();
-        assert_eq!(residual_policy, 0, "the temporary policy must be dropped");
-        let present: bool = sqlx::query_scalar("SELECT to_regclass('file_scopes') IS NOT NULL")
-            .fetch_one(&owner)
-            .await
-            .unwrap();
-        assert!(present, "the owner expansion created the table");
-
-        // Verify `backfill_message_bot_ids` enumerates Spaces and backfills
-        // `messages.bot_id` as a `NOSUPERUSER NOBYPASSRLS` table owner
-        // without leaving any temporary RLS policy behind.
-        for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO messages \
-                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
-                  runs_json, mentions_json, all_bots, compacted, bot_id) \
-                 VALUES ($1, $2, 'chat', '{\"kind\":\"bot\",\"id\":\"bot-owner\"}', 'hi', 'hi', 1, 1, '[]', '[]', 0, 0, NULL), \
-                        ($1, $3, 'chat', '{\"kind\":\"user\",\"id\":\"user-owner\"}', 'yo', 'yo', 2, 2, '[]', '[]', 0, 0, NULL), \
-                        ($1, $4, 'chat', '{bad-json', 'bad', 'bad', 3, 3, '[]', '[]', 0, 0, NULL)",
-            )
-            .bind(*space.as_uuid())
-            .bind(format!("{prefix}-bot"))
-            .bind(format!("{prefix}-user"))
-            .bind(format!("{prefix}-bad"))
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-        let mut owner_conn = owner.acquire().await.unwrap();
-        let backfilled = super::backfill_message_bot_ids(&mut owner_conn)
-            .await
-            .unwrap();
-        assert_eq!(
-            backfilled, 2,
-            "NOSUPERUSER NOBYPASSRLS table owner must backfill Bot rows across Spaces"
-        );
-        let residual_backfill_policy: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_policies \
-             WHERE schemaname = $1 AND policyname = 'neha_backfill_space_list'",
-        )
-        .bind(&schema)
-        .fetch_one(&mut *owner_conn)
-        .await
-        .unwrap();
-        assert_eq!(
-            residual_backfill_policy, 0,
-            "temporary space_cursors policy must roll back cleanly"
-        );
-
+        let space_a = neha::id::Id::new();
+        let space_b = neha::id::Id::new();
         // Verify `backfill_run_finished_at` backfills unpruned terminal Runs,
         // skips pruned terminal Runs (without stalling) and active Runs, and
         // leaves no temporary RLS policy behind as a `NOSUPERUSER NOBYPASSRLS`
         // table owner.
-        for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
+        for (space, prefix) in [(space_a, "a"), (space_b, "b")] {
             let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 10)")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
                 .await
                 .unwrap();
             sqlx::query(
@@ -6287,6 +4022,7 @@ mod tests {
             }
             tx.commit().await.unwrap();
         }
+        let mut owner_conn = owner.acquire().await.unwrap();
         let runs_backfilled = super::backfill_run_finished_at(&mut owner_conn)
             .await
             .unwrap();
@@ -6301,7 +4037,7 @@ mod tests {
             0,
             "second backfill_run_finished_at pass must be a clean no-op even with pruned Runs"
         );
-        for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
+        for (space, prefix) in [(space_a, "a"), (space_b, "b")] {
             let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
                 .await
                 .unwrap();
@@ -6347,26 +4083,6 @@ mod tests {
             "temporary space_cursors policy must roll back cleanly after backfill_run_finished_at"
         );
         drop(owner_conn);
-        for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
-            let mut tx = crate::db::ScopedPgTx::begin_read(&owner, space)
-                .await
-                .unwrap();
-            let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-                "SELECT message_id, bot_id FROM messages WHERE space_id = $1 ORDER BY seq",
-            )
-            .bind(*space.as_uuid())
-            .fetch_all(tx.conn_mut())
-            .await
-            .unwrap();
-            assert_eq!(
-                rows,
-                vec![
-                    (format!("{prefix}-bot"), Some("bot-owner".to_owned())),
-                    (format!("{prefix}-user"), None),
-                    (format!("{prefix}-bad"), None),
-                ]
-            );
-        }
         owner.close().await;
         drop(superuser);
         let mut cleanup = PgConnection::connect(&url).await.unwrap();
@@ -6540,62 +4256,7 @@ mod tests {
     }
 
     #[test]
-    fn v54_table_specs_match_renames_and_clean_ddl_exactly() {
-        use std::collections::BTreeSet;
-
-        use super::super::v54_rename::{V54_CLEAN_TABLES, V54_LEGACY_TABLES, V54_TABLES};
-        use crate::schema::V54_TABLE_RENAMES;
-
-        let ddl_statements: Vec<&str> = super::V37_TABLE_STATEMENTS
-            .into_iter()
-            .chain(std::iter::once(super::V38_FILE_SCOPES_TABLE))
-            .collect();
-        let parsed_tables = postgres_tables(&ddl_statements);
-        assert_eq!(V54_TABLES.len(), V54_TABLE_RENAMES.len());
-        for (index, spec) in V54_TABLES.iter().enumerate() {
-            assert_eq!(
-                (spec.legacy, spec.clean),
-                V54_TABLE_RENAMES[index],
-                "V54_TABLES[{index}] must match V54_TABLE_RENAMES[{index}]"
-            );
-            assert_eq!(V54_LEGACY_TABLES[index], spec.legacy);
-            assert_eq!(V54_CLEAN_TABLES[index], spec.clean);
-            let shape = parsed_tables
-                .get(spec.clean)
-                .unwrap_or_else(|| panic!("missing clean DDL for {}", spec.clean));
-            let expected_cols: BTreeSet<&str> = shape
-                .columns
-                .keys()
-                .map(String::as_str)
-                .filter(|column| {
-                    !(*column == "files_json" && spec.clean == "messages")
-                        && !(*column == "finished_at" && spec.clean == "runs")
-                })
-                .collect();
-            let spec_cols: BTreeSet<&str> = spec.clean_columns.iter().copied().collect();
-            assert_eq!(
-                spec_cols, expected_cols,
-                "V54_TABLES[{}].clean_columns drifted from DDL",
-                spec.clean
-            );
-            assert_eq!(
-                spec.clean_columns.len(),
-                expected_cols.len(),
-                "duplicate column in V54_TABLES[{}].clean_columns",
-                spec.clean
-            );
-            let mut expected_pk = vec!["space_id"];
-            expected_pk.extend(spec.pk.non_space_columns());
-            assert_eq!(
-                shape.key, expected_pk,
-                "V54_TABLES[{}].pk drifted from DDL",
-                spec.clean
-            );
-        }
-        assert!(
-            !parsed_tables["runs"].columns.contains_key("actions_json"),
-            "runs DDL must not carry retired actions_json"
-        );
+    fn clean_table_btree_indexes_are_present_in_fresh_baseline() {
         // Every B-tree index in CLEAN_TABLE_BTREE_INDEXES must also appear in
         // FRESH_BASELINE_SQL so fresh baselines and expanded databases stay identical.
         for spec in super::CLEAN_TABLE_BTREE_INDEXES {
