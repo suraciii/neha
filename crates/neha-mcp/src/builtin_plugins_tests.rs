@@ -739,6 +739,114 @@ impl AttachmentFixture {
         let recorded = fs::read_to_string(&self.download_args).ok();
         (output, recorded)
     }
+
+    /// Runs `mail-read.ps1 attachments msg-42` over every listing in one
+    /// PowerShell process, amortizing .NET / PowerShell cold start across all
+    /// cases while still invoking the unmodified script end-to-end.
+    fn run_pwsh_batch(
+        &self,
+        pwsh: &std::path::Path,
+        script: &std::path::Path,
+        payloads: &[String],
+    ) -> Vec<(i64, String, Option<String>)> {
+        use std::process::Command;
+
+        let cases_dir = self.temp.path().join("cases");
+        fs::create_dir_all(&cases_dir).unwrap();
+        let mut case_paths = Vec::with_capacity(payloads.len());
+        for (index, payload) in payloads.iter().enumerate() {
+            let path = cases_dir.join(format!("case-{index:02}.json"));
+            fs::write(&path, payload).unwrap();
+            case_paths.push(path.to_string_lossy().into_owned());
+        }
+        let manifest_path = self.temp.path().join("cases.json");
+        let results_path = self.temp.path().join("results.json");
+        let driver_path = self.temp.path().join("driver.ps1");
+        fs::write(&manifest_path, serde_json::to_string(&case_paths).unwrap()).unwrap();
+        fs::write(
+            &driver_path,
+            r#"param([string]$ScriptPath, [string]$ManifestPath, [string]$ResultsPath)
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$cases = @(ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($ManifestPath, $utf8)))
+$results = New-Object System.Collections.Generic.List[object]
+$origOut = [Console]::Out
+$origErr = [Console]::Error
+foreach ($casePath in $cases) {
+    if (Test-Path -LiteralPath $env:STUB_DOWNLOAD_ARGS) {
+        Remove-Item -LiteralPath $env:STUB_DOWNLOAD_ARGS -Force
+    }
+    $env:STUB_LIST_FILE = $casePath
+    $global:LASTEXITCODE = 0
+    $outWriter = New-Object System.IO.StringWriter
+    $errWriter = New-Object System.IO.StringWriter
+    $code = 0
+    try {
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        & $ScriptPath 'attachments' 'msg-42'
+        $code = $global:LASTEXITCODE
+    } catch {
+        $code = 1
+        $errWriter.WriteLine($_.Exception.Message)
+    } finally {
+        [Console]::SetOut($origOut)
+        [Console]::SetError($origErr)
+    }
+    $recorded = $null
+    if (Test-Path -LiteralPath $env:STUB_DOWNLOAD_ARGS) {
+        $recorded = [System.IO.File]::ReadAllText($env:STUB_DOWNLOAD_ARGS, $utf8)
+    }
+    [void]$results.Add([pscustomobject]@{
+        exit_code = [int]$code
+        stderr    = $errWriter.ToString()
+        recorded  = $recorded
+    })
+}
+$json = ConvertTo-Json -InputObject @($results) -Depth 4 -Compress
+[System.IO.File]::WriteAllText($ResultsPath, $json, $utf8)
+exit 0
+"#,
+        )
+        .unwrap();
+
+        let output = Command::new(pwsh)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
+            .arg(&driver_path)
+            .arg(script)
+            .arg(&manifest_path)
+            .arg(&results_path)
+            .current_dir(&self.work_dir)
+            .env("PATH", &self.path_env)
+            .env("TMPDIR", &self.tmp_dir)
+            .env("HOME", &self.home_dir)
+            .env("XDG_CACHE_HOME", &self.home_dir)
+            .env("XDG_CONFIG_HOME", &self.home_dir)
+            .env("XDG_DATA_HOME", &self.home_dir)
+            .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
+            .env("POWERSHELL_UPDATECHECK", "Off")
+            .env("STUB_DOWNLOAD_ARGS", &self.download_args)
+            .output()
+            .expect("run the PowerShell attachment batch");
+        assert!(
+            output.status.success(),
+            "PowerShell batch driver failed: stdout={}, stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let raw = fs::read_to_string(&results_path).expect("read PowerShell batch results");
+        let parsed: Vec<Value> = serde_json::from_str(&raw).expect("parse batch results JSON");
+        assert_eq!(parsed.len(), payloads.len());
+        parsed
+            .into_iter()
+            .map(|entry| {
+                let exit_code = entry["exit_code"].as_i64().expect("integer exit_code");
+                let stderr = entry["stderr"].as_str().unwrap_or_default().to_owned();
+                let recorded = entry["recorded"].as_str().map(ToOwned::to_owned);
+                (exit_code, stderr, recorded)
+            })
+            .collect()
+    }
 }
 
 /// The first PowerShell on `PATH`, when the runner has one.
@@ -782,60 +890,11 @@ fn email_mail_read_ps1_refuses_malformed_attachment_json_without_downloading() {
         &package_files["skills/email/scripts/mail-read.ps1"],
     )
     .unwrap();
-    let run_attachments = |payload: &str| {
-        fixture.run(
-            pwsh.as_os_str(),
-            [
-                "-NoProfile".as_ref(),
-                "-NonInteractive".as_ref(),
-                "-File".as_ref(),
-            ]
-            .as_slice(),
-            &script_path,
-            payload,
-        )
-    };
 
-    // Only top-level ids pass through, and an empty list downloads nothing.
-    let (out, recorded) = run_attachments(
-        r#"{"meta":{"id":"outer-spoof"},"attachments":[
-            {"filename":"evil \"id\":\"spoof\"","nested":{"id":"nested-spoof"},"id":"part-1.2"},
-            {"id":"*","filename":"literal-star.txt"}]}"#,
-    );
-    assert!(
-        out.status.success(),
-        "stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        ids_after_separator(recorded.as_deref().expect("download ran")),
-        ["msg-42", "part-1.2", "*"]
-    );
-    let (out, recorded) = run_attachments(r#"{"attachments":[]}"#);
-    assert!(
-        out.status.success(),
-        "stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        ids_after_separator(recorded.as_deref().expect("download ran")),
-        ["msg-42"]
-    );
-
-    // More than 32 attachments are refused before any download.
     let many_items: Vec<Value> = (1..=33)
         .map(|i| json!({"id": format!("att-{i}"), "filename": format!("f{i}.txt")}))
         .collect();
-    let (out, recorded) = run_attachments(&json!({"attachments": many_items}).to_string());
-    assert!(!out.status.success(), "33 attachments must be refused");
-    assert!(
-        recorded.is_none(),
-        "download must not run when attachment cap is exceeded"
-    );
-
-    // A listing that is not JSON, lacks the array, or carries an unusable id
-    // fails closed; nothing is ever downloaded without ids.
-    for bad in [
+    let bad_payloads = [
         "",
         "not json at all",
         r#"{"other":[]}"#,
@@ -845,12 +904,49 @@ fn email_mail_read_ps1_refuses_malformed_attachment_json_without_downloading() {
         r#"{"attachments":[{"id":""}]}"#,
         r#"{"attachments":[{"id":"line1\nline2"}]}"#,
         r#"{"attachments":[{"id":123}]}"#,
-    ] {
-        let (out, recorded) = run_attachments(bad);
-        assert!(
-            !out.status.success(),
-            "malformed/unsafe payload must fail closed: {bad}; stderr={}",
-            String::from_utf8_lossy(&out.stderr)
+    ];
+    let mut payloads = vec![
+        r#"{"meta":{"id":"outer-spoof"},"attachments":[
+            {"filename":"evil \"id\":\"spoof\"","nested":{"id":"nested-spoof"},"id":"part-1.2"},
+            {"id":"*","filename":"literal-star.txt"}]}"#
+            .to_owned(),
+        r#"{"attachments":[]}"#.to_owned(),
+        json!({"attachments": many_items}).to_string(),
+    ];
+    payloads.extend(bad_payloads.iter().map(|bad| (*bad).to_owned()));
+
+    let mut results = fixture
+        .run_pwsh_batch(&pwsh, &script_path, &payloads)
+        .into_iter();
+
+    // Only top-level ids pass through, and an empty list downloads nothing.
+    let (code, stderr, recorded) = results.next().unwrap();
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(
+        ids_after_separator(recorded.as_deref().expect("download ran")),
+        ["msg-42", "part-1.2", "*"]
+    );
+    let (code, stderr, recorded) = results.next().unwrap();
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(
+        ids_after_separator(recorded.as_deref().expect("download ran")),
+        ["msg-42"]
+    );
+
+    // More than 32 attachments are refused before any download.
+    let (code, _stderr, recorded) = results.next().unwrap();
+    assert_ne!(code, 0, "33 attachments must be refused");
+    assert!(
+        recorded.is_none(),
+        "download must not run when attachment cap is exceeded"
+    );
+
+    // A listing that is not JSON, lacks the array, or carries an unusable id
+    // fails closed; nothing is ever downloaded without ids.
+    for (bad, (code, stderr, recorded)) in bad_payloads.into_iter().zip(results) {
+        assert_ne!(
+            code, 0,
+            "malformed/unsafe payload must fail closed: {bad}; stderr={stderr}"
         );
         assert!(
             recorded.is_none(),
