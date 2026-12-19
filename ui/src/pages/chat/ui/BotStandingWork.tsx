@@ -284,7 +284,8 @@ function StandingWorkRow(props: StandingWorkRowProps) {
         <Button
           variant="quiet"
           icon="play"
-          disabled={!props.canManage || props.standing.busy !== null}
+          disabled={!props.canManage || props.standing.busy !== null || props.standing.spacePaused}
+          title={props.standing.spacePaused ? t("bot.standing.runPaused") : undefined}
           onClick={() => props.onRun(props.work.work)}
         >
           {t("bot.standing.action.run")}
@@ -374,6 +375,7 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
         <Banner tone="info" class="standing-work__space-paused">
           {props.soloLocal ? t("bot.standing.spacePausedPersonal") : t("bot.standing.spacePaused")}
         </Banner>
+        <p class="standing-work__run-paused">{t("bot.standing.runPaused")}</p>
       </Show>
 
       <Show when={props.standing.error}>

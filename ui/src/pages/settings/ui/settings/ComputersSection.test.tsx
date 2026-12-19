@@ -1896,6 +1896,116 @@ describe("ComputersSection Computer Grants", () => {
   });
 });
 
+// A shared Hosted or SSH Computer returns to one Bot only while at most one
+// Bot uses it; revoking a Local Computer names the Bots it still holds.
+describe("ComputersSection sharing and unpaired Bots", () => {
+  const scout: Bot = { ...bot, id: "b1", name: "Scout", computer: "c1" };
+  const nova: Bot = { ...bot, id: "b2", name: "Nova", computer: "c1" };
+
+  it.each([
+    { kind: "hosted" as const, name: "Work" },
+    { kind: "ssh" as const, name: "Build" },
+  ])("turns a shared $kind Computer with one Bot back to one Bot only", async ({ kind, name }) => {
+    const onShare = vi.fn(async () => true);
+    const onUpdateSsh = vi.fn(async () => true);
+    const onNote = vi.fn();
+    const computer =
+      kind === "ssh"
+        ? sshComputer({ id: "c1", name, sharing: "shared", home_bots: ["b1"] })
+        : makeComputer({ id: "c1", name, sharing: "shared", home_bots: ["b1"] });
+    const view = renderSection({
+      computers: [computer],
+      bots: [scout],
+      onShare,
+      onUpdateSsh,
+      onNote,
+    });
+
+    rowMenu(view, name);
+    press(menuItem(view, `Make exclusive (one Bot only) ${name}`));
+    if (kind === "ssh") {
+      await waitFor(() =>
+        expect(onUpdateSsh).toHaveBeenCalledWith({ computer: "c1", sharing: "exclusive" }),
+      );
+      expect(onShare).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(onShare).toHaveBeenCalledWith("c1", "exclusive"));
+      expect(onUpdateSsh).not.toHaveBeenCalled();
+    }
+    await waitFor(() =>
+      expect(onNote).toHaveBeenCalledWith("settings.computers.makeExclusive.done"),
+    );
+  });
+
+  it("offers the switch on a shared Hosted Computer no Bot uses yet", () => {
+    const view = renderSection({
+      computers: [makeComputer({ id: "c1", name: "Work", sharing: "shared", home_bots: [] })],
+    });
+    rowMenu(view, "Work");
+    expect(menuItem(view, "Make exclusive (one Bot only) Work")).toBeTruthy();
+  });
+
+  it("hides the switch when more than one Bot uses the Computer", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({ id: "c1", name: "Work", sharing: "shared", home_bots: ["b1", "b2"] }),
+      ],
+      bots: [scout, nova],
+    });
+    rowMenu(view, "Work");
+    expect(view.queryByRole("menuitem", { name: /Make exclusive/ })).toBeNull();
+    cleanup();
+
+    // A granted Bot counts as a user too, and the Default Computer stays shared.
+    const ssh = renderSection({
+      computers: [
+        sshComputer({
+          id: "s1",
+          name: "Build",
+          sharing: "shared",
+          home_bots: ["b1"],
+          granted_bots: ["b2"],
+        }),
+        makeComputer({ id: "space", name: "Default", sharing: "shared", space: true }),
+      ],
+      bots: [scout, nova],
+    });
+    rowMenu(ssh, "Build");
+    expect(ssh.queryByRole("menuitem", { name: /Make exclusive/ })).toBeNull();
+    openDetail(ssh, "Default");
+    expect(ssh.container.querySelector(".computers-detail")?.textContent).not.toContain(
+      "Make exclusive",
+    );
+  });
+
+  it("names the Bots a revoked Local Computer still holds and how to repair them", () => {
+    const onRevoke = vi.fn(async () => true);
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          sharing: "shared",
+          home_bots: ["b1"],
+          granted_bots: ["b2"],
+        }),
+      ],
+      bots: [scout, nova],
+      onRevoke,
+    });
+    const detail = openDetail(view, "Studio");
+    press(view.getByRole("button", { name: "Remove from this Space Studio" }));
+    const warning = view.getByText(/Move these Bots to another computer/);
+    expect(warning.textContent).toContain("Scout, Nova");
+    expect(warning.textContent).toContain("computer actions can work again");
+    expect(onRevoke).not.toHaveBeenCalled();
+    press(within(detail).getByRole("button", { name: "Cancel" }));
+    expect(view.queryByText(/Move these Bots/)).toBeNull();
+    expect(onRevoke).not.toHaveBeenCalled();
+  });
+});
+
 // An SSH Computer is reached over the network by the Space itself. Its row names
 // the kind and the last connection state, and the form confirms the host key
 // before any credential leaves the browser.

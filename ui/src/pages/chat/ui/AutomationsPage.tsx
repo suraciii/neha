@@ -3,7 +3,7 @@
 // place; its deeper controls stay on the Bot's Automations tab.
 
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { Bot, Commands, StandingWorkView } from "@/shared/api";
+import type { Account, Bot, Commands, StandingWorkView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/primitives";
@@ -11,6 +11,7 @@ import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import Switch from "@/shared/ui/Switch";
@@ -21,11 +22,22 @@ interface AutomationsPageProps {
   open: boolean;
   commands: Commands;
   bots: Bot[];
+  // The signed-in Account: an owner/admin may pause and resume all
+  // Automations; every other reader sees the status read-only.
+  account?: Account;
+  soloLocal?: boolean;
+  // The live Space policy from the shell, when it has one. A SpaceUpdated
+  // event answers here immediately; a read of the page answers when absent.
+  spacePaused?: boolean | null;
   onOpenBot: (bot: Bot) => void;
   onBack: () => void;
 }
 
-function stateOf(work: StandingWorkView, spacePaused: boolean): { label: string; kind: string } {
+function stateOf(
+  work: StandingWorkView,
+  spacePaused: boolean,
+  soloLocal = false,
+): { label: string; kind: string } {
   if (work.done) return { label: t("bot.standing.status.done"), kind: "done" };
   if (work.paused) return { label: t("bot.standing.status.paused"), kind: "paused" };
   if (work.failures > 0) {
@@ -38,7 +50,12 @@ function stateOf(work: StandingWorkView, spacePaused: boolean): { label: string;
     };
   }
   if (spacePaused) {
-    return { label: t("automations.state.waitingSpace"), kind: "active" };
+    return {
+      label: t(
+        soloLocal ? "automations.state.waitingSpacePersonal" : "automations.state.waitingSpace",
+      ),
+      kind: "active",
+    };
   }
   return { label: t("automations.state.enabled"), kind: "active" };
 }
@@ -52,6 +69,8 @@ function pauseLabel(work: StandingWorkView): string {
 export default function AutomationsPage(props: AutomationsPageProps) {
   const [rows, setRows] = createSignal<StandingWorkView[]>([]);
   const [spacePaused, setSpacePaused] = createSignal(false);
+  const [armingPauseAll, setArmingPauseAll] = createSignal(false);
+  const [savingPauseAll, setSavingPauseAll] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const [loaded, setLoaded] = createSignal(false);
   // A refused read and a refused action are different failures: only the read
@@ -63,9 +82,25 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     null,
   );
   let reads = 0;
+  let policyVersion = 0;
+
+  // The shell's live pause state reaches this page from a SpaceUpdated event
+  // without a reload; this page's own policy read stays the fallback while
+  // the shell has not heard one yet.
+  createEffect(
+    () => props.spacePaused,
+    (live) => {
+      if (typeof live !== "boolean") return;
+      policyVersion += 1;
+      setSpacePaused(live);
+    },
+  );
+
+  const canManagePolicy = () => props.account?.is_admin === true || props.account?.role === "owner";
 
   async function load(): Promise<void> {
     const read = ++reads;
+    const policyAtRead = policyVersion;
     setLoading(true);
     setReadError(null);
     try {
@@ -75,7 +110,9 @@ export default function AutomationsPage(props: AutomationsPageProps) {
       ]);
       if (read !== reads) return;
       setRows(Array.isArray(works) ? works : []);
-      setSpacePaused(space.standing_work_paused === true);
+      if (policyAtRead === policyVersion) {
+        setSpacePaused(space.standing_work_paused === true);
+      }
       setLoaded(true);
     } catch {
       if (read !== reads) return;
@@ -127,7 +164,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   }
 
   async function runNow(work: string): Promise<void> {
-    if (busy() !== null) return;
+    if (busy() !== null || spacePaused()) return;
     setBusy(work);
     setActionError(null);
     try {
@@ -137,6 +174,26 @@ export default function AutomationsPage(props: AutomationsPageProps) {
       setActionError(messageFor(reason));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function setSpacePausedAll(paused: boolean): Promise<void> {
+    if (savingPauseAll()) return;
+    setSavingPauseAll(true);
+    setActionError(null);
+    try {
+      const answer = await props.commands.command("space_update", {
+        standing_work_paused: paused,
+      });
+      policyVersion += 1;
+      const next =
+        typeof answer?.standing_work_paused === "boolean" ? answer.standing_work_paused : paused;
+      setSpacePaused(next);
+      setArmingPauseAll(false);
+    } catch (reason) {
+      setActionError(messageFor(reason));
+    } finally {
+      setSavingPauseAll(false);
     }
   }
 
@@ -153,8 +210,62 @@ export default function AutomationsPage(props: AutomationsPageProps) {
         />
         <div class="automations-page__body">
           <div class="automations-page__column">
-            <Show when={spacePaused()}>
-              <Banner tone="info">{t("automations.spacePaused")}</Banner>
+            <Show when={spacePaused() || (loaded() && !readError())}>
+              <section
+                class="automations-page__policy"
+                data-automations-policy={spacePaused() ? "paused" : "running"}
+              >
+                <Show
+                  when={spacePaused()}
+                  fallback={
+                    <>
+                      <div class="automations-page__policy-copy">
+                        <p class="automations-page__policy-title">{t("automations.running")}</p>
+                        <p class="automations-page__policy-note">{t("automations.running.hint")}</p>
+                      </div>
+                      <Show when={canManagePolicy()}>
+                        <InlineConfirm
+                          class="automations-page__policy-action"
+                          actionClass="automations-page__policy-action"
+                          actionVariant="quiet"
+                          tone="neutral"
+                          armed={armingPauseAll()}
+                          label={t("automations.pauseAll")}
+                          confirmLabel={t("automations.pauseAll")}
+                          hint={t("automations.pauseAll.confirm")}
+                          detail={t("automations.pauseAll.hint")}
+                          disabled={savingPauseAll()}
+                          working={savingPauseAll()}
+                          onArm={() => setArmingPauseAll(true)}
+                          onCancel={() => setArmingPauseAll(false)}
+                          onConfirm={() => setSpacePausedAll(true)}
+                        />
+                      </Show>
+                    </>
+                  }
+                >
+                  <div class="automations-page__policy-copy">
+                    <Banner tone="info">
+                      {props.soloLocal
+                        ? t("automations.spacePausedPersonal")
+                        : t("automations.spacePaused")}
+                    </Banner>
+                    <p class="automations-page__policy-note" role="status">
+                      {t("automations.runPaused")}
+                    </p>
+                  </div>
+                  <Show when={canManagePolicy()}>
+                    <Button
+                      class="automations-page__policy-action"
+                      variant="quiet"
+                      loading={savingPauseAll()}
+                      onClick={() => void setSpacePausedAll(false)}
+                    >
+                      {t("automations.resumeAll")}
+                    </Button>
+                  </Show>
+                </Show>
+              </section>
             </Show>
             <Show when={readError()}>
               {(said) => (
@@ -195,7 +306,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                   <ul class="automations-page__list">
                     <For each={group.works}>
                       {(work) => {
-                        const state = () => stateOf(work, spacePaused());
+                        const state = () => stateOf(work, spacePaused(), props.soloLocal === true);
                         return (
                           <li class="automations-page__row" data-work={work.work}>
                             <div class="automations-page__text">
@@ -237,10 +348,11 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                                   ariaLabel={pauseLabel(work)}
                                   onChange={(on) => void setPaused(work, !on)}
                                 />
-                                <Show when={!work.paused && !spacePaused()}>
+                                <Show when={!work.paused}>
                                   <Button
                                     variant="quiet"
-                                    disabled={busy() !== null}
+                                    disabled={busy() !== null || spacePaused()}
+                                    title={spacePaused() ? t("automations.runPaused") : undefined}
                                     onClick={() => void runNow(work.work)}
                                   >
                                     {t("automations.runNow")}

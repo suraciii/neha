@@ -51,7 +51,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.compute.pause": "暂停托管电脑",
   "console.admin.compute.pause_armed": "确认暂停",
   "console.admin.compute.pause_hint":
-    "正在计费的托管电脑将在 60 秒内休眠，工作目录中的文件会保留。",
+    "暂停后会停止所有托管电脑，包括免费的 $0/小时 算力。它们会在 60 秒内休眠，工作目录中的文件会保留。",
   "console.admin.compute.paused": "托管电脑已暂停",
   "console.admin.compute.rate": "小时单价（USD / 小时）",
   "console.admin.compute.resume": "恢复托管电脑",

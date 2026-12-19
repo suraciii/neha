@@ -26,7 +26,12 @@ import {
   offlineFailureBelongsToComputer,
 } from "@/shared/lib/errors";
 import { createMediaQuery } from "@/shared/lib/interaction";
-import { type BotModelReadiness, botModelReadiness, modelUsable } from "@/shared/lib/models";
+import {
+  type BotModelReadiness,
+  botModelReadiness,
+  botPersonalModelDisabled,
+  modelUsable,
+} from "@/shared/lib/models";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -702,8 +707,8 @@ export default function ChatView(props: ChatViewProps) {
   const [spaceDefault, setSpaceDefault] = createSignal<{
     thinking: ThinkingLevel | null;
     preference: ThinkingLevel | null;
-    allowPersonalProviders: boolean;
-  }>({ thinking: null, preference: null, allowPersonalProviders: false });
+    allowPersonalProviders: boolean | null;
+  }>({ thinking: null, preference: null, allowPersonalProviders: null });
   let thinkingRequest = 0;
   createEffect(
     () => props.models?.find((model) => model.is_default)?.id ?? "",
@@ -741,6 +746,23 @@ export default function ChatView(props: ChatViewProps) {
   onCleanup(() => {
     thinkingRequest += 1;
   });
+
+  // The shell's live Space policy answers first after a SpaceUpdated event;
+  // until it has one, this view's own policy read is the answer.
+  const allowPersonalProviders = (): boolean | null =>
+    props.allowPersonalProviders !== undefined
+      ? props.allowPersonalProviders
+      : spaceDefault().allowPersonalProviders;
+  const personalModelsAllowed = (): boolean => allowPersonalProviders() !== false;
+  // The one reason worth naming for an unavailable Model: the Bot is pinned
+  // to a Personal Model the Space turned off, so the reader can switch instead
+  // of meeting a generic unavailable message.
+  const personalModelDisabled = (): boolean =>
+    Boolean(
+      props.bot &&
+        props.models &&
+        botPersonalModelDisabled(props.bot, props.models, personalModelsAllowed()),
+    );
 
   const activeModelScope = createMemo<ProviderScope | null>(() => {
     const bot = props.bot;
@@ -897,7 +919,12 @@ export default function ChatView(props: ChatViewProps) {
     if (props.group || !props.bot || unavailable() || props.models === undefined) {
       return "ready";
     }
-    return botModelReadiness(props.bot, props.models, props.providers ?? []);
+    return botModelReadiness(
+      props.bot,
+      props.models,
+      props.providers ?? [],
+      personalModelsAllowed(),
+    );
   });
   const modelsLoaded = createMemo(() => props.models !== undefined);
 
@@ -914,7 +941,7 @@ export default function ChatView(props: ChatViewProps) {
     const models = props.models;
     const providers = props.providers ?? [];
     if (!bot || !models || bot.owner !== props.account.id || !props.onBotModel) return false;
-    const allowPersonal = privateOwnBot();
+    const allowPersonal = privateOwnBot() && personalModelsAllowed();
     return models.some(
       (model) =>
         model.tools &&
@@ -1145,7 +1172,8 @@ export default function ChatView(props: ChatViewProps) {
         justConnected={justConnected()}
         activeThread={threadId()}
         privateOwnBot={privateOwnBot()}
-        allowPersonalProviders={spaceDefault().allowPersonalProviders}
+        allowPersonalProviders={allowPersonalProviders() === true}
+        personalModelDisabled={personalModelDisabled()}
         canSwitchModel={canSwitchModel()}
         onSwitchModel={switchUnavailableModel}
         threadSummaries={summaries()}
@@ -1662,6 +1690,7 @@ export default function ChatView(props: ChatViewProps) {
                     modelBlockedPlaceholder={modelBlockedPlaceholder()}
                     defaultThinking={spaceDefault().thinking}
                     defaultThinkingPreference={spaceDefault().preference}
+                    allowPersonalProviders={personalModelsAllowed()}
                   />
                 </div>
                 <Show when={threadId() !== null && props.group}>

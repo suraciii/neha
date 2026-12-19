@@ -179,6 +179,9 @@ export function createInvitationsSectionState() {
 
 export function createMembersSectionState() {
   const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
+  // The Space name's inline edit. The draft lives here so a phone's Back
+  // keeps what the Owner typed while the pane is unmounted.
+  const [spaceNameDraft, setSpaceNameDraft] = createSignal<string | null>(null);
   // A promotion changes what the Member may do across the Space, so it asks
   // exactly like a demotion does.
   const [armedPromote, setArmedPromote] = createSignal<string | null>(null);
@@ -190,6 +193,8 @@ export function createMembersSectionState() {
   return {
     armedTransfer,
     setArmedTransfer,
+    spaceNameDraft,
+    setSpaceNameDraft,
     armedPromote,
     setArmedPromote,
     armedDemote,

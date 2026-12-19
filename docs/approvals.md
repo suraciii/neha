@@ -8,9 +8,9 @@ A Bot on a Hosted Computer runs its sandbox actions without asking: shell comman
 
 A Bot on a Local Computer runs commands and file tools natively as the machine's operating-system user. It has that user's `PATH` and installed tools, so `git`, `node`, `python`, and an installed coding agent work as they do in a terminal there. [Computers](computer.md#the-execution-policy) covers the policy and what still protects the machine.
 
-Each Local Computer has an execution policy that its owner sets in Settings → Approvals or with `neha computer policy`. **Allow** runs routine mutations directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board, whatever the Run read before; under Auto review a review Model checks a change that follows external content, while reads and proven read-only shell pipelines stay direct. **Ask first** asks once for each Bot on the machine; that Bot then runs like Allow. **Ask every** lets reads run and asks before each execution or write, unless an Allow rule covers it or Minimal prompts skips it.
+Each Local Computer has an execution policy that its owner sets on the Computer's page in Settings → Personal Computers or with `neha computer policy`. **Allow** runs routine mutations directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board, whatever the Run read before; under Auto review a review Model checks a change that follows external content, while reads and proven read-only shell pipelines stay direct. **Ask first** asks once for each Bot on the machine; that Bot then runs like Allow. **Ask every** lets reads run and asks before each execution or write, unless an Allow rule covers it or Minimal prompts skips it.
 
-New Local Computers start at **Ask first**, and no dialog interrupts a desktop start. When a Bot first reaches the machine, the owner answers in the Chat where it acts. In the owner's own Chat, **Only {Bot}** allows that Bot there, **Allow all Bots on {Computer}** records consent for every Bot they own there (setting its policy to Allow), and **Deny** refuses. In a shared Group or Board, **Allow once** is primary; the machine's owner also sees **Allow all Bots on {Computer}**, and the card says that choice applies only to the owner's own Chats and personal Groups while shared spaces still ask. A Local Computer paired to a Hosted Space starts at Ask first, and pairing from a remote Space does not change its policy. The owner can change the policy in Settings → Approvals, and change the machine's working directory in Settings → Personal Computers, at any time.
+New Local Computers start at **Ask first**, and no dialog interrupts a desktop start. When a Bot first reaches the machine, the owner answers in the Chat where it acts. In the owner's own Chat, **Only {Bot}** allows that Bot there, **Allow all Bots on {Computer}** records consent for every Bot they own there (setting its policy to Allow), and **Deny** refuses. In a shared Group or Board, **Allow once** is primary; the machine's owner also sees **Allow all Bots on {Computer}**, and the card says that choice applies only to the owner's own Chats and personal Groups while shared spaces still ask. A Local Computer paired to a Hosted Space starts at Ask first, and pairing from a remote Space does not change its policy. The owner can change the policy and the machine's working directory on the Computer's page in Settings → Personal Computers at any time; Settings → Approvals only summarizes each policy and opens that page.
 
 Application control follows the Local Computer's consent and execution policy: its first use asks the same unified first-use card as any other Local action, and once the owner consents or sets the machine to Allow, later application observation and actions follow the same policy as a shell command, with Auto review checking a change after external content, without an extra app-control card. A non-owner or an unattended Run is refused application control. An explicit Ask or Deny rule still wins.
 
@@ -249,13 +249,13 @@ target/debug/neha preference show
 
 ## Manage approval settings
 
-Open **Settings → Approvals**. The section holds the approval mode, the approval model, your Local Computers, and your saved Approval rules.
+Open **Settings → Approvals**. The section holds the approval mode, read-only summaries of the approval model and of your Local Computers' execution policies, and your saved Approval rules. The review Model is chosen in **Settings → Space → Models**, and a Computer's policy on its own page.
 
 The approval mode block offers **Standard**, **Minimal prompts**, and **Auto review**. [Choose how often Bots ask](#choose-how-often-bots-ask) covers each choice.
 
-The approval model block shows the effective review Model and its source: the Space's choice, `config.toml`, the default Model, or your own Personal Model. A Space Admin or Owner chooses the review Model or follows the automatic choice. A Member sees the effective review Model and its source read-only. [Auto review](#auto-review) covers the resolution order.
+The approval model block appears under **Auto review**. It shows the Model that really reviews and its source — the Space's choice, `config.toml`, the default Model, or your own Personal Model — and a warning when no usable review Model resolves. The block is read-only: a Space Admin or Owner chooses the review Model under **Approval model** in **Settings → Space → Models**, and the block's **Open model settings** goes there. [Auto review](#auto-review) covers the resolution order.
 
-The Local computers block lists the Local Computers you own. Choose **Run directly** (CLI `allow`), **Ask once** (`ask-first`), or **Ask every time** (`ask-every`) for each machine. [Computers](computer.md#the-execution-policy) covers each policy.
+The Personal Computers block lists each Local Computer you own with its online state, its policy in one sentence, and **Open computer settings** for that machine. The policy itself is chosen on the Computer's page: **Run directly** (CLI `allow`), **Ask once** (`ask-first`), or **Ask every time** (`ask-every`). A note above the list recalls that each Computer's execution policy applies only after the approval mode above lets a Bot act. [Computers](computer.md#the-execution-policy) covers each policy.
 
 The saved rules block lists the Ask and Allow rules for your Bots, MCP servers, and Computers, and each rule can be removed there. [Lasting Approval rules](#lasting-approval-rules) covers adding a rule.
 
@@ -265,14 +265,14 @@ An Approval card in the browser offers **Manage approval settings** when you can
 
 Auto review works with any usable Model the Space can reach; it needs no `config.toml` entry. The Space resolves the review Model for each Run in this order:
 
-1. the Space's review Model, chosen by an Admin or Owner in **Settings → Approvals** or with `neha preference review-model <model-id>`;
+1. the Space's review Model, chosen by an Admin or Owner in **Settings → Space → Models** or with `neha space review-model set <model-id>`;
 2. `approvals.review_model` in the Space's `config.toml`;
 3. the Space's or deployment's default Model;
 4. the acting User's own Personal Model, for that User's own Runs only.
 
 A paused or disabled Provider or Model, a Model that cannot call tools, and another User's Personal Model are skipped at every step. A Space review Model must be a Space or deployment Model; the Space's recorded choice cannot name a Personal Model.
 
-An Admin or Owner sets the Space's review Model in **Settings → Approvals** or with `neha preference review-model <model-id>`. Pass `--clear` to clear the Space's choice and follow the order above. `neha preference show` prints the Space's recorded review Model choice and the effective review Model with its source: `space`, `config`, `default`, or `personal`.
+An Admin or Owner sets the Space's review Model in **Settings → Space → Models** or with `neha space review-model set <model-id>`; `neha space review-model clear` clears the choice and follows the order above. Bare `neha space review-model` prints the recorded choice and the effective review Model with its source: `space`, `config`, `default`, or `personal`, and so does `neha space settings`. `neha preference review-model` keeps working as an alias that names its new home on stderr.
 
 A Space Operator can still name a fallback review Model in `config.toml`:
 

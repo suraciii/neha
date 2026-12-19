@@ -135,6 +135,9 @@ interface RosterProps {
   // normal preview. Omitted while the workspace is still opening.
   models?: Model[];
   providers?: Provider[];
+  // The live Space policy allowing Personal Models. Absent keeps the
+  // pre-policy reading, where a private Bot may use one.
+  allowPersonalProviders?: boolean;
   // Whether the Space has a Model a new Bot can run with: the client creates
   // no Bot before one exists.
   canCreateBot: boolean;
@@ -390,7 +393,12 @@ export default function Roster(props: RosterProps) {
     if (base.text !== null || props.models === undefined || chat?.bot_usable === false) {
       return base;
     }
-    const readiness = botModelReadiness(bot, props.models, props.providers ?? []);
+    const readiness = botModelReadiness(
+      bot,
+      props.models,
+      props.providers ?? [],
+      props.allowPersonalProviders,
+    );
     if (readiness === "needs_setup") {
       return { tone: "attention" as const, mark: "waiting" as const, text: t("roster.needsModel") };
     }

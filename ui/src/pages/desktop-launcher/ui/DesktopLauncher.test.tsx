@@ -507,7 +507,7 @@ describe("DesktopLauncher", () => {
   });
 
   it("keeps Remote Access fields folded while off and reveals them when toggled on", async () => {
-    remoteBridges({ enabled: false });
+    const shell = remoteBridges({ enabled: false });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
@@ -544,29 +544,28 @@ describe("DesktopLauncher", () => {
     ).toBe(true);
     expect(button(view, "Save Remote Access")).toBeTruthy();
 
-    // The relay form stays free of proxy fields, test connection, and commands;
-    // the proxy choice lives inside a collapsed advanced details.
+    // The explicit connection-method switch starts on the relay service, and
+    // the relay form stays free of proxy fields, test connection, and commands.
+    const relayMode = button(view, "Relay service");
+    const proxyMode = button(view, "Own HTTPS proxy");
+    expect(relayMode.getAttribute("aria-pressed")).toBe("true");
+    expect(proxyMode.getAttribute("aria-pressed")).toBe("false");
+    expect(view.getByRole("group", { name: "Connection method" })).toBeTruthy();
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
     expect(view.container.querySelector('input[name="remote_access_port"]')).toBeNull();
     expect(view.container.querySelector('input[name="remote_access_proxies"]')).toBeNull();
     expect(view.queryByRole("button", { name: "Test connection" })).toBeNull();
     expect(view.container.querySelector(".command-snippet")).toBeNull();
-    const details = view.container.querySelector<HTMLDetailsElement>("details");
-    if (!details) throw new Error("no advanced proxy details");
-    expect(details.open).toBe(false);
-    expect(view.getByText("Advanced: use your own HTTPS proxy")).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Own HTTPS proxy" })).toBeNull();
+    expect(view.container.querySelector(".desktop__remote-access details")).toBeNull();
     expect(view.queryByRole("button", { name: "Neha Relay" })).toBeNull();
 
-    // Opening the advanced details switches to the own-proxy form in one step,
-    // with the proxy fields, Tailscale Serve guidance, the trust note, and no
-    // retired tunnel copy.
+    // Choosing the own-proxy segment shows its fields, Tailscale Serve
+    // guidance, the trust note, and no retired tunnel copy. The choice is a
+    // draft: nothing is written to the shell until Save.
     flush(() => fireEvent.input(relayUrl, { target: { value: "relay.example.com" } }));
-    const summary = details.querySelector("summary");
-    if (!summary) throw new Error("no advanced proxy summary");
-    flush(() => fireEvent.click(summary));
-    expect(details.open).toBe(true);
-    expect(view.getByText("Advanced: using your own HTTPS proxy")).toBeTruthy();
+    flush(() => fireEvent.click(proxyMode));
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
     expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
     expect(remoteField(view, "remote_access_origin").value).toBe("");
     expect(remoteField(view, "remote_access_port").value).toBe("7337");
@@ -588,13 +587,13 @@ describe("DesktopLauncher", () => {
       "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
     );
 
-    // Closing the details returns to the relay form in the same step, with the
-    // relay draft intact.
-    flush(() => fireEvent.click(summary));
+    // Choosing the relay segment returns to the relay form, with its draft
+    // intact; neither choice changed what the shell holds.
+    flush(() => fireEvent.click(button(view, "Relay service")));
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
-    expect(details.open).toBe(false);
-    expect(view.getByText("Advanced: use your own HTTPS proxy")).toBeTruthy();
+    expect(button(view, "Relay service").getAttribute("aria-pressed")).toBe("true");
     expect(remoteField(view, "remote_access_relay_url").value).toBe("relay.example.com");
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
   });
 
   it("starts a saved relay config without a prefilled address or retired tunnel paths", async () => {
@@ -606,10 +605,9 @@ describe("DesktopLauncher", () => {
     expect(url.value).toBe("");
     expect(url.placeholder).toBe("relay.example.com");
     expect(remoteField(view, "remote_access_relay_token").value).toBe("");
-    const details = view.container.querySelector<HTMLDetailsElement>("details");
-    expect(details?.open).toBe(false);
-    expect(view.getByText("Advanced: use your own HTTPS proxy")).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Own HTTPS proxy" })).toBeNull();
+    expect(button(view, "Relay service").getAttribute("aria-pressed")).toBe("true");
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("false");
+    expect(view.container.querySelector(".desktop__remote-access details")).toBeNull();
     expect(view.queryByRole("button", { name: "Neha Relay" })).toBeNull();
     expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeTruthy();
     expect(view.container.querySelector(".command-snippet")).toBeNull();
@@ -688,7 +686,7 @@ describe("DesktopLauncher", () => {
     );
   });
 
-  it("offers only the Tailscale Serve guide in the advanced proxy settings", async () => {
+  it("offers only the Tailscale Serve guide in the own HTTPS proxy settings", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -1100,7 +1098,7 @@ describe("DesktopLauncher", () => {
     );
   });
 
-  it("treats a legacy view without mode as an external proxy and opens its settings", async () => {
+  it("treats a legacy view without mode as an external proxy", async () => {
     const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
     const legacy: Partial<RemoteAccessView> = { ...shell.current };
     delete legacy.mode;
@@ -1113,10 +1111,9 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    const details = view.container.querySelector<HTMLDetailsElement>("details");
-    expect(details?.open).toBe(true);
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
+    expect(button(view, "Relay service").getAttribute("aria-pressed")).toBe("false");
     expect(remoteField(view, "remote_access_origin").value).toBe("https://pc.example");
-    expect(view.getByText("Advanced: using your own HTTPS proxy")).toBeTruthy();
     expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
 
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
@@ -1142,20 +1139,15 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    const details = view.container.querySelector<HTMLDetailsElement>("details");
-    expect(details?.open).toBe(true);
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
     expect(remoteField(view, "remote_access_origin").value).toBe("https://old.example");
-    const summary = view.container.querySelector("details summary");
-    if (!summary) throw new Error("no proxy details summary");
-    flush(() => fireEvent.click(summary));
-    expect(details?.open).toBe(false);
-    expect(view.getByText("Advanced: use your own HTTPS proxy")).toBeTruthy();
-    // Closing Advanced returns to the relay form, never a blank proxy draft.
+    // Choosing the relay segment shows the relay form, never a blank proxy
+    // draft, and choosing the proxy segment restores the proxy draft.
+    flush(() => fireEvent.click(button(view, "Relay service")));
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
     expect(remoteField(view, "remote_access_relay_url").value).toBe("https://relay.saved.example");
-    flush(() => fireEvent.click(summary));
-    expect(details?.open).toBe(true);
-    expect(view.getByText("Advanced: using your own HTTPS proxy")).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
+    expect(remoteField(view, "remote_access_origin").value).toBe("https://old.example");
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_origin"), {
         target: { value: "https://new.example" },
@@ -1175,8 +1167,8 @@ describe("DesktopLauncher", () => {
     expect(shell.setRemoteAccess.mock.calls[0]?.[0]).not.toHaveProperty("relayToken");
   });
 
-  it("switches between relay and proxy in one step with the Advanced disclosure", async () => {
-    remoteBridges({
+  it("switches between relay and proxy without writing the mode until Save", async () => {
+    const shell = remoteBridges({
       enabled: true,
       mode: "relay",
       relayUrl: "https://relay.saved.example",
@@ -1188,32 +1180,31 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    const details = view.container.querySelector<HTMLDetailsElement>("details");
-    if (!details) throw new Error("no advanced proxy details");
-    expect(details.open).toBe(false);
+    expect(button(view, "Relay service").getAttribute("aria-pressed")).toBe("true");
     expect(remoteField(view, "remote_access_relay_url").value).toBe("https://relay.saved.example");
-    const summary = details.querySelector("summary");
-    if (!summary) throw new Error("no advanced proxy summary");
+    expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
 
-    // Opening Advanced switches to the own-proxy form in one step.
-    flush(() => fireEvent.click(summary));
-    expect(details.open).toBe(true);
-    expect(summary.textContent).toContain("Advanced: using your own HTTPS proxy");
+    // Choosing the own-proxy segment shows the proxy form, keeping its draft.
+    flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
     expect(remoteField(view, "remote_access_origin").value).toBe("https://proxy.saved.example");
+    expect(remoteField(view, "remote_access_port").value).toBe("8123");
+    expect(remoteField(view, "remote_access_proxies").value).toBe("10.0.0.1");
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
 
-    // Closing it switches back to the relay form with its draft intact.
-    flush(() => fireEvent.click(summary));
-    expect(details.open).toBe(false);
-    expect(summary.textContent).toContain("Advanced: use your own HTTPS proxy");
+    // Switching back to relay shows the relay form with its draft intact.
+    flush(() => fireEvent.click(button(view, "Relay service")));
+    expect(button(view, "Relay service").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
     expect(remoteField(view, "remote_access_relay_url").value).toBe("https://relay.saved.example");
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
 
-    // Opening it again restores the proxy form, never a blank relay form with
-    // a hidden proxy selection.
-    flush(() => fireEvent.click(summary));
-    expect(details.open).toBe(true);
+    // Choosing proxy again restores the proxy form, never a blank relay form
+    // with a hidden proxy selection.
+    flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
     expect(remoteField(view, "remote_access_origin").value).toBe("https://proxy.saved.example");
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
   });
 
   it("switches from relay to proxy and keeps the saved relay address", async () => {
@@ -1229,13 +1220,8 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    const details = view.container.querySelector<HTMLDetailsElement>("details");
-    if (!details) throw new Error("no advanced proxy details");
-    expect(details.open).toBe(false);
-    const summary = details.querySelector("summary");
-    if (!summary) throw new Error("no advanced proxy summary");
-    flush(() => fireEvent.click(summary));
-    expect(details.open).toBe(true);
+    expect(button(view, "Relay service").getAttribute("aria-pressed")).toBe("true");
+    flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
     expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_origin"), {
@@ -1277,9 +1263,7 @@ describe("DesktopLauncher", () => {
         target: { value: "https://proxy.draft.example" },
       }),
     );
-    const summary = view.container.querySelector("details summary");
-    if (!summary) throw new Error("no advanced proxy summary");
-    flush(() => fireEvent.click(summary));
+    flush(() => fireEvent.click(button(view, "Relay service")));
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_relay_url"), {
@@ -1473,11 +1457,10 @@ describe("DesktopLauncher", () => {
     const trust =
       "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.";
     expect(view.getByText(trust)).toBeTruthy();
-    const summary = view.container.querySelector<HTMLElement>("details summary");
-    if (!summary) throw new Error("no advanced proxy summary");
-    flush(() => fireEvent.click(summary));
+    flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
     // The trust boundary covers the own-proxy form too, before it is saved.
     expect(view.getByText(trust)).toBeTruthy();
+    expect(remoteField(view, "remote_access_origin")).toBeTruthy();
   });
 
   it("names a refused invite token when the relay reports auth_failed", async () => {
@@ -1630,8 +1613,7 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    const details = view.container.querySelector<HTMLDetailsElement>("details");
-    expect(details?.open).toBe(true);
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
     const proxies = remoteField(view, "remote_access_proxies");
     flush(() => fireEvent.input(proxies, { target: { value: "" } }));
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
@@ -1737,12 +1719,8 @@ describe("DesktopLauncher", () => {
 
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
     await waitFor(() => expect(view.getByText(warning)).toBeTruthy());
-    const details = view.container.querySelector<HTMLDetailsElement>("details");
-    if (!details) throw new Error("no advanced proxy details");
-    const summary = details.querySelector("summary");
-    if (!summary) throw new Error("no advanced proxy summary");
-    flush(() => fireEvent.click(summary));
-    expect(details.open).toBe(true);
+    flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeTruthy();
 
     // A latency, probe, or quit-on-close update is not a saved settings change.
@@ -1757,7 +1735,7 @@ describe("DesktopLauncher", () => {
       }),
     );
     await waitFor(() => expect(view.getByText(warning)).toBeTruthy());
-    expect(details.open).toBe(true);
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeTruthy();
     expect(view.queryByRole("button", { name: "Reset" })).toBeTruthy();
 

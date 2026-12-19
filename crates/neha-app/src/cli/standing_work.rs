@@ -1,4 +1,7 @@
-//! The `neha standing-work` command family.
+//! The `neha automation` command family, with `standing-work` as its alias.
+//!
+//! The record calls an Automation "Standing Work", and the printed lines keep
+//! that word so scripts that read them stay unchanged.
 
 use std::io::Write;
 
@@ -21,40 +24,40 @@ use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
 pub(super) enum StandingWorkCommand {
-    /// List Standing Work you may manage.
+    /// List Automations you may manage.
     List {
-        /// Only this Bot's Standing Work.
+        /// Only this Bot's Automations.
         #[arg(long)]
         bot: Option<Id>,
     },
-    /// Show one Standing Work and its recent 20 Firings.
+    /// Show one Automation and its recent 20 Firings.
     Show {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Pause one Standing Work; only its creator or the Bot owner may.
+    /// Pause one Automation; only its creator or the Bot owner may.
     Pause {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Resume one Standing Work; only its creator or the Bot owner may.
+    /// Resume one Automation; only its creator or the Bot owner may.
     Resume {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Run one Standing Work now; a Watcher performs one check.
+    /// Run one Automation now; a Watcher performs one check.
     Run {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Delete one Standing Work; only its creator or the Bot owner may.
+    /// Delete one Automation; only its creator or the Bot owner may.
     Delete {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
     },
-    /// Change one Standing Work to a workday calendar schedule.
+    /// Change one Automation to a workday calendar schedule.
     Update {
-        /// The Standing Work identifier.
+        /// The Automation identifier.
         work: Id,
         /// A workday schedule as `CALENDAR:HH:MM`, for example `CN:07:30`.
         #[arg(long)]

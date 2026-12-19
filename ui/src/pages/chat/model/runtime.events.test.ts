@@ -170,6 +170,42 @@ describe("the runtime's resumed subscription", () => {
   });
 });
 
+describe("the runtime's live Space policy", () => {
+  it("updates both policies from SpaceUpdated events without reading them again", async () => {
+    const { value, command, chatState, handlers } = runtime();
+    await value.startFollowing();
+    command.mockClear();
+
+    handlers().onEvent?.(
+      event("neha.space.updated", {
+        welcome_bot: true,
+        allow_personal_providers: false,
+        standing_work_paused: true,
+      }),
+    );
+    await Promise.resolve();
+    flush();
+    expect(chatState.spacePolicy).toEqual({
+      allowPersonalProviders: false,
+      standingWorkPaused: true,
+    });
+    expect(chatState.standing.spacePaused).toBe(true);
+
+    // A later pause-only update keeps the policy the Space did not change.
+    handlers().onEvent?.(
+      event("neha.space.updated", { welcome_bot: true, standing_work_paused: false }),
+    );
+    await Promise.resolve();
+    flush();
+    expect(chatState.spacePolicy).toEqual({
+      allowPersonalProviders: false,
+      standingWorkPaused: false,
+    });
+    expect(chatState.standing.spacePaused).toBe(false);
+    expect(command.mock.calls.filter(([name]) => name === "space_settings")).toHaveLength(0);
+  });
+});
+
 describe("the runtime's Group approval expiry", () => {
   it("expires the audience Card and clears the Group waiting state", async () => {
     const group: Group = {

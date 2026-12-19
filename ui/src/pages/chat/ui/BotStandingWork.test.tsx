@@ -1,4 +1,4 @@
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, StandingWorkView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -25,14 +25,14 @@ function standing(overrides: Partial<StandingWorkState> = {}): StandingWorkState
   };
 }
 
-function renderStanding(soloLocal?: boolean, rows: StandingWorkView[] = []) {
+function renderStanding(soloLocal?: boolean, rows: StandingWorkView[] = [], spacePaused = true) {
   return render(() => (
     <BotStandingWork
       bot={bot}
       account={account}
       soloLocal={soloLocal}
       users={[]}
-      standing={standing({ spacePaused: true, rows })}
+      standing={standing({ spacePaused, rows })}
       onLoad={vi.fn()}
       onHistory={vi.fn()}
       onPause={vi.fn()}
@@ -59,6 +59,56 @@ describe("BotStandingWork pause banner", () => {
     const shared = renderStanding();
     expect(shared.container.textContent).toContain("An admin has paused all Automations");
     shared.unmount();
+  });
+
+  it("disables Run now and says why while the Space pauses Automations", () => {
+    const row: StandingWorkView = {
+      work: "w1",
+      bot: "b1",
+      conversation: "h1",
+      creator: "u1",
+      name: "Morning report",
+      trigger: { kind: "schedule", every_seconds: 300 },
+      prompt: "Write it.",
+      time_zone: "UTC",
+      paused: false,
+      done: false,
+      next_due: "2026-01-03T07:30:00.000Z",
+      failures: 0,
+      seq: "1",
+      can_manage: true,
+    };
+    const onRun = vi.fn();
+    const view = render(() => (
+      <BotStandingWork
+        bot={bot}
+        account={account}
+        users={[]}
+        standing={standing({ spacePaused: true, rows: [row] })}
+        onLoad={vi.fn()}
+        onHistory={vi.fn()}
+        onPause={vi.fn()}
+        onRun={onRun}
+        onRemove={vi.fn(async () => {})}
+        onEdit={vi.fn()}
+      />
+    ));
+
+    const run = view.getByRole("button", { name: "Run now" }) as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    expect(run.title).toContain("Run now is off while all Automations are paused.");
+    expect(view.container.textContent).toContain(
+      "Run now is off while all Automations are paused.",
+    );
+    fireEvent.click(run);
+    expect(onRun).not.toHaveBeenCalled();
+    view.unmount();
+
+    const running = renderStanding(false, [row], false);
+    expect((running.getByRole("button", { name: "Run now" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    running.unmount();
   });
 
   it("uses the Space's workday calendar knowledge for a schedule hint", () => {

@@ -520,7 +520,7 @@ describe("App computer management", () => {
     expect(view.baseElement.textContent).not.toContain("Change limits");
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     // A Member reads Personal Computers, not Space Computers or its inventory.
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
     expect(
       settingsSection(view, "Personal Computers", "computers").getAttribute("aria-current"),
     ).toBe("page");
@@ -1036,7 +1036,7 @@ describe("App computer management", () => {
     expect(space.revoked).toHaveLength(0);
     await waitFor(() => expect(button(view, "Remove from Core Space")).toBeTruthy());
     expect(view.baseElement.textContent).toContain(
-      "After removal, this computer disconnects from the current Space; any Bot that ran on it needs another computer.",
+      "After removal, this computer disconnects from the current Space. Move these Bots to another computer before their computer actions can work again: Scout.",
     );
 
     press(view, "Remove from Core Space");

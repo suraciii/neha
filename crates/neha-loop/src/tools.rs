@@ -1306,7 +1306,7 @@ fn automation_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: AUTOMATION_CREATE.to_owned(),
-            description: "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger. For Chinese statutory workdays (每个工作日/法定工作日 in a China-time context), use the `workdays` schedule with calendar CN. The result includes the next due time."
+            description: "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger; Chinese statutory workdays use `workdays` (calendar CN). Result has `next_due`; on `space_paused: true`, say it is saved but all Automations are paused and will run after resuming."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -7277,6 +7277,16 @@ mod library_tests {
             .iter()
             .find(|spec| spec.name == AUTOMATION_CREATE)
             .expect("the automation_create schema");
+        assert!(
+            create.description.contains("space_paused: true"),
+            "the create description tells the Bot to relay a paused Space: {}",
+            create.description
+        );
+        assert!(
+            create.description.len() < 300,
+            "the create description stays short: {}",
+            create.description.len()
+        );
         let workdays =
             &create.parameters["properties"]["when"]["oneOf"][0]["properties"]["workdays"];
         assert_eq!(workdays["properties"]["calendar"]["const"], "CN");

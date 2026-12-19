@@ -145,6 +145,7 @@ type MessageTimelineProps = Pick<
   justConnected?: boolean;
   privateOwnBot?: boolean;
   allowPersonalProviders?: boolean;
+  personalModelDisabled?: boolean;
   canSwitchModel?: boolean;
   onSwitchModel?: () => void;
   onOpenPage: (page: string) => void;
@@ -1074,6 +1075,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 account={props.account}
                 privateOwnBot={props.privateOwnBot === true}
                 allowPersonalProviders={props.allowPersonalProviders === true}
+                personalModelDisabled={props.personalModelDisabled === true}
                 canSwitchModel={props.canSwitchModel === true}
                 hasMessages={false}
                 vendors={props.vendors ?? []}
@@ -1579,6 +1581,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               account={props.account}
               privateOwnBot={props.privateOwnBot === true}
               allowPersonalProviders={props.allowPersonalProviders === true}
+              personalModelDisabled={props.personalModelDisabled === true}
               canSwitchModel={props.canSwitchModel === true}
               hasMessages={true}
               vendors={props.vendors ?? []}

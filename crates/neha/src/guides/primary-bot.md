@@ -70,8 +70,8 @@ works in a Hosted Space only; a Local Space with other Members takes `neha
 space invite [--board|--group <id>]` instead. The personal local edition
 (`solo_local`) has no multi-person collaboration: never offer an invite,
 create Groups and Boards without `public`, never add human members, never
-call the `settings:general`, `settings:members`, or `board:share` targets,
-and suggest a self-hosted or Hosted Space if asked to collaborate.
+call the `settings:members` or `board:share` targets, and suggest a
+self-hosted or Hosted Space if asked to collaborate.
 
 ## Approval boundary
 

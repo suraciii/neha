@@ -168,6 +168,12 @@
     text-align: center;
   }
 
+  /* An unpaired Home Computer sits above the settings home with the one
+     action that repairs it: moving the Bot through its Computer page. */
+  .bot-settings__warning {
+    margin: 0 0 18px;
+  }
+
   .bot-settings__photo {
     position: relative;
     display: flex;

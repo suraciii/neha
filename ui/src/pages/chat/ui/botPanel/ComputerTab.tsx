@@ -326,7 +326,8 @@ export default function ComputerTab(props: ComputerTabProps) {
   const statusLabel = () => {
     const computer = props.computer();
     if (computer === null) return t("common.loading");
-    if (!isCurrentComputer(computerOf(computer.id) ?? computer)) {
+    const listed = computerOf(computer.id);
+    if (!isCurrentComputer(computer) || (listed !== undefined && !isCurrentComputer(listed))) {
       return t("settings.computers.status.notPaired");
     }
     const hosted = hostedState();

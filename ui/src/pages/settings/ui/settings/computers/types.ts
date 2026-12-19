@@ -98,7 +98,9 @@ export interface ComputersSectionProps extends SectionProps {
   onWake: (computer: string) => Promise<boolean>;
   onStop: (computer: string) => Promise<boolean>;
   onDelete: (computer: string) => Promise<boolean>;
-  onShare: (computer: string) => Promise<boolean>;
+  // Defaults to `shared`; an explicit `exclusive` takes a shared Computer back
+  // to one Bot only, which `computer_update` allows when at most one Bot uses it.
+  onShare: (computer: string, sharing?: Computer["sharing"]) => Promise<boolean>;
   onReset: (computer: string) => Promise<boolean>;
   /** Writes a Local Computer's execution policy for every Bot of its owner. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;

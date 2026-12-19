@@ -20,7 +20,7 @@ import type { ChatView, RecordPort } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { RunUsage } from "./runUsage";
 import type { StandingWork } from "./standingRuntime";
-import type { AttentionIdentities, ChatState } from "./store";
+import type { AttentionIdentities, ChatState, SpacePolicyState } from "./store";
 import type { TakeoverRuntime } from "./takeoverRuntime";
 import type { VaultRefreshResult, VaultRuntime } from "./vaultRuntime";
 
@@ -35,7 +35,12 @@ export interface RecordHost {
     inFlightMode?: InFlightMode;
     approvalMode?: ApprovalMode;
     vaultStatus?: "loading" | Exclude<VaultRefreshResult, "superseded">;
+    allowPersonalProviders?: boolean;
+    standingWorkPaused?: boolean;
   }): void;
+  // Applies the fields a live Space policy change named to the Chat's own
+  // policy state, independent of a read or a default Model change.
+  updateSpacePolicy(patch: Partial<SpacePolicyState>): void;
   accountId(): string | null;
   activeId(): string | null;
   pageBotId(): string | null;

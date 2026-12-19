@@ -271,6 +271,8 @@ describe("the Settings dialog", () => {
   it("reads another client's review Model change only while Approvals is open", async () => {
     const base = space.models[0];
     if (!base) throw new Error("no default Model");
+    // The Approvals pane reports the review Model only under Auto review.
+    space.approvalMode = "auto";
     space.models = [
       base,
       { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
@@ -290,13 +292,13 @@ describe("the Settings dialog", () => {
     await drain();
     expect(reads()).toBe(closed);
 
-    await openSettingsSection(view, "General", "general");
+    await openSettingsSection(view, "Models", "models");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     await drain();
-    const general = reads();
+    const elsewhere = reads();
     record("neha.space.review_model", { model: "m2" });
     await drain();
-    expect(reads()).toBe(general);
+    expect(reads()).toBe(elsewhere);
 
     flush(() => fireEvent.click(settingsSection(view, "Approvals", "approvals")));
     await waitFor(() => expect(panelText(view, "Approvals")).toContain("Approval mode"));
@@ -536,7 +538,6 @@ describe("the Settings dialog", () => {
       ["Channels", "channels"],
       ["Vault", "vault"],
       ["Personal Computers", "computers"],
-      ["General", "general"],
       ["Models", "models"],
       ["Usage & Limits", "space-usage"],
       ["Space Computers", "space-computers"],
@@ -579,13 +580,7 @@ describe("the Settings dialog", () => {
       },
       {
         title: "Space",
-        sections: [
-          "General",
-          "Members & invitations",
-          "Models",
-          "Space Computers",
-          "Usage & Limits",
-        ],
+        sections: ["Members & invitations", "Models", "Space Computers", "Usage & Limits"],
       },
     ]);
     // The first group is the one the wide pane opens on.
@@ -641,12 +636,12 @@ describe("the Settings dialog", () => {
     const spaceGroup = groups.find(
       (group) => group.querySelector(".settings__group-title")?.textContent === "Space",
     );
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
     expect(
       Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
       ),
-    ).toEqual(["General", "Members", "Models"]);
+    ).toEqual(["Members", "Models"]);
     expect(view.baseElement.querySelector('[data-section="space-usage"]')).toBeNull();
     expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
     expect(view.baseElement.querySelector('[data-section="invitations"]')).toBeNull();
@@ -895,7 +890,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(12);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(11);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     const inventoryReads = () =>
@@ -912,7 +907,7 @@ describe("the Settings dialog", () => {
 
     await waitFor(() => expect(panelText(view, "Preferences")).toBeTruthy());
     expect(settingsSection(view, "Preferences").getAttribute("aria-current")).toBe("page");
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
     expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     expect(inventoryReads()).toBe(before);

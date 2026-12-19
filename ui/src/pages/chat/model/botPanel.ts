@@ -160,6 +160,22 @@ export function ruleTargetState(
   return "ready";
 }
 
+// Whether a Bot's Home Computer lost its pairing. A Local Computer record is
+// current while `paired` is absent or true; either the page's Computer or the
+// refreshed list saying it is unpaired wins, so a stale online flag never
+// reads as a runnable machine.
+export function homeComputerUnpaired(
+  computer: Computer | null,
+  computers: readonly Computer[] = [],
+): boolean {
+  const listed =
+    computer === null ? undefined : computers.find((known) => known.id === computer.id);
+  return (
+    (computer?.kind === "local" && !isCurrentComputer(computer)) ||
+    (listed?.kind === "local" && !isCurrentComputer(listed))
+  );
+}
+
 // Why a recorded rule's Computer is no longer usable, when this read knows.
 // `null` while the Computer list is still empty: an unanswered read is not
 // evidence that an authorization was revoked.

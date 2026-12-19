@@ -10,6 +10,13 @@
     margin-bottom: var(--sp-1);
   }
 
+  .standing-work__run-paused {
+    margin: 0 0 var(--sp-3);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
   .standing-work__rows {
     display: grid;
     min-width: 0;

@@ -3,6 +3,29 @@
      overflow menu, then the invitation links. Confirmations and the one-time
      link open in the flow so nothing covers the list it belongs to. */
 
+  /* The Space's identity leads the page: its name and what the reader is
+     here, with the Owner's rename staying on the same line. */
+
+  .settings-members__space {
+    margin-bottom: var(--sp-4);
+  }
+
+  .settings-members__name-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .settings-members__name-row .row__text {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .settings-members__name-row .input {
+    min-width: 0;
+    flex: 1;
+  }
+
   .settings-members__head {
     display: flex;
     align-items: baseline;
@@ -162,6 +185,15 @@
   }
 
   @media (max-width: 560px) {
+    .settings-members__name-row {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .settings-members__name-row .input {
+      flex-basis: 100%;
+    }
+
     .settings-member__role {
       margin-inline-start: auto;
     }

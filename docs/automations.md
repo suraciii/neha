@@ -29,7 +29,7 @@ The default Watcher interval is 15 minutes.
 
 ## Manage Automations
 
-Choose **Space navigation → Automations** beside your name in the roster to see every Automation you can read, grouped by Bot. A row names the Automation, when it runs, its next run, and its state. Its creator and the Bot's owner also get Pause or Resume and Run now; another reader sees a read-only row. Open Bot is on every row. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
+Choose **Space navigation → Automations** beside your name in the roster to see every Automation you can read, grouped by Bot. The top of the page states whether Automations are running, and an Admin or the Owner gets **Pause all Automations** there; while the Space is paused the page says so and offers **Resume all Automations** instead. A row names the Automation, when it runs, its next run, and its state. Its creator and the Bot's owner also get Pause or Resume and Run now; another reader sees a read-only row. Open Bot is on every row. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
 
 On the **Activity** tab, the Chat overview shows the Bot's Automations when the Bot has any, with an add action beside the heading. Each row shows its name, when it runs, and its next run. Only its creator and the Bot's owner can pause or resume it with the switch; another reader sees the switch disabled. The add action writes an opening into the Chat's message box and keeps the text already there; you finish it and send it, and Neha sends nothing for you. With no Automations, the tab offers a new Automation and a shortcut to Memory.
 
@@ -91,27 +91,27 @@ An Automation never starts a second Run while its earlier Run is active. The lat
 
 At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
 
-An Admin can pause all Automations in Settings → Space → General; in a personal Local Space, the same switch lives in Settings → **Preferences** → **Synced across all devices**. Due Firings are `skipped` with the reason while that pause applies. Resuming schedules future Firings from the resume time and does not replay missed Firings in a burst.
+An Admin can pause all Automations from the Automations page, with **Pause all Automations**, or with `neha space settings set --pause-automations true`; `neha space settings` shows the current state. No Firing starts and none is recorded as skipped while that pause applies. **Run now** is off meanwhile, on the Automations page and in the Bot's **Advanced settings → Automations**, and an Automation the Bot creates while paused is saved but runs only after you resume. Resuming (`--pause-automations false`) schedules future Firings from the resume time and does not replay missed Firings in a burst.
 
 ## Use the CLI
 
-List Automations, optionally narrowed to one Bot (the CLI subcommand is `standing-work`):
+List Automations, optionally narrowed to one Bot. `neha automation` is the command; `neha standing-work` stays an alias for older scripts, and the printed lines keep the record's term, Standing Work:
 
 ```bash
-target/debug/neha standing-work list
-target/debug/neha standing-work list --bot "$BOT_ID"
+target/debug/neha automation list
+target/debug/neha automation list --bot "$BOT_ID"
 ```
 
 Show one Automation and its recent Firings, then manage it by id:
 
 ```bash
 AUTOMATION_ID="<the Automation's id>"
-target/debug/neha standing-work show "$AUTOMATION_ID"
-target/debug/neha standing-work pause "$AUTOMATION_ID"
-target/debug/neha standing-work resume "$AUTOMATION_ID"
-target/debug/neha standing-work run "$AUTOMATION_ID"
-target/debug/neha standing-work delete "$AUTOMATION_ID"
-target/debug/neha standing-work update "$AUTOMATION_ID" --workdays CN:07:30
+target/debug/neha automation show "$AUTOMATION_ID"
+target/debug/neha automation pause "$AUTOMATION_ID"
+target/debug/neha automation resume "$AUTOMATION_ID"
+target/debug/neha automation run "$AUTOMATION_ID"
+target/debug/neha automation delete "$AUTOMATION_ID"
+target/debug/neha automation update "$AUTOMATION_ID" --workdays CN:07:30
 ```
 
 The CLI has no create command and no direct edit for other triggers. Ask the Bot in a Chat or Group.

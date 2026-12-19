@@ -1,0 +1,138 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import type { ComponentProps } from "solid-js";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "@/shared/i18n";
+import ModelWorkbench from "./ModelWorkbench";
+import { createModelSectionState } from "./settings/sectionState";
+
+type Props = ComponentProps<typeof ModelWorkbench>;
+
+function defaults(overrides: Partial<Props> = {}): Props {
+  return {
+    state: createModelSectionState(),
+    providers: [],
+    models: [],
+    vendors: [],
+    catalog: null,
+    catalogLoadStatus: "ready",
+    providersStatus: "ready",
+    admin: true,
+    busy: false,
+    onCatalog: async () => true,
+    onRefreshCatalog: async () => {},
+    onRefreshProviders: async () => {},
+    onNote: () => {},
+    onConnect: async () => true,
+    onProvider: async () => true,
+    onRefresh: async () => "endpoint" as const,
+    onTest: async () => ({ ok: true, status: "ok", latency_ms: 1 }),
+    onAddModels: async () => true,
+    onRemoveModel: async () => true,
+    onSetModelsEnabled: async () => true,
+    onRemove: async () => true,
+    onDefault: async () => true,
+    onSet: async () => true,
+    onReset: async () => true,
+    onPreviewCatalog: async () => {
+      throw new Error("no preview");
+    },
+    onPreviewProvider: async () => {
+      throw new Error("no preview");
+    },
+    allowPersonalProviders: true,
+    memberCount: 2,
+    policiesLoaded: true,
+    policiesStatus: "ready",
+    onAllowPersonalProviders: async () => true,
+    ...overrides,
+  };
+}
+
+function renderWorkbench(overrides: Partial<Props> = {}) {
+  const props = defaults(overrides);
+  return render(() => <ModelWorkbench {...props} />);
+}
+
+beforeEach(() => setLocale("en-US"));
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+// Space → Models owns the Space's model policies. The personal Provider
+// switch leads the Space scope, asks before it takes that ability away, and
+// only exists where there is someone to grant it to.
+describe("ModelWorkbench personal Provider policy", () => {
+  it("offers the policy only to a Space with other Members", () => {
+    const solo = renderWorkbench({ memberCount: 1 });
+    expect(solo.container.querySelector(".settings-policies")).toBeNull();
+    expect(solo.container.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(solo.container.textContent).not.toContain("For every Member");
+    solo.unmount();
+
+    const shared = renderWorkbench({ memberCount: 3 });
+    expect(shared.getByRole("heading", { name: "For every Member" })).toBeTruthy();
+    const allow = shared.container.querySelector<HTMLInputElement>(
+      '[name="allow_personal_providers"]',
+    );
+    expect(allow?.checked).toBe(true);
+  });
+
+  it("turns the policy on at once but asks before taking it away", async () => {
+    const onAllowPersonalProviders = vi.fn(async () => true);
+    const denied = renderWorkbench({ allowPersonalProviders: false, onAllowPersonalProviders });
+    const allow = denied.container.querySelector<HTMLInputElement>(
+      '[name="allow_personal_providers"]',
+    ) as HTMLInputElement;
+    expect(allow.checked).toBe(false);
+    flush(() => fireEvent.click(allow));
+    await waitFor(() => expect(onAllowPersonalProviders).toHaveBeenCalledWith(true));
+    expect(denied.queryByRole("button", { name: "Disable personal models" })).toBeNull();
+    denied.unmount();
+
+    const granted = renderWorkbench({ onAllowPersonalProviders });
+    const switchControl = granted.container.querySelector<HTMLInputElement>(
+      '[name="allow_personal_providers"]',
+    ) as HTMLInputElement;
+    flush(() => fireEvent.click(switchControl));
+    // The native thumb never reports the unconfirmed change, and the
+    // consequence is spelled out before the one confirming press.
+    expect(switchControl.checked).toBe(true);
+    expect(onAllowPersonalProviders).not.toHaveBeenCalledWith(false);
+    expect(
+      granted.getByText("Members will no longer be able to run their Bots on personal models."),
+    ).toBeTruthy();
+    flush(() => fireEvent.click(granted.getByRole("button", { name: "Disable personal models" })));
+    await waitFor(() => expect(onAllowPersonalProviders).toHaveBeenCalledWith(false));
+    await waitFor(() =>
+      expect(granted.queryByRole("button", { name: "Disable personal models" })).toBeNull(),
+    );
+  });
+
+  it("shows a Member the confirmed policy without a control or an Admin-only scold", () => {
+    const view = renderWorkbench({
+      admin: false,
+      allowPersonalProviders: false,
+      onAllowPersonalProviders: async () => true,
+    });
+    expect(view.container.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(view.container.querySelector(".settings-policies .badge")?.textContent).toBe("Off");
+    expect(view.getByText("Only the Space Owner and Admins can change these.")).toBeTruthy();
+  });
+
+  it("retries a refused policy read from the policy row alone", () => {
+    const onRefreshPolicies = vi.fn(async () => {});
+    const view = renderWorkbench({
+      policiesLoaded: false,
+      policiesStatus: "error",
+      onRefreshPolicies,
+    });
+    expect(view.container.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(view.getByText("This could not be read.")).toBeTruthy();
+    expect(view.container.querySelector(".settings-policies .badge")).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    expect(onRefreshPolicies).toHaveBeenCalledOnce();
+  });
+});

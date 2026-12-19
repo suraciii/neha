@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Commands, StandingWorkView } from "@/shared/api";
+import type { Account, Bot, Commands, StandingWorkView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import AutomationsPage from "./AutomationsPage";
 
@@ -9,6 +10,9 @@ const bot = {
   name: "Scout",
   picture: { engine: "dice", colour: "blue", value: 7 },
 } as unknown as Bot;
+
+const admin = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
+const member = { id: "u2", display_name: "Lin", is_admin: false, role: "member" } as Account;
 
 function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
   return {
@@ -175,5 +179,153 @@ describe("AutomationsPage", () => {
     expect(hints).toHaveLength(1);
     expect(hints[0]?.closest(".automations-page__row")?.getAttribute("data-work")).toBe("unknown");
     expect(hints[0]?.textContent).toContain("public-holiday table");
+  });
+
+  it("lets an admin pause and resume all Automations from the status area", async () => {
+    let paused = false;
+    const { commands: transport, calls } = commands((name, args) => {
+      if (name === "standing_work_list") return [work()];
+      if (name === "space_settings") {
+        return { standing_work_paused: paused, allow_personal_providers: true };
+      }
+      if (name === "space_update") {
+        paused =
+          (args as { standing_work_paused?: boolean } | undefined)?.standing_work_paused === true;
+        return { standing_work_paused: paused };
+      }
+      return {};
+    });
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        account={admin}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+
+    await waitFor(() => expect(view.container.textContent).toContain("Automations are running"));
+    const runNow = () => view.getByRole("button", { name: "Run now" }) as HTMLButtonElement;
+    expect(runNow().disabled).toBe(false);
+
+    fireEvent.click(view.getByRole("button", { name: "Pause all Automations" }));
+    await waitFor(() => expect(view.container.textContent).toContain("Pause all Automations?"));
+    fireEvent.click(view.getByRole("button", { name: "Pause all Automations" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        name: "space_update",
+        args: { standing_work_paused: true },
+      }),
+    );
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Automations for this Space are paused. Individual settings are kept.",
+      ),
+    );
+    expect(runNow().disabled).toBe(true);
+    expect(runNow().title).toContain("paused");
+    fireEvent.click(runNow());
+    expect(calls.some((call) => call.name === "standing_work_run")).toBe(false);
+
+    fireEvent.click(view.getByRole("button", { name: "Resume all Automations" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        name: "space_update",
+        args: { standing_work_paused: false },
+      }),
+    );
+    await waitFor(() => expect(view.container.textContent).toContain("Automations are running"));
+    expect(runNow().disabled).toBe(false);
+  });
+
+  it("shows a member paused status read-only", async () => {
+    const { commands: transport } = commands((name) =>
+      name === "standing_work_list" ? [work()] : { standing_work_paused: true },
+    );
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        account={member}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Automations for this Space are paused. Individual settings are kept.",
+      ),
+    );
+    expect(view.queryByRole("button", { name: "Pause all Automations" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Resume Automations" })).toBeNull();
+    expect((view.getByRole("button", { name: "Run now" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("uses the personal voice for a solo Local Space", async () => {
+    const { commands: transport } = commands((name) =>
+      name === "standing_work_list" ? [work()] : { standing_work_paused: true },
+    );
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        account={admin}
+        soloLocal
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "All Automations are paused. Individual settings are kept.",
+      ),
+    );
+    expect(view.container.textContent).not.toContain("Space");
+    expect(view.container.textContent).toContain("Waiting for Automations to resume");
+    expect(view.getByRole("button", { name: "Resume all Automations" })).toBeTruthy();
+  });
+
+  it("follows a live pause policy without re-reading the page", async () => {
+    const [livePaused, setLivePaused] = createSignal<boolean | null>(null);
+    const { commands: transport, calls } = commands((name) =>
+      name === "standing_work_list" ? [work()] : { standing_work_paused: false },
+    );
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        account={admin}
+        spacePaused={livePaused()}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+
+    await waitFor(() => expect(view.container.textContent).toContain("Automations are running"));
+    const reads = calls.filter((call) => call.name === "space_settings").length;
+    const runNow = () => view.getByRole("button", { name: "Run now" }) as HTMLButtonElement;
+    expect(runNow().disabled).toBe(false);
+
+    flush(() => setLivePaused(true));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Automations for this Space are paused. Individual settings are kept.",
+      ),
+    );
+    expect(runNow().disabled).toBe(true);
+    expect(calls.filter((call) => call.name === "space_settings")).toHaveLength(reads);
+
+    flush(() => setLivePaused(false));
+    await waitFor(() => expect(runNow().disabled).toBe(false));
+    expect(view.container.textContent).toContain("Automations are running");
   });
 });

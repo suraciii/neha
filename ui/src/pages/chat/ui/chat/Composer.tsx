@@ -28,6 +28,7 @@ type ComposerProps = Pick<
   | "mobile"
   | "busy"
   | "onBotModel"
+  | "allowPersonalProviders"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -303,6 +304,7 @@ export default function Composer(props: ComposerProps) {
                 providers={props.providers ?? []}
                 vendors={props.vendors ?? []}
                 privateBot={privateBot()}
+                allowPersonalProviders={props.allowPersonalProviders !== false}
                 defaultThinking={props.defaultThinking}
                 defaultThinkingPreference={props.defaultThinkingPreference}
                 busy={props.submitting}

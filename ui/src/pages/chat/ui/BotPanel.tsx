@@ -55,6 +55,7 @@ import {
   accepted,
   type Draft,
   draftOf,
+  homeComputerUnpaired,
   inUse,
   nearestLevel,
   type RuleTargetState,
@@ -158,6 +159,9 @@ interface BotPanelProps {
   models: Model[];
   // The Providers those Models belong to, so the Model chooser groups by them.
   providers: Provider[];
+  // Whether the Space policy allows Personal Models. A false policy removes
+  // them from the Model chooser instead of letting a pick fail at the Space.
+  allowPersonalProviders?: boolean;
   // The catalog vendors, so each group carries the name Readers know.
   vendors?: CatalogVendor[];
   rules: Rule[];
@@ -435,6 +439,10 @@ export default function BotPanel(props: BotPanelProps) {
   // no full access. An SSH Computer takes no full access either, but it does
   // take Ask and Allow rules: the Space still answers its actions.
   const hosted = () => isHostedComputer(props.computer);
+  // A Bot whose Local Home lost its pairing cannot run computer actions. The
+  // home warns at once and links to the Computer page, where the existing move
+  // flow repairs it.
+  const unpairedHome = () => homeComputerUnpaired(props.computer, props.computers);
   // The draft target's current state. An unanswered list is loading, not a
   // reason to disable the form forever or to call an authorization revoked.
   const ruleTargetReadiness = (): RuleTargetState => {
@@ -1146,6 +1154,28 @@ export default function BotPanel(props: BotPanelProps) {
                     </Show>
                   </div>
 
+                  <Show when={unpairedHome()}>
+                    <Banner
+                      tone="warning"
+                      class="bot-settings__warning"
+                      data-bot-unpaired
+                      action={
+                        <Show when={isOwner()}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            data-bot-unpaired-move
+                            onClick={() => openSection("computer")}
+                          >
+                            {t("bot.computer.unpaired.action")}
+                          </Button>
+                        </Show>
+                      }
+                    >
+                      {t("bot.computer.unpaired")}
+                    </Banner>
+                  </Show>
+
                   <Show when={props.bot?.primary === true}>
                     <p class="panel__note" data-bot-primary-note>
                       {t("bot.primary.note")}
@@ -1323,6 +1353,7 @@ export default function BotPanel(props: BotPanelProps) {
                             models={props.models}
                             providers={props.providers}
                             vendors={props.vendors}
+                            allowPersonalProviders={props.allowPersonalProviders}
                             privateBot={bot().access.kind === "owner_only" && !props.inGroup}
                             model={draft().model}
                             modelName={props.bot?.model_name ?? undefined}
@@ -1465,7 +1496,9 @@ export default function BotPanel(props: BotPanelProps) {
                       >
                         <Icon name="monitor" size="sm" />
                         <span class="bot-settings__row-label">{t("bot.settings.computer")}</span>
-                        <span class="bot-settings__row-value">{kindLabel()}</span>
+                        <span class="bot-settings__row-value">
+                          {unpairedHome() ? t("settings.computers.status.notPaired") : kindLabel()}
+                        </span>
                         <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
                       </button>
                       <button

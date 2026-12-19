@@ -36,6 +36,18 @@ import { emptyStandingWork, type StandingWorkState } from "./standing";
 // without reaching into the shell.
 export type ChatSetter = StoreSetter<ChatState>;
 
+// The Space's live policies. Null until a SpaceUpdated event or a policy read
+// names the value; a policy write patches only the fields it changed, so an
+// event that omits `allow_personal_providers` keeps the value already held.
+export interface SpacePolicyState {
+  allowPersonalProviders: boolean | null;
+  standingWorkPaused: boolean | null;
+}
+
+export function emptySpacePolicy(): SpacePolicyState {
+  return { allowPersonalProviders: null, standingWorkPaused: null };
+}
+
 // The identities the Space's attention_list last named for this session, by
 // kind: each id maps to the Conversation that holds it. Ordinary reads and
 // navigation never write this table; only an authoritative calibration
@@ -195,6 +207,9 @@ export interface ChatState {
   pageMcps: McpServer[];
   // The Standing work tab's rows and the recent Firings it has read.
   standing: StandingWorkState;
+  // The Space policies that change while a Chat is open: Personal Providers
+  // and the Space-wide Automation pause.
+  spacePolicy: SpacePolicyState;
 }
 
 export interface TakeoverPending {
@@ -272,6 +287,7 @@ export function emptyChatState(): ChatState {
     pageSkills: [],
     pageMcps: [],
     standing: emptyStandingWork(),
+    spacePolicy: emptySpacePolicy(),
   };
 }
 

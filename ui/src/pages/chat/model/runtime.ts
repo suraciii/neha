@@ -61,7 +61,7 @@ import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
 import { createChatSelectors } from "./selectors";
 import { createStandingWorkRuntime } from "./standingRuntime";
-import type { AttentionIdentities, ChatState, DigestTrigger } from "./store";
+import type { AttentionIdentities, ChatState, DigestTrigger, SpacePolicyState } from "./store";
 import { compareTimestamps, setDraft, setPreview, setWait } from "./store";
 import { createTakeoverRuntime } from "./takeoverRuntime";
 import { createVaultRuntime } from "./vaultRuntime";
@@ -211,6 +211,8 @@ export interface ChatRuntimeDeps {
     inFlightMode?: InFlightMode;
     approvalMode?: ApprovalMode;
     vaultStatus?: "loading" | Exclude<VaultRefreshResult, "superseded">;
+    allowPersonalProviders?: boolean;
+    standingWorkPaused?: boolean;
   }) => void;
   updateShell: (patch: {
     busy?: boolean;
@@ -1668,6 +1670,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     standingWork.invalidate();
   }
 
+  // Applies the fields a live SpaceUpdated event named. The Chat keeps these
+  // beside the Space's own policy read so a toggle reaches an open Chat
+  // without waiting for a default Model change or a reload.
+  function updateSpacePolicy(patch: Partial<SpacePolicyState>): void {
+    setChatState((draft) => {
+      Object.assign(draft.spacePolicy, patch);
+    });
+  }
+
   function closeBotPage(): void {
     botPage.closeBotPage();
     standingWork.reset();
@@ -1693,6 +1704,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat,
     updateShell,
     updateSettings,
+    updateSpacePolicy,
     accountId: () => account()?.id ?? null,
     activeId,
     pageBotId,

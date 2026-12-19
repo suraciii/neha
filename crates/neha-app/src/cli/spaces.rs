@@ -9,7 +9,10 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
 use neha_host::SpaceView;
-use neha_space::commands::responses::SpaceInfoResult;
+use neha_space::commands::responses::{
+    ComputerCapability, PreferenceListResult, SpaceInfoResult, SpaceQuotasUpdateResult,
+    SpaceReviewModelSetResult, SpaceSettings, SpaceUpdateResult,
+};
 use neha_space::server::SpaceDirectoryInvitation;
 use neha_space::transfer::{SpaceExportMeta, export_sqlite_snapshot};
 use sqlx::Connection as _;
@@ -96,6 +99,79 @@ pub(super) enum SpaceCommand {
         #[arg(long, value_name = "ROOT", env = "NEHA_HOME")]
         data: Option<PathBuf>,
     },
+    /// Show the Space's policy: personal Models, paused Automations, and
+    /// the review Model.
+    Settings {
+        #[command(subcommand)]
+        command: Option<SpaceSettingsCommand>,
+    },
+    /// Show the Space's Hosted Computer limits.
+    Quotas {
+        #[command(subcommand)]
+        command: Option<SpaceQuotasCommand>,
+    },
+    /// Show the Model the Space's Auto review calls.
+    ReviewModel {
+        #[command(subcommand)]
+        command: Option<SpaceReviewModelCommand>,
+    },
+}
+
+/// Changes the Space's policy; only the Space Owner or an Admin may.
+#[derive(Subcommand)]
+pub(super) enum SpaceSettingsCommand {
+    /// Change the Space's policy. Each flag left out keeps its value.
+    #[command(group(
+        clap::ArgGroup::new("space_settings_change")
+            .args(["allow_personal_providers", "pause_automations"])
+            .required(true)
+            .multiple(true)
+    ))]
+    Set {
+        /// Let Members connect their own Personal Providers.
+        #[arg(long, value_name = "true|false")]
+        allow_personal_providers: Option<bool>,
+        /// Pause every Automation in the Space, or let them run again.
+        #[arg(long, value_name = "true|false")]
+        pause_automations: Option<bool>,
+    },
+}
+
+/// Changes the Space's Hosted Computer limits; only the Space Owner or an
+/// Admin may.
+#[derive(Subcommand)]
+pub(super) enum SpaceQuotasCommand {
+    /// Change how many Hosted Computers one User and the whole Space hold.
+    Set {
+        /// How many Hosted Computers one User may hold.
+        #[arg(
+            long,
+            value_name = "N",
+            value_parser = clap::value_parser!(u32).range(1..)
+        )]
+        per_user: u32,
+        /// How many Hosted Computers the whole Space may hold.
+        #[arg(
+            long,
+            value_name = "N",
+            value_parser = clap::value_parser!(u32).range(1..)
+        )]
+        per_space: u32,
+    },
+}
+
+/// Changes the Model the Space's Auto review calls; only the Space Owner or
+/// an Admin may.
+#[derive(Subcommand)]
+pub(super) enum SpaceReviewModelCommand {
+    /// Choose a Space or deployment Model; `neha model list` prints them.
+    Set {
+        /// The Model identifier.
+        #[arg(value_name = "MODEL_ID")]
+        model: Id,
+    },
+    /// Follow the automatic choice again.
+    Clear,
 }
 
 pub(super) async fn run(command: SpaceCommand) -> Result<()> {
@@ -114,7 +190,196 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
             max_uses,
         } => invite(board, group, label.as_deref(), max_uses).await,
         SpaceCommand::Export { to, space, data } => export_space(&to, space, data.as_deref()).await,
+        SpaceCommand::Settings { command } => settings(command).await,
+        SpaceCommand::Quotas { command } => quotas(command).await,
+        SpaceCommand::ReviewModel { command } => review_model(command).await,
     }
+}
+
+/// Shows the Space's policy, or changes it.
+///
+/// A change sends only the flags it names. The Space treats each policy as a
+/// patch, so two Admins changing different policies never overwrite each
+/// other.
+async fn settings(command: Option<SpaceSettingsCommand>) -> Result<()> {
+    let credential = Credential::load()?;
+    let Some(SpaceSettingsCommand::Set {
+        allow_personal_providers,
+        pause_automations,
+    }) = command
+    else {
+        let space: SpaceSettings =
+            client::command_typed(&credential, CommandCall::SpaceSettings).await?;
+        let review: PreferenceListResult =
+            client::command_typed(&credential, CommandCall::PreferenceList).await?;
+        let mut output = std::io::stdout().lock();
+        write_space_settings(
+            &mut output,
+            space.allow_personal_providers,
+            space.standing_work_paused,
+        )?;
+        return write_review_model(&mut output, &review, "  ");
+    };
+    let result: SpaceUpdateResult = client::command_typed(
+        &credential,
+        CommandCall::SpaceUpdate {
+            // Retired on the wire; an absent field keeps the recorded true.
+            welcome_bot: None,
+            standing_work_paused: pause_automations,
+            allow_personal_providers,
+        },
+    )
+    .await?;
+    let mut output = std::io::stdout().lock();
+    write_space_settings(
+        &mut output,
+        result.allow_personal_providers,
+        result.standing_work_paused,
+    )
+}
+
+/// Writes the Space's policy in the CLI's stable human format.
+pub(super) fn write_space_settings(
+    output: &mut impl Write,
+    allow_personal_providers: bool,
+    standing_work_paused: bool,
+) -> Result<()> {
+    writeln!(output, "Space settings:")?;
+    writeln!(
+        output,
+        "  allow personal models: {}",
+        yes_no(allow_personal_providers)
+    )?;
+    writeln!(
+        output,
+        "  automations paused: {}",
+        yes_no(standing_work_paused)
+    )?;
+
+    Ok(())
+}
+
+/// The CLI's word for a boolean policy.
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// Shows the Space's Hosted Computer limits, or changes them.
+async fn quotas(command: Option<SpaceQuotasCommand>) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        None => {
+            let capability: ComputerCapability =
+                client::command_typed(&credential, CommandCall::ComputerCapabilities).await?;
+            let mut output = std::io::stdout().lock();
+            write_space_quotas(&mut output, &capability)
+        }
+        Some(SpaceQuotasCommand::Set {
+            per_user,
+            per_space,
+        }) => {
+            let result: SpaceQuotasUpdateResult = client::command_typed(
+                &credential,
+                CommandCall::SpaceQuotasUpdate {
+                    desktops_per_user: per_user,
+                    desktops_per_space: per_space,
+                },
+            )
+            .await?;
+            let mut output = std::io::stdout().lock();
+            writeln!(output, "Hosted Computer limits saved.")?;
+            writeln!(output, "  per User: {}", result.desktops_per_user)?;
+            writeln!(output, "  per Space: {}", result.desktops_per_space)?;
+            Ok(())
+        }
+    }
+}
+
+/// Writes the Hosted Computer limits the caller's capabilities report.
+///
+/// A Space without a worker runs no Desktop, so its limits read as zero and
+/// nothing counts against one; the line says so instead of printing a
+/// misleading zero.
+pub(super) fn write_space_quotas(
+    output: &mut impl Write,
+    capability: &ComputerCapability,
+) -> Result<()> {
+    writeln!(output, "Space quotas:")?;
+    if !capability.desktops {
+        writeln!(
+            output,
+            "  Hosted Computers: this Space runs none, so no limit applies"
+        )?;
+        return Ok(());
+    }
+    writeln!(
+        output,
+        "  Hosted Computers per User: {} ({} used)",
+        capability.limit, capability.used
+    )?;
+    writeln!(
+        output,
+        "  Hosted Computers per Space: {} ({} used)",
+        capability.space_limit, capability.space_used
+    )?;
+
+    Ok(())
+}
+
+/// Shows the review Model, chooses it, or follows the automatic choice again.
+async fn review_model(command: Option<SpaceReviewModelCommand>) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        None => {
+            let review: PreferenceListResult =
+                client::command_typed(&credential, CommandCall::PreferenceList).await?;
+            let mut output = std::io::stdout().lock();
+            write_review_model(&mut output, &review, "  ")
+        }
+        Some(SpaceReviewModelCommand::Set { model }) => {
+            set_review_model(&credential, Some(model)).await
+        }
+        Some(SpaceReviewModelCommand::Clear) => set_review_model(&credential, None).await,
+    }
+}
+
+/// Chooses the Model the Space's Auto review calls and prints the choice.
+///
+/// `neha space review-model` and its `neha preference review-model` alias
+/// share this one write.
+pub(super) async fn set_review_model(credential: &Credential, model: Option<Id>) -> Result<()> {
+    let result: SpaceReviewModelSetResult =
+        client::command_typed(credential, CommandCall::SpaceReviewModelSet { model }).await?;
+    match result.model {
+        Some(model) => println!("review model: {model}"),
+        None => println!("review model: follow automatic"),
+    }
+
+    Ok(())
+}
+
+/// Writes the review Model the caller's preferences report: what the Space
+/// chose, and what Auto review resolves for this caller.
+pub(super) fn write_review_model(
+    output: &mut impl Write,
+    review: &PreferenceListResult,
+    indent: &str,
+) -> Result<()> {
+    match review.review_model_configured {
+        Some(model) => writeln!(output, "{indent}review model: {model}")?,
+        None => writeln!(output, "{indent}review model: follow automatic")?,
+    }
+    match &review.review_model_effective {
+        Some(effective) => writeln!(
+            output,
+            "{indent}review model effective: {} ({})",
+            crate::cli::escape_text(&effective.name),
+            super::preferences::review_source(effective.source)
+        )?,
+        None => writeln!(output, "{indent}review model effective: none")?,
+    }
+
+    Ok(())
 }
 
 /// The Local Space an offline export reads.
@@ -856,11 +1121,16 @@ mod tests {
 
     use super::{
         INVITATION_LABEL_MAX_CHARS, InvitationLanding, InvitationLandingKind, SpaceCommand,
-        confirm_space_delete, confirm_space_leave, confirm_space_name, invitation_label,
-        invite_refusal, write_invitation_link, write_space_info,
+        SpaceQuotasCommand, SpaceReviewModelCommand, SpaceSettingsCommand, confirm_space_delete,
+        confirm_space_leave, confirm_space_name, invitation_label, invite_refusal,
+        write_invitation_link, write_review_model, write_space_info, write_space_quotas,
+        write_space_settings,
     };
     use crate::cli::{Cli, Top};
-    use neha_space::commands::responses::{SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh};
+    use neha_space::commands::responses::{
+        ComputerCapability, EffectiveReviewModel, PreferenceListResult, ReviewModelSource,
+        SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh,
+    };
     use neha_space::server::SpaceDirectoryInvitation;
 
     /// The name and address the confirmations read.
@@ -1429,5 +1699,235 @@ mod tests {
         assert!(error.contains("stop the Space"), "{error}");
         assert!(!to.exists(), "a refused export writes nothing");
         drop(lock);
+    }
+
+    #[test]
+    fn space_settings_parse_as_a_patch_of_only_the_named_policies() {
+        let settings = |arguments: &[&str]| {
+            let mut argv = vec!["neha", "space", "settings"];
+            argv.extend(arguments.iter().copied());
+            let Top::Space { command } = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("`neha space settings` is a Space command");
+            };
+            command
+        };
+        assert!(matches!(
+            settings(&[]),
+            SpaceCommand::Settings { command: None }
+        ));
+        match settings(&["set", "--pause-automations", "true"]) {
+            SpaceCommand::Settings {
+                command:
+                    Some(SpaceSettingsCommand::Set {
+                        allow_personal_providers: None,
+                        pause_automations: Some(true),
+                    }),
+            } => {}
+            _ => panic!("a pause-only change names only the pause"),
+        }
+        match settings(&["set", "--allow-personal-providers", "false"]) {
+            SpaceCommand::Settings {
+                command:
+                    Some(SpaceSettingsCommand::Set {
+                        allow_personal_providers: Some(false),
+                        pause_automations: None,
+                    }),
+            } => {}
+            _ => panic!("a personal-models change names only that policy"),
+        }
+        match settings(&[
+            "set",
+            "--allow-personal-providers",
+            "true",
+            "--pause-automations",
+            "false",
+        ]) {
+            SpaceCommand::Settings {
+                command:
+                    Some(SpaceSettingsCommand::Set {
+                        allow_personal_providers: Some(true),
+                        pause_automations: Some(false),
+                    }),
+            } => {}
+            _ => panic!("both policies parse together"),
+        }
+        for refused in [
+            vec!["set"],
+            vec!["set", "--pause-automations", "yes"],
+            vec!["set", "--allow-personal-providers", "1"],
+        ] {
+            let mut argv = vec!["neha", "space", "settings"];
+            argv.extend(refused.iter().copied());
+            assert!(
+                Cli::try_parse_from(argv).is_err(),
+                "{refused:?} must not parse"
+            );
+        }
+    }
+
+    #[test]
+    fn space_quotas_require_both_limits_of_at_least_one() {
+        let quotas = |arguments: &[&str]| {
+            let mut argv = vec!["neha", "space", "quotas"];
+            argv.extend(arguments.iter().copied());
+            let Top::Space { command } = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("`neha space quotas` is a Space command");
+            };
+            command
+        };
+        assert!(matches!(
+            quotas(&[]),
+            SpaceCommand::Quotas { command: None }
+        ));
+        match quotas(&["set", "--per-user", "2", "--per-space", "5"]) {
+            SpaceCommand::Quotas {
+                command:
+                    Some(SpaceQuotasCommand::Set {
+                        per_user: 2,
+                        per_space: 5,
+                    }),
+            } => {}
+            _ => panic!("both limits parse"),
+        }
+        for refused in [
+            vec!["set", "--per-user", "2"],
+            vec!["set", "--per-space", "5"],
+            vec!["set", "--per-user", "0", "--per-space", "5"],
+            vec!["set", "--per-user", "2", "--per-space", "0"],
+            vec!["set", "--per-user", "many", "--per-space", "5"],
+        ] {
+            let mut argv = vec!["neha", "space", "quotas"];
+            argv.extend(refused.iter().copied());
+            assert!(
+                Cli::try_parse_from(argv).is_err(),
+                "{refused:?} must not parse"
+            );
+        }
+    }
+
+    #[test]
+    fn space_review_model_shows_sets_or_clears() {
+        let review = |arguments: &[&str]| {
+            let mut argv = vec!["neha", "space", "review-model"];
+            argv.extend(arguments.iter().copied());
+            let Top::Space { command } = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("`neha space review-model` is a Space command");
+            };
+            command
+        };
+        assert!(matches!(
+            review(&[]),
+            SpaceCommand::ReviewModel { command: None }
+        ));
+        let model = Id::new();
+        match review(&["set", &model.to_string()]) {
+            SpaceCommand::ReviewModel {
+                command: Some(SpaceReviewModelCommand::Set { model: asked }),
+            } => assert_eq!(asked, model),
+            _ => panic!("set names one Model"),
+        }
+        assert!(matches!(
+            review(&["clear"]),
+            SpaceCommand::ReviewModel {
+                command: Some(SpaceReviewModelCommand::Clear)
+            }
+        ));
+        assert!(
+            Cli::try_parse_from(["neha", "space", "review-model", "set", "not-an-id"]).is_err(),
+            "set takes a Model identifier"
+        );
+    }
+
+    #[test]
+    fn space_policy_and_quota_lines_stay_stable() {
+        let mut output = Vec::new();
+        write_space_settings(&mut output, true, false).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "Space settings:\n",
+                "  allow personal models: yes\n",
+                "  automations paused: no\n",
+            )
+        );
+        let mut output = Vec::new();
+        write_space_settings(&mut output, false, true).unwrap();
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .contains("  automations paused: yes")
+        );
+
+        let capability = |desktops: bool| ComputerCapability {
+            desktops,
+            limit: 3,
+            used: 1,
+            space_limit: 10,
+            space_used: 4,
+            always_on: false,
+            compute_supported: None,
+            compute_rate_micro_usd_per_hour: None,
+            compute_paused: None,
+        };
+        let mut output = Vec::new();
+        write_space_quotas(&mut output, &capability(true)).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "Space quotas:\n",
+                "  Hosted Computers per User: 3 (1 used)\n",
+                "  Hosted Computers per Space: 10 (4 used)\n",
+            )
+        );
+        // A Space with no worker applies no limit, and the line says so
+        // instead of printing the zero the capabilities report.
+        let mut output = Vec::new();
+        write_space_quotas(&mut output, &capability(false)).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "Space quotas:\n",
+                "  Hosted Computers: this Space runs none, so no limit applies\n",
+            )
+        );
+    }
+
+    #[test]
+    fn review_model_lines_name_the_choice_and_its_source() {
+        let review = |configured: Option<Id>, effective: Option<EffectiveReviewModel>| {
+            PreferenceListResult {
+                in_flight_mode: neha::record::InFlightMode::Steer,
+                approval_mode: neha::record::ApprovalMode::Standard,
+                auto_review_available: effective.is_some(),
+                review_model_configured: configured,
+                review_model_effective: effective,
+            }
+        };
+        let chosen = Id::new();
+        let mut output = Vec::new();
+        write_review_model(
+            &mut output,
+            &review(
+                Some(chosen),
+                Some(EffectiveReviewModel {
+                    id: chosen,
+                    name: "Review\nModel".to_owned(),
+                    source: ReviewModelSource::Space,
+                }),
+            ),
+            "  ",
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!("  review model: {chosen}\n  review model effective: Review\\nModel (space)\n"),
+            "a Model name is escaped like every other name the CLI prints"
+        );
+        let mut output = Vec::new();
+        write_review_model(&mut output, &review(None, None), "  ").unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "  review model: follow automatic\n  review model effective: none\n"
+        );
     }
 }

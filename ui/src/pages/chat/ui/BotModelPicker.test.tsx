@@ -99,6 +99,7 @@ function renderPicker(
     thinking?: string;
     levels?: ThinkingLevel[];
     privateBot?: boolean;
+    allowPersonalProviders?: boolean;
     variant?: "row" | "pill";
     onModel?: (model: string) => void;
     onThinking?: (thinking: string) => void;
@@ -121,6 +122,7 @@ function renderPicker(
       providers={options.providers ?? providers}
       vendors={vendors}
       privateBot={options.privateBot}
+      allowPersonalProviders={options.allowPersonalProviders}
       model={modelId()}
       thinking={thinking()}
       levels={options.levels ?? (["off", "low", "medium", "high"] as ThinkingLevel[])}
@@ -439,6 +441,37 @@ describe("BotModelPicker", () => {
     if (!row) throw new Error("no Personal Model row");
     expect(row.querySelector("input")?.disabled).toBe(true);
     expect(row.textContent).toContain("Private Bots only");
+  });
+
+  it("hides Personal Models when the Space policy turns them off", () => {
+    const personal = model("personal", "personal-model", "p2", {
+      display: "Personal Model",
+      scope: "personal",
+    });
+    const [first] = models;
+    if (!first) throw new Error("no Model fixture");
+
+    const hidden = renderPicker({
+      models: [first, personal],
+      privateBot: true,
+      allowPersonalProviders: false,
+    });
+    const surface = open();
+    expect(surface.textContent).not.toContain("Personal Model");
+    expect(surface.querySelector(".bot-model__scope")).toBeNull();
+    const spaceRow = [...surface.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.textContent?.includes("Claude Sonnet 4"),
+    );
+    expect(spaceRow?.querySelector("input")?.disabled).toBe(false);
+    hidden.unmount();
+
+    const allowed = renderPicker({
+      models: [first, personal],
+      privateBot: true,
+      allowPersonalProviders: true,
+    });
+    expect(open().textContent).toContain("Personal Model");
+    allowed.unmount();
   });
 
   it("steps from search into the first and last available radio", async () => {

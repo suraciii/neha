@@ -384,15 +384,21 @@ async fn tick_with_halt(
     let now = server.expiry.clock().now();
     let candidate_works: Vec<(StandingWorkView, Timestamp)> = {
         let state = server.state.read().map_err(|_| "state lock".to_owned())?;
-        state
-            .standing_work
-            .values()
-            .filter(|work| !work.paused && !work.done)
-            .filter_map(|work| {
-                let first = work.next_due?;
-                (first <= now).then(|| (work.clone(), first))
-            })
-            .collect()
+        if state.standing_work_paused {
+            // A global pause writes no skipped firing; resume recalculates
+            // every next_due from that instant.
+            Vec::new()
+        } else {
+            state
+                .standing_work
+                .values()
+                .filter(|work| !work.paused && !work.done)
+                .filter_map(|work| {
+                    let first = work.next_due?;
+                    (first <= now).then(|| (work.clone(), first))
+                })
+                .collect()
+        }
     };
     let mut due = Vec::new();
     let reader = server.store.reader();
@@ -408,6 +414,16 @@ async fn tick_with_halt(
     for (work, at) in due {
         if startup_stopped(server, halt) {
             return Ok(());
+        }
+        // A Space that paused every Automation after the due scan must not
+        // record a skipped firing.
+        if server
+            .state
+            .read()
+            .map_err(|_| "state lock".to_owned())?
+            .standing_work_paused
+        {
+            break;
         }
         let command = fire_command(work, at);
         ops.fire(work, at, false, command, None, None)
@@ -481,6 +497,19 @@ async fn wake_standing_bots(
 }
 
 fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
+    if let Ok(state) = server.state.read()
+        && state.standing_work_paused
+    {
+        // While every Automation is paused, overdue schedules wait for the
+        // resume event instead of waking the watcher repeatedly. A queued Run
+        // that will still turn stale keeps its deadline.
+        return state
+            .runs
+            .values()
+            .filter_map(neha_record::state::schedule::queued_stale_deadline)
+            .filter(|stale| *stale > now)
+            .min();
+    }
     server.store.next_standing_wake(now).ok().flatten()
 }
 

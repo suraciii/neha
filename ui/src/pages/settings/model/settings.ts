@@ -104,6 +104,9 @@ export type SettingsSection =
   | "space-usage"
   | "computers"
   | "space-computers"
+  // Retired as a pane: never a navigation row. The name survives so a
+  // historical ActionTarget, Card link, or phone history entry that names
+  // General still resolves to the pane that owns its content now.
   | "general"
   | "vault"
   | "members"
@@ -139,7 +142,11 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
 
 // The sections a personal Local Space folds away: it has no Space-level
 // governance pages, so every one of them lands on Preferences. A historical
-// Local Space with more Members and every Hosted Deployment keep them.
+// Local Space with more Members and every Hosted Deployment keep them. General
+// is folded everywhere: its Space name and member governance live in Members,
+// its model policies in Models, and its Automations pause on the Automations
+// page, so a legacy General address lands on Members outside a personal Local
+// Space and on Preferences inside one.
 const SOLO_LOCAL_FOLDED_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   "general",
   "members",
@@ -158,9 +165,9 @@ export function effectiveSettingsSection(
 ): SettingsSection | null {
   if (section === null) return null;
   if (soloLocal) return SOLO_LOCAL_FOLDED_SECTIONS.has(section) ? "preferences" : section;
-  // Invitations live inside Members everywhere else, so a legacy anchor keeps
-  // landing on the pane that now owns it.
-  return section === "invitations" ? "members" : section;
+  // Invitations and the retired General pane live inside Members everywhere
+  // else, so a legacy anchor keeps landing on the pane that now owns it.
+  return section === "invitations" || section === "general" ? "members" : section;
 }
 
 // What the shell hands the page: its transport, the settings store it shares
@@ -413,16 +420,18 @@ export function createSettings(deps: SettingsDeps) {
       return true;
     } catch {
       if (request !== policiesRequest) return false;
-      // General owns this status. A refused policy read keeps the last values
-      // and never turns another section's successful read into a global error.
+      // Members and Models own this status. A refused policy read keeps the
+      // last values and never turns another section's successful read into a
+      // global error.
       patch({ policiesStatus: "error" });
       return false;
     }
   }
 
-  // General owns its Retry. Only an unknown deployment that resolves Local
-  // needs the invitation follow-up; Members keeps its own Users read and Retry.
-  async function refreshGeneral(): Promise<boolean> {
+  // The Space policies' Retry, offered by the Members identity card and the
+  // Models policy row. Only an unknown deployment that resolves Local needs
+  // the invitation follow-up; Members keeps its own Users read and Retry.
+  async function refreshPolicies(): Promise<boolean> {
     const unknown = untrack(() => state.deployment === null);
     const ready = await refreshSpacePolicies();
     if (ready && unknown) await refreshInvitations();
@@ -501,14 +510,15 @@ export function createSettings(deps: SettingsDeps) {
   async function loadSettings() {
     const request = ++settingsRequest;
     patch({ managing: true, manageError: null });
-    // General and the Vault do not belong to the catalog/roster initialization
-    // barrier. Start them with the other reads so a slow unrelated list cannot
-    // delay their data or Retry state; managing still covers the whole opening.
+    // The Space policies and the Vault do not belong to the catalog/roster
+    // initialization barrier. Start them with the other reads so a slow
+    // unrelated list cannot delay their data or Retry state; managing still
+    // covers the whole opening.
     const policies = refreshSpacePolicies();
     const users = refreshUsers();
     void refreshVault();
-    // Users do not wait for General. The invitation read follows the role the
-    // member list supplied.
+    // Users do not wait for the policies. The invitation read follows the role
+    // the member list supplied.
     const invitations = Promise.all([policies, users]).then(([known]) => {
       if (known) return refreshInvitations();
       return Promise.resolve();
@@ -1505,11 +1515,16 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function shareComputer(computer: string): Promise<boolean> {
+  // The default makes a Computer shared; naming "exclusive" takes the shared
+  // access back, which `computer_update` allows natively.
+  async function shareComputer(
+    computer: string,
+    sharing: Computer["sharing"] = "shared",
+  ): Promise<boolean> {
     return await writeComputerChange(() =>
       commands.command("computer_update", {
         computer,
-        sharing: "shared",
+        sharing,
       }),
     );
   }
@@ -1727,7 +1742,7 @@ export function createSettings(deps: SettingsDeps) {
     refreshUsers,
     refreshPeople,
     refreshSpacePolicies,
-    refreshGeneral,
+    refreshPolicies,
     refreshInvitations,
     refreshVaultRead: refreshVault,
     refreshProviders,

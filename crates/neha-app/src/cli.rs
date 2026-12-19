@@ -309,8 +309,9 @@ enum Top {
         #[command(subcommand)]
         command: approvals::QuestionCommand,
     },
-    /// List and manage Standing Work.
-    StandingWork {
+    /// List and manage Automations.
+    #[command(name = "automation", visible_alias = "standing-work")]
+    Automation {
         #[command(subcommand)]
         command: standing_work::StandingWorkCommand,
     },
@@ -448,7 +449,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Approval { command } => approvals::approval(command).await,
         Top::Attention { json } => attention::attention(json).await,
         Top::Question { command } => approvals::question(command).await,
-        Top::StandingWork { command } => standing_work::standing_work(command).await,
+        Top::Automation { command } => standing_work::standing_work(command).await,
         Top::Rule { command } => approvals::rule(command).await,
         Top::Skill { command } => skill::run(command).await,
         Top::Guide(command) => guide::run(command),

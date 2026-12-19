@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, BotAccess, Commands, MemoryList, Model } from "@/shared/api";
+import type { Bot, BotAccess, Commands, Computer, MemoryList, Model } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
@@ -17,6 +17,9 @@ interface Options {
   mobile?: boolean;
   memories?: MemoryList;
   models?: Model[];
+  allowPersonalProviders?: boolean;
+  computer?: Computer | null;
+  computers?: Computer[];
   onRename?: (name: string) => Promise<boolean>;
   onInstructions?: (text: string) => Promise<boolean>;
   onRequestDelete?: () => void;
@@ -38,10 +41,11 @@ function renderPanel(options: Options = {}) {
       boards={[]}
       commands={commands}
       bot={options.bot ?? space.bot}
-      computer={null}
-      computers={[]}
+      computer={options.computer ?? null}
+      computers={options.computers ?? []}
       models={options.models ?? []}
       providers={[]}
+      allowPersonalProviders={options.allowPersonalProviders}
       rules={[]}
       memories={options.memories ?? memories()}
       users={[]}
@@ -213,6 +217,30 @@ describe("the Bot settings home", () => {
     const picker = document.querySelector<HTMLElement>(".bot-model__picker")!;
     expect(picker.textContent).toContain("Personal One");
     expect(picker.textContent).not.toContain(t("bot.model.personalPrivateOnly"));
+  });
+
+  it("omits Personal Models from the chooser when the Space policy disables them", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    const personal: Model = {
+      ...base,
+      id: "personal-1",
+      name: "personal-1",
+      display_name: "Personal One",
+      scope: "personal",
+      is_default: false,
+    };
+    const view = renderPanel({
+      models: [...space.models, personal],
+      allowPersonalProviders: false,
+    });
+    const trigger = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
+    if (!trigger) throw new Error("no Model trigger");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector(".bot-model__picker")).toBeTruthy());
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    expect(picker?.textContent).not.toContain("Personal One");
+    expect(picker?.textContent).toContain(space.models[0]?.display_name ?? "");
   });
 
   it("saves the instructions when the editor loses focus and swaps Undo and Redo", async () => {
@@ -452,5 +480,97 @@ describe("the Bot settings home", () => {
     if (!reclaim) throw new Error("no reclaim button");
     flush(() => fireEvent.click(reclaim));
     await waitFor(() => expect(onAccess).toHaveBeenCalledWith({ kind: "owner_only" }));
+  });
+});
+
+describe("the Bot's Home Computer", () => {
+  const localComputer = (overrides: Partial<Computer> = {}): Computer => ({
+    id: "p1",
+    owner: "u1",
+    kind: "local",
+    online: true,
+    workspace: "/work",
+    name: "Studio Laptop",
+    sharing: "exclusive",
+    space: false,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: true,
+    supports_cwd: true,
+    path_style: "posix",
+    sandboxed: false,
+    ...overrides,
+  });
+
+  it("warns about an unpaired Home Computer and opens the move flow", async () => {
+    const unpaired = localComputer({ paired: false, online: true });
+    const other = localComputer({
+      id: "p9",
+      name: "Travel Laptop",
+      paired: true,
+      online: false,
+    });
+    const view = renderPanel({
+      bot: { ...space.bot, computer: "p1" },
+      computer: unpaired,
+      computers: [unpaired, other],
+    });
+
+    const warning = view.container.querySelector<HTMLElement>("[data-bot-unpaired]");
+    if (!warning) throw new Error("no unpaired Computer warning");
+    expect(warning.textContent).toContain(
+      "This Bot's computer is no longer paired with this Space.",
+    );
+
+    // The home's Computer row also refuses to present the machine as runnable.
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-tab="computer"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector('[data-bot-tab="computer"]')?.textContent).toContain(
+      "Not paired",
+    );
+
+    // The banner's direct entry opens the Computer page, where the existing
+    // move control lists the other paired Computer.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Move computer" })));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("computer"));
+    const detail = await waitFor(() => {
+      const page = view.container.querySelector<HTMLElement>('[data-bot-page="computer"]');
+      if (!page) throw new Error("no Computer page");
+      return page;
+    });
+    expect(detail.textContent).toContain("Not paired");
+    expect(detail.textContent).not.toContain("Online");
+    const target = detail.querySelector<HTMLSelectElement>('select[name="move_target"]');
+    expect([...(target?.options ?? [])].map((option) => option.value)).toEqual(["", "p9"]);
+  });
+
+  it("shows no unpaired warning for a paired Home Computer", () => {
+    const paired = localComputer({ paired: true });
+    const view = renderPanel({
+      bot: { ...space.bot, computer: "p1" },
+      computer: paired,
+      computers: [paired],
+    });
+    expect(view.container.querySelector("[data-bot-unpaired]")).toBeNull();
+    expect(view.queryByRole("button", { name: "Move computer" })).toBeNull();
+  });
+
+  it("keeps the warning when only the refreshed Computer list says unpaired", () => {
+    const stale = localComputer({ paired: true, online: true });
+    const refreshed = localComputer({ paired: false, online: false });
+    const view = renderPanel({
+      bot: { ...space.bot, computer: "p1" },
+      computer: stale,
+      computers: [refreshed],
+    });
+    expect(view.container.querySelector("[data-bot-unpaired]")).toBeTruthy();
   });
 });

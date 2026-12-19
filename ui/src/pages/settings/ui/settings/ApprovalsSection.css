@@ -2,35 +2,22 @@
   /* Approvals is a Settings pane of rows, never cards inside the dialog. Rules
      group by Bot; a long or multi-Bot list folds with the shared settings fold. */
 
-  .approvals-model .detail-row__value:empty {
-    display: none;
-  }
-
   .approvals-model {
     margin-top: var(--sp-2);
     padding-top: var(--sp-3);
     border-top: 1px solid var(--line);
   }
 
-  /* A wide row bounds the picker's column to a share of the row: the shared
-     inline row's auto column grows to the widest option, and one orphan model
-     id can outgrow the row and squeeze the label to nothing. The select fills
-     the bounded column and truncates a long name instead. A Member's row has
-     no picker, so its empty value stays hidden and the note keeps the width. */
-  @media (width > 900px) {
-    .approvals-model.detail-row--inline:has(.detail-row__value:not(:empty)) {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 55%);
-    }
-
-    .approvals-model .detail-row__value {
-      justify-self: stretch;
-    }
-
-    .approvals-model .select--inline {
-      min-width: 0;
-      width: 100%;
-      max-width: 100%;
-    }
+  /* The row reports the Model that really reviews and offers the way to where
+     it is chosen; the value wraps rather than squeezing the label. */
+  .approvals-model .detail-row__value {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    min-width: 0;
+    text-align: end;
   }
 
   .approvals-rules {
@@ -64,10 +51,5 @@
   .approvals-computer__state {
     color: var(--ink-4);
     font-weight: 400;
-  }
-
-  .approvals-computer .select--inline {
-    flex: none;
-    max-width: 100%;
   }
 }

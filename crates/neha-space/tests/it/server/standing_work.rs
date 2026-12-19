@@ -664,7 +664,7 @@ async fn messages(fixture: &Fixture) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
+async fn an_admin_global_pause_writes_no_skipped_firing_and_resumes_from_now() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -691,27 +691,94 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
     )
     .await;
     fixture.clock.advance(Duration::from_secs(300));
+    // The pause holds the overdue occurrence without recording a skip; the
+    // watcher sleeps until the resume event.
+    assert_eq!(
+        fixture.state().standing_work[&work]
+            .next_due
+            .map(|at| at.to_string()),
+        Some(due)
+    );
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::SpaceUpdate {
+            welcome_bot: Some(false),
+            standing_work_paused: Some(false),
+            allow_personal_providers: None,
+        },
+    )
+    .await;
+    let resumed_due = fixture.state().standing_work[&work].next_due.unwrap();
+    assert_eq!(
+        resumed_due.as_microseconds(),
+        fixture.clock.now().as_microseconds() + 300_000_000
+    );
+    assert!(
+        fixture
+            .full_state()
+            .await
+            .standing_history(work, 20)
+            .is_empty(),
+        "a paused occurrence records no Skipped firing"
+    );
+    fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for_full("the globally paused firing", |state| {
+        .wait_for_full("the resumed run", |state| {
             state
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
+                && state.runs.values().any(|run| {
+                    run.standing_work == Some(work) && run.status == RunStatus::Succeeded
+                })
         })
         .await;
+    assert!(matches!(
+        fixture.full_state().await.standing_history(work, 20)[0].outcome,
+        StandingOutcome::Started { .. }
+    ));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_while_paused_skips_the_catch_up_and_resumes_from_now() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "paused restart",
+                "when": schedule_every(300),
+                "prompt": "Run after the pause ends."
+            }),
+        ),
+        text("created"),
+        text("resumed after restart"),
+    ])
+    .await;
+    let (_created, work, view) = create_work(&mut fixture).await;
+    let due = view["next_due"].as_str().unwrap().to_owned();
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::SpaceUpdate {
+            welcome_bot: Some(false),
+            standing_work_paused: Some(true),
+            allow_personal_providers: None,
+        },
+    )
+    .await;
+    // The startup catch-up runs while every Automation is paused. It must not
+    // record a skipped firing for the missed occurrence.
+    let mut fixture = fixture.restart_after(Duration::from_secs(900)).await;
     {
         let state = fixture.full_state().await;
-        assert!(matches!(
-            state.standing_history(work, 20)[0].outcome,
-            StandingOutcome::Skipped {
-                reason: neha::record::StandingSkipReason::Paused,
-                ..
-            }
-        ));
+        assert!(state.standing_work_paused);
         assert_eq!(
             state.standing_work[&work].next_due.map(|at| at.to_string()),
             Some(due)
         );
+        assert!(state.standing_history(work, 20).is_empty());
         assert!(
             !state
                 .runs
@@ -736,16 +803,72 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
     );
     fixture.clock.advance(Duration::from_secs(300));
     fixture
-        .wait_for_full("the resumed run", |state| {
+        .wait_for_full("the resumed run after restart", |state| {
             state
                 .standing_firings
                 .get(&work)
-                .is_some_and(|history| history.len() == 2)
+                .is_some_and(|history| history.len() == 1)
                 && state.runs.values().any(|run| {
                     run.standing_work == Some(work) && run.status == RunStatus::Succeeded
                 })
         })
         .await;
+    let history = fixture.full_state().await.standing_history(work, 20);
+    assert_eq!(history.len(), 1);
+    assert!(matches!(
+        history[0].outcome,
+        StandingOutcome::Started { .. }
+    ));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn creating_an_automation_in_a_paused_space_tells_the_bot_it_is_paused() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "saved while paused",
+                "when": schedule_every(300),
+                "prompt": "Run after the pause ends."
+            }),
+        ),
+        text("saved while paused"),
+    ])
+    .await;
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::SpaceUpdate {
+            welcome_bot: Some(false),
+            standing_work_paused: Some(true),
+            allow_personal_providers: None,
+        },
+    )
+    .await;
+    let run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "create standing work",
+    )
+    .await;
+    fixture
+        .wait_for_full("the creation run in a paused Space", |state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    {
+        let recorded = fixture.recorded.lock().unwrap();
+        assert!(
+            recorded
+                .iter()
+                .any(|body| body.to_string().contains("space_paused")),
+            "the provider sees space_paused in the automation_create result: {recorded:?}"
+        );
+    }
     fixture.shutdown().await;
 }
 

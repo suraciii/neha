@@ -397,15 +397,9 @@
     font-weight: 500;
   }
 
-  .desktop__remote-advanced {
+  .desktop__remote-proxy {
     display: grid;
     gap: var(--sp-3);
-  }
-
-  @media (max-width: 900px) {
-    .desktop__remote-proxy .disclosure__trigger {
-      min-height: var(--h-ctl-md);
-    }
   }
 
   .desktop__remote-relay {

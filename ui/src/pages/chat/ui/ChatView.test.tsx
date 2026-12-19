@@ -233,6 +233,9 @@ interface Overrides {
   bot?: Bot | Accessor<Bot | null>;
   models?: Model[] | Accessor<Model[] | undefined>;
   providers?: Provider[];
+  allowPersonalProviders?:
+    | ChatViewProps["allowPersonalProviders"]
+    | Accessor<ChatViewProps["allowPersonalProviders"]>;
   vendors?: CatalogVendor[];
   onBotModel?: ChatViewProps["onBotModel"];
   chat?: Chat | null;
@@ -351,6 +354,11 @@ function view(overrides: Overrides = {}) {
       {...base}
       bot={typeof overrides.bot === "function" ? overrides.bot() : (overrides.bot ?? bot)}
       models={typeof overrides.models === "function" ? overrides.models() : overrides.models}
+      allowPersonalProviders={
+        typeof overrides.allowPersonalProviders === "function"
+          ? overrides.allowPersonalProviders()
+          : overrides.allowPersonalProviders
+      }
       group={typeof overrides.group === "function" ? overrides.group() : (overrides.group ?? null)}
       conversationLoaded={
         typeof overrides.conversationLoaded === "function"
@@ -3869,5 +3877,83 @@ describe("a Page another surface asked for", () => {
       expect(screen.container.querySelector("[data-page-viewer='pg2']")).toBeTruthy(),
     );
     expect(screen.container.querySelector(".thread-view")).toBeTruthy();
+  });
+
+  it("switches an open Chat to the personal-model reason when the live policy turns off", async () => {
+    const personalModel: Model = {
+      ...chatModel("personal", "Personal model"),
+      scope: "personal",
+    };
+    const [allow, setAllow] = createSignal<boolean | undefined>(true);
+    const screen = view({
+      bot: { ...bot, model: "personal" },
+      models: [...modelChoices, personalModel],
+      providers: modelProviders,
+      onBotModel: vi.fn(async () => true),
+      allowPersonalProviders: allow,
+    });
+    const input = () => screen.container.querySelector<HTMLTextAreaElement>(".composer__input");
+
+    await waitFor(() => expect(input()?.disabled).toBe(false));
+    expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull();
+
+    flush(() => setAllow(false));
+    await waitFor(() =>
+      expect(
+        screen.container.querySelector('[data-chat-onboarding="model_unavailable"]'),
+      ).toBeTruthy(),
+    );
+    expect(screen.container.textContent).toContain(
+      "Personal models are turned off in this Space. Switch to a Space model to continue.",
+    );
+    expect(input()?.disabled).toBe(true);
+    expect(screen.container.querySelector("[data-onboarding-switch-model]")).toBeTruthy();
+
+    flush(() => setAllow(true));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull(),
+    );
+    await waitFor(() => expect(input()?.disabled).toBe(false));
+  });
+
+  it("opens the Model chooser from the personal-model reason without offering Personal Models", async () => {
+    const personalModel: Model = {
+      ...chatModel("personal", "Personal model"),
+      scope: "personal",
+    };
+    const onBotModel = vi.fn(async () => true);
+    const screen = view({
+      bot: { ...bot, model: "personal" },
+      models: [...modelChoices, personalModel],
+      providers: modelProviders,
+      onBotModel,
+      allowPersonalProviders: false,
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.container.querySelector('[data-chat-onboarding="model_unavailable"]'),
+      ).toBeTruthy(),
+    );
+    const switchButton = screen.container.querySelector<HTMLButtonElement>(
+      "[data-onboarding-switch-model]",
+    );
+    if (!switchButton) throw new Error("no Switch model action");
+    flush(() => fireEvent.click(switchButton));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("the Model chooser did not open");
+    expect(picker.textContent).not.toContain("Personal model");
+    expect(picker.textContent).toContain("GPT-4o");
+
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find((entry) =>
+      entry.textContent?.includes("GPT-4o"),
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() =>
+      fireEvent.click(
+        row.querySelector<HTMLInputElement>('input[type="radio"]') as HTMLInputElement,
+      ),
+    );
+    await waitFor(() => expect(onBotModel).toHaveBeenCalledWith("m2", null));
   });
 });

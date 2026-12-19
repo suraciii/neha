@@ -321,8 +321,6 @@ const core: Record<CoreKey, string> = {
   "desktop.remote.clear": "清空地址",
   "desktop.remote.title": "连接到远程 Neha",
   "desktop.remote.url": "邀请链接或 Space 地址",
-  "desktop.remoteAccess.advancedProxy": "高级：使用自有 HTTPS 代理",
-  "desktop.remoteAccess.advancedProxyActive": "高级：正在使用自有 HTTPS 代理",
   "desktop.remoteAccess.clearToken": "清除已保存的邀请令牌",
   "desktop.remoteAccess.clearTokenHint":
     "从这台电脑移除已保存的邀请令牌；如果中继远程访问已开启，也会一并关闭。",
@@ -332,6 +330,9 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.failed": "无法保存远程访问设置。",
   "desktop.remoteAccess.loadFailed": "无法读取当前的远程访问设置。",
   "desktop.remoteAccess.loopback": "本地 Space 在这个回环地址上响应。",
+  "desktop.remoteAccess.mode": "连接方式",
+  "desktop.remoteAccess.mode.relay": "中继服务",
+  "desktop.remoteAccess.mode.proxy": "自有 HTTPS 代理",
   "desktop.remoteAccess.origin": "外部 HTTPS 地址",
   "desktop.remoteAccess.originHint": "反向代理或 Tailscale 提供的外部地址，证书必须有效。",
   "desktop.remoteAccess.originPlaceholder": "https://my-pc.tailnet.ts.net",
