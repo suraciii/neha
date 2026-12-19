@@ -2606,7 +2606,7 @@ pub const MAX_MESSAGE_FILES: usize = 10;
 ///
 /// `files` is deduplicated in order; when it is empty the legacy `file` is the
 /// whole list; when `file` names a File absent from `files` it is placed first
-/// because `file` is always the first attachment. Writers store the result in
+/// because `file` is always the first File. Writers store the result in
 /// both fields, with `file` set to its first element, so a reader that predates
 /// `files` still sees the first attachment.
 #[must_use]
@@ -2997,8 +2997,8 @@ pub enum FileError {
     /// The name is empty, too long, or a path.
     #[error("a File name must be 1 to 255 bytes and must not be a path")]
     Name,
-    /// The media type is empty, too long, or not printable ASCII.
-    #[error("a File's media type must be 1 to 127 bytes of printable ASCII")]
+    /// The media type is empty, too long, or not one valid MIME value.
+    #[error("a File's media type must be 1 to 127 bytes of valid MIME syntax")]
     MediaType,
     /// The size is over the largest File a Space accepts.
     #[error("a File must be at most 32 MiB")]
@@ -3033,6 +3033,7 @@ impl FileAdded {
     pub fn check_media_type(media_type: &str) -> Result<(), FileError> {
         if media_type.is_empty()
             || media_type.len() > MAX_MEDIA_TYPE_BYTES
+            || media_type.contains(',')
             || !media_type
                 .bytes()
                 .all(|byte| byte.is_ascii_graphic() || byte == b' ')
@@ -3040,7 +3041,7 @@ impl FileAdded {
             return Err(FileError::MediaType);
         }
 
-        Ok(())
+        valid_media_type(media_type)
     }
 
     /// Checks that the File fits the bounds every Space accepts.
@@ -3056,6 +3057,103 @@ impl FileAdded {
 
         Ok(())
     }
+}
+
+/// Validates one `type/subtype` and its RFC 9110 parameter list.
+///
+/// The field stays printable ASCII, with spaces as the only whitespace. A
+/// parameter value is either a token or a quoted-string; commas are refused
+/// even inside quotes so no consumer can reinterpret one recorded value as a
+/// list of media types.
+fn valid_media_type(media_type: &str) -> Result<(), FileError> {
+    let bytes = media_type.as_bytes();
+    let Some(slash) = bytes.iter().position(|byte| *byte == b'/') else {
+        return Err(FileError::MediaType);
+    };
+    if !media_type_token(&bytes[..slash]) {
+        return Err(FileError::MediaType);
+    }
+    let rest = &bytes[slash + 1..];
+    let subtype_end = rest
+        .iter()
+        .position(|byte| *byte == b';')
+        .unwrap_or(rest.len());
+    if !media_type_token(&rest[..subtype_end]) {
+        return Err(FileError::MediaType);
+    }
+
+    let mut cursor = slash + 1 + subtype_end;
+    while cursor < bytes.len() {
+        if bytes[cursor] != b';' {
+            return Err(FileError::MediaType);
+        }
+        cursor += 1;
+        cursor = skip_media_type_spaces(bytes, cursor);
+        let name_start = cursor;
+        while cursor < bytes.len() && media_type_tchar(bytes[cursor]) {
+            cursor += 1;
+        }
+        if cursor == name_start || cursor == bytes.len() || bytes[cursor] != b'=' {
+            return Err(FileError::MediaType);
+        }
+        cursor += 1;
+        if cursor == bytes.len() {
+            return Err(FileError::MediaType);
+        }
+        if bytes[cursor] == b'"' {
+            cursor += 1;
+            let mut closed = false;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'"' => {
+                        cursor += 1;
+                        closed = true;
+                        break;
+                    }
+                    b'\\' => {
+                        cursor += 1;
+                        if cursor == bytes.len()
+                            || !(bytes[cursor].is_ascii_graphic() || bytes[cursor] == b' ')
+                        {
+                            return Err(FileError::MediaType);
+                        }
+                        cursor += 1;
+                    }
+                    byte if byte.is_ascii_graphic() || byte == b' ' => cursor += 1,
+                    _ => return Err(FileError::MediaType),
+                }
+            }
+            if !closed {
+                return Err(FileError::MediaType);
+            }
+        } else {
+            let value_start = cursor;
+            while cursor < bytes.len() && media_type_tchar(bytes[cursor]) {
+                cursor += 1;
+            }
+            if cursor == value_start {
+                return Err(FileError::MediaType);
+            }
+        }
+        cursor = skip_media_type_spaces(bytes, cursor);
+    }
+
+    Ok(())
+}
+
+fn skip_media_type_spaces(bytes: &[u8], mut cursor: usize) -> usize {
+    while bytes.get(cursor) == Some(&b' ') {
+        cursor += 1;
+    }
+    cursor
+}
+
+fn media_type_token(token: &[u8]) -> bool {
+    !token.is_empty() && token.iter().copied().all(media_type_tchar)
+}
+
+fn media_type_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }
 
 /// How a User Message behaves while the Bot's Run is in flight.

@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Commands, PageView, User } from "@/shared/api";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import { declValue, findFlatRules } from "@/test/cssAudit";
 import PageViewer from "./PageViewer";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -73,12 +74,13 @@ function setup(start: PageView, answer: Answer, options: Options = {}) {
   };
   keyListeners.add(onKeyDown);
   document.addEventListener("keydown", onKeyDown);
+  const [page, setPage] = createSignal(start.id);
   // A sibling stands in for the Chat the viewer covers or stands beside.
   const view = render(() => (
     <div>
       <div data-sibling />
       <PageViewer
-        page={start.id}
+        page={page()}
         commands={commands}
         account={account}
         users={users}
@@ -91,7 +93,7 @@ function setup(start: PageView, answer: Answer, options: Options = {}) {
       />
     </div>
   ));
-  return { view, commands, onClose };
+  return { view, commands, onClose, setPage };
 }
 
 function element<T extends Element>(container: ParentNode, selector: string): T {
@@ -104,6 +106,12 @@ function element<T extends Element>(container: ParentNode, selector: string): T 
 // popover render in the document portal, so the test looks for them there.
 function sheet(selector: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(selector);
+}
+
+function requiredSheet(selector: string): HTMLElement {
+  const found = sheet(selector);
+  if (!found) throw new Error(`no ${selector} in the portal`);
+  return found;
 }
 
 function button(container: ParentNode, label: string): HTMLButtonElement {
@@ -135,14 +143,21 @@ function moreTrigger(view: ReturnType<typeof render>): HTMLButtonElement {
 async function openExport(view: ReturnType<typeof render>): Promise<HTMLElement> {
   fireEvent.click(exportTrigger(view));
   await waitFor(() => expect(sheet(".page-export")).toBeTruthy());
-  return sheet(".page-export")!;
+  return requiredSheet(".page-export");
 }
 
 // The Share dialog opens from the export popover's one way into it.
 async function openShare(view: ReturnType<typeof render>): Promise<void> {
   await openExport(view);
-  fireEvent.click(button(sheet(".page-export")!, "Change"));
+  fireEvent.click(button(requiredSheet(".page-export"), "Change"));
   await waitFor(() => expect(sheet(".page-share")).toBeTruthy());
+}
+
+async function openRename(view: ReturnType<typeof render>): Promise<HTMLInputElement> {
+  fireEvent.click(moreTrigger(view));
+  await waitFor(() => expect(sheet(".action-menu")).toBeTruthy());
+  fireEvent.click(button(requiredSheet(".action-menu"), "Rename"));
+  return waitFor(() => element<HTMLInputElement>(view.container, 'input[name="page_title"]'));
 }
 
 // The Page's HTML as the fake Space serves it, and the record of every
@@ -174,6 +189,12 @@ function setClipboard(writeText: ReturnType<typeof vi.fn>) {
     configurable: true,
     value: { writeText },
   });
+}
+
+function printResponse(status = 200) {
+  return vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response("print document", { status }));
 }
 
 afterEach(() => {
@@ -219,12 +240,9 @@ describe("PageViewer", () => {
     expect(choice?.checked).toBe(true);
     expect(choice?.disabled).toBe(false);
     // Switching away is a real choice, so Save is available.
-    fireEvent.change(
-      document.querySelector<HTMLInputElement>(".page-share input[value=owner_only]")!,
-      {
-        target: { checked: true },
-      },
-    );
+    fireEvent.change(element<HTMLInputElement>(document, ".page-share input[value=owner_only]"), {
+      target: { checked: true },
+    });
     await waitFor(() => expect(button(document, "Save").disabled).toBe(false));
     fireEvent.click(button(document, "Save"));
     await waitFor(() =>
@@ -269,7 +287,7 @@ describe("PageViewer", () => {
 
     fireEvent.click(moreTrigger(h.view));
     await waitFor(() => expect(sheet(".action-menu")).toBeTruthy());
-    fireEvent.click(button(sheet(".action-menu")!, "Delete"));
+    fireEvent.click(button(requiredSheet(".action-menu"), "Delete"));
     await waitFor(() => expect(sheet(".page-viewer__confirm")).toBeTruthy());
     const confirmation = sheet(".page-viewer__confirm");
     expect(confirmation?.getAttribute("role")).toBe("alertdialog");
@@ -312,7 +330,7 @@ describe("PageViewer", () => {
     fireEvent.click(moreTrigger(h.view));
     await waitFor(() => expect(sheet(".action-menu")).toBeTruthy());
     const items = [
-      ...sheet(".action-menu")!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ...requiredSheet(".action-menu").querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
     ];
     expect(items.map((known) => known.textContent?.trim())).toEqual(["Rename", "Delete"]);
     expect(items[1]?.classList.contains("action-menu__item--danger")).toBe(true);
@@ -340,15 +358,27 @@ describe("PageViewer", () => {
     await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
   });
 
-  it("leaves a reader with Back and the title alone", async () => {
-    const shared = page({ owner: "u2", access: { kind: "space" } });
-    const h = setup(shared, () => shared);
-    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
-    expect(h.view.container.querySelector(".page-viewer__actions")).toBeNull();
-    expect(
-      h.view.container.querySelectorAll<HTMLButtonElement>(".page-viewer__head button"),
-    ).toHaveLength(1);
-  });
+  it.each([false, true])(
+    "gives a shared reader exports and presentation, but no owner controls (soloLocal=%s)",
+    async (soloLocal) => {
+      const shared = page({ owner: "u2", access: { kind: "space" } });
+      const h = setup(shared, () => shared, { soloLocal, publicPagesEnabled: true });
+      await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+      const actions = [
+        ...h.view.container.querySelectorAll<HTMLButtonElement>(".page-viewer__actions button"),
+      ].map((known) => known.getAttribute("aria-label"));
+      expect(actions).toEqual(["Export", "Fullscreen"]);
+      expect(h.view.container.querySelector('[aria-haspopup="menu"]')).toBeNull();
+
+      const popover = await openExport(h.view);
+      expect(popover.querySelector(".page-export__title")?.textContent).toBe("Export");
+      expect(popover.textContent).toContain("Download HTML");
+      expect(popover.textContent).toContain("Print or save as PDF");
+      expect(popover.textContent).not.toContain("Who can read this page");
+      expect(popover.textContent).not.toContain("Public read-only link");
+      expect(popover.querySelector(".page-link")).toBeNull();
+    },
+  );
 
   it("drops Share and the access label in a personal Local Deployment", async () => {
     const h = setup(page({ access: { kind: "owner_only" } }), () => page(), {
@@ -408,8 +438,9 @@ describe("PageViewer", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(share?.querySelector(".dialog__close")),
     );
+    if (!share) throw new Error("no Share dialog in the view");
     expect(
-      [...share!.querySelectorAll<HTMLButtonElement>(".dialog__foot .btn")].map((known) =>
+      [...share.querySelectorAll<HTMLButtonElement>(".dialog__foot .btn")].map((known) =>
         known.textContent?.trim(),
       ),
     ).toEqual(["Cancel", "Save"]);
@@ -421,13 +452,177 @@ describe("PageViewer", () => {
   });
 });
 
+describe("changing the open Page", () => {
+  it("clears A's editor and shows unavailable when B cannot be read", async () => {
+    const first = page();
+    const second = page({ id: "pg2", title: "B" });
+    let current = first;
+    const h = setup(first, (name) => {
+      if (name !== "page_show") return current;
+      return current.id === second.id ? Promise.reject(new Error("unreadable")) : current;
+    });
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    const input = await openRename(h.view);
+    flush(() => fireEvent.input(input, { target: { value: "A's unfinished title" } }));
+
+    current = second;
+    flush(() => h.setPage(second.id));
+
+    await waitFor(() =>
+      expect(element(h.view.container, ".page-viewer__state").textContent).toContain(
+        "This page is unavailable.",
+      ),
+    );
+    expect(h.view.container.querySelector(".page-viewer__frame")).toBeNull();
+    expect(h.view.container.querySelector(".page-viewer__rename")).toBeNull();
+    expect(h.view.container.querySelector(".page-viewer__actions")).toBeNull();
+    expect(h.view.container.querySelector(".page-viewer__head h1")?.textContent).toBe(
+      "This page is unavailable.",
+    );
+    expect(h.view.container.textContent).not.toContain("Q3 report");
+    expect(h.view.container.textContent).not.toContain("unfinished title");
+  });
+
+  it("ignores a late read for A after B has loaded", async () => {
+    const first = page();
+    const second = page({ id: "pg2", title: "B" });
+    let release: ((value: PageView) => void) | undefined;
+    const firstRead = new Promise<PageView>((resolve) => {
+      release = resolve;
+    });
+    let current = first;
+    let reads = 0;
+    const h = setup(first, (name) => {
+      if (name !== "page_show") return current;
+      reads += 1;
+      return reads === 1 ? firstRead : current;
+    });
+    current = second;
+    flush(() => h.setPage(second.id));
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    expect(element(h.view.container, ".page-viewer__head h1")?.textContent).toBe("B");
+
+    release?.(first);
+    await flush();
+
+    expect(element(h.view.container, ".page-viewer__head h1")?.textContent).toBe("B");
+    expect(
+      element<HTMLIFrameElement>(h.view.container, ".page-viewer__frame").getAttribute("src"),
+    ).toBe("/api/pages/pg2/content?v=2");
+  });
+
+  it("leaves presentation and restores the docked pane when the Page changes", async () => {
+    const first = page();
+    const second = page({ id: "pg2", title: "B" });
+    let current = first;
+    const h = setup(first, () => current, { docked: true });
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    const root = element(h.view.container, ".page-viewer");
+    fireEvent.click(element<HTMLButtonElement>(h.view.container, '[aria-label="Fullscreen"]'));
+    await waitFor(() => expect(root.classList.contains("page-viewer--presenting")).toBe(true));
+    expect(h.view.container.querySelector("[data-sibling]")?.hasAttribute("inert")).toBe(true);
+
+    current = second;
+    flush(() => h.setPage(second.id));
+
+    await waitFor(() =>
+      expect(
+        element<HTMLIFrameElement>(h.view.container, ".page-viewer__frame").getAttribute("src"),
+      ).toBe("/api/pages/pg2/content?v=2"),
+    );
+    expect(root.classList.contains("page-viewer--presenting")).toBe(false);
+    expect(root.classList.contains("page-viewer--docked")).toBe(true);
+    expect(root.getAttribute("aria-modal")).toBeNull();
+    expect(h.view.container.querySelector("[data-sibling]")?.hasAttribute("inert")).toBe(false);
+    expect(h.view.container.querySelector(".page-viewer__present-exit")).toBeNull();
+  });
+
+  it.each(["rename", "share"] as const)(
+    "ignores a late %s answer from A after B has loaded",
+    async (action) => {
+      const first = page({ title: "A" });
+      const second = page({ id: "pg2", title: "B" });
+      let current = first;
+      let release: ((value: PageView) => void) | undefined;
+      const write = new Promise<PageView>((resolve) => {
+        release = resolve;
+      });
+      const command = action === "rename" ? "page_rename" : "page_sharing";
+      const h = setup(first, (name) => {
+        if (name === "page_show") return current;
+        if (name === command) return write;
+        return current;
+      });
+      await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+      if (action === "rename") {
+        const input = await openRename(h.view);
+        flush(() => fireEvent.input(input, { target: { value: "Late A" } }));
+        flush(() => fireEvent.submit(element(h.view.container, ".page-viewer__rename")));
+      } else {
+        await openShare(h.view);
+        fireEvent.click(button(document, "Save"));
+      }
+      await waitFor(() =>
+        expect(h.commands.command).toHaveBeenCalledWith(command, expect.anything()),
+      );
+
+      current = second;
+      flush(() => h.setPage(second.id));
+      await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+      release?.({ ...first, title: "Late A" });
+      await flush();
+
+      expect(element(h.view.container, ".page-viewer__head h1")?.textContent).toBe("B");
+      expect(
+        element<HTMLIFrameElement>(h.view.container, ".page-viewer__frame").getAttribute("src"),
+      ).toBe("/api/pages/pg2/content?v=2");
+      expect(h.view.container.querySelector(".page-viewer__rename")).toBeNull();
+      expect(sheet(".page-share")).toBeNull();
+    },
+  );
+
+  it.each(["rename", "share"] as const)(
+    "keeps the public link when a %s answer omits it",
+    async (action) => {
+      const linked = page({ ...({ public_link: publicLink } as Partial<PageView>) });
+      const h = setup(
+        linked,
+        (name) => {
+          if (name !== "page_rename" && name !== "page_sharing") return linked;
+          const next = { ...linked };
+          delete next.public_link;
+          if (name === "page_rename") next.title = "Q4 report";
+          return next;
+        },
+        { publicPagesEnabled: true },
+      );
+      await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+      if (action === "rename") {
+        const input = await openRename(h.view);
+        flush(() => fireEvent.input(input, { target: { value: "Q4 report" } }));
+        flush(() => fireEvent.submit(element(h.view.container, ".page-viewer__rename")));
+        await waitFor(() =>
+          expect(element(h.view.container, ".page-viewer__head h1")?.textContent).toBe("Q4 report"),
+        );
+      } else {
+        await openShare(h.view);
+        fireEvent.click(button(document, "Save"));
+        await waitFor(() => expect(sheet(".page-share")).toBeNull());
+      }
+
+      const popover = await openExport(h.view);
+      expect(element(popover, ".page-link__address").textContent).toBe(publicLink.url);
+    },
+  );
+});
+
 describe("the Page exports", () => {
   it("downloads the Page's current HTML under its title", async () => {
     const titled = page({ title: "Q3 report: results/partial?" });
     const h = setup(titled, () => titled);
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
     const record = downloads(
-      (url) =>
+      (_url) =>
         new Response("<html>offline</html>", {
           status: 200,
           headers: { "content-type": "text/html" },
@@ -435,7 +630,7 @@ describe("the Page exports", () => {
     );
 
     await openExport(h.view);
-    fireEvent.click(button(sheet(".page-export")!, "Download HTML"));
+    fireEvent.click(button(requiredSheet(".page-export"), "Download HTML"));
 
     await waitFor(() => expect(record.saved).toHaveLength(1));
     expect(record.requests).toEqual([
@@ -462,7 +657,7 @@ describe("the Page exports", () => {
     );
 
     await openExport(h.view);
-    fireEvent.click(button(sheet(".page-export")!, "Download HTML"));
+    fireEvent.click(button(requiredSheet(".page-export"), "Download HTML"));
 
     await waitFor(() => expect(record.saved).toHaveLength(1));
     expect(record.requests.map((known) => known.url)).toEqual([
@@ -478,7 +673,7 @@ describe("the Page exports", () => {
     downloads(() => undefined);
 
     await openExport(h.view);
-    fireEvent.click(button(sheet(".page-export")!, "Download HTML"));
+    fireEvent.click(button(requiredSheet(".page-export"), "Download HTML"));
 
     await waitFor(() =>
       expect(element(h.view.container, ".page-viewer__error").textContent).toBe(
@@ -487,12 +682,13 @@ describe("the Page exports", () => {
     );
   });
 
-  it("prints the Space's print document for the Page in one frame, and leaves once the browser has printed", async () => {
+  it("prints the Space's print document for the Page in one frame, and leaves once its print dialog reports done", async () => {
     const h = setup(page(), () => page());
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    const request = printResponse();
 
     await openExport(h.view);
-    fireEvent.click(button(sheet(".page-export")!, "Print or save as PDF"));
+    fireEvent.click(button(requiredSheet(".page-export"), "Print or save as PDF"));
 
     const layer = await waitFor(() => {
       const found = element<HTMLElement>(h.view.container, ".page-print");
@@ -502,7 +698,11 @@ describe("the Page exports", () => {
     // One frame carries the Page's whole document from the Space's own print
     // route: the viewer's sandbox plus only the modals its print trigger
     // needs, and nothing of the Page in the client's document.
-    const frame = element<HTMLIFrameElement>(layer, ".page-print__frame");
+    const frame = await waitFor(() => element<HTMLIFrameElement>(layer, ".page-print__frame"));
+    expect(request).toHaveBeenCalledWith(
+      "/api/pages/pg1/print?v=2",
+      expect.objectContaining({ credentials: "same-origin", signal: expect.any(AbortSignal) }),
+    );
     expect(layer.querySelectorAll("iframe")).toHaveLength(1);
     expect(frame.getAttribute("src")).toBe("/api/pages/pg1/print?v=2");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-modals");
@@ -511,37 +711,60 @@ describe("the Page exports", () => {
     // The close control is where the keyboard starts.
     expect(document.activeElement).toBe(layer.querySelector(".page-print__bar .icon-btn"));
 
-    // Before the document has loaded, a print event or a returning focus
-    // says nothing about this Page.
-    window.dispatchEvent(new Event("afterprint"));
-    window.dispatchEvent(new FocusEvent("focus"));
+    // Messages from another window, a malformed payload, or a done report
+    // before the document is ready say nothing about this Page.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "neha.page-print.ready" },
+        source: window,
+      }),
+    );
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "neha.page-print.done" },
+        source: frame.contentWindow,
+      }),
+    );
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: "neha.page-print.ready",
+        source: frame.contentWindow,
+      }),
+    );
+    await flush();
     expect(h.view.container.querySelector(".page-print")).toBeTruthy();
-    frame.dispatchEvent(new Event("load"));
 
-    // The frame shares no origin with the client, so the browser reports the
-    // end of printing to the window: the dialog closing hands the focus back.
-    window.dispatchEvent(new FocusEvent("focus"));
+    // The sandboxed print document posts readiness from inside the frame;
+    // only that frame's own message marks it ready.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "neha.page-print.ready" },
+        source: frame.contentWindow,
+      }),
+    );
+    await flush();
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "neha.page-print.done" },
+        source: frame.contentWindow,
+      }),
+    );
     await waitFor(() => expect(h.view.container.querySelector(".page-print")).toBeNull());
     expect(h.view.container.querySelector(".page-viewer__error")).toBeNull();
   });
 
-  it("closes on the window's own print event, and says so when the print document never arrives", async () => {
+  it("says so when the print document never arrives", async () => {
     vi.useFakeTimers();
     try {
       const h = setup(page(), () => page());
       await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
-
-      await openExport(h.view);
-      fireEvent.click(button(sheet(".page-export")!, "Print or save as PDF"));
-      const layer = await waitFor(() => element<HTMLElement>(h.view.container, ".page-print"));
-      element<HTMLIFrameElement>(layer, ".page-print__frame").dispatchEvent(new Event("load"));
-      window.dispatchEvent(new Event("afterprint"));
-      await waitFor(() => expect(h.view.container.querySelector(".page-print")).toBeNull());
+      const request = printResponse();
 
       // A route that never answers leaves the layer on its own with the
       // reason, and its Escape layer goes with it.
+      request.mockImplementationOnce(() => new Promise<Response>(() => {}));
       await openExport(h.view);
-      fireEvent.click(button(sheet(".page-export")!, "Print or save as PDF"));
+      fireEvent.click(button(requiredSheet(".page-export"), "Print or save as PDF"));
       await waitFor(() => expect(h.view.container.querySelector(".page-print")).toBeTruthy());
       vi.advanceTimersByTime(15_000);
       await waitFor(() =>
@@ -556,6 +779,55 @@ describe("the Page exports", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows the print failure for an HTTP error without mounting its document", async () => {
+    const h = setup(page(), () => page());
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    const request = printResponse(500);
+
+    await openExport(h.view);
+    fireEvent.click(button(requiredSheet(".page-export"), "Print or save as PDF"));
+
+    await waitFor(() =>
+      expect(element(h.view.container, ".page-viewer__error").textContent).toBe(
+        "Printing could not start. Download the page and print it from your computer instead.",
+      ),
+    );
+    expect(request).toHaveBeenCalledWith(
+      "/api/pages/pg1/print?v=2",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    expect(h.view.container.querySelector(".page-print")).toBeNull();
+    expect(h.view.container.querySelector(".page-print__frame")).toBeNull();
+    expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("closes during preflight and ignores the late print response", async () => {
+    const h = setup(page(), () => page());
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    let release: ((value: Response) => void) | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    await openExport(h.view);
+    fireEvent.click(button(requiredSheet(".page-export"), "Print or save as PDF"));
+    const layer = await waitFor(() => element<HTMLElement>(h.view.container, ".page-print"));
+    fireEvent.click(element(layer, ".page-print__bar .icon-btn"));
+    await waitFor(() => expect(h.view.container.querySelector(".page-print")).toBeNull());
+    release?.(new Response("print document", { status: 200 }));
+    await flush();
+
+    expect(h.view.container.querySelector(".page-print")).toBeNull();
+    expect(h.view.container.querySelector(".page-viewer__error")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
   });
 });
 
@@ -690,9 +962,7 @@ describe("the presentation and the docked pane", () => {
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
     const root = element(h.view.container, ".page-viewer");
 
-    fireEvent.click(
-      h.view.container.querySelector<HTMLButtonElement>('[aria-label="Fullscreen"]')!,
-    );
+    fireEvent.click(element<HTMLButtonElement>(h.view.container, '[aria-label="Fullscreen"]'));
     await waitFor(() => expect(root.classList.contains("page-viewer--presenting")).toBe(true));
     expect(root.getAttribute("aria-modal")).toBe("true");
     // The head is out of the way; the floating exit takes the keyboard.
@@ -733,5 +1003,32 @@ describe("the presentation and the docked pane", () => {
     // keyboard.
     expect(root.getAttribute("role")).toBe("dialog");
     expect(root.getAttribute("aria-modal")).toBeNull();
+
+    fireEvent.click(element<HTMLButtonElement>(docked.view.container, '[aria-label="Fullscreen"]'));
+    await waitFor(() => expect(root.classList.contains("page-viewer--presenting")).toBe(true));
+    expect(root.classList.contains("page-viewer--docked")).toBe(true);
+    expect(root.getAttribute("aria-modal")).toBe("true");
+    expect(docked.view.container.querySelector("[data-sibling]")?.hasAttribute("inert")).toBe(true);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(root.classList.contains("page-viewer--presenting")).toBe(false));
+    expect(root.classList.contains("page-viewer--docked")).toBe(true);
+    expect(root.getAttribute("aria-modal")).toBeNull();
+    expect(docked.view.container.querySelector("[data-sibling]")?.hasAttribute("inert")).toBe(
+      false,
+    );
+  });
+
+  it("overrides the docked pane's width and border during presentation", () => {
+    const rules = findFlatRules(".page-viewer--presenting", {
+      path: "shared/ui/PageViewer/PageViewer.css",
+    });
+    const rule = rules.find((entry) => entry.layer === "pages");
+    if (!rule) throw new Error("no presentation rule in the pages layer");
+    expect(declValue(rule.rule, "position")).toBe("fixed");
+    expect(declValue(rule.rule, "inset")).toBe("0");
+    expect(declValue(rule.rule, "width")).toBe("auto");
+    expect(declValue(rule.rule, "max-width")).toBe("none");
+    expect(declValue(rule.rule, "border-left")).toBe("0");
   });
 });

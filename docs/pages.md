@@ -22,11 +22,11 @@ A Page runs sandboxed. Its inline styles and scripts work, but it cannot load th
 
 ## Export, present, or print
 
-The owner opens **Share & export** in the Page viewer to download the current version as one offline `.html` file, or choose **Print or save as PDF**. In a one-person Local Space the trigger is labeled **Export**, and sharing/public-link sections are hidden. Printing goes through a Space-served print document (`/api/pages/<id>/print`) with a controlled print trigger, so the whole Page prints without the viewer's controls. The Page content stays in a sandboxed frame; the client document never renders it.
+Every reader can download the current version as one offline `.html` file or choose **Print or save as PDF** from the viewer's export menu. The owner opens **Share & export**; a non-owner reader gets **Export** with download and print only, and in a one-person Local Space the owner's trigger is also **Export** with share and public-link sections hidden. Printing goes through a Space-served print document (`/api/pages/<id>/print`) with a controlled print trigger, so the whole Page prints without the viewer's controls. The Page content stays in a sandboxed frame; the client document never renders it.
 
 The full-screen control turns the Page into a presentation filling the viewport. Escape exits the presentation first, and the next Escape closes the viewer. On a wide screen the viewer can also dock beside the Chat as a split pane; the Chat keeps its composer and draft, and the Page refreshes in place when a new version is saved. A narrow screen keeps the full overlay and Back.
 
-The `…` menu holds **Rename** and **Delete** for the owner. Non-owners see only Back and the title.
+The `…` menu holds **Rename** and **Delete** for the owner. Non-owner readers get Back, Export, and Fullscreen, without rename, delete, or sharing controls.
 
 ## Share a Page
 
@@ -48,9 +48,9 @@ Sharing takes effect on the next read. Removing someone closes their Page and bl
 
 ### Public read-only link
 
-A hosted single-Space or self-hosted non-Local Space can let a Page's owner publish the current version as a read-only public link. The deployment must name a separate public origin with `NEHA_PUBLIC_PAGES_ORIGIN` and set `NEHA_ALLOW_PUBLIC_PAGE_LINKS=true` (or the `[public_pages]` section of `config.toml`). Without an origin and the switch, and always in a Local Space, the viewer shows no public-link control and the command is refused. A Multi-Space deployment needs a deployment-level mapping from its public origin to the owning Space and is not enabled by this version's single-origin routing.
+A Standalone single-Space deployment can let a Page's owner publish the current version as a read-only public link. The deployment must name a separate public origin with `NEHA_PUBLIC_PAGES_ORIGIN` and set `NEHA_ALLOW_PUBLIC_PAGE_LINKS=true` (or the `[public_pages]` section of `config.toml`). Without an origin and the switch, and always in a Local or Cluster Space, the viewer shows no public-link control and the command is refused. A Multi-Space/Subdomain deployment needs a deployment-level mapping from its public origin to the owning Space and is not enabled by this version's single-origin routing.
 
-When it is offered, **Share & export** has a **Public read-only link** section: **Enable** publishes a snapshot and shows the link, a copy button, and a QR code; **Revoke** asks for a second click and removes the published copy immediately. Anyone with the link can read that snapshot without signing in. The link reads the Page's current version each time the owner enables or a Bot saves a new version, and a revoked or deleted Page stops answering at once.
+When it is offered, **Share & export** has a **Public read-only link** section: **Enable** publishes a snapshot and shows the link, a copy button, and a QR code; **Revoke** asks for a second click and removes the published copy immediately. Anyone with the link can read that snapshot without signing in. The link reads the Page's current version each time the owner enables or a Bot saves a new version, and a revoked or deleted Page stops answering at once. If a Member leaves and a shared Page transfers to the Owner, its public link is revoked with the transfer.
 
 The raw token appears only in the link and in the owner's sealed Space secret, never in the record, a command result, or the log. Enabling returns the command's Page write result without a link; the client reads the link back with `page_show`. The public origin serves only `/p/<token>`: no Space API, cookies, or signed-in routes. Its response is sandboxed, `noindex`/`nofollow`, sends no referrer, and does not touch the database or cookies. The Space's own origin never serves the public route.
 

@@ -309,7 +309,7 @@ fn decode_with_orientation(
     max_edge: u32,
     max_alloc: u64,
     max_bytes: usize,
-) -> Result<image::DynamicImage, String> {
+) -> Result<(image::DynamicImage, image::metadata::Orientation), String> {
     if bytes.is_empty() {
         return Err("the image is empty".to_owned());
     }
@@ -334,7 +334,7 @@ fn decode_with_orientation(
     let mut decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(|error| format!("the image could not be decoded: {error}"))?;
     decoded.apply_orientation(orientation);
-    Ok(decoded)
+    Ok((decoded, orientation))
 }
 
 /// The size a vision picture keeps once its longest edge is capped.
@@ -360,18 +360,24 @@ fn encode_vision_jpeg(
     let mut width = source.width();
     let mut height = source.height();
     loop {
-        let frame = if (width, height) == (source.width(), source.height()) {
-            source.clone()
-        } else {
-            image::imageops::resize(source, width, height, image::imageops::FilterType::Triangle)
-        };
+        let frame: std::borrow::Cow<'_, image::RgbImage> =
+            if (width, height) == (source.width(), source.height()) {
+                std::borrow::Cow::Borrowed(source)
+            } else {
+                std::borrow::Cow::Owned(image::imageops::resize(
+                    source,
+                    width,
+                    height,
+                    image::imageops::FilterType::Triangle,
+                ))
+            };
         let mut quality = VISION_QUALITY;
         loop {
             let mut bytes = Vec::new();
             let mut encoder =
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality);
             encoder
-                .encode_image(&frame)
+                .encode_image(frame.as_ref())
                 .map_err(|error| format!("the picture could not be encoded: {error}"))?;
             if bytes.len() <= VISION_MAX_PICTURE_BYTES {
                 return Ok(Picture {
@@ -415,7 +421,7 @@ pub fn encode_vision(bytes: &[u8]) -> Result<Picture, String> {
         neha::computer::PictureFormat::WebP => image::ImageFormat::WebP,
         neha::computer::PictureFormat::Gif => image::ImageFormat::Gif,
     };
-    let decoded = decode_with_orientation(
+    let (decoded, _) = decode_with_orientation(
         bytes,
         format,
         VISION_SOURCE_MAX_EDGE,
@@ -428,7 +434,7 @@ pub fn encode_vision(bytes: &[u8]) -> Result<Picture, String> {
         return Err("the image has no pixels".to_owned());
     }
     let (target_width, target_height) = vision_fit(display_width, display_height);
-    let rgb = decoded.to_rgb8();
+    let rgb = flatten_alpha(decoded);
     let frame = if (target_width, target_height) == (display_width, display_height) {
         rgb
     } else {
@@ -442,20 +448,43 @@ pub fn encode_vision(bytes: &[u8]) -> Result<Picture, String> {
     encode_vision_jpeg(&frame, display_width, display_height)
 }
 
+/// Composites transparency onto white before JPEG drops the alpha channel.
+///
+/// JPEG has no alpha. Letting `to_rgb8` discard it turns transparent black
+/// pixels black, which can swallow dark text drawn over a transparent canvas.
+/// Opaque images keep the direct conversion; translucent pixels blend with
+/// white so the Model sees the same surface a viewer paints behind them.
+fn flatten_alpha(decoded: image::DynamicImage) -> image::RgbImage {
+    if !decoded.color().has_alpha() {
+        return decoded.to_rgb8();
+    }
+    let rgba = decoded.to_rgba8();
+    let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
+    for (source, target) in rgba.pixels().zip(rgb.pixels_mut()) {
+        let alpha = u32::from(source[3]);
+        for channel in 0..3 {
+            let value = u32::from(source[channel]) * alpha + 255 * (255 - alpha);
+            target[channel] = ((value + 127) / 255) as u8;
+        }
+    }
+    rgb
+}
+
 /// Reads a standard vision cache or fallback original JPEG into a picture.
 ///
 /// The standard cache is a JPEG within [`VISION_MAX_EDGE`] and
 /// [`VISION_MAX_PICTURE_BYTES`]. A fallback original may be larger in both
 /// bounds, up to `VISION_FALLBACK_MAX_EDGE` and
 /// [`VISION_FALLBACK_MAX_BYTES`], and its EXIF orientation is applied so the
-/// Model reads the same orientation a viewer shows. Non-JPEG bytes and bytes
-/// outside those bounds yield `None`.
+/// Model reads the same orientation a viewer shows. An oriented source is
+/// re-encoded so the returned bytes' own dimensions match the Picture.
+/// Non-JPEG bytes and bytes outside those bounds yield `None`.
 #[must_use]
 pub fn vision_from_jpeg(bytes: Vec<u8>) -> Option<Picture> {
     if neha::computer::picture_format(&bytes) != Some(neha::computer::PictureFormat::Jpeg) {
         return None;
     }
-    let decoded = decode_with_orientation(
+    let (decoded, orientation) = decode_with_orientation(
         &bytes,
         image::ImageFormat::Jpeg,
         VISION_FALLBACK_MAX_EDGE,
@@ -466,6 +495,69 @@ pub fn vision_from_jpeg(bytes: Vec<u8>) -> Option<Picture> {
     let width = decoded.width();
     let height = decoded.height();
     if width == 0 || height == 0 || width > VISION_FALLBACK_MAX_EDGE.max(VISION_MAX_EDGE) {
+        return None;
+    }
+    if orientation == image::metadata::Orientation::NoTransforms {
+        return Some(Picture {
+            media_type: MEDIA_TYPE,
+            bytes,
+            width,
+            height,
+            display_width: width,
+            display_height: height,
+        });
+    }
+
+    // The source bytes still carry EXIF orientation. Re-encode the oriented
+    // pixels so the returned JPEG's own dimensions always match the Picture,
+    // rather than relying on every consumer to apply that metadata again.
+    let rgb = decoded.to_rgb8();
+    encode_vision_jpeg(&rgb, width, height).ok()
+}
+
+/// Reads a cached vision JPEG from its header without decoding its pixels.
+///
+/// The dimensions are the orientation-corrected display size. The bytes stay
+/// untouched, including their EXIF marker, so a cache hit remains a cheap read
+/// for the common standard JPEG, which already has no orientation transform.
+#[must_use]
+pub fn vision_from_jpeg_header(bytes: Vec<u8>) -> Option<Picture> {
+    if bytes.len() > VISION_FALLBACK_MAX_BYTES
+        || neha::computer::picture_format(&bytes) != Some(neha::computer::PictureFormat::Jpeg)
+    {
+        return None;
+    }
+    let (width, height) = {
+        let mut reader =
+            image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Jpeg);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(VISION_FALLBACK_MAX_EDGE);
+        limits.max_image_height = Some(VISION_FALLBACK_MAX_EDGE);
+        limits.max_alloc = Some(VISION_DECODE_ALLOC);
+        reader.limits(limits);
+        let mut decoder = reader.into_decoder().ok()?;
+        let (width, height) = decoder.dimensions();
+        let orientation = decoder
+            .orientation()
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+        let swap = matches!(
+            orientation,
+            image::metadata::Orientation::Rotate90
+                | image::metadata::Orientation::Rotate270
+                | image::metadata::Orientation::Rotate90FlipH
+                | image::metadata::Orientation::Rotate270FlipH
+        );
+        if swap {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    };
+    if width == 0
+        || height == 0
+        || width > VISION_FALLBACK_MAX_EDGE
+        || height > VISION_FALLBACK_MAX_EDGE
+    {
         return None;
     }
     Some(Picture {
@@ -499,7 +591,7 @@ mod tests {
     use super::{
         MAX_EDGE, MAX_PICTURE_BYTES, Picture, VISION_MAX_EDGE, VISION_MAX_PICTURE_BYTES,
         encode_picture, encode_vision, fit, from_encoded, from_jpeg, is_black, is_blank,
-        vision_from_jpeg,
+        vision_from_jpeg, vision_from_jpeg_header,
     };
 
     /// A display's pixels with one red pixel at `(x, y)` and black elsewhere.
@@ -696,6 +788,24 @@ mod tests {
         bytes
     }
 
+    /// Keeps a JPEG's metadata and start-of-scan header, but no pixel data.
+    fn jpeg_header_without_pixels(jpeg: &[u8]) -> Vec<u8> {
+        let mut at = 2;
+        while at + 4 <= jpeg.len() {
+            if jpeg[at] != 0xff {
+                at += 1;
+                continue;
+            }
+            let marker = jpeg[at + 1];
+            if marker == 0xda {
+                let segment = u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]) as usize;
+                return jpeg[..at + 2 + segment].to_vec();
+            }
+            at += 2 + u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]) as usize;
+        }
+        panic!("a JPEG start-of-scan header");
+    }
+
     #[test]
     fn a_vision_picture_is_capped_and_fits_its_budget() {
         let (width, height) = (2560, 1600);
@@ -763,6 +873,45 @@ mod tests {
     }
 
     #[test]
+    fn a_vision_picture_flattens_transparency_onto_white() {
+        let (width, height) = (64, 32);
+        let mut rgba = vec![0u8; width as usize * height as usize * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let index = (y as usize * width as usize + x as usize) * 4;
+                // Transparent black on the left must become white; opaque
+                // black text on the right must stay dark.
+                rgba[index + 3] = if x < width / 2 { 0 } else { 255 };
+            }
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+
+        let picture = encode_vision(&png).expect("the transparent PNG becomes a vision picture");
+        let frame = decoded(&picture);
+        let (mut left, mut right) = (0u32, 0u32);
+        for (x, _y, pixel) in frame.enumerate_pixels() {
+            if x < width / 2 {
+                left += u32::from(pixel[0]);
+            } else {
+                right += u32::from(pixel[0]);
+            }
+        }
+        assert!(
+            left / (height * width / 2) > 220,
+            "transparent pixels are white: {}",
+            left / (height * width / 2)
+        );
+        assert!(
+            right / (height * width / 2) < 80,
+            "opaque dark text stays dark: {}",
+            right / (height * width / 2)
+        );
+    }
+
+    #[test]
     fn a_jpeg_fallback_keeps_its_orientation_and_bounds() {
         let (width, height) = (64, 32);
         let rgb = noisy_rgb(width, height);
@@ -774,6 +923,11 @@ mod tests {
         assert_eq!((picture.width, picture.height), (32, 64));
         assert_eq!((picture.display_width, picture.display_height), (32, 64));
         assert_eq!(picture.media_type, "image/jpeg");
+        assert_eq!(
+            decoded(&picture).dimensions(),
+            (picture.width, picture.height),
+            "the returned JPEG's own pixels match its declared size"
+        );
 
         let png = png_bytes(&rgb, width, height);
         assert!(
@@ -791,6 +945,27 @@ mod tests {
             encode_vision(b"not an image").is_err(),
             "bytes no format recognizes are refused"
         );
+    }
+
+    #[test]
+    fn a_cached_jpeg_reads_its_dimensions_and_orientation_from_the_header() {
+        let (width, height) = (64, 32);
+        let jpeg = encode_picture(&noisy_rgb(width, height), width, height)
+            .expect("a JPEG")
+            .bytes;
+        for orientation in [6, 8] {
+            let jpeg = with_exif_orientation(&jpeg, orientation);
+            let header = jpeg_header_without_pixels(&jpeg);
+            assert!(
+                header.len() < jpeg.len(),
+                "the fixture omits the pixel scan"
+            );
+
+            let picture = vision_from_jpeg_header(header.clone()).expect("the header is enough");
+            assert_eq!((picture.width, picture.height), (32, 64));
+            assert_eq!((picture.display_width, picture.display_height), (32, 64));
+            assert_eq!(picture.bytes, header, "a cache hit keeps the cached bytes");
+        }
     }
 
     #[test]

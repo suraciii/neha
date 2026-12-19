@@ -1786,6 +1786,11 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
     )
     .unwrap();
     let sub_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        sub_dir.path().join("config.toml"),
+        "[public_pages]\norigin = \"https://pages.example.com\"\nallow_public_page_links = true\n",
+    )
+    .unwrap();
     let sub_space = neha_space::OpeningSpace::open(neha_space::server::SpaceOptions {
         home: test_home(sub_dir.path()),
         ui: None,

@@ -330,11 +330,10 @@ async fn enrich_outcomes(
         let mut pages: Vec<OutcomePage> = Vec::new();
         if full {
             for message in messages.iter().rev() {
-                if let Some(file) = message.file
-                    && !file_ids.contains(&file)
-                    && file_ids.len() < MAX_OUTCOME_FILES
-                {
-                    file_ids.push(file);
+                for file in message.file_ids() {
+                    if !file_ids.contains(&file) && file_ids.len() < MAX_OUTCOME_FILES {
+                        file_ids.push(file);
+                    }
                 }
                 if pages.len() < MAX_OUTCOME_PAGES
                     && let Some(card) = &message.card

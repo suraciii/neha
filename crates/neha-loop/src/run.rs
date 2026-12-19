@@ -88,6 +88,8 @@ pub struct RunRequest {
     pub allow_silent: bool,
     /// Whether the Model may return an empty reply for the loop to judge.
     pub allow_empty: bool,
+    /// Whether pending Steer attachments may inject image pixels.
+    pub reads_images: bool,
 }
 
 impl RunRequest {
@@ -107,6 +109,7 @@ impl RunRequest {
             observe_before_input: false,
             allow_silent: false,
             allow_empty: false,
+            reads_images: false,
         }
     }
 
@@ -159,6 +162,13 @@ impl RunRequest {
         self
     }
 
+    /// Sets whether this Model reads image pixels attached to pending Steers.
+    #[must_use]
+    pub fn with_reads_images(mut self, reads_images: bool) -> Self {
+        self.reads_images = reads_images;
+        self
+    }
+
     /// Sets the thinking level every Model call in the run uses.
     #[must_use]
     pub fn with_thinking(mut self, thinking: Option<neha::surface::ThinkingLevel>) -> Self {
@@ -176,15 +186,17 @@ impl RunRequest {
 
 /// One User Message that steered the Run and that this request reads.
 ///
-/// The record keeps the Message; the loop appends its text as the next User
-/// turn, and the reply records which Messages it consumed so a restart
-/// rebuilds the same request.
+/// The record keeps the Message; the loop appends its text and any attached
+/// pictures as the next User turn, and the reply records which Messages it
+/// consumed so a restart rebuilds the same request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Steer {
     /// The recorded Message.
     pub message: Id,
     /// The text the Model reads.
     pub text: String,
+    /// The pictures the Model reads with this Steer, within the turn budget.
+    pub pictures: Vec<Picture>,
 }
 
 /// One finished Subagent Run this request reads as delivery data.
@@ -492,6 +504,19 @@ pub trait Recorder {
     /// the next start reads the same Messages again.
     fn steers(&mut self) -> impl Future<Output = Result<Vec<Steer>, LoopError>> + Send {
         std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Returns the Steers one request reads, with their visual attachments.
+    ///
+    /// The default keeps the text-only recorder contract. A recorder that
+    /// owns File bytes can use the already-built history to spend the remainder
+    /// of the current turn's picture budget on these pending Messages.
+    fn steers_for_request(
+        &mut self,
+        _messages: &[Message],
+        _reads_images: bool,
+    ) -> impl Future<Output = Result<Vec<Steer>, LoopError>> + Send {
+        self.steers()
     }
 
     /// Returns the finished Subagent Runs this Run has not read yet.
@@ -953,6 +978,7 @@ where
         observe_before_input,
         allow_silent,
         allow_empty,
+        reads_images,
     } = request;
     // A load appends schemas to the run's tools; the earlier declarations
     // keep their order so the prompt prefix stays stable.
@@ -1019,6 +1045,7 @@ where
                     thinking,
                     allow_empty,
                     allow_silent,
+                    reads_images,
                 };
                 let state = RequestState {
                     messages: &mut messages,

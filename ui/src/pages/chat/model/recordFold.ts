@@ -347,12 +347,20 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       return;
     const text = typeof event.data.text === "string" ? event.data.text : "";
     const carried = typeof event.data.file === "string" ? event.data.file : null;
+    const listedFiles = Array.isArray(event.data.files)
+      ? event.data.files.filter((value): value is string => typeof value === "string")
+      : [];
+    // The legacy `file` is canonical even when an older event's `files`
+    // projection omitted it or put it later. Files-only events are Messages
+    // too: they must reach the live retention and the preview below.
+    const carriedFiles =
+      carried === null ? listedFiles : [carried, ...listedFiles.filter((file) => file !== carried)];
     // A tool's Card arrives with the Message that carries it; keep it for the
     // read that follows, which may answer with the record as it was before.
     const card = readCard(event.data.card);
     // A silent RunFinished has no Message. If an older record still names an
     // empty reply, it must not create an empty row or an unread mark.
-    if (text === "" && carried === null && card === null) return;
+    if (text === "" && carriedFiles.length === 0 && card === null) return;
     const id = typeof event.data.message === "string" ? event.data.message : null;
     if (card?.kind === "question" && card.question && id && event.author.kind === "bot" && run) {
       const input = card.input as { text?: unknown; options?: unknown; detail?: unknown } | null;
@@ -452,6 +460,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ...(handoff ? { handoff } : {}),
         ...(automation ? { automation } : {}),
         file: carried,
+        ...(carriedFiles.length > 0 ? { files: carriedFiles } : {}),
         ...(card ? { card } : {}),
       });
     }
@@ -459,7 +468,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // The event's own time keeps the row's clock current without a read.
     setPreview(host.setChatState, chat, {
       text,
-      file: carried !== null,
+      file: carriedFiles.length > 0,
       card: card !== null,
       at: event.at,
     });

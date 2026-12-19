@@ -5,12 +5,13 @@
 // prints at its own top level, a long Page prints to its end, and the Page's
 // HTML never enters the client's own document.
 //
-// The frame shares no origin with the client, so the layer learns that
-// printing ended from the browser itself: the window's own print event, or
-// its focus coming back once the print dialog closes. Escape and the close
-// control end the layer at any time.
+// The frame shares no origin with the client, so the print document itself
+// tells the layer when it is ready to print and when its print dialog ended.
+// The layer accepts only messages whose source is this frame: the sandbox
+// origin is opaque, so the source window is the identity. Escape and the
+// close control end the layer at any time.
 
-import { onSettled } from "solid-js";
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { type PrintDocument, pagePrintUrl } from "@/shared/lib/pageExport";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
@@ -20,6 +21,8 @@ import IconButton from "@/shared/ui/IconButton";
 // printing could not start: a route that never answers must not leave the
 // layer up with nothing to print.
 const PRINT_LOAD_TIMEOUT_MS = 15_000;
+const PRINT_READY_MESSAGE = "neha.page-print.ready";
+const PRINT_DONE_MESSAGE = "neha.page-print.done";
 
 export interface PagePrintLayerProps extends PrintDocument {
   onClose: () => void;
@@ -28,40 +31,81 @@ export interface PagePrintLayerProps extends PrintDocument {
 }
 
 export default function PagePrintLayer(props: PagePrintLayerProps) {
-  let frame: HTMLIFrameElement | undefined;
   let close: HTMLButtonElement | undefined;
+  let frame: HTMLIFrameElement | undefined;
+  // An iframe's `load` also fires for an HTTP error document, so it cannot
+  // prove that the printable Page arrived. Ask the same-origin route first,
+  // then mount the sandbox only after a successful response.
+  const [source, setSource] = createSignal<string | null>(null);
+  const [loaded, setLoaded] = createSignal(false);
+  let loadTimeout: number | undefined;
+
+  createEffect(
+    () => ({ page: props.page, version: props.version }),
+    ({ page, version }) => {
+      const url = pagePrintUrl(page, version);
+      const controller = new AbortController();
+      let active = true;
+      let finished = false;
+      setSource(null);
+      setLoaded(false);
+      const fail = () => {
+        if (!active || finished) return;
+        finished = true;
+        window.clearTimeout(loadTimeout);
+        props.onFailure(t("page.export.print.failed"));
+      };
+      loadTimeout = window.setTimeout(fail, PRINT_LOAD_TIMEOUT_MS);
+      void fetch(url, { credentials: "same-origin", signal: controller.signal })
+        .then(async (response) => {
+          if (!active || finished) return;
+          if (!response.ok) {
+            fail();
+            return;
+          }
+          // The frame makes its own request; the preflight only validates the
+          // route and does not need to retain the response body.
+          try {
+            await response.body?.cancel();
+          } catch {
+            // A closed body is already released.
+          }
+          if (!active || finished) return;
+          setSource(url);
+        })
+        .catch((error: unknown) => {
+          if (!active || finished) return;
+          if (controller.signal.aborted) return;
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          fail();
+        });
+      return () => {
+        active = false;
+        window.clearTimeout(loadTimeout);
+        controller.abort();
+      };
+    },
+  );
 
   onSettled(() => {
-    const element = frame;
-    if (!element) return;
-    let loaded = false;
     const removeLayer = openShortcutLayer({ id: "page-print", close: () => props.onClose() });
     const dismiss = () => props.onClose();
-    // Only a document that has loaded may print, so only then does a print
-    // event or a returning focus mean the dialog has closed.
-    const afterPrint = () => {
-      if (loaded) dismiss();
+    const onMessage = (event: MessageEvent) => {
+      if (frame === undefined || event.source !== frame.contentWindow) return;
+      const data: unknown = event.data;
+      if (data === null || typeof data !== "object") return;
+      const type = (data as { type?: unknown }).type;
+      if (type === PRINT_READY_MESSAGE) {
+        window.clearTimeout(loadTimeout);
+        setLoaded(true);
+      } else if (type === PRINT_DONE_MESSAGE && loaded()) {
+        dismiss();
+      }
     };
-    const focused = (event: FocusEvent) => {
-      if (loaded && event.target === window) dismiss();
-    };
-    const timeout = window.setTimeout(() => {
-      removeLayer();
-      props.onFailure(t("page.export.print.failed"));
-    }, PRINT_LOAD_TIMEOUT_MS);
-    const ready = () => {
-      loaded = true;
-      window.clearTimeout(timeout);
-    };
-    element.addEventListener("load", ready, { once: true });
-    window.addEventListener("afterprint", afterPrint);
-    window.addEventListener("focus", focused);
+    window.addEventListener("message", onMessage);
     close?.focus();
     return () => {
-      window.clearTimeout(timeout);
-      element.removeEventListener("load", ready);
-      window.removeEventListener("afterprint", afterPrint);
-      window.removeEventListener("focus", focused);
+      window.removeEventListener("message", onMessage);
       removeLayer();
     };
   });
@@ -84,14 +128,20 @@ export default function PagePrintLayer(props: PagePrintLayerProps) {
       {/* The document carries the Page and the Space's own print trigger; the
           frame keeps the viewer's sandbox and adds only the modals the
           trigger needs. */}
-      <iframe
-        class="page-print__frame"
-        ref={frame}
-        src={pagePrintUrl(props.page, props.version)}
-        sandbox="allow-scripts allow-modals"
-        referrerpolicy="no-referrer"
-        title={props.title}
-      />
+      <Show when={source()}>
+        {(url) => (
+          <iframe
+            ref={(element) => {
+              frame = element;
+            }}
+            class="page-print__frame"
+            src={url()}
+            sandbox="allow-scripts allow-modals"
+            referrerpolicy="no-referrer"
+            title={props.title}
+          />
+        )}
+      </Show>
     </div>
   );
 }

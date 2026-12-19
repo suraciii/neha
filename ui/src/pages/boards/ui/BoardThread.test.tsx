@@ -7,6 +7,7 @@ import type {
   BoardView,
   Card,
   Commands,
+  FileSummary,
   Message,
   TaskView,
   User,
@@ -68,11 +69,15 @@ const approval: Approval = {
   seq: "1",
 };
 
-function renderThread(soloLocal?: boolean, listed: Approval | Approval[] = approval) {
+function renderThread(
+  soloLocal?: boolean,
+  listed: Approval | Approval[] = approval,
+  options: { files?: Record<string, FileSummary>; messages?: Message[] } = {},
+) {
   const command = vi.fn(async (name: string) => {
     switch (name) {
       case "conversation_read":
-        return { messages: [], has_more: false };
+        return { messages: options.messages ?? [], has_more: false };
       case "approval_list":
         return Array.isArray(listed) ? listed : [listed];
       case "question_list":
@@ -92,7 +97,7 @@ function renderThread(soloLocal?: boolean, listed: Approval | Approval[] = appro
       users={[userOf(account), userOf(other)]}
       bots={[]}
       computers={[]}
-      files={{}}
+      files={options.files ?? {}}
       credentials={[]}
       vaultEntries={[]}
       tasks={[task]}
@@ -285,5 +290,49 @@ describe("BoardThread solo Local copy", () => {
       t("boards.thread.waitingApprovalPersonal"),
     );
     shared.view.unmount();
+  });
+});
+
+describe("BoardThread Message Files", () => {
+  it("renders every image, audio player, and PDF card in recorded order", async () => {
+    const files: FileSummary[] = [
+      { id: "i1", name: "one.png", media_type: "image/png", size: 10 },
+      { id: "i2", name: "two.png", media_type: "image/png", size: 20 },
+      { id: "a1", name: "voice.mp3", media_type: "audio/mpeg", size: 30 },
+      { id: "p1", name: "report.pdf", media_type: "application/pdf", size: 40 },
+    ].map((file, index) => ({
+      ...file,
+      chat: "board1",
+      sha256: "ab".repeat(32),
+      author: { kind: "bot", id: "b1" },
+      at: "2026-01-01T09:00:00.000Z",
+      seq: String(index + 1),
+    }));
+    const message: Message = {
+      ...threadMessage("m-files", undefined),
+      file: "i1",
+      files: files.map((file) => file.id),
+    };
+    const rendered = renderThread(false, [], {
+      files: Object.fromEntries(files.map((file) => [file.id, file])),
+      messages: [message],
+    });
+
+    await waitFor(() =>
+      expect(
+        rendered.view.container.querySelectorAll(".message-images .message-image"),
+      ).toHaveLength(2),
+    );
+    expect(
+      rendered.view.container.querySelector(".message-images")?.getAttribute("data-layout"),
+    ).toBe("two");
+    const audio = rendered.view.container.querySelector("audio");
+    expect(audio?.getAttribute("src")).toBe("/api/files/a1?inline=1");
+    expect(rendered.view.container.querySelector(".audio-player")).toBeTruthy();
+    expect(
+      rendered.view.container.querySelector(".file-card__open")?.getAttribute("aria-label"),
+    ).toBe("View PDF report.pdf");
+    expect(rendered.view.container.querySelectorAll(".file-card")).toHaveLength(1);
+    rendered.view.unmount();
   });
 });

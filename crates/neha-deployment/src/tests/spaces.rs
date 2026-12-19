@@ -2169,6 +2169,90 @@ async fn a_failed_purge_keeps_the_row_and_retries_after_the_path_is_repaired() {
 }
 
 #[tokio::test]
+async fn a_failed_database_purge_has_already_removed_public_page_snapshots() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Public Purge").await;
+    let id: Id = serde_json::from_value(space["id"].clone()).unwrap();
+    let address = space["address"].as_str().unwrap().to_owned();
+    let blobs = neha_space::blobs::Blobs::open(
+        &fixture._running.hosting.space_path(id).join("blobs"),
+        &Storage::Local,
+    )
+    .unwrap();
+    let hash = neha_space::blobs::digest(b"public snapshot");
+    blobs
+        .put_public_page(&hash, bytes::Bytes::from_static(b"public snapshot"))
+        .await
+        .unwrap();
+    let file_hash = blobs.put_slice(b"ordinary File").await.unwrap();
+    assert_eq!(
+        fixture
+            .delete_space(&root_cookie, &id.to_string(), "Public Purge")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let old = neha::time::Timestamp::now().as_microseconds() - 8 * 24 * 60 * 60 * 1_000_000;
+    fixture.set_space_deleted_at(&id.to_string(), old).await;
+    crate::runtime::fail_next_database_purge_for_test(id);
+
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        blobs.get_public_page(&hash).await.unwrap().is_none(),
+        "public snapshots are removed before the database purge can fail"
+    );
+    assert!(
+        !blobs.get(&file_hash).await.unwrap().is_empty(),
+        "the full File purge still follows the database purge"
+    );
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .space(id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .purge_expired_spaces()
+            .await
+            .unwrap(),
+        vec![(id, address)]
+    );
+    assert!(blobs.get_public_page(&hash).await.unwrap().is_none());
+    assert!(blobs.get(&file_hash).await.is_err());
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .space(id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!fixture._running.hosting.space_path(id).exists());
+    fixture._running.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_pending_legacy_import_rejects_mutations_before_append() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;

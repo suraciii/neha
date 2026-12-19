@@ -18,8 +18,6 @@ use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use crate::config::DeploymentMode;
-
 use super::SpaceServer;
 
 /// The strict document policy a public Page snapshot is served under.
@@ -36,8 +34,10 @@ pub(super) async fn public_page(
 ) -> Response {
     let public_pages = &server.plane.config.public_pages;
     let origin = public_pages.origin.as_deref();
-    let enabled = public_pages.allow_public_page_links
-        && !matches!(server.proxy.deployment(), DeploymentMode::Local);
+    let enabled = server
+        .plane
+        .config
+        .public_pages_enabled(server.proxy.deployment());
     let Some(origin) = origin.filter(|_| enabled) else {
         return not_found();
     };
@@ -290,26 +290,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_pages_origin_must_not_share_the_space_origin() {
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::write(
-            directory.path().join("config.toml"),
-            "[public_pages]\norigin = \"https://space.example.com\"\nallow_public_page_links = true\n",
-        )
-        .unwrap();
-        let home = Home::open(directory.path()).unwrap();
-        let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
-        options.public_url = Some("https://space.example.com".to_owned());
-        options.proxy = crate::proxy::ProxyConfig::standalone_for_test();
-        options.workers = crate::config::WorkerPlan::LocalOnly;
-        options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
-        options.delegated = None;
-        match crate::OpeningSpace::open(options).await {
-            Ok(_) => panic!("a shared public and Space origin must be refused"),
-            Err(crate::ServerError::Config(crate::config::ConfigError::Invalid(message))) => {
-                assert!(message.contains("must differ"), "{message}");
+    async fn public_pages_origin_must_not_share_the_space_host() {
+        for (public_origin, space_origin) in [
+            ("https://space.example.com", "https://space.example.com"),
+            (
+                "https://space.example.com:8443",
+                "https://space.example.com:9443",
+            ),
+            ("https://space.example.com", "http://space.example.com:8080"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(
+                directory.path().join("config.toml"),
+                format!(
+                    "[public_pages]\norigin = \"{public_origin}\"\nallow_public_page_links = true\n"
+                ),
+            )
+            .unwrap();
+            let home = Home::open(directory.path()).unwrap();
+            let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+            options.public_url = Some(space_origin.to_owned());
+            options.proxy = crate::proxy::ProxyConfig::standalone_for_test();
+            options.workers = crate::config::WorkerPlan::LocalOnly;
+            options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
+            options.delegated = None;
+            match crate::OpeningSpace::open(options).await {
+                Ok(_) => panic!("a shared public and Space host must be refused"),
+                Err(crate::ServerError::Config(crate::config::ConfigError::Invalid(message))) => {
+                    assert!(message.contains("must differ"), "{message}");
+                }
+                Err(other) => panic!("unexpected start error: {other}"),
             }
-            Err(other) => panic!("unexpected start error: {other}"),
         }
     }
 }

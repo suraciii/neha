@@ -21,7 +21,7 @@ use neha::file::is_sha256;
 use neha::id::Id;
 use opendal::layers::TimeoutLayer;
 use opendal::services::{Fs, S3};
-use opendal::{ErrorKind, FuturesBytesStream, HttpTransporter, Operator};
+use opendal::{ErrorKind, FuturesBytesStream, HttpTransporter, Operator, Writer};
 use opendal_http_transport_reqwest::ReqwestTransport;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
@@ -40,14 +40,6 @@ pub const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 /// and images while keeping the public prefix from becoming a store of
 /// arbitrary uploads.
 pub const MAX_PUBLIC_PAGE_BYTES: usize = 2 * 1024 * 1024;
-
-/// The longest lifetime of one presigned staging upload or File read.
-///
-/// A presigned URL is a bearer credential for one object and one method. A
-/// client that receives one starts its transfer at once, so an hour covers a
-/// slow link for a File of up to [`neha::file::MAX_FILE_BYTES`] without
-/// leaving a signed URL useful for long.
-pub const MAX_PRESIGN_TTL: Duration = Duration::from_secs(60 * 60);
 
 /// How long one Workspace archive presigned request stays valid.
 ///
@@ -78,12 +70,6 @@ const MAX_DERIVED_NAME_BYTES: usize = 128;
 
 /// The prefix every public Page snapshot lives under.
 const PUBLIC_PAGES_PREFIX: &str = "public-pages/";
-
-/// The prefix one presigned staging upload is written under before promotion.
-const STAGING_UPLOADS_PREFIX: &str = "staging/uploads/";
-
-/// The most bytes one signed response override may carry.
-const MAX_RESPONSE_OVERRIDE_BYTES: usize = 512;
 
 /// How long opening a new S3 connection may take before failing as unavailable.
 ///
@@ -120,21 +106,6 @@ impl From<opendal::raw::PresignedRequest> for PresignedTransfer {
             headers,
         }
     }
-}
-
-/// One presigned staging upload: the token that names the staging object and
-/// the signed `PUT` that writes it.
-///
-/// The token is a bare [`Id`], so it fits one URL path segment. The server
-/// hands it back to [`Blobs::promote_staging_upload`] once the client's `PUT`
-/// has completed. `Debug` is omitted for the same reason as on
-/// [`PresignedTransfer`].
-#[derive(Clone, Eq, PartialEq)]
-pub struct StagedUpload {
-    /// The URL-safe token that names the staging object.
-    pub staging: String,
-    /// The signed single-object `PUT`.
-    pub transfer: PresignedTransfer,
 }
 
 /// Returns the last 12 hex characters of one UUID v7 Id's random suffix.
@@ -219,8 +190,6 @@ pub struct Blobs {
     backend: Backend,
     #[cfg(feature = "test-support")]
     put_pause: std::sync::Mutex<Option<PutPause>>,
-    #[cfg(feature = "test-support")]
-    promote_pause: std::sync::Mutex<Option<PutPause>>,
     #[cfg(any(test, feature = "test-support"))]
     plugin_archive_reads: std::sync::atomic::AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
@@ -238,6 +207,86 @@ enum Backend {
     },
     /// An S3-compatible service.
     Remote,
+}
+
+/// Owns one remote staging writer until its object has been cleaned up.
+///
+/// Cancelling the upload future drops this guard synchronously. The guard then
+/// moves the writer into a bounded background task so Hyper can finish dropping
+/// the request while the multipart upload is aborted and the staging object is
+/// deleted. Normal outcomes await the same cleanup and disarm the guard.
+struct RemoteWriteGuard {
+    writer: Option<Writer>,
+    operator: Operator,
+    // A staged object is deleted when its write is abandoned. A conditional
+    // write straight to a content key only aborts its incomplete upload:
+    // deleting that key could remove the object another writer committed.
+    delete_key: Option<String>,
+    armed: bool,
+}
+
+impl RemoteWriteGuard {
+    fn new(writer: Writer, operator: Operator, key: String) -> Self {
+        Self {
+            writer: Some(writer),
+            operator,
+            delete_key: Some(key),
+            armed: true,
+        }
+    }
+
+    fn abort_only(writer: Writer, operator: Operator) -> Self {
+        Self {
+            writer: Some(writer),
+            operator,
+            delete_key: None,
+            armed: true,
+        }
+    }
+
+    fn writer(&mut self) -> &mut Writer {
+        self.writer
+            .as_mut()
+            .expect("the remote writer is still owned")
+    }
+
+    async fn cleanup(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(writer) = self.writer.as_mut() {
+            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+        }
+        if let Some(key) = &self.delete_key {
+            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, self.operator.delete(key)).await;
+        }
+        self.writer = None;
+        self.armed = false;
+    }
+
+    fn disarm(&mut self) {
+        self.writer = None;
+        self.armed = false;
+    }
+}
+
+impl Drop for RemoteWriteGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(mut writer) = self.writer.take() else {
+            return;
+        };
+        let operator = self.operator.clone();
+        let delete_key = self.delete_key.clone();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+            if let Some(key) = delete_key {
+                let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, operator.delete(&key)).await;
+            }
+        });
+    }
 }
 
 impl Blobs {
@@ -259,8 +308,6 @@ impl Blobs {
                     backend: Backend::Local { root, scratch },
                     #[cfg(feature = "test-support")]
                     put_pause: std::sync::Mutex::new(None),
-                    #[cfg(feature = "test-support")]
-                    promote_pause: std::sync::Mutex::new(None),
                     #[cfg(any(test, feature = "test-support"))]
                     plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
                     #[cfg(any(test, feature = "test-support"))]
@@ -272,8 +319,6 @@ impl Blobs {
                 backend: Backend::Remote,
                 #[cfg(feature = "test-support")]
                 put_pause: std::sync::Mutex::new(None),
-                #[cfg(feature = "test-support")]
-                promote_pause: std::sync::Mutex::new(None),
                 #[cfg(any(test, feature = "test-support"))]
                 plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
@@ -324,8 +369,6 @@ impl Blobs {
             backend: Backend::Remote,
             #[cfg(feature = "test-support")]
             put_pause: std::sync::Mutex::new(None),
-            #[cfg(feature = "test-support")]
-            promote_pause: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -351,8 +394,6 @@ impl Blobs {
             backend: Backend::Remote,
             #[cfg(feature = "test-support")]
             put_pause: std::sync::Mutex::new(None),
-            #[cfg(feature = "test-support")]
-            promote_pause: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -393,30 +434,33 @@ impl Blobs {
     /// instead of one deadline covering the whole body. A small object still
     /// completes as one conditional `PutObject`.
     async fn write_remote(&self, key: &str, bytes: Bytes) -> Result<(), opendal::Error> {
-        let mut writer = self
+        let writer = self
             .operator
             .writer_with(key)
             .if_not_exists(true)
             .chunk(S3_WRITE_CHUNK)
             .await?;
+        let mut writer = RemoteWriteGuard::abort_only(writer, self.operator.clone());
         let mut offset = 0;
         while offset < bytes.len() {
             let end = (offset + S3_WRITE_CHUNK).min(bytes.len());
             if let Err(error) = writer
+                .writer()
                 .write(opendal::Buffer::from(bytes.slice(offset..end)))
                 .await
             {
-                let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                writer.cleanup().await;
                 return Err(error);
             }
             offset = end;
         }
-        if let Err(error) = writer.close().await {
+        if let Err(error) = writer.writer().close().await {
             // A failed or conditional `412` complete leaves S3 multipart parts
             // billing until explicitly aborted; single-PUT writers no-op here.
-            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+            writer.cleanup().await;
             return Err(error);
         }
+        writer.disarm();
         Ok(())
     }
 
@@ -462,12 +506,13 @@ impl Blobs {
         S: Stream<Item = Result<Bytes, std::io::Error>> + Send,
     {
         let staging = format!("staging/stream-{}", Id::new());
-        let mut writer = self
+        let writer = self
             .operator
             .writer_with(&staging)
             .chunk(S3_WRITE_CHUNK)
             .await
             .map_err(BlobsError::Backend)?;
+        let mut upload = RemoteWriteGuard::new(writer, self.operator.clone(), staging.clone());
         let mut hasher = Sha256::new();
         let mut total = 0_u64;
         let mut stream = std::pin::pin!(stream);
@@ -486,20 +531,18 @@ impl Blobs {
                 break;
             }
             hasher.update(&chunk);
-            if let Err(error) = writer.write(opendal::Buffer::from(chunk)).await {
+            if let Err(error) = upload.writer().write(opendal::Buffer::from(chunk)).await {
                 failed = Some(BlobsError::Backend(error));
                 break;
             }
             total = next;
         }
         if let Some(error) = failed {
-            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
-            self.delete_staging(&staging).await;
+            upload.cleanup().await;
             return Err(error);
         }
-        if let Err(error) = writer.close().await {
-            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
-            self.delete_staging(&staging).await;
+        if let Err(error) = upload.writer().close().await {
+            upload.cleanup().await;
             return Err(BlobsError::Backend(error));
         }
 
@@ -508,7 +551,7 @@ impl Blobs {
         let promoted = self.promote_staging(&staging, &key).await;
         // The staging object has served its purpose whether or not the copy
         // succeeded; a leftover object is only a cleanup delay, not data loss.
-        self.delete_staging(&staging).await;
+        upload.cleanup().await;
 
         promoted?;
         Ok(StoredBlob {
@@ -554,13 +597,14 @@ impl Blobs {
             .await
             .map_err(BlobsError::Backend)?;
         let length = metadata.content_length();
-        let mut writer = self
+        let writer = self
             .operator
             .writer_with(key)
             .if_not_exists(true)
             .chunk(S3_WRITE_CHUNK)
             .await
             .map_err(BlobsError::Backend)?;
+        let mut writer = RemoteWriteGuard::abort_only(writer, self.operator.clone());
         if length > 0 {
             let mut stream = match self
                 .operator
@@ -571,12 +615,12 @@ impl Blobs {
                 Ok(reader) => match reader.into_bytes_stream(0..length).await {
                     Ok(stream) => stream,
                     Err(error) => {
-                        let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                        writer.cleanup().await;
                         return Err(BlobsError::Backend(error));
                     }
                 },
                 Err(error) => {
-                    let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                    writer.cleanup().await;
                     return Err(BlobsError::Backend(error));
                 }
             };
@@ -584,29 +628,30 @@ impl Blobs {
                 let chunk = match chunk {
                     Ok(chunk) => chunk,
                     Err(error) => {
-                        let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                        writer.cleanup().await;
                         return Err(BlobsError::RemoteRead(error));
                     }
                 };
-                if let Err(error) = writer.write(opendal::Buffer::from(chunk)).await {
-                    let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                if let Err(error) = writer.writer().write(opendal::Buffer::from(chunk)).await {
+                    writer.cleanup().await;
                     return Err(BlobsError::Backend(error));
                 }
             }
         }
-        match writer.close().await {
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::ConditionNotMatch => Ok(()),
+        match writer.writer().close().await {
+            Ok(_) => {
+                writer.disarm();
+                Ok(())
+            }
+            Err(error) if error.kind() == ErrorKind::ConditionNotMatch => {
+                writer.cleanup().await;
+                Ok(())
+            }
             Err(error) => {
-                let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                writer.cleanup().await;
                 Err(BlobsError::Backend(error))
             }
         }
-    }
-
-    /// Best-effort removal of one staging object, bounded in time.
-    async fn delete_staging(&self, staging: &str) {
-        let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, self.operator.delete(staging)).await;
     }
 
     /// Pauses the next write for a concurrency test; returns `(reached, release)`.
@@ -632,40 +677,6 @@ impl Blobs {
     #[cfg(feature = "test-support")]
     async fn pause_for_test(&self) {
         let pause = self.put_pause.lock().expect("put pause lock").take();
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
-    }
-
-    /// Pauses one staging promotion after the private snapshot copy, for a
-    /// concurrency test that overwrites the client staging object meanwhile.
-    #[cfg(feature = "test-support")]
-    pub fn pause_next_promote_for_test(
-        &self,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
-        let pause = (
-            std::sync::Arc::new(tokio::sync::Notify::new()),
-            std::sync::Arc::new(tokio::sync::Notify::new()),
-        );
-        let mut slot = self.promote_pause.lock().expect("promote pause lock");
-        assert!(
-            slot.replace(pause.clone()).is_none(),
-            "the previous promote pause was not consumed"
-        );
-        pause
-    }
-
-    #[cfg(feature = "test-support")]
-    async fn pause_promote_for_test(&self) {
-        let pause = self
-            .promote_pause
-            .lock()
-            .expect("promote pause lock")
-            .take();
         if let Some((reached, release)) = pause {
             reached.notify_one();
             release.notified().await;
@@ -819,206 +830,6 @@ impl Blobs {
         .map_err(BlobsError::Backend)?;
 
         Ok(signed.into())
-    }
-
-    /// Signs one staging `PUT` a client uploads a File to directly.
-    ///
-    /// The staging object is `staging/uploads/<Id>` and is named only by the
-    /// returned token. Once the client's `PUT` completes, the server passes
-    /// the token to [`Self::promote_staging_upload`], which hashes the bytes,
-    /// moves them under their content key, and removes the staging object.
-    /// Only a remote store can sign: a local store answers
-    /// [`BlobsError::PresignUnsupported`]. A lifetime outside
-    /// `(0, MAX_PRESIGN_TTL]` is [`BlobsError::InvalidPresignTtl`].
-    pub async fn presign_staging_upload(
-        &self,
-        expire: Duration,
-    ) -> Result<StagedUpload, BlobsError> {
-        check_presign_ttl(expire)?;
-        self.require_presign()?;
-        let staging = Id::new().to_string();
-        let signed = self
-            .operator
-            .presign_write(&staging_upload_key(&staging)?, expire)
-            .await
-            .map_err(BlobsError::Backend)?;
-
-        Ok(StagedUpload {
-            staging,
-            transfer: signed.into(),
-        })
-    }
-
-    /// Promotes one completed staging upload to its content key.
-    ///
-    /// `staging` is the token [`Self::presign_staging_upload`] returned; any
-    /// other shape is [`BlobsError::InvalidStagingToken`], so a caller can
-    /// address nothing but a staging object. It is first copied to a
-    /// server-only snapshot, so a still-valid presigned `PUT` cannot change
-    /// the bytes between hashing and promotion. That snapshot is streamed once
-    /// to compute its SHA-256 and length without buffering it whole, is
-    /// refused with [`BlobsError::FileTooLarge`] when it exceeds `max_bytes`,
-    /// and ends before its advertised length with
-    /// [`BlobsError::StagingIncomplete`]. The bytes are then promoted under
-    /// `<xx>/<sha256>` without replacing an object another writer stored
-    /// first; the same bytes promoted twice succeed. Both the staging and
-    /// private snapshot objects are removed whether promotion succeeds or
-    /// fails, so a client must upload again after any error. A token whose
-    /// object was never uploaded answers a missing backend error
-    /// ([`BlobsError::is_missing`]). A local store cannot stage this way and
-    /// answers [`BlobsError::PresignUnsupported`].
-    pub async fn promote_staging_upload(
-        &self,
-        staging: &str,
-        max_bytes: u64,
-    ) -> Result<StoredBlob, BlobsError> {
-        self.require_presign()?;
-        let staging = staging_upload_key(staging)?;
-        let promoted = self.promote_staging_object(&staging, max_bytes).await;
-        // The staging object has served its purpose whether or not the copy
-        // succeeded; a leftover object is only a cleanup delay, not data loss.
-        self.delete_staging(&staging).await;
-        promoted
-    }
-
-    /// Hashes one bounded staging object and copies it to its content key.
-    async fn promote_staging_object(
-        &self,
-        staging: &str,
-        max_bytes: u64,
-    ) -> Result<StoredBlob, BlobsError> {
-        // The client's presigned PUT can still overwrite the staging object
-        // until it expires, so never hash one object and copy another. Copy
-        // the staging object once to a server-only snapshot; the hash and the
-        // content promotion both read that immutable snapshot.
-        let snapshot = format!("staging/promote-{}", Id::new());
-        match self.operator.copy(staging, &snapshot).await {
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::Unsupported | ErrorKind::ConfigInvalid
-                ) =>
-            {
-                if let Err(error) = self.copy_staging_streamed(staging, &snapshot).await {
-                    self.delete_staging(&snapshot).await;
-                    return Err(error);
-                }
-            }
-            Err(error) => return Err(BlobsError::Backend(error)),
-        }
-        #[cfg(feature = "test-support")]
-        self.pause_promote_for_test().await;
-        let promoted = self.hash_and_promote_snapshot(&snapshot, max_bytes).await;
-        self.delete_staging(&snapshot).await;
-        promoted
-    }
-
-    /// Hashes one server-owned snapshot and promotes those same bytes.
-    async fn hash_and_promote_snapshot(
-        &self,
-        snapshot: &str,
-        max_bytes: u64,
-    ) -> Result<StoredBlob, BlobsError> {
-        let length = self
-            .operator
-            .stat(snapshot)
-            .await
-            .map_err(BlobsError::Backend)?
-            .content_length();
-        if length > max_bytes {
-            return Err(BlobsError::FileTooLarge);
-        }
-        let mut hasher = Sha256::new();
-        let mut total = 0_u64;
-        if length > 0 {
-            let mut stream = self
-                .operator
-                .reader_with(snapshot)
-                .content_length_hint(length)
-                .await
-                .map_err(BlobsError::Backend)?
-                .into_bytes_stream(0..length)
-                .await
-                .map_err(BlobsError::Backend)?;
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(BlobsError::RemoteRead)?;
-                let next = total.saturating_add(chunk.len() as u64);
-                // Check before hashing: a compatible endpoint may ignore
-                // Range and answer 200 with a body larger than HEAD advertised.
-                if next > max_bytes {
-                    return Err(BlobsError::FileTooLarge);
-                }
-                hasher.update(&chunk);
-                total = next;
-            }
-        }
-        // A digest names complete bytes; a truncated read must never be
-        // recorded as the File's content.
-        if total != length {
-            return Err(BlobsError::StagingIncomplete);
-        }
-
-        let sha256 = hex_digest(hasher.finalize());
-        self.promote_staging(snapshot, &key(&sha256)?).await?;
-        Ok(StoredBlob {
-            sha256,
-            size: total,
-        })
-    }
-
-    /// Signs one File's content `GET` for a short-lived direct download.
-    ///
-    /// The digest must be a lowercase hex SHA-256 and is the only part of the
-    /// request a caller chooses: the URL addresses that File's content object
-    /// and nothing else. Only a remote store can sign.
-    pub async fn presign_blob_read(
-        &self,
-        sha256: &str,
-        expire: Duration,
-    ) -> Result<PresignedTransfer, BlobsError> {
-        self.presign_blob_read_with(sha256, expire, None, None)
-            .await
-    }
-
-    /// Signs one File's content `GET` with response overrides the store applies.
-    ///
-    /// The overrides are signed into the request, so the store answers with
-    /// the given `Content-Type` and `Content-Disposition` (for example
-    /// `attachment; filename="report.pdf"`) and a browser saves the File under
-    /// its name instead of rendering it. Each value is at most 512 bytes
-    /// without control characters, or [`BlobsError::InvalidResponseOverride`].
-    pub async fn presign_blob_read_with(
-        &self,
-        sha256: &str,
-        expire: Duration,
-        content_type: Option<&str>,
-        content_disposition: Option<&str>,
-    ) -> Result<PresignedTransfer, BlobsError> {
-        let key = key(sha256)?;
-        check_presign_ttl(expire)?;
-        let options = opendal::options::ReadOptions {
-            override_content_type: response_override(content_type)?,
-            override_content_disposition: response_override(content_disposition)?,
-            ..Default::default()
-        };
-        self.require_presign()?;
-        let signed = self
-            .operator
-            .presign_read_options(&key, expire, options)
-            .await
-            .map_err(BlobsError::Backend)?;
-
-        Ok(signed.into())
-    }
-
-    /// Refuses the presign surface on a store that cannot sign.
-    fn require_presign(&self) -> Result<(), BlobsError> {
-        if matches!(self.backend, Backend::Local { .. }) {
-            return Err(BlobsError::PresignUnsupported);
-        }
-
-        Ok(())
     }
 
     /// Returns the stored length of one Workspace archive object.
@@ -1317,6 +1128,28 @@ impl Blobs {
         }
     }
 
+    /// Stores one derived object only when no writer has stored it yet.
+    ///
+    /// Page previews use this first-writer-wins cache: a requester's bytes can
+    /// never replace a preview another request already persisted. Other derived
+    /// caches keep [`Self::put_derived`]'s overwrite behavior.
+    pub async fn put_derived_if_absent(
+        &self,
+        kind: DerivedKind,
+        name: &str,
+        bytes: Bytes,
+    ) -> Result<(), BlobsError> {
+        let key = derived_key(kind, name)?;
+        match &self.backend {
+            Backend::Local { root, scratch } => local_put(root, scratch, &key, &bytes).await,
+            Backend::Remote => match self.write_remote(&key, bytes).await {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == ErrorKind::ConditionNotMatch => Ok(()),
+                Err(error) => Err(BlobsError::Backend(error)),
+            },
+        }
+    }
+
     /// Reads one derived object, answering `Ok(None)` when it is absent.
     ///
     /// A store outage is an error, not a cache miss, so a caller can tell
@@ -1421,8 +1254,9 @@ pub struct BlobRange {
 /// One rebuildable derived object kind under `derived/`.
 ///
 /// Derived objects are caches, not Record data: their bytes can always be
-/// rebuilt from the authoritative File or Page, so a write replaces an older
-/// object and `get_derived` reports an absent cache as `Ok(None)`.
+/// rebuilt from the authoritative File or Page. `put_derived` replaces an older
+/// object, `put_derived_if_absent` keeps the first writer, and `get_derived`
+/// reports an absent cache as `Ok(None)`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DerivedKind {
     /// The normalized image a vision model reads.
@@ -1456,6 +1290,39 @@ fn local_operator(root: &Path) -> Result<Operator, BlobsError> {
     Operator::new(Fs::default().root(&root.to_string_lossy())).map_err(BlobsError::Open)
 }
 
+/// One local scratch file removed synchronously if its write is cancelled.
+struct LocalTempFile {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl LocalTempFile {
+    /// Creates the scratch file synchronously before arming cleanup. A
+    /// cancelled write can then never lose a race with an asynchronous
+    /// create: the file this guard removes is already the only one at `path`,
+    /// and every later open truncates that existing file instead of creating.
+    fn create(path: PathBuf) -> Result<Self, std::io::Error> {
+        std::fs::File::create(&path)?;
+        Ok(Self { path, armed: true })
+    }
+
+    async fn cleanup(&mut self) {
+        match tokio::fs::remove_file(&self.path).await {
+            Ok(()) => self.armed = false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.armed = false,
+            Err(_) => {}
+        }
+    }
+}
+
+impl Drop for LocalTempFile {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Writes the bytes beside their place, then publishes them under the digest.
 ///
 /// A hard link is the publish step: it fails when the object already exists,
@@ -1463,13 +1330,13 @@ fn local_operator(root: &Path) -> Result<Operator, BlobsError> {
 /// is this write's own, so it is removed whatever happens.
 async fn local_put(root: &Path, scratch: &Path, key: &str, bytes: &[u8]) -> Result<(), BlobsError> {
     tokio::fs::create_dir_all(scratch).await?;
-    let temp = scratch.join(neha::id::Id::new().to_string());
-    let written = write_complete(&temp, bytes).await;
+    let mut temp = LocalTempFile::create(scratch.join(neha::id::Id::new().to_string()))?;
+    let written = write_complete(&temp.path, bytes).await;
     let published = match written {
-        Ok(()) => publish(&temp, &root.join(key)).await,
+        Ok(()) => publish(&temp.path, &root.join(key)).await,
         Err(error) => Err(error),
     };
-    let _ = tokio::fs::remove_file(&temp).await;
+    temp.cleanup().await;
 
     published
 }
@@ -1488,16 +1355,16 @@ where
     S: Stream<Item = Result<Bytes, std::io::Error>> + Send,
 {
     tokio::fs::create_dir_all(scratch).await?;
-    let temp = scratch.join(Id::new().to_string());
-    let written = write_stream(&temp, stream, max_bytes).await;
+    let mut temp = LocalTempFile::create(scratch.join(Id::new().to_string()))?;
+    let written = write_stream(&temp.path, stream, max_bytes).await;
     let stored = match written {
         Ok(stored) => {
             let key = key(&stored.sha256)?;
-            publish(&temp, &root.join(key)).await.map(|()| stored)
+            publish(&temp.path, &root.join(key)).await.map(|()| stored)
         }
         Err(error) => Err(error),
     };
-    let _ = tokio::fs::remove_file(&temp).await;
+    temp.cleanup().await;
 
     stored
 }
@@ -1516,8 +1383,8 @@ async fn local_replace(
     bytes: &[u8],
 ) -> Result<(), BlobsError> {
     tokio::fs::create_dir_all(scratch).await?;
-    let temp = scratch.join(format!("{label}-{}", Id::new()));
-    let stored = match write_complete(&temp, bytes).await {
+    let mut temp = LocalTempFile::create(scratch.join(format!("{label}-{}", Id::new())))?;
+    let stored = match write_complete(&temp.path, bytes).await {
         Ok(()) => {
             let target = root.join(key);
             let prepared = match target.parent() {
@@ -1525,7 +1392,7 @@ async fn local_replace(
                 None => Ok(()),
             };
             match prepared {
-                Ok(()) => tokio::fs::rename(&temp, &target)
+                Ok(()) => tokio::fs::rename(&temp.path, &target)
                     .await
                     .map_err(BlobsError::from),
                 Err(error) => Err(error.into()),
@@ -1533,7 +1400,7 @@ async fn local_replace(
         }
         Err(error) => Err(error),
     };
-    let _ = tokio::fs::remove_file(&temp).await;
+    temp.cleanup().await;
 
     stored
 }
@@ -1543,7 +1410,11 @@ async fn write_stream<S>(path: &Path, stream: S, max_bytes: u64) -> Result<Store
 where
     S: Stream<Item = Result<Bytes, std::io::Error>> + Send,
 {
-    let mut file = tokio::fs::File::create(path).await?;
+    let std_file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    let mut file = tokio::fs::File::from_std(std_file);
     let mut hasher = Sha256::new();
     let mut total = 0_u64;
     let mut stream = std::pin::pin!(stream);
@@ -1597,7 +1468,11 @@ fn derived_key(kind: DerivedKind, name: &str) -> Result<String, BlobsError> {
 
 /// Writes all bytes of one blob and waits until they are on the device.
 async fn write_complete(path: &Path, bytes: &[u8]) -> Result<(), BlobsError> {
-    let mut file = tokio::fs::File::create(path).await?;
+    let std_file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    let mut file = tokio::fs::File::from_std(std_file);
     file.write_all(bytes).await?;
     file.sync_all().await?;
 
@@ -1777,47 +1652,6 @@ fn public_page_key(token_hash: &str) -> Result<String, BlobsError> {
     Ok(format!("{PUBLIC_PAGES_PREFIX}{token_hash}.html"))
 }
 
-/// Returns the staging object one token names, refusing every other shape.
-///
-/// A token is one canonical [`Id`]: no slash, dot, or dot-dot can be part of
-/// it, so a caller can address nothing under `staging/uploads/` but an object
-/// this store handed out.
-fn staging_upload_key(staging: &str) -> Result<String, BlobsError> {
-    if staging.parse::<Id>().is_err() {
-        return Err(BlobsError::InvalidStagingToken);
-    }
-
-    Ok(format!("{STAGING_UPLOADS_PREFIX}{staging}"))
-}
-
-/// Refuses a presigned lifetime that is no usable credential window.
-fn check_presign_ttl(expire: Duration) -> Result<(), BlobsError> {
-    if expire.is_zero() || expire > MAX_PRESIGN_TTL {
-        return Err(BlobsError::InvalidPresignTtl);
-    }
-
-    Ok(())
-}
-
-/// Returns one signed response override, trimmed and printable.
-///
-/// The value becomes a response header, so a control character could split
-/// it into a second header; an empty value would sign nothing useful.
-fn response_override(value: Option<&str>) -> Result<Option<String>, BlobsError> {
-    value
-        .map(|value| {
-            let value = value.trim();
-            if value.is_empty()
-                || value.len() > MAX_RESPONSE_OVERRIDE_BYTES
-                || value.chars().any(char::is_control)
-            {
-                return Err(BlobsError::InvalidResponseOverride);
-            }
-            Ok(value.to_owned())
-        })
-        .transpose()
-}
-
 /// Returns where an installed Plugin archive lives.
 fn plugin_key(digest: &str) -> Result<String, BlobsError> {
     if !is_sha256(digest) {
@@ -1872,23 +1706,9 @@ pub enum BlobsError {
     /// A remote archive ended before its advertised length.
     #[error("the installed package archive is incomplete")]
     PluginArchiveIncomplete,
-    /// A staging upload ended before the length its store advertised, so its
-    /// digest would not name the whole object.
-    #[error("the staging upload is incomplete")]
-    StagingIncomplete,
     /// The deployment's File store cannot sign single-object requests.
     #[error("the blob store cannot sign presigned requests")]
     PresignUnsupported,
-    /// A presigned lifetime is zero or longer than [`MAX_PRESIGN_TTL`].
-    #[error("the presigned request lifetime must be above zero and at most one hour")]
-    InvalidPresignTtl,
-    /// A staging token is not one canonical Id, so it names no staging object.
-    #[error("the staging upload token is not allowed")]
-    InvalidStagingToken,
-    /// A signed response override is empty, too long, or carries a control
-    /// character.
-    #[error("the signed response override is not allowed")]
-    InvalidResponseOverride,
     /// A recorded Workspace archive object is absent from the store.
     #[error("the Workspace archive object is missing")]
     ArchiveMissing,
@@ -1919,11 +1739,7 @@ impl BlobsError {
             Self::FileTooLarge => "too_large",
             Self::PublicPageTooLarge => "too_large",
             Self::PluginArchiveIncomplete => "incomplete",
-            Self::StagingIncomplete => "incomplete",
             Self::PresignUnsupported => "presign_unsupported",
-            Self::InvalidPresignTtl => "presign_ttl",
-            Self::InvalidStagingToken => "staging_token",
-            Self::InvalidResponseOverride => "response_override",
             Self::ArchiveMissing => "archive_missing",
             Self::RangeNotSatisfiable { .. } => "range",
             Self::InvalidDerivedName => "derived_name",
@@ -1945,11 +1761,7 @@ impl BlobsError {
             | Self::FileTooLarge
             | Self::PublicPageTooLarge
             | Self::PluginArchiveIncomplete
-            | Self::StagingIncomplete
             | Self::PresignUnsupported
-            | Self::InvalidPresignTtl
-            | Self::InvalidStagingToken
-            | Self::InvalidResponseOverride
             | Self::ArchiveMissing
             | Self::RangeNotSatisfiable { .. }
             | Self::InvalidDerivedName => return false,
@@ -1987,10 +1799,7 @@ impl BlobsError {
 
     /// Returns whether a remote archive ended before its advertised length.
     pub fn is_incomplete(&self) -> bool {
-        matches!(
-            self,
-            Self::PluginArchiveIncomplete | Self::StagingIncomplete
-        )
+        matches!(self, Self::PluginArchiveIncomplete)
     }
 }
 
@@ -2116,7 +1925,7 @@ mod tests {
     use futures_util::StreamExt as _;
     use neha::config::{S3Storage, Storage};
 
-    use super::{BlobRange, BlobStream, Blobs, BlobsError, DerivedKind, Duration, Id, test_s3};
+    use super::{BlobRange, BlobStream, Blobs, BlobsError, DerivedKind, Id, test_s3};
     use bytes::Bytes;
 
     #[test]
@@ -3059,6 +2868,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_a_pending_local_stream_removes_its_scratch_file() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        let blobs = Arc::new(blobs);
+        let upload = {
+            let blobs = Arc::clone(&blobs);
+            tokio::spawn(async move {
+                let first = futures_util::stream::once(async {
+                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b"half"))
+                });
+                let pending = futures_util::stream::pending::<ChunkResult>();
+                blobs.put_stream(first.chain(pending), 1024).await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let started = std::fs::read_dir(root.join("tmp"))
+                    .map(|entries| {
+                        entries
+                            .flatten()
+                            .filter_map(|entry| entry.metadata().ok())
+                            .any(|metadata| metadata.len() > 0)
+                    })
+                    .unwrap_or_default();
+                if started {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the local upload started writing its scratch file");
+
+        upload.abort();
+        assert!(upload.await.unwrap_err().is_cancelled());
+        assert!(
+            std::fs::read_dir(root.join("tmp"))
+                .map_or(true, |mut entries| entries.next().is_none()),
+            "dropping the pending upload removes its scratch file synchronously"
+        );
+    }
+
+    #[tokio::test]
     async fn ranges_stream_exact_bytes_and_reject_unsatisfiable_bounds() {
         let dir = tempfile::tempdir().unwrap();
         let (_root, blobs) = local_blobs(&dir);
@@ -3191,6 +3046,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_derived_object_can_be_written_without_replacing_the_first_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_root, blobs) = local_blobs(&dir);
+
+        blobs
+            .put_derived_if_absent(
+                DerivedKind::PagePreview,
+                "requester-sha.png",
+                Bytes::from_static(b"first"),
+            )
+            .await
+            .unwrap();
+        blobs
+            .put_derived_if_absent(
+                DerivedKind::PagePreview,
+                "requester-sha.png",
+                Bytes::from_static(b"second"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::PagePreview, "requester-sha.png")
+                .await
+                .unwrap(),
+            Some(b"first".to_vec())
+        );
+
+        // Vision's rebuildable cache keeps its existing overwrite contract.
+        blobs
+            .put_derived(
+                DerivedKind::PagePreview,
+                "requester-sha.png",
+                Bytes::from_static(b"rebuilt"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::PagePreview, "requester-sha.png")
+                .await
+                .unwrap(),
+            Some(b"rebuilt".to_vec())
+        );
+    }
+
+    #[tokio::test]
     async fn derived_names_reject_path_escape_and_out_of_shape_names() {
         let dir = tempfile::tempdir().unwrap();
         let (_root, blobs) = local_blobs(&dir);
@@ -3231,6 +3133,12 @@ mod tests {
                 ),
                 "exists {name:?}"
             );
+            assert!(matches!(
+                blobs
+                    .put_derived_if_absent(DerivedKind::Vision, &name, Bytes::new())
+                    .await,
+                Err(BlobsError::InvalidDerivedName)
+            ));
         }
 
         let longest = "a".repeat(super::MAX_DERIVED_NAME_BYTES);
@@ -3376,6 +3284,164 @@ mod tests {
 
     #[cfg(feature = "test-support")]
     #[test]
+    fn cancelling_a_stalled_remote_stream_aborts_and_deletes_staging() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("cancel-stream").await;
+            let blobs = Arc::new(blobs);
+            store.set_part_stall(true);
+            let payload = vec![7_u8; super::S3_WRITE_CHUNK + 1];
+            let upload = {
+                let blobs = Arc::clone(&blobs);
+                tokio::spawn(async move {
+                    blobs
+                        .put_stream(
+                            stream_of(ok_chunks(&payload, super::S3_WRITE_CHUNK)),
+                            64 * 1024 * 1024,
+                        )
+                        .await
+                })
+            };
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.stall_hits() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the remote part upload reached the stall");
+
+            upload.abort();
+            assert!(upload.await.unwrap_err().is_cancelled());
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.pending_uploads() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the drop guard aborts the pending multipart upload");
+
+            assert_eq!(store.aborted_uploads(), 1);
+            assert_eq!(store.pending_uploads(), 0);
+            assert!(store.objects.lock().unwrap().is_empty());
+            store.set_part_stall(false);
+            store.release_stalled();
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn cancelling_a_stalled_conditional_copy_fallback_aborts_its_upload() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("cancel-copy-fallback").await;
+            let blobs = Arc::new(blobs);
+            let staging = "staging/stream-fallback";
+            blobs
+                .operator
+                .write(staging, vec![9_u8; super::S3_WRITE_CHUNK + 1])
+                .await
+                .unwrap();
+            store.set_unsupported_copy(true);
+            store.set_part_stall(true);
+            let promote = {
+                let blobs = Arc::clone(&blobs);
+                tokio::spawn(async move { blobs.promote_staging(staging, "ab/target").await })
+            };
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.stall_hits() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the conditional-copy fallback reached its stalled part upload");
+
+            promote.abort();
+            assert!(promote.await.unwrap_err().is_cancelled());
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.pending_uploads() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("dropping the fallback aborts its incomplete multipart upload");
+
+            assert_eq!(store.pending_uploads(), 0);
+            assert_eq!(store.aborted_uploads(), 1);
+            assert!(
+                !store.objects.lock().unwrap().contains_key("ab/target"),
+                "the aborted fallback never publishes its content key"
+            );
+            store.set_part_stall(false);
+            store.set_unsupported_copy(false);
+            store.release_stalled();
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn cancelling_a_stalled_buffered_put_aborts_its_upload() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("cancel-buffered-put").await;
+            let blobs = Arc::new(blobs);
+            store.set_part_stall(true);
+            let payload = bytes::Bytes::from(vec![5_u8; super::S3_WRITE_CHUNK + 1]);
+            let put = {
+                let blobs = Arc::clone(&blobs);
+                tokio::spawn(async move { blobs.put(payload).await })
+            };
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.stall_hits() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the buffered put reached its stalled part upload");
+
+            put.abort();
+            assert!(put.await.unwrap_err().is_cancelled());
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.pending_uploads() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("dropping the buffered put aborts its incomplete multipart upload");
+
+            assert_eq!(store.pending_uploads(), 0);
+            assert_eq!(store.aborted_uploads(), 1);
+            assert!(store.objects.lock().unwrap().is_empty());
+            store.set_part_stall(false);
+            store.release_stalled();
+        });
+    }
+
+    #[test]
+    fn cancelling_a_local_put_before_or_during_its_write_leaves_no_scratch() {
+        test_s3::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (root, blobs) = local_blobs(&dir);
+            for _ in 0..16 {
+                let payload = vec![3_u8; 256 * 1024];
+                let put = blobs.put(bytes::Bytes::from(payload));
+                drop(put);
+                let scratch = root.join("tmp");
+                let entries = std::fs::read_dir(&scratch)
+                    .map(|entries| entries.count())
+                    .unwrap_or(0);
+                assert_eq!(entries, 0, "a dropped local put leaks no scratch file");
+            }
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
     fn s3_ranges_and_derived_objects_round_trip() {
         use crate::test_fake_s3::fake_s3;
 
@@ -3468,6 +3534,36 @@ mod tests {
                     .lock()
                     .unwrap()
                     .contains_key("range/derived/vision/x.jpg")
+            );
+            blobs
+                .put_derived_if_absent(
+                    DerivedKind::Vision,
+                    "first.jpg",
+                    Bytes::from_static(b"first"),
+                )
+                .await
+                .unwrap();
+            blobs
+                .put_derived_if_absent(
+                    DerivedKind::Vision,
+                    "first.jpg",
+                    Bytes::from_static(b"second"),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                blobs
+                    .get_derived(DerivedKind::Vision, "first.jpg")
+                    .await
+                    .unwrap(),
+                Some(b"first".to_vec())
+            );
+            assert!(
+                store
+                    .objects
+                    .lock()
+                    .unwrap()
+                    .contains_key("range/derived/vision/first.jpg")
             );
             assert!(matches!(
                 blobs
@@ -3637,25 +3733,6 @@ mod tests {
         blobs.delete_all_public_pages().await.unwrap();
     }
 
-    #[tokio::test]
-    async fn a_local_store_cannot_sign_staging_uploads_or_blob_reads() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_root, blobs) = local_blobs(&dir);
-        let ttl = Duration::from_secs(60);
-        for error in [
-            blobs.presign_staging_upload(ttl).await.err().unwrap(),
-            blobs
-                .promote_staging_upload(&Id::new().to_string(), 1024)
-                .await
-                .err()
-                .unwrap(),
-            blobs.presign_blob_read(ABC, ttl).await.err().unwrap(),
-        ] {
-            assert!(matches!(error, BlobsError::PresignUnsupported), "{error}");
-            assert!(!error.is_unavailable());
-        }
-    }
-
     #[cfg(feature = "test-support")]
     #[test]
     fn s3_public_page_snapshots_round_trip_and_the_sweep_spares_other_objects() {
@@ -3703,491 +3780,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "test-support")]
-    #[test]
-    fn s3_staged_uploads_promote_by_their_hash_and_remove_the_staging_object() {
-        test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("stage").await;
-            let ttl = Duration::from_secs(600);
-            let payload: Vec<u8> = (0..3000).map(|index| (index % 251) as u8).collect();
-
-            let staged = blobs.presign_staging_upload(ttl).await.unwrap();
-            assert!(
-                staged.staging.parse::<Id>().is_ok(),
-                "the staging token is one bare Id: {}",
-                staged.staging
-            );
-            assert!(
-                staged
-                    .transfer
-                    .uri
-                    .contains(&format!("stage/staging/uploads/{}", staged.staging)),
-                "{}",
-                staged.transfer.uri
-            );
-            assert!(
-                staged.transfer.uri.contains("X-Amz-Expires=600"),
-                "{}",
-                staged.transfer.uri
-            );
-            presigned_put(&staged.transfer, payload.clone()).await;
-            let staging_key = format!("stage/staging/uploads/{}", staged.staging);
-            assert_eq!(store.len(&staging_key), Some(payload.len() as u64));
-
-            let stored = blobs
-                .promote_staging_upload(&staged.staging, 64 * 1024)
-                .await
-                .unwrap();
-            assert_eq!(
-                stored,
-                super::StoredBlob {
-                    sha256: neha::blob::digest(&payload),
-                    size: payload.len() as u64,
-                }
-            );
-            assert_eq!(blobs.get(&stored.sha256).await.unwrap(), payload);
-            assert_eq!(
-                store.len(&staging_key),
-                None,
-                "the staging object is removed"
-            );
-            assert_eq!(
-                store_keys(&store),
-                [format!("stage/{}/{}", &stored.sha256[..2], stored.sha256)],
-                "only the content object remains"
-            );
-
-            // The same bytes staged again succeed and stay one object.
-            let again = blobs.presign_staging_upload(ttl).await.unwrap();
-            assert_ne!(again.staging, staged.staging, "every upload stages alone");
-            presigned_put(&again.transfer, payload.clone()).await;
-            assert_eq!(
-                blobs
-                    .promote_staging_upload(&again.staging, 64 * 1024)
-                    .await
-                    .unwrap(),
-                stored
-            );
-            assert_eq!(store.objects.lock().unwrap().len(), 1);
-
-            // Different bytes already sit under this digest; the staged copy
-            // is dropped and the existing object is never replaced.
-            let seeded_key = format!("stage/{}/{}", &ABC[..2], ABC);
-            store
-                .objects
-                .lock()
-                .unwrap()
-                .insert(seeded_key.clone(), b"seeded".to_vec());
-            let conflicting = blobs.presign_staging_upload(ttl).await.unwrap();
-            presigned_put(&conflicting.transfer, b"abc".to_vec()).await;
-            assert_eq!(
-                blobs
-                    .promote_staging_upload(&conflicting.staging, 64 * 1024)
-                    .await
-                    .unwrap(),
-                super::StoredBlob {
-                    sha256: ABC.to_owned(),
-                    size: 3,
-                }
-            );
-            assert_eq!(
-                store
-                    .objects
-                    .lock()
-                    .unwrap()
-                    .get(&seeded_key)
-                    .map(Vec::as_slice),
-                Some(b"seeded".as_slice())
-            );
-            assert_eq!(store.objects.lock().unwrap().len(), 2);
-        });
-    }
-
-    #[cfg(feature = "test-support")]
-    #[test]
-    fn s3_staging_promotion_removes_the_staging_object_on_every_failure() {
-        test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("stage-fail").await;
-            let ttl = Duration::from_secs(600);
-            let staging_keys = |store: &crate::test_fake_s3::FakeStore| -> Vec<String> {
-                store
-                    .objects
-                    .lock()
-                    .unwrap()
-                    .keys()
-                    .filter(|key| key.contains("staging/uploads/"))
-                    .cloned()
-                    .collect()
-            };
-
-            // Over the bound.
-            let oversized = blobs.presign_staging_upload(ttl).await.unwrap();
-            presigned_put(&oversized.transfer, b"too many bytes".to_vec()).await;
-            let error = blobs
-                .promote_staging_upload(&oversized.staging, 8)
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(error, BlobsError::FileTooLarge) && error.is_too_large(),
-                "{error}"
-            );
-            assert!(
-                staging_keys(&store).is_empty(),
-                "an oversized upload removes its staging object: {:?}",
-                staging_keys(&store)
-            );
-            assert!(
-                store.objects.lock().unwrap().is_empty(),
-                "an oversized upload stores nothing"
-            );
-
-            // A failed copy leaves neither content nor staging.
-            store.set_copy_failure(true);
-            let failed = blobs.presign_staging_upload(ttl).await.unwrap();
-            presigned_put(&failed.transfer, b"abc".to_vec()).await;
-            let error = blobs
-                .promote_staging_upload(&failed.staging, 1024)
-                .await
-                .unwrap_err();
-            assert!(matches!(error, BlobsError::Backend(_)), "{error}");
-            assert!(
-                staging_keys(&store).is_empty(),
-                "a failed promotion removes its staging object: {:?}",
-                staging_keys(&store)
-            );
-            assert!(store.objects.lock().unwrap().is_empty());
-            store.set_copy_failure(false);
-
-            // A token of any other shape names nothing, and a token whose
-            // object was never uploaded is a missing object, not a promotion.
-            let foreign = Id::new().to_string();
-            for bad in [
-                String::new(),
-                "../x".to_owned(),
-                "abc".to_owned(),
-                ABC.to_owned(),
-                format!("staging/uploads/{foreign}"),
-            ] {
-                assert!(
-                    matches!(
-                        blobs.promote_staging_upload(&bad, 1024).await,
-                        Err(BlobsError::InvalidStagingToken)
-                    ),
-                    "{bad:?}"
-                );
-            }
-            let error = blobs
-                .promote_staging_upload(&foreign, 1024)
-                .await
-                .unwrap_err();
-            assert!(error.is_missing(), "{error}");
-            assert!(!error.is_unavailable(), "{error}");
-        });
-    }
-
-    #[cfg(feature = "test-support")]
-    #[test]
-    fn s3_staging_promotion_hashes_its_private_snapshot_under_a_staging_overwrite() {
-        test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("stage-race").await;
-            let blobs = std::sync::Arc::new(blobs);
-            let staged = blobs
-                .presign_staging_upload(Duration::from_secs(600))
-                .await
-                .unwrap();
-            let original = b"original staged bytes".to_vec();
-            let replacement = b"attacker replacement".to_vec();
-            presigned_put(&staged.transfer, original.clone()).await;
-
-            let (reached, release) = blobs.pause_next_promote_for_test();
-            let promotion = {
-                let blobs = std::sync::Arc::clone(&blobs);
-                let staging = staged.staging.clone();
-                tokio::spawn(async move { blobs.promote_staging_upload(&staging, 1024).await })
-            };
-            reached.notified().await;
-            let staging_key = format!("stage-race/staging/uploads/{}", staged.staging);
-            store
-                .objects
-                .lock()
-                .unwrap()
-                .insert(staging_key, replacement.clone());
-            release.notify_one();
-
-            let stored = promotion.await.unwrap().unwrap();
-            assert_eq!(stored.sha256, neha::blob::digest(&original));
-            assert_eq!(blobs.get(&stored.sha256).await.unwrap(), original);
-            assert!(
-                blobs.get(&neha::blob::digest(&replacement)).await.is_err(),
-                "the overwritten staging bytes are never promoted"
-            );
-            assert_eq!(
-                store_keys(&store),
-                [format!(
-                    "stage-race/{}/{}",
-                    &stored.sha256[..2],
-                    stored.sha256
-                )],
-                "only the snapshot's content object remains"
-            );
-        });
-    }
-
-    #[cfg(feature = "test-support")]
-    #[test]
-    fn s3_presign_refuses_lifetimes_outside_the_credential_window() {
-        test_s3::block_on(async {
-            let (_dir, blobs, _store) = fake_s3_blobs("ttl").await;
-            for ttl in [
-                Duration::ZERO,
-                super::MAX_PRESIGN_TTL + Duration::from_secs(1),
-            ] {
-                assert!(
-                    matches!(
-                        blobs.presign_staging_upload(ttl).await,
-                        Err(BlobsError::InvalidPresignTtl)
-                    ),
-                    "{ttl:?}"
-                );
-                assert!(
-                    matches!(
-                        blobs.presign_blob_read(ABC, ttl).await,
-                        Err(BlobsError::InvalidPresignTtl)
-                    ),
-                    "{ttl:?}"
-                );
-            }
-            let edge = blobs
-                .presign_blob_read(ABC, super::MAX_PRESIGN_TTL)
-                .await
-                .unwrap();
-            assert!(edge.uri.contains("X-Amz-Expires=3600"), "{}", edge.uri);
-        });
-    }
-
-    #[cfg(feature = "test-support")]
-    #[test]
-    fn s3_blob_reads_presign_one_validated_content_key_and_sign_response_overrides() {
-        test_s3::block_on(async {
-            let (_dir, blobs, store) = fake_s3_blobs("read").await;
-            let ttl = Duration::from_secs(600);
-            let payload = b"report bytes".to_vec();
-            blobs.put_slice(&payload).await.unwrap();
-            let digest = neha::blob::digest(&payload);
-
-            let read = blobs.presign_blob_read(&digest, ttl).await.unwrap();
-            assert!(
-                read.uri
-                    .contains(&format!("read/{}/{}", &digest[..2], digest)),
-                "{}",
-                read.uri
-            );
-            assert!(read.uri.contains("X-Amz-Signature="), "{}", read.uri);
-            assert!(
-                !read.uri.contains("response-content-"),
-                "no override is signed when none is asked: {}",
-                read.uri
-            );
-
-            // The overrides travel as signed query parameters, and the signed
-            // URL still serves the stored bytes.
-            let named = blobs
-                .presign_blob_read_with(
-                    &digest,
-                    ttl,
-                    Some("application/pdf"),
-                    Some("attachment; filename=\"report.pdf\""),
-                )
-                .await
-                .unwrap();
-            assert!(
-                named.uri.contains("response-content-type=application/pdf"),
-                "{}",
-                named.uri
-            );
-            assert!(
-                named.uri.contains(
-                    "response-content-disposition=attachment%3B%20filename%3D%22report.pdf%22"
-                ),
-                "{}",
-                named.uri
-            );
-            assert!(named.uri.contains("X-Amz-Signature="), "{}", named.uri);
-            let mut get = reqwest::Client::new().get(&named.uri);
-            for (name, value) in &named.headers {
-                get = get.header(name, value);
-            }
-            let response = get.send().await.unwrap();
-            assert!(response.status().is_success());
-            assert_eq!(response.bytes().await.unwrap().to_vec(), payload);
-
-            // A digest of any other shape is refused before the store is asked.
-            for bad in [
-                String::new(),
-                "ab".repeat(31),
-                "AB".repeat(32),
-                "../../x".to_owned(),
-                format!("{digest}/x"),
-            ] {
-                assert!(
-                    matches!(
-                        blobs.presign_blob_read(&bad, ttl).await,
-                        Err(BlobsError::MalformedDigest(_))
-                    ),
-                    "{bad:?}"
-                );
-                assert!(
-                    matches!(
-                        blobs.presign_blob_read_with(&bad, ttl, None, None).await,
-                        Err(BlobsError::MalformedDigest(_))
-                    ),
-                    "{bad:?}"
-                );
-            }
-            // An override that is empty, too long, or could split a response
-            // header is refused.
-            for bad in [
-                String::new(),
-                "a".repeat(super::MAX_RESPONSE_OVERRIDE_BYTES + 1),
-                "text/plain\r\nX-Injected: yes".to_owned(),
-            ] {
-                assert!(
-                    matches!(
-                        blobs
-                            .presign_blob_read_with(&digest, ttl, Some(&bad), None)
-                            .await,
-                        Err(BlobsError::InvalidResponseOverride)
-                    ),
-                    "{bad:?}"
-                );
-                assert!(
-                    matches!(
-                        blobs
-                            .presign_blob_read_with(&digest, ttl, None, Some(&bad))
-                            .await,
-                        Err(BlobsError::InvalidResponseOverride)
-                    ),
-                    "{bad:?}"
-                );
-            }
-            assert_eq!(
-                store.objects.lock().unwrap().len(),
-                1,
-                "presigning writes nothing"
-            );
-        });
-    }
-
-    #[cfg(feature = "test-support")]
-    #[test]
-    fn a_staging_upload_shorter_than_its_advertised_length_is_never_promoted() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        use axum::Router;
-        use axum::body::Body;
-        use axum::http::{HeaderMap, Method, StatusCode, header};
-        use axum::response::{IntoResponse as _, Response};
-        use axum::routing::any;
-        use opendal::ErrorKind;
-
-        test_s3::block_on(async {
-            let copies = Arc::new(AtomicUsize::new(0));
-            let deletes = Arc::new(AtomicUsize::new(0));
-            let copies_seen = copies.clone();
-            let deletes_seen = deletes.clone();
-            // HEAD advertises ten bytes; every GET answers five.
-            let app = Router::new().fallback(any(
-                move |method: Method, headers: HeaderMap, _body: axum::body::Bytes| {
-                    let copies_seen = copies_seen.clone();
-                    let deletes_seen = deletes_seen.clone();
-                    async move {
-                        if headers.contains_key("x-amz-copy-source") {
-                            copies_seen.fetch_add(1, Ordering::SeqCst);
-                            return Response::builder()
-                                .status(StatusCode::OK)
-                                .header(header::CONTENT_TYPE, "application/xml")
-                                .body(Body::from(
-                                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-                                     <CopyObjectResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
-                                     <LastModified>2015-10-21T07:28:00.000Z</LastModified>\
-                                     <ETag>\"short\"</ETag></CopyObjectResult>",
-                                ))
-                                .unwrap();
-                        }
-                        match method {
-                            Method::HEAD => Response::builder()
-                                .status(StatusCode::OK)
-                                .header(header::CONTENT_LENGTH, "10")
-                                .header(header::ETAG, "\"short\"")
-                                .body(Body::empty())
-                                .unwrap(),
-                            Method::GET => Response::builder()
-                                .status(StatusCode::PARTIAL_CONTENT)
-                                .header(header::CONTENT_LENGTH, "5")
-                                .header(header::CONTENT_RANGE, "bytes 0-4/10")
-                                .body(Body::from("abcde"))
-                                .unwrap(),
-                            Method::DELETE => {
-                                deletes_seen.fetch_add(1, Ordering::SeqCst);
-                                StatusCode::NO_CONTENT.into_response()
-                            }
-                            _ => StatusCode::OK.into_response(),
-                        }
-                    }
-                },
-            ));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let task = tokio::spawn(async move {
-                let _ = axum::serve(listener, app).await;
-            });
-            let storage = S3Storage {
-                bucket: "neha".to_owned(),
-                region: "us-east-1".to_owned(),
-                prefix: "short".to_owned(),
-                endpoint: format!("http://{address}"),
-                profile: None,
-                virtual_host: false,
-                sse_kms_key_id: None,
-            };
-            let blobs = Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-            let staged = blobs
-                .presign_staging_upload(Duration::from_secs(600))
-                .await
-                .unwrap();
-
-            let error = blobs
-                .promote_staging_upload(&staged.staging, 1024)
-                .await
-                .unwrap_err();
-
-            // The store's reader refuses a body shorter than its advertised
-            // range before the length check here runs; either way the upload
-            // is incomplete, never a digest, and the staging object goes.
-            let store_refused_short_body = matches!(
-                &error,
-                BlobsError::RemoteRead(cause) if cause
-                    .get_ref()
-                    .and_then(|source| source.downcast_ref::<opendal::Error>())
-                    .is_some_and(|cause| cause.kind() == ErrorKind::Unexpected)
-            );
-            assert!(error.is_incomplete() || store_refused_short_body, "{error}");
-            assert!(!error.is_unavailable(), "{error}");
-            assert_eq!(
-                copies.load(Ordering::SeqCst),
-                1,
-                "only the private snapshot copy happens before the truncation is seen"
-            );
-            assert_eq!(
-                deletes.load(Ordering::SeqCst),
-                2,
-                "both the truncated staging and private snapshot objects are removed"
-            );
-            task.abort();
-        });
-    }
-
     /// Opens a store on a fresh fake S3 with its own prefix.
     #[cfg(feature = "test-support")]
     async fn fake_s3_blobs(
@@ -4218,18 +3810,5 @@ mod tests {
         let mut keys: Vec<String> = store.objects.lock().unwrap().keys().cloned().collect();
         keys.sort();
         keys
-    }
-
-    /// Uploads through one presigned `PUT` the way a client would.
-    #[cfg(feature = "test-support")]
-    async fn presigned_put(transfer: &super::PresignedTransfer, body: Vec<u8>) {
-        let mut put = reqwest::Client::new().put(&transfer.uri).body(body);
-        for (name, value) in &transfer.headers {
-            put = put.header(name, value);
-        }
-        assert!(
-            put.send().await.unwrap().status().is_success(),
-            "the presigned PUT reaches the store"
-        );
     }
 }

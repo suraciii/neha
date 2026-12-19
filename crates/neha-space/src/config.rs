@@ -86,11 +86,11 @@ pub struct SpaceConfig {
 impl SpaceConfig {
     /// Whether this Space serves public Page snapshots in `mode`.
     ///
-    /// A Local deployment serves nothing publicly, whatever the configuration
-    /// says; a hosted one needs both an origin and the link switch.
+    /// The deployment policy is part of the gate: only Standalone SingleOrigin
+    /// currently has a public Page route that can reach this Space.
     #[must_use]
     pub fn public_pages_enabled(&self, mode: DeploymentMode) -> bool {
-        self.public_pages.enabled(mode)
+        self.public_pages.enabled(mode, &self.policy.address_mode)
     }
 }
 
@@ -888,18 +888,38 @@ impl Config {
     /// `NEHA_STORAGE_*` values take precedence over the file's `[storage]`
     /// section, which takes precedence over the local default.
     pub fn load_with_storage(home: &Home, storage: Option<Storage>) -> Result<Self, ConfigError> {
-        Self::load_with_storage_lookup(home, storage, storage_from_env, |name: &str| {
+        Self::load_with_storage_at(home.root(), storage)
+    }
+
+    /// Reads a Space configuration from an existing root without creating or
+    /// preparing it. Hosting uses this to validate a cold public Page Host
+    /// before it opens the Space.
+    pub fn load_with_storage_at(
+        root: &Path,
+        storage: Option<Storage>,
+    ) -> Result<Self, ConfigError> {
+        Self::load_with_storage_at_lookup(root, storage, storage_from_env, |name: &str| {
             std::env::var_os(name)
         })
     }
 
+    #[cfg(test)]
     fn load_with_storage_lookup(
         home: &Home,
         storage: Option<Storage>,
         from_env: impl FnOnce() -> Result<Option<Storage>, ConfigError>,
+        env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        Self::load_with_storage_at_lookup(home.root(), storage, from_env, env)
+    }
+
+    fn load_with_storage_at_lookup(
+        root: &Path,
+        storage: Option<Storage>,
+        from_env: impl FnOnce() -> Result<Option<Storage>, ConfigError>,
         mut env: impl FnMut(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Self, ConfigError> {
-        let path = home.root().join(CONFIG_FILE);
+        let path = root.join(CONFIG_FILE);
         let document: Document = match std::fs::read_to_string(&path) {
             Ok(text) => {
                 toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?

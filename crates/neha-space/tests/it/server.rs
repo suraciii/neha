@@ -32,6 +32,7 @@ mod mcp_refresh;
 mod memory;
 mod operations;
 mod packages;
+mod page;
 mod pairing;
 mod planning;
 mod primary_bot;

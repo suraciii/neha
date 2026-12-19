@@ -10,6 +10,7 @@ import {
   type ComposerContextSlot,
   type ComposerController,
   createComposer,
+  type PendingAttachment,
 } from "./useComposer";
 
 function namedBot(id: string, computer: string, name = id): Bot {
@@ -672,6 +673,155 @@ describe("the composer's pending attachments", () => {
 
     first.unmount();
     expect(revoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a stashed Thread image live through failure and revokes it after success", async () => {
+    const create = vi.fn(() => "blob:image");
+    const revoke = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: create });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
+    const [slot, setSlot] = createSignal<ComposerContextSlot | undefined>(undefined);
+    let generation = 0;
+    let fieldRevision = 0;
+    const published: Array<{ revoke?: boolean } | undefined> = [];
+    const keep: ComposerContextKeep = {
+      current: () => slot(),
+      publish: (field, value, base, options) => {
+        if (field === "attachments") published.push(options);
+        const current = slot();
+        if ((current?.revisions[field] ?? 0) !== base) return null;
+        generation += 1;
+        fieldRevision += 1;
+        setSlot({
+          context: {
+            ...(current?.context ?? {
+              attachments: [],
+              mentions: [],
+              allBots: false,
+              reply: null,
+            }),
+            [field]: value,
+          } as ComposerContext,
+          generation,
+          revisions: {
+            ...(current?.revisions ?? { attachments: 0, mentions: 0, allBots: 0, reply: 0 }),
+            [field]: fieldRevision,
+          },
+        });
+        return { generation, revision: fieldRevision };
+      },
+    };
+    let outcome: SendOutcome = "failed";
+    const { controller } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "hi",
+      keep,
+      onSend: async () => outcome,
+    });
+    pickFiles(controller, [new File(["x"], "photo.png", { type: "image/png" })]);
+    const sent = controller.attachments()[0];
+    published.length = 0;
+
+    await controller.send();
+    expect(revoke).not.toHaveBeenCalled();
+    expect(controller.attachments()[0]).toBe(sent);
+    expect(controller.attachments()[0]?.previewUrl).toBe("blob:image");
+    expect(published).toEqual([{ revoke: false }, { revoke: false }]);
+
+    outcome = "sent";
+    await controller.send();
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith("blob:image");
+  });
+
+  it("revokes a sent image when the delivery outcome is unknown", async () => {
+    const revoke = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:unknown"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "hi",
+      onSend: async () => "unknown",
+    });
+    pickFiles(controller, [new File(["x"], "photo.png", { type: "image/png" })]);
+
+    await controller.send();
+
+    expect(controller.attachments()).toEqual([]);
+    expect(state.draft).toBe("");
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith("blob:unknown");
+  });
+
+  it("releases a late failed restore instead of replacing a newer Thread slot", async () => {
+    const revoke = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:old"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
+    const [slot, setSlot] = createSignal<ComposerContextSlot | undefined>(undefined);
+    let generation = 0;
+    let fieldRevision = 0;
+    const keep: ComposerContextKeep = {
+      current: () => slot(),
+      publish: (field, value, base) => {
+        const current = slot();
+        if ((current?.revisions[field] ?? 0) !== base) return null;
+        generation += 1;
+        fieldRevision += 1;
+        setSlot({
+          context: {
+            ...(current?.context ?? {
+              attachments: [],
+              mentions: [],
+              allBots: false,
+              reply: null,
+            }),
+            [field]: value,
+          } as ComposerContext,
+          generation,
+          revisions: {
+            ...(current?.revisions ?? { attachments: 0, mentions: 0, allBots: 0, reply: 0 }),
+            [field]: fieldRevision,
+          },
+        });
+        return { generation, revision: fieldRevision };
+      },
+    };
+    let answer!: (outcome: SendOutcome) => void;
+    const mounted = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "hi",
+      keep,
+      onSend: () =>
+        new Promise<SendOutcome>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    pickFiles(mounted.controller, [new File(["x"], "old.png", { type: "image/png" })]);
+    const sending = mounted.controller.send();
+    mounted.unmount();
+
+    const newer: PendingAttachment = {
+      id: "newer",
+      file: new File(["y"], "new.png", { type: "image/png" }),
+      previewUrl: "blob:new",
+    };
+    setSlot({
+      context: { attachments: [newer], mentions: [], allBots: false, reply: null },
+      generation: 2,
+      revisions: { attachments: 3, mentions: 0, allBots: 0, reply: 0 },
+    });
+    answer("failed");
+    await sending;
+
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith("blob:old");
+    expect(slot()?.context.attachments).toEqual([newer]);
   });
 
   it("keeps a Thread composer's attachments across a slot switch", () => {

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { FileSummary } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import {
@@ -9,7 +9,6 @@ import {
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import FileCard from "@/shared/ui/FileCard";
-import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./AudioPlayer.css";
@@ -33,6 +32,12 @@ export function isAudioMediaType(mediaType: string | null | undefined): boolean 
 }
 
 type AudioSpeed = "1.0" | "1.25" | "1.5";
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && "name" in error && error.name === "AbortError"
+  );
+}
 
 function desktopFiles(): boolean {
   const bridge = spacePageBridge();
@@ -63,20 +68,29 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
   const [duration, setDuration] = createSignal(0);
   const [speed, setSpeed] = createSignal<AudioSpeed>("1.0");
   const [failed, setFailed] = createSignal(false);
-  const [revealed, setRevealed] = createSignal(false);
+  const [notice, setNotice] = createSignal<string | null>(null);
+  const [busy, setBusy] = createSignal(false);
   const name = () => props.file?.name ?? props.id;
   const src = () => `/api/files/${encodeURIComponent(props.id)}?inline=1`;
+  // The action whose answer may still write this player. Another File takes
+  // over the lock and the note, and an older answer can touch neither.
+  let actionGeneration = 0;
 
   createEffect(
     () => props.id,
     () => {
+      actionGeneration += 1;
+      audio?.pause();
       setPlaying(false);
       setCurrent(0);
       setDuration(0);
       setFailed(false);
-      setRevealed(false);
+      setNotice(null);
+      setBusy(false);
     },
   );
+
+  onCleanup(() => audio?.pause());
 
   createEffect(
     () => speed(),
@@ -88,7 +102,12 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
   function toggle() {
     if (!audio || failed()) return;
     if (audio.paused) {
-      void audio.play().catch(() => setFailed(true));
+      const id = props.id;
+      void audio.play().catch((error: unknown) => {
+        // Changing File or leaving the player can abort a pending play. That
+        // is the expected cancellation, not an undecodable audio File.
+        if (id === props.id && !isAbortError(error)) setFailed(true);
+      });
     } else {
       audio.pause();
     }
@@ -107,16 +126,49 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
   }
 
   async function openFile() {
-    if (!desktopFiles()) return;
-    setRevealed(false);
-    const answer = await openSpaceFileInDesktop(props.id, name());
-    if (answer.revealed) setRevealed(true);
+    if (!desktopFiles() || busy()) return;
+    const generation = ++actionGeneration;
+    const id = props.id;
+    const fileName = name();
+    setBusy(true);
+    setNotice(null);
+    try {
+      const answer = await openSpaceFileInDesktop(id, fileName);
+      if (generation !== actionGeneration || id !== props.id) return;
+      if (answer.ok === false) {
+        setNotice(
+          answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      } else if (answer.revealed) {
+        setNotice(t("file.revealed"));
+      }
+    } catch {
+      if (generation === actionGeneration && id === props.id) setNotice(t("file.unavailable"));
+    } finally {
+      if (generation === actionGeneration) setBusy(false);
+    }
   }
 
   async function saveFileAs() {
-    if (!desktopFiles()) return;
-    setRevealed(false);
-    await saveSpaceFileAsInDesktop(props.id, name());
+    if (!desktopFiles() || busy()) return;
+    const generation = ++actionGeneration;
+    const id = props.id;
+    const fileName = name();
+    setBusy(true);
+    setNotice(null);
+    try {
+      const answer = await saveSpaceFileAsInDesktop(id, fileName);
+      if (generation !== actionGeneration || id !== props.id) return;
+      if (answer.ok === false && !answer.canceled) {
+        setNotice(
+          answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      }
+    } catch {
+      if (generation === actionGeneration && id === props.id) setNotice(t("file.unavailable"));
+    } finally {
+      if (generation === actionGeneration) setBusy(false);
+    }
   }
 
   return (
@@ -143,7 +195,7 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
             class="audio-player__seek"
             type="range"
             min="0"
-            max={duration() > 0 ? duration() : 0}
+            max={Math.max(0, duration())}
             step="0.1"
             value={current()}
             disabled={duration() <= 0}
@@ -169,10 +221,12 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
           onChange={chooseSpeed}
         />
         <div class="audio-player__actions">
-          <Show when={revealed()}>
-            <p class="audio-player__revealed" role="status">
-              {t("file.revealed")}
-            </p>
+          <Show when={notice()}>
+            {(message) => (
+              <p class="audio-player__revealed" role="status">
+                {message()}
+              </p>
+            )}
           </Show>
           <Show
             when={desktopFiles()}
@@ -189,10 +243,24 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
               </Button>
             }
           >
-            <Button variant="quiet" size="sm" icon="external" onClick={() => void openFile()}>
+            <Button
+              variant="quiet"
+              size="sm"
+              icon="external"
+              ariaLabel={t("file.openNamed", { name: name() })}
+              disabled={busy()}
+              onClick={() => void openFile()}
+            >
               {t("file.open")}
             </Button>
-            <Button variant="quiet" size="sm" icon="download" onClick={() => void saveFileAs()}>
+            <Button
+              variant="quiet"
+              size="sm"
+              icon="download"
+              ariaLabel={t("file.saveAsNamed", { name: name() })}
+              disabled={busy()}
+              onClick={() => void saveFileAs()}
+            >
               {t("file.saveAs")}
             </Button>
           </Show>

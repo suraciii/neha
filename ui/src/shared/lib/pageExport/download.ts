@@ -1,4 +1,5 @@
 import { pageContentUrl } from "@/shared/lib/pageUrl";
+import { isAndroidWebView, isDesktopShell } from "@/shared/lib/push/push";
 
 // Where one Page's current HTML downloads as an attachment for offline use.
 // The route checks the reader's access on every request, like the content
@@ -50,21 +51,36 @@ export async function fetchPageHtml(
   throw new Error("the Page could not be downloaded");
 }
 
-// Hands a Blob to the browser as a named download. The link lives only for
-// the click: a download that stays in the document would be a second control
-// on the page, and the object URL goes away once the browser has it.
-export function saveBlob(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
+// The link lives only for the click: a download that stays in the document
+// would be a second control on the page. A Blob URL goes away once the browser
+// has it; a direct HTTP download needs no object URL.
+function saveLink(url: string, fileName?: string): void {
   const link = document.createElement("a");
   link.href = url;
-  link.download = fileName;
+  if (fileName !== undefined) link.download = fileName;
   link.hidden = true;
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+// Hands a Blob to the browser as a named download.
+export function saveBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  saveLink(url, fileName);
   // Give the browser a turn to start the download before its blob URL
   // disappears; an immediate revoke can cancel it in some browsers.
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+// Android's WebView hands HTTP downloads to DownloadManager, which accepts only
+// absolute http(s) URLs. The endpoint's own Content-Disposition names the file.
+function directPageDownloadUrl(page: string): string {
+  const url = new URL(pageDownloadUrl(page), window.location.href);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("the Page download needs an HTTP origin");
+  }
+  return url.href;
 }
 
 // Downloads one Page's current HTML as `<title>.html`. A reader who may open
@@ -75,6 +91,13 @@ export async function downloadPageHtml(
   title: string,
   fetcher: typeof fetch = fetch,
 ): Promise<void> {
+  // A direct navigation cannot inspect a 404 and fall back to the content
+  // route. Older Spaces without `/download` therefore need the browser/desktop
+  // Blob path below; the Android shell must run a current Space.
+  if (isAndroidWebView(navigator.userAgent) && !isDesktopShell()) {
+    saveLink(directPageDownloadUrl(page));
+    return;
+  }
   const response = await fetchPageHtml(page, version, fetcher);
   saveBlob(await response.blob(), pageDownloadName(title));
 }

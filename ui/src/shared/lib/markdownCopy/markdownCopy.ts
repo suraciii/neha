@@ -67,7 +67,7 @@ function blockHtml(node: Nodes, definitions: Map<string, string>): string {
     case "table":
       return tableHtml(node, definitions);
     case "html":
-      return `<p>${textHtml(node.value)}</p>`;
+      return textHtml(node.value);
     case "text":
       return textHtml(node.value);
     case "inlineCode":

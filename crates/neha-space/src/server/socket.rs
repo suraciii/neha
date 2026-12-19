@@ -261,7 +261,7 @@ async fn handle_socket(
     // log line short even when the greeting names a huge string.
     let client_release =
         client_release.map(|release| release.chars().take(120).collect::<String>());
-    let mut hello_frame = match negotiate_hello(
+    let hello_frame = match negotiate_hello(
         hello,
         MIN_PROTOCOL_VERSION,
         PROTOCOL_VERSION,
@@ -283,11 +283,6 @@ async fn handle_socket(
             return;
         }
     };
-    if matches!(server.storage, crate::config::Storage::S3(_))
-        && let ServerFrame::Hello { capabilities, .. } = &mut hello_frame
-    {
-        capabilities.push(neha::surface::FILE_STAGING_CAPABILITY.to_owned());
-    }
     server.presence.connect(
         account.id,
         session.id,
@@ -1257,9 +1252,14 @@ mod tests {
             panic!("the current bound inside min..=current is accepted");
         };
         assert_eq!(current_echo, current);
-        assert!(
-            capabilities.contains(&neha::surface::MESSAGE_FILES_CAPABILITY.to_owned()),
-            "the hello advertises the multi-File capability: {capabilities:?}"
+        assert_eq!(
+            capabilities,
+            vec![
+                neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
+                neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
+                neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
+            ],
+            "the hello keeps the protocol-43 capabilities and advertises no direct staging"
         );
 
         for rejected in [min - 1, current + 1] {

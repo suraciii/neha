@@ -23,6 +23,7 @@ pub(super) struct RequestConfig<'a> {
     pub(super) thinking: Option<ThinkingLevel>,
     pub(super) allow_empty: bool,
     pub(super) allow_silent: bool,
+    pub(super) reads_images: bool,
 }
 
 /// The run state one fresh Model request advances.
@@ -61,6 +62,7 @@ where
         thinking,
         allow_empty,
         allow_silent,
+        reads_images,
     } = config;
     let RequestState {
         messages,
@@ -71,13 +73,22 @@ where
     } = state;
 
     // A Message that steered this Run joins the request at its step boundary,
-    // after the results of the step before it. The reply records the Messages it
-    // read, so a steer that lands after this request stays for the next step.
-    let steers = recorder.steers().await?;
-    for steer in &steers {
-        messages.push(Message::user(steer.text.clone()));
+    // after the results of the step before it. Its pictures share the trigger's
+    // turn budget. The reply records the Messages it read, so a steer that lands
+    // after this request stays for the next step.
+    let mut steers = recorder.steers_for_request(messages, reads_images).await?;
+    if !reads_images {
+        for steer in &mut steers {
+            steer.pictures.clear();
+        }
     }
-    let consumed_steers: Vec<Id> = steers.into_iter().map(|steer| steer.message).collect();
+    let mut consumed_steers = Vec::with_capacity(steers.len());
+    for steer in &mut steers {
+        consumed_steers.push(steer.message);
+        messages.push(
+            Message::user(steer.text.clone()).with_pictures(std::mem::take(&mut steer.pictures)),
+        );
+    }
     // A finished Subagent is data for the parent Bot, not a Message in the
     // Chat: it joins the request as a User turn and the reply records which
     // Subagent Runs it read.

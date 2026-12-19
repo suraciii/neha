@@ -325,6 +325,32 @@ describe("record subscription", () => {
     await commands.close();
   });
 
+  it("keeps the last hello's multi-File answer across a transient disconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      expect(commands.supportsMessageFiles()).toBe(true);
+
+      const first = FakeSocket.instances[0]!;
+      first.close();
+      expect(commands.isConnected()).toBe(false);
+      expect(commands.supportsMessageFiles()).toBe(true);
+
+      // The replacement is an older Space: its hello replaces the cached
+      // capability instead of inheriting the previous connection's answer.
+      FakeSocket.capabilities = ["subscribe_tail"];
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(commands.isConnected()).toBe(true);
+      expect(commands.supportsMessageFiles()).toBe(false);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("omits the time zone when the browser cannot name one", async () => {
     function brokenDateTimeFormat(): Intl.DateTimeFormat {
       throw new Error("no time zone");

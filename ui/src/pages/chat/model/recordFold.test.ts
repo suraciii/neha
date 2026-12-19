@@ -3,6 +3,7 @@ import type { Bot, RecordEvent } from "@/shared/api";
 import { createAttentionRuntime } from "./attentionRuntime";
 import { handleRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
+import { createLiveRetention } from "./retention";
 import { type ChatState, emptyChatState } from "./store";
 
 function bot(description: string): Bot {
@@ -435,6 +436,69 @@ function runEvent(
     data,
   } as unknown as RecordEvent;
 }
+
+function messageHost() {
+  const state = emptyChatState();
+  const retention = createLiveRetention();
+  const setChatState = ((update: unknown) => {
+    if (typeof update === "function") (update as (draft: ChatState) => void)(state);
+    else if (update && typeof update === "object") Object.assign(state, update);
+  }) as unknown as RecordHost["setChatState"];
+  const host = {
+    notifications: { applyEvent: () => false },
+    desktop: { notify: vi.fn() },
+    standingWork: { applyEvent: () => false },
+    accountId: () => "u1",
+    chat: state,
+    setChatState,
+    updateChat: vi.fn(),
+    isBoardConversation: () => false,
+    activeId: () => "h1",
+    registry: { noteRun: vi.fn() },
+    run: { isQuiet: () => false },
+    retention,
+    scheduler: { queueRefresh: vi.fn() },
+  } as unknown as RecordHost;
+  return { host, retention };
+}
+
+describe("live Message Files", () => {
+  it("keeps the canonical legacy File first and retains Files-only events", () => {
+    const world = messageHost();
+    handleRecordEvent(world.host, {
+      seq: "2",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        chat: "h1",
+        message: "m1",
+        text: "",
+        file: "f2",
+        files: ["f3", "f2", "f1"],
+      },
+    } as unknown as RecordEvent);
+    handleRecordEvent(world.host, {
+      seq: "3",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T10:00:01.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        chat: "h1",
+        message: "m2",
+        text: "",
+        files: ["f4", "f5"],
+      },
+    } as unknown as RecordEvent);
+
+    expect(world.retention.withCards("h1", [])).toMatchObject([
+      { id: "m1", file: "f2", files: ["f2", "f3", "f1"] },
+      { id: "m2", file: null, files: ["f4", "f5"] },
+    ]);
+  });
+});
 
 describe("Subagent key nodes in the parent Run's activity", () => {
   it("registers a queued child on its parent Run and stamps the queued time", () => {

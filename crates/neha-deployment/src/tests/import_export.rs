@@ -1344,7 +1344,7 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
         })
         .expect("a Space session cookie");
     let downloaded = client
-        .get(format!("{base}/api/files/{}?stream=1", source.file_id))
+        .get(format!("{base}/api/files/{}", source.file_id))
         .header(reqwest::header::HOST, "s3-imported.neha.test")
         .header(reqwest::header::COOKIE, &cookie)
         .send()

@@ -1218,6 +1218,10 @@
     align-items: flex-end;
   }
 
+  .chat__turn--user .message-files {
+    align-items: flex-end;
+  }
+
   /* A Group names each Message's real author. One line opens a run of turns by
    that author; the hidden label remains for assistive technology in Chats. */
 

@@ -1258,6 +1258,7 @@ async fn attention_outcomes_filter_deleted_files_and_name_files_past_sixty_four(
     seed_people(&space, &owner, &other).await;
     let (board, root) = seed_board(&space, &owner, "Launch Board").await;
     let target = Id::new();
+    let second = Id::new();
     let deleted = Id::new();
     let digest = "a".repeat(64);
     let mut drafts = vec![
@@ -1285,6 +1286,18 @@ async fn attention_outcomes_filter_deleted_files_and_name_files_past_sixty_four(
                 "sha256": digest,
             }),
         ),
+        draft(
+            EventKind::FileAdded,
+            Author::User(owner.id),
+            json!({
+                "file": second,
+                "chat": board,
+                "name": "second.txt",
+                "media_type": "text/plain",
+                "size": 7,
+                "sha256": digest,
+            }),
+        ),
     ];
     for index in 0..64 {
         drafts.push(draft(
@@ -1300,19 +1313,23 @@ async fn attention_outcomes_filter_deleted_files_and_name_files_past_sixty_four(
             }),
         ));
     }
-    drafts.push(draft(
-        EventKind::MessageAdded,
-        Author::User(owner.id),
-        json!({
-            "message": Id::new(),
-            "chat": board,
-            "text": "delivered",
-            "reply_to": root,
-            "file": target,
-            "mentions": [],
-            "all_bots": false,
-        }),
-    ));
+    drafts.push(
+        draft(
+            EventKind::MessageAdded,
+            Author::User(owner.id),
+            json!({
+                "message": Id::new(),
+                "chat": board,
+                "text": "delivered",
+                "reply_to": root,
+                "file": target,
+                "files": [target, second],
+                "mentions": [],
+                "all_bots": false,
+            }),
+        )
+        .at_version(5),
+    );
     drafts.push(draft(
         EventKind::MessageAdded,
         Author::User(owner.id),
@@ -1341,10 +1358,11 @@ async fn attention_outcomes_filter_deleted_files_and_name_files_past_sixty_four(
     let files = outcome["files"].as_array().expect("the delivered File");
     assert_eq!(
         files.len(),
-        1,
-        "the deleted File is filtered out: {outcome}"
+        2,
+        "both attachments survive and the deleted File is filtered out: {outcome}"
     );
     assert_eq!(files[0]["id"], json!(target));
+    assert_eq!(files[1]["id"], json!(second));
     assert_eq!(
         files[0]["name"],
         json!("target.txt"),

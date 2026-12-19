@@ -2358,7 +2358,7 @@ async fn read_thread_tail(
     let messages = &messages[start..];
     let file_ids = messages
         .iter()
-        .filter_map(|message| message.file)
+        .flat_map(neha_record::state::MessageView::file_ids)
         .collect::<Vec<_>>();
     let files = reader
         .files_in_scope(board, file_ids)
@@ -2371,24 +2371,7 @@ async fn read_thread_tail(
     let mut rows = Vec::new();
     let mut bytes = 2;
     for message in messages.iter().rev() {
-        let page = neha_bot::run::page_reference(message)
-            .map(|page| json!({"page": page.page, "version": page.version}));
-        let file = message.file.map(|file| {
-            json!({
-                "file": file,
-                "name": files.get(&file).map(|view| view.name.clone()),
-            })
-        });
-        let row = json!({
-            "message": message.id,
-            "author": message.author,
-            "acting": message.acting,
-            "text": message.text,
-            "file": file,
-            "page": page,
-            "at": message.at,
-            "seq": message.seq,
-        });
+        let row = thread_row(message, &files);
         let size = serde_json::to_string(&row)
             .map(|row| row.len() + 1)
             .unwrap_or(usize::MAX);
@@ -2412,15 +2395,7 @@ async fn read_thread_tail(
             while end > 0 && !original.is_char_boundary(end) {
                 end -= 1;
             }
-            let row = json!({
-                "message": newest.id,
-                "author": newest.author,
-                "acting": newest.acting,
-                "text": &original[..end],
-                "file": newest.file,
-                "at": newest.at,
-                "seq": newest.seq,
-            });
+            let row = oversized_thread_row(newest, &files, &original[..end]);
             let size = serde_json::to_string(&row).map_or(usize::MAX, |row| row.len());
             if size <= budget || end == 0 {
                 rows.push(row);
@@ -2437,6 +2412,62 @@ async fn read_thread_tail(
         "messages": rows,
         "truncated": truncated,
     }))
+}
+
+/// Every attachment in one Thread row, in canonical order.
+fn message_file_refs(
+    message: &neha_record::state::MessageView,
+    files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+) -> Vec<Value> {
+    message
+        .file_ids()
+        .into_iter()
+        .map(|file| {
+            json!({
+                "file": file,
+                "name": files.get(&file).map(|view| view.name.clone()),
+            })
+        })
+        .collect()
+}
+
+/// One normal Thread row; `file` keeps the first attachment for older callers.
+fn thread_row(
+    message: &neha_record::state::MessageView,
+    files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+) -> Value {
+    let page = neha_bot::run::page_reference(message)
+        .map(|page| json!({"page": page.page, "version": page.version}));
+    let attachments = message_file_refs(message, files);
+    json!({
+        "message": message.id,
+        "author": message.author,
+        "acting": message.acting,
+        "text": message.text,
+        "file": attachments.first().cloned().unwrap_or(Value::Null),
+        "files": attachments,
+        "page": page,
+        "at": message.at,
+        "seq": message.seq,
+    })
+}
+
+/// The opening of one oversized Thread row still exposes every attachment.
+fn oversized_thread_row(
+    message: &neha_record::state::MessageView,
+    files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+    text: &str,
+) -> Value {
+    json!({
+        "message": message.id,
+        "author": message.author,
+        "acting": message.acting,
+        "text": text,
+        "file": message.file_ids().first().copied(),
+        "files": message_file_refs(message, files),
+        "at": message.at,
+        "seq": message.seq,
+    })
 }
 
 /// Reads one Library Page the Board owns, within its ACL and the answer bound.
@@ -2852,5 +2883,54 @@ mod tests {
         assert!(!refuses_subagent_context(&normal, normal_run));
         let (subagent, subagent_run) = state_with_run(Some(Id::new()));
         assert!(refuses_subagent_context(&subagent, subagent_run));
+    }
+
+    #[test]
+    fn thread_rows_keep_the_first_file_and_expose_every_attachment() {
+        let first = Id::new();
+        let second = Id::new();
+        let chat = Id::new();
+        let author = neha::record::Author::User(Id::new());
+        let files = [first, second].map(|id| {
+            (
+                id,
+                neha_record::state::FileView {
+                    id,
+                    chat,
+                    name: format!("{id}.txt"),
+                    media_type: "text/plain".to_owned(),
+                    sha256: String::new(),
+                    size: 1,
+                    author,
+                    acting: None,
+                    at: neha::time::Timestamp::UNIX_EPOCH,
+                    seq: neha::seq::Seq::from_i64(2).unwrap(),
+                },
+            )
+        });
+        let files = files.into_iter().collect();
+        let message: neha_record::state::MessageView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "chat": chat,
+            "author": author,
+            "acting": null,
+            "text": "delivered",
+            "file": first,
+            "files": [first, second],
+            "at": neha::time::Timestamp::UNIX_EPOCH,
+            "seq": neha::seq::Seq::from_i64(3).unwrap(),
+            "run": null,
+        }))
+        .unwrap();
+
+        let row = thread_row(&message, &files);
+        assert_eq!(row["file"]["file"], json!(first));
+        assert_eq!(row["files"][0]["file"], json!(first));
+        assert_eq!(row["files"][1]["file"], json!(second));
+
+        let oversized = oversized_thread_row(&message, &files, "deliv");
+        assert_eq!(oversized["file"], json!(first));
+        assert_eq!(oversized["files"][0]["file"], json!(first));
+        assert_eq!(oversized["files"][1]["file"], json!(second));
     }
 }

@@ -55,6 +55,8 @@ pub(in crate::runtime) use neha_host::control_plane::{
 pub(in crate::runtime) use neha_host::store::{self, *};
 pub(in crate::runtime) use neha_host::types::*;
 pub(in crate::runtime) use placement::SpacePlacement;
+#[cfg(test)]
+pub(crate) use spaces::fail_next_database_purge_for_test;
 
 pub(crate) type SpaceRuntime = neha_space::HostedSpace;
 

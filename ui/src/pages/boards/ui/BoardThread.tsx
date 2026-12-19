@@ -39,6 +39,7 @@ import {
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { messageFiles } from "@/shared/lib/messageFiles";
 import { compareSeq } from "@/shared/lib/seq";
 import { isSoloOwnerBoard } from "@/shared/lib/soloContainer";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
@@ -60,9 +61,9 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Textarea } from "@/shared/ui/Field";
-import FileCard from "@/shared/ui/FileCard";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Markdown from "@/shared/ui/Markdown";
+import MessageFiles from "@/shared/ui/MessageFiles";
 import PageHeader from "@/shared/ui/PageHeader";
 import PageViewer, { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
 import { LoadingState } from "@/shared/ui/Spinner";
@@ -1253,9 +1254,7 @@ export default function BoardThread(props: BoardThreadProps) {
                         </Switch>
                       )}
                     </Show>
-                    <Show when={message.file}>
-                      {(file) => <FileCard id={file()} file={props.files[file()] ?? null} />}
-                    </Show>
+                    <MessageFiles ids={messageFiles(message)} files={props.files} />
                   </li>
                 )}
               </For>

@@ -1,5 +1,5 @@
 import { flush } from "solid-js";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setTheme } from "@/shared/lib/theme";
 import {
   cardAllowsClipboardWrite,
@@ -13,13 +13,32 @@ import {
   cardToolResult,
   clampCardHeight,
   DEFAULT_CARD_CSP,
+  loadCardHtml,
   MAX_CARD_HEIGHT,
   MIN_CARD_HEIGHT,
   plainJson,
   readCard,
 } from "./cards";
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe("cards", () => {
+  it("loads card HTML from the File route without a transfer-mode query", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("<p>card</p>", {
+        status: 200,
+        headers: { "content-length": "11" },
+      }),
+    );
+
+    await expect(loadCardHtml("file/id", null)).resolves.toBe("<p>card</p>");
+    expect(fetchMock).toHaveBeenCalledWith("/api/files/file%2Fid", {
+      credentials: "same-origin",
+    });
+  });
+
   it("gives a card the host's safe policy when it names none of its own", () => {
     expect(cardCsp(null)).toBe(DEFAULT_CARD_CSP);
     expect(cardCsp(undefined)).toBe(DEFAULT_CARD_CSP);

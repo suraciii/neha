@@ -514,6 +514,12 @@ impl SpaceOptions {
             delegated: None,
         })
     }
+
+    /// Builds environment-derived options for an integration fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_env_for_test(home: Home) -> Result<Self, ServerError> {
+        Self::from_env(home)
+    }
 }
 
 /// The seams and overrides a Hosting process passes to one delegated Space.
@@ -574,14 +580,18 @@ fn validate_public_pages_origin(
             "public_pages.origin must be an http:// or https:// origin".to_owned(),
         )
     })?;
-    let host_port = |url: &reqwest::Url| url.host_str().map(|host| (host.to_owned(), url.port()));
+    // Cookie identity ignores ports and schemes. A public Page origin on the
+    // same host would therefore share the Space's cookie boundary.
+    let host = |url: &reqwest::Url| url.host_str().map(str::to_ascii_lowercase);
     let collision = if let Some(public_url) = public_url {
         reqwest::Url::parse(public_url)
             .ok()
-            .and_then(|space| (host_port(&space) == host_port(&public)).then_some(true))
+            .and_then(|space| (host(&space) == host(&public)).then_some(true))
             .unwrap_or(false)
     } else {
-        public.port().is_none() && public.host_str() == Some(browser_host)
+        public
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(browser_host))
     };
     if collision {
         return Err(crate::config::ConfigError::Invalid(
@@ -1660,11 +1670,6 @@ impl SpaceServer {
                 "/api/chats/{chat}/files",
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
-            .route("/api/files/staging", post(file_staging_start))
-            .route(
-                "/api/files/staging/{staging}/promote",
-                post(file_staging_promote),
-            )
             .route("/api/files/{id}", get(file_download))
             .route(
                 "/api/runs/{run}/actions/{action}/image",
@@ -1931,6 +1936,15 @@ pub async fn start_with_worker_config(
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = public_url_from_env()?;
     options.workers = WorkerPlan::from_parts(worker_config, false);
+    start_with_options(options, port).await
+}
+
+/// Starts one Space from explicit options in an integration test.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn start_with_options_for_test(
+    options: SpaceOptions,
+    port: u16,
+) -> Result<Running, ServerError> {
     start_with_options(options, port).await
 }
 
@@ -3088,6 +3102,40 @@ async fn fail_interrupted(
 #[cfg(test)]
 mod projected_store_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_file_staging_routes_are_not_registered() {
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use tower::ServiceExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let server = Arc::new(
+            SpaceServer::open(Home::open(directory.path()).unwrap())
+                .await
+                .unwrap(),
+        );
+        for path in ["/api/files/staging", "/api/files/staging/abc/promote"] {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(axum::http::header::HOST, &server.browser_host)
+                .body(Body::empty())
+                .unwrap();
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
+            ));
+            let response = server.router().oneshot(request).await.unwrap();
+            assert!(
+                matches!(
+                    response.status(),
+                    axum::http::StatusCode::NOT_FOUND | axum::http::StatusCode::METHOD_NOT_ALLOWED
+                ),
+                "{path}: {}",
+                response.status()
+            );
+        }
+    }
 
     #[test]
     fn an_old_snapshot_recomputes_hosted_workspaces_without_rewriting_hot() {

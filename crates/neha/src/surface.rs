@@ -208,9 +208,6 @@ pub const COMPUTER_CHANGES_CAPABILITY: &str = "computer_changes";
 
 /// The capability a caller names to receive the Page event kinds.
 pub const PAGE_CAPABILITY: &str = "page";
-/// Advertised when the File store can sign short-lived direct S3 uploads and
-/// downloads; a Local (`Fs`) store answers every File through the Space.
-pub const FILE_STAGING_CAPABILITY: &str = "file_staging_v1";
 
 /// The capability a caller names to receive Question event kinds.
 pub const QUESTION_CAPABILITY: &str = "question";

@@ -61,8 +61,10 @@ impl ResolvedOrigin {
 /// with the uniform refusal.
 pub(crate) fn resolve(server: &SpaceServer, host: &str) -> Option<ResolvedOrigin> {
     let public_pages = &server.plane.config.public_pages;
-    if public_pages.allow_public_page_links
-        && server.proxy.deployment() != crate::config::DeploymentMode::Local
+    if server
+        .plane
+        .config
+        .public_pages_enabled(server.proxy.deployment())
         && let Some(origin) = public_pages.origin.as_deref()
     {
         let scheme = if origin.starts_with("https://") {

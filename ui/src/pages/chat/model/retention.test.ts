@@ -53,6 +53,21 @@ describe("createLiveRetention", () => {
     expect(retention.withCards("c1", [])).toHaveLength(0);
     expect(retention.withCards("c2", [])).toHaveLength(1);
   });
+
+  it("keeps every File on a retained Message until a read carries it", () => {
+    const retention = createLiveRetention();
+    const retained = {
+      ...message("m1", "c1", "10"),
+      file: "f1",
+      files: ["f1", "f2", "f3"],
+    };
+    retention.keepMessage(retained);
+
+    const shown = retention.withCards("c1", []);
+    expect(shown).toEqual([retained]);
+    expect(shown[0]).toBe(retained);
+    expect(shown[0]?.files).toEqual(["f1", "f2", "f3"]);
+  });
 });
 
 describe("message pagination helpers", () => {
