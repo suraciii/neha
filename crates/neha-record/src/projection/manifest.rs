@@ -130,6 +130,15 @@ pub fn manifest_version_compatible(manifest: Option<&str>) -> bool {
         .is_ok_and(|version| version >= MIN_COMPATIBLE_MANIFEST_VERSION)
 }
 
+/// Returns the fail-closed error for untrusted projections on a backend that
+/// retired runtime seq0 rebuild.
+#[must_use]
+pub fn runtime_rebuild_refused(reason: &str) -> crate::store::StoreError {
+    crate::store::StoreError::Corrupt(format!(
+        "cannot rebuild projections from seq0 at runtime on this backend: {reason}"
+    ))
+}
+
 /// The greatest authority schema version understood by the v37/1 writer.
 pub const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
 
@@ -225,7 +234,9 @@ pub enum ProjectionTrust {
     /// Markers and entity rows are valid at `from_seq` (`floor_seq <= from_seq < last_seq`);
     /// caller hydrates at `from_seq` and incrementally replays `(from_seq + 1)..=last_seq`.
     CatchUp(Seq),
-    /// Trust failed while `floor_seq == 0`; caller may rebuild projections from seq0.
+    /// Trust failed while `floor_seq == 0`; a backend that permits runtime
+    /// rebuild may rebuild projections from seq0, while a backend that requires
+    /// canonical trust fails closed.
     Rebuild(String),
     /// Trust failed after event pruning (`floor_seq > 0`); seq0 rebuild is forbidden.
     Corrupt(String),
@@ -1000,6 +1011,21 @@ mod tests {
             catchup.trust(MAX_AUTHORITY_KIND_VERSION),
             ProjectionTrust::CatchUp(Seq::from_i64(6).unwrap())
         );
+
+        // A forward-compatible marker at an exact cursor is trusted without a rebuild.
+        let trusted_forward = ProjectionMetadata {
+            projection_seq: Some("10".to_owned()),
+            manifest_version: Some("33".to_owned()),
+            hot_projections: Some(HotProjectionRows {
+                space_settings: vec![settings_row(10)],
+                ..HotProjectionRows::default()
+            }),
+            ..catchup.clone()
+        };
+        assert!(matches!(
+            trusted_forward.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
+            HydratedProjectionTrust::Trusted(_)
+        ));
 
         // Any failure once floor_seq > 0 fails closed with Corrupt (never Rebuild).
         let behind_floor = ProjectionMetadata {

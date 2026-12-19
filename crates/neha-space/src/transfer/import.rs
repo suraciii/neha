@@ -961,7 +961,9 @@ fn manifest_markers(
             crate::schema::SCHEMA_VERSION
         )));
     }
-    if manifest.meta.hot_state_manifest_version != HOT_STATE_MANIFEST_VERSION {
+    if !crate::projection::manifest_version_compatible(Some(
+        manifest.meta.hot_state_manifest_version.as_str(),
+    )) {
         return Err(archive_error(
             "manifest hot_state_manifest_version is not supported by this build",
         ));
@@ -2199,11 +2201,10 @@ fn check_verify_report(
     report: &neha_record_sql::store::projection_metadata::SpaceVerifyReport,
     last_seq: i64,
 ) -> Result<(), TransferError> {
-    let manifest_version = crate::projection::HOT_STATE_MANIFEST_VERSION;
     if report.last_seq != last_seq
         || report.floor_seq != last_seq
         || report.projection_seq != Some(last_seq)
-        || report.manifest_version.as_deref() != Some(manifest_version)
+        || !crate::projection::manifest_version_compatible(report.manifest_version.as_deref())
         || report.status != "ok"
     {
         return Err(database_error(format!(

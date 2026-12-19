@@ -463,6 +463,9 @@ impl RecordBackend for SqliteStore {
     fn build_schema_version(&self) -> i64 {
         crate::schema::build_schema_version()
     }
+    fn runtime_projection_rebuild_supported(&self) -> bool {
+        true
+    }
 
     fn put_secret(
         &self,

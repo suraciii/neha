@@ -9,6 +9,8 @@ use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_record::projection::ProjectionTable;
+#[cfg(feature = "postgres")]
+use neha_record::state::State;
 use serde_json::json;
 use sqlx::Row;
 use sqlx::{Value, ValueRef};
@@ -35,6 +37,33 @@ async fn sqlite_pool(directory: &tempfile::TempDir) -> sqlx::SqlitePool {
     sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&url)
+        .await
+        .unwrap()
+}
+
+/// Runs the offline migration seq0 rebuild transaction used as the PostgreSQL
+/// parity oracle now that runtime open no longer rebuilds projections.
+#[cfg(feature = "postgres")]
+async fn offline_pg_rebuild(pool: &sqlx::PgPool, space: Id) -> (State, Seq) {
+    let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, space)
+        .await
+        .unwrap();
+    let rebuilt = crate::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    rebuilt
+}
+
+#[cfg(feature = "postgres")]
+async fn postgres_marker(pool: &sqlx::PgPool, space: Id, key: &str) -> Option<String> {
+    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+        .await
+        .unwrap();
+    sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = $2")
+        .bind(*space.as_uuid())
+        .bind(key)
+        .fetch_optional(tx.conn_mut())
         .await
         .unwrap()
 }
@@ -2248,18 +2277,18 @@ async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_cor
     assert_postgres_run_scope_rows_are_gone(&pool, space, &ids).await;
     let incremental = postgres_dump(&pool, space).await;
     drop(projected);
-    record.rebuild_projections().await.unwrap();
-    let rebuilt = postgres_dump(&pool, space).await;
-    assert_eq!(
-        incremental, rebuilt,
-        "PostgreSQL incremental rows differ from rebuild"
-    );
     Arc::try_unwrap(record)
         .ok()
         .expect("the record is no longer shared")
         .close()
         .await
         .unwrap();
+    offline_pg_rebuild(&pool, space).await;
+    let rebuilt = postgres_dump(&pool, space).await;
+    assert_eq!(
+        incremental, rebuilt,
+        "PostgreSQL incremental rows differ from rebuild"
+    );
 }
 
 #[cfg(feature = "postgres")]
@@ -2324,7 +2353,7 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
     let incremental = postgres_dump(&pool, space).await;
     let incremental_state = projected.shared_state().read().unwrap().clone();
     drop(projected);
-    let (rebuilt_state, rebuilt_seq) = record.rebuild_projections().await.unwrap();
+    let (rebuilt_state, rebuilt_seq) = offline_pg_rebuild(&pool, space).await;
     let rebuilt = postgres_dump(&pool, space).await;
     assert_eq!(
         incremental, rebuilt,
@@ -2369,12 +2398,13 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
         .unwrap();
 }
 
-/// A PostgreSQL v18 hot state rebuilt by the current writer tolerates
-/// historical `cli_bridges` fields on `BotUpdated` events, and the old writer
-/// cannot append under the newer marker.
+/// A PostgreSQL v18 hot state refuses runtime seq0 rebuild: the old writer
+/// cannot append under the incompatible marker, runtime open fails closed
+/// without clearing tables, and once the marker is compatible again the
+/// current writer tolerates historical `cli_bridges` fields on `BotUpdated`.
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
+async fn postgres_manifest_eighteen_fails_closed_and_current_writer_tolerates_history() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
@@ -2469,7 +2499,43 @@ async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
     assert_eq!(marker_after_refusal.as_deref(), Some("18"));
     assert_eq!(record.last_seq().await.unwrap(), last);
 
-    // The current writer rebuilds from seq0 and tolerates the historical field.
+    // Runtime open refuses the incompatible manifest instead of rebuilding
+    // from seq0, leaving the authoritative rows and marker intact.
+    let error = match ProjectedStore::open(record.clone()).await {
+        Ok(_) => panic!("PostgreSQL must not rebuild a manifest 18 projection at runtime"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Corrupt(ref reason)
+            if reason.contains("cannot rebuild projections from seq0 at runtime")
+                && reason.contains("hot_state_manifest_version")),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        postgres_marker(&pool, space, "hot_state_manifest_version")
+            .await
+            .as_deref(),
+        Some("18")
+    );
+    assert_eq!(record.last_seq().await.unwrap(), last);
+
+    // Once the marker is compatible again, the current writer tolerates the
+    // historical field and writes the frozen manifest on its next append.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = $2 \
+             WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     let grants = {
         let state = projected.shared_state();
@@ -2477,7 +2543,7 @@ async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
         state
             .bots
             .get(&bot)
-            .expect("the bot rebuilt")
+            .expect("the bot hydrated")
             .computer_access
             .get(&computer)
             .expect("the bot keeps its per-Computer access")
@@ -2485,30 +2551,20 @@ async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
             .clone()
     };
     assert_eq!(grants, vec!["/tmp/shared".to_owned()]);
-    let marker_after_rebuild: Option<String> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_scalar(
-            "SELECT value FROM meta              WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap()
-    };
-    assert_eq!(
-        marker_after_rebuild.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
     projected
         .append(AppendRequest::new(
             Id::new(),
-            "recovery:pg-after-bridge-rebuild".to_owned(),
+            "recovery:pg-after-bridge-compatible".to_owned(),
             vec![joined(Id::new(), "After")],
         ))
         .await
-        .expect("the rebuilt writer appends");
+        .expect("the compatible writer appends");
+    assert_eq!(
+        postgres_marker(&pool, space, "hot_state_manifest_version")
+            .await
+            .as_deref(),
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+    );
     drop(projected);
     Arc::try_unwrap(record)
         .ok()
@@ -2521,7 +2577,7 @@ async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_manifest_three_takeover_rebuilds_projections_each_time() {
+async fn postgres_manifest_three_takeover_fails_closed_without_replay() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
@@ -2598,107 +2654,380 @@ async fn postgres_manifest_three_takeover_rebuilds_projections_each_time() {
         .unwrap();
 
     // A rollback to the previous writer leaves its manifest 3 marker and
-    // drifted projection rows. The next open must replay from seq0, restore
-    // the concrete rows, and sign manifest 4 again.
-    let rollback = |pool: &sqlx::PgPool, second_seq: i64| {
-        let pool = pool.clone();
-        async move {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "UPDATE meta SET value = '3' \
-                 WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query("UPDATE messages SET text = 'corrupt' WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            sqlx::query("DELETE FROM messages WHERE space_id = $1 AND seq = $2")
-                .bind(*space.as_uuid())
-                .bind(second_seq)
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO messages \
-                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
-                  runs_json, mentions_json, all_bots, compacted) \
-                 VALUES ($1, 'stale-message', 'stale-chat', '{}', 'stale', 'stale', 1, 1, \
-                         '[]', '[]', 0, 0)",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-        }
-    };
-    let reopen = |pool: &sqlx::PgPool, expected: Vec<(String, String, i64)>| {
-        let pool = pool.clone();
-        async move {
-            let record = Arc::new(Store::open_postgres(pool.clone(), space).await.unwrap());
-            let projected = ProjectedStore::open(record.clone()).await.unwrap();
-            {
-                let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-                    .await
-                    .unwrap();
-                let manifest: String = sqlx::query_scalar(
-                    "SELECT value FROM meta \
-                     WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-                )
-                .bind(*space.as_uuid())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap();
-                assert_eq!(
-                    manifest,
-                    neha_record::projection::HOT_STATE_MANIFEST_VERSION
-                );
-                let rebuilt: Vec<(String, String, i64)> = sqlx::query_as(
-                    "SELECT message_id, text, seq FROM messages \
-                     WHERE space_id = $1 ORDER BY seq",
-                )
-                .bind(*space.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .unwrap();
-                assert_eq!(
-                    rebuilt, expected,
-                    "the replay restores the concrete messages"
-                );
-            }
-            drop(projected);
-            Arc::try_unwrap(record)
-                .ok()
-                .expect("the record is no longer shared")
-                .close()
-                .await
-                .unwrap();
-        }
-    };
-
-    rollback(&pool, expected[1].2).await;
-    reopen(&pool, expected.clone()).await;
-    // The second takeover repeats the cycle: 3 -> 4 again.
-    rollback(&pool, expected[1].2).await;
+    // drifted projection rows. Runtime open must fail closed instead of
+    // replaying from seq0 or clearing the authoritative tables.
     {
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM messages WHERE space_id = $1")
+        sqlx::query(
+            "UPDATE meta SET value = '3' \
+             WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE messages SET text = 'corrupt' WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM messages WHERE space_id = $1 AND seq = $2")
+            .bind(*space.as_uuid())
+            .bind(expected[1].2)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO messages \
+             (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+              runs_json, mentions_json, all_bots, compacted) \
+             VALUES ($1, 'stale-message', 'stale-chat', '{}', 'stale', 'stale', 1, 1, \
+                     '[]', '[]', 0, 0)",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let drifted = postgres_dump(&pool, space).await;
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let error = match ProjectedStore::open(record.clone()).await {
+        Ok(_) => panic!("PostgreSQL must not rebuild a manifest 3 projection at runtime"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Corrupt(ref reason)
+            if reason.contains("cannot rebuild projections from seq0 at runtime")
+                && reason.contains("hot_state_manifest_version")),
+        "unexpected error: {error}"
+    );
+    assert!(
+        matches!(
+            record.rebuild_projections().await,
+            Err(StoreError::Corrupt(_))
+        ),
+        "direct PostgreSQL rebuild must also fail closed"
+    );
+    assert_eq!(
+        postgres_marker(&pool, space, "hot_state_manifest_version")
+            .await
+            .as_deref(),
+        Some("3")
+    );
+    assert_eq!(
+        postgres_dump(&pool, space).await,
+        drifted,
+        "a refused open must not clear or rewrite projection rows"
+    );
+    let events: i64 = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        count
+    };
+    assert_eq!(events, 6, "authoritative events stay intact");
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_untrusted_projection_refuses_runtime_rebuild_and_preserves_tables() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-fail-closed-corpus".to_owned(),
+            recovery_corpus(),
+        ))
+        .await
+        .unwrap();
+    let expected_state = projected.shared_state().read().unwrap().clone();
+    let expected_dump = postgres_dump(&pool, space).await;
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+
+    for case in [
+        "missing_cursor",
+        "manifest_31",
+        "manifest_missing",
+        "manifest_broken",
+        "pruned_missing_cursor",
+    ] {
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES \
+                 ($1, 'projection_seq', '4'), \
+                 ($1, 'hot_state_manifest_version', $2), \
+                 ($1, 'max_authority_kind_version', $3) \
+                 ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space.as_uuid())
+            .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+            .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'floor_seq'")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            match case {
+                "missing_cursor" => {
+                    sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+                        .bind(*space.as_uuid())
+                        .execute(tx.conn_mut())
+                        .await
+                        .unwrap();
+                }
+                "manifest_31" => {
+                    sqlx::query(
+                        "UPDATE meta SET value = '31' \
+                         WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+                    )
+                    .bind(*space.as_uuid())
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+                }
+                "manifest_missing" => {
+                    sqlx::query(
+                        "DELETE FROM meta WHERE space_id = $1 \
+                         AND key = 'hot_state_manifest_version'",
+                    )
+                    .bind(*space.as_uuid())
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+                }
+                "manifest_broken" => {
+                    sqlx::query(
+                        "UPDATE meta SET value = 'broken' \
+                         WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+                    )
+                    .bind(*space.as_uuid())
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+                }
+                "pruned_missing_cursor" => {
+                    sqlx::query(
+                        "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '2') \
+                         ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+                    )
+                    .bind(*space.as_uuid())
+                    .execute(tx.conn_mut())
+                    .await
+                    .unwrap();
+                    sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+                        .bind(*space.as_uuid())
+                        .execute(tx.conn_mut())
+                        .await
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            tx.commit().await.unwrap();
+        }
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let error = match ProjectedStore::open(record.clone()).await {
+            Ok(_) => panic!("{case}: PostgreSQL runtime open must fail closed"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, StoreError::Corrupt(_)),
+            "{case}: unexpected error: {error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("cannot rebuild projections from seq0"),
+            "{case}: {error}"
+        );
+        if case == "pruned_missing_cursor" {
+            assert!(error.to_string().contains("floor_seq=2"), "{case}: {error}");
+        } else {
+            assert!(error.to_string().contains("at runtime"), "{case}: {error}");
+        }
+        assert!(
+            matches!(
+                record.rebuild_projections().await,
+                Err(StoreError::Corrupt(_))
+            ),
+            "{case}: direct PostgreSQL runtime rebuild must fail closed"
+        );
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+        assert_eq!(
+            postgres_dump(&pool, space).await,
+            expected_dump,
+            "{case}: a refused open must not clear or rewrite projection rows"
+        );
+        let expected_cursor = if case == "missing_cursor" || case == "pruned_missing_cursor" {
+            None
+        } else {
+            Some("4")
+        };
+        assert_eq!(
+            postgres_marker(&pool, space, "projection_seq")
+                .await
+                .as_deref(),
+            expected_cursor,
+            "{case}: a refused open must not resign the cursor"
+        );
+    }
+
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES \
+             ($1, 'projection_seq', '4'), \
+             ($1, 'hot_state_manifest_version', $2), \
+             ($1, 'max_authority_kind_version', $3) \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'floor_seq'")
             .bind(*space.as_uuid())
             .execute(tx.conn_mut())
             .await
             .unwrap();
         tx.commit().await.unwrap();
     }
-    reopen(&pool, expected).await;
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    neha_record::entities::verify_hot_state_parity(
+        &projected.shared_state().read().unwrap(),
+        &expected_state,
+    )
+    .unwrap();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_forward_manifest_33_is_trusted_and_next_append_writes_32() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-forward-manifest-corpus".to_owned(),
+            recovery_corpus(),
+        ))
+        .await
+        .unwrap();
+    let expected_state = projected.shared_state().read().unwrap().clone();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = '33' \
+             WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    neha_record::entities::verify_hot_state_parity(
+        &projected.shared_state().read().unwrap(),
+        &expected_state,
+    )
+    .unwrap();
+    assert_eq!(
+        postgres_marker(&pool, space, "hot_state_manifest_version")
+            .await
+            .as_deref(),
+        Some("33"),
+        "trusted open must not rewrite a compatible forward marker"
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-forward-manifest-append".to_owned(),
+            vec![joined(Id::new(), "Forward")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        postgres_marker(&pool, space, "hot_state_manifest_version")
+            .await
+            .as_deref(),
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION),
+        "the writer keeps signing manifest 32"
+    );
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the record is no longer shared")
+        .close()
+        .await
+        .unwrap();
     pool.close().await;
 }
 
@@ -3505,14 +3834,11 @@ async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missin
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
+async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
@@ -3525,6 +3851,8 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .await
         .unwrap();
     let expected_state = projected.shared_state().read().unwrap().clone();
+    let last = projected.last_seq().await.unwrap();
+    assert_eq!(last, Seq::from_i64(4).unwrap());
     drop(projected);
     Arc::try_unwrap(record)
         .ok()
@@ -3544,71 +3872,46 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
             .unwrap();
         tx.commit().await.unwrap();
     }
-    sqlx::query(sqlx::AssertSqlSafe(
-        "CREATE FUNCTION reject_rebuild_marker() RETURNS trigger LANGUAGE plpgsql \
-         AS $$ BEGIN \
-             IF NEW.key = 'projection_seq' THEN \
-                 RAISE EXCEPTION 'injected rebuild marker failure'; \
-             END IF; \
-             RETURN NEW; \
-         END; $$"
-            .to_owned(),
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(
-        "CREATE TRIGGER reject_rebuild_marker BEFORE INSERT ON meta \
-         FOR EACH ROW EXECUTE FUNCTION reject_rebuild_marker()"
-            .to_owned(),
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
+    let before = postgres_dump(&pool, space).await;
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
+    let error = match ProjectedStore::open(record.clone()).await {
+        Ok(_) => panic!("PostgreSQL runtime open must fail closed without projection_seq"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Corrupt(ref reason)
+            if reason.contains("cannot rebuild projections from seq0 at runtime")
+                && reason.contains("projection_seq is missing")),
+        "unexpected error: {error}"
+    );
     Arc::try_unwrap(record)
         .ok()
         .expect("the failed open released its record")
         .close()
         .await
         .unwrap();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let marker: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_optional(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(marker, None);
-        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        assert!(
-            users > 0,
-            "the failed rebuild had no replayed canonical user rows"
-        );
-    }
+    assert_eq!(postgres_marker(&pool, space, "projection_seq").await, None);
+    assert_eq!(
+        postgres_dump(&pool, space).await,
+        before,
+        "a refused open must not clear or rewrite projection rows"
+    );
 
-    sqlx::query(sqlx::AssertSqlSafe(
-        "DROP TRIGGER reject_rebuild_marker ON meta".to_owned(),
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(
-        "DROP FUNCTION reject_rebuild_marker()".to_owned(),
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
+    // Offline migration rebuild remains the legal seq0 recovery path.
+    offline_pg_rebuild(&pool, space).await;
+    assert_eq!(
+        postgres_marker(&pool, space, "projection_seq")
+            .await
+            .as_deref(),
+        Some("4")
+    );
+    assert_eq!(
+        postgres_marker(&pool, space, "hot_state_manifest_version")
+            .await
+            .as_deref(),
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+    );
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     neha_record::entities::verify_hot_state_parity(
@@ -3616,17 +3919,6 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         &expected_state,
     )
     .unwrap();
-    let marker: String = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap()
-    };
-    assert_eq!(marker, "4");
     drop(projected);
     Arc::try_unwrap(record)
         .ok()
@@ -3634,11 +3926,7 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .close()
         .await
         .unwrap();
-    admin.close().await;
     pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }
 
 /// Appends active-run metadata, decided active-run Approval/Question, answered
@@ -5561,7 +5849,9 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         .await
         .unwrap();
 
-    // 2a. Force PG rebuild and prove page ACL reads (via SQL) and hot state parity survive rebuild + cold eviction.
+    // 2a. PostgreSQL runtime open refuses a missing marker instead of
+    // rebuilding from seq0; the offline migration rebuild remains legal and
+    // preserves page ACL reads (via SQL) and hot state parity.
     {
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
@@ -5573,6 +5863,32 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
             .unwrap();
         tx.commit().await.unwrap();
     }
+    let before = postgres_dump(&pool, space).await;
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let error = match ProjectedStore::open(record.clone()).await {
+        Ok(_) => panic!("PG runtime open must refuse a missing projection_seq"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Corrupt(ref reason)
+            if reason.contains("cannot rebuild projections from seq0 at runtime")
+                && reason.contains("projection_seq is missing")),
+        "unexpected error: {error}"
+    );
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the failed open released its record")
+        .close()
+        .await
+        .unwrap();
+    assert_eq!(
+        postgres_dump(&pool, space).await,
+        before,
+        "a refused open must not clear or rewrite projection rows"
+    );
+    assert_eq!(postgres_marker(&pool, space, "projection_seq").await, None);
+
+    offline_pg_rebuild(&pool, space).await;
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     let rebuilt_page = projected
@@ -5580,13 +5896,13 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         .page_by_id(page)
         .await
         .unwrap()
-        .expect("PG rebuild must preserve pages row");
+        .expect("PG offline rebuild must preserve pages row");
     {
         let shared = projected.shared_state();
         let rebuilt = shared.read().unwrap();
         assert!(
             rebuilt.page_acls.is_empty(),
-            "PG rebuild must keep page_acls evicted from Hot State"
+            "PG offline rebuild must keep page_acls evicted from Hot State"
         );
         assert!(
             rebuilt.can_read_page(
@@ -5595,7 +5911,7 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
                 rebuilt_page.chat,
                 owner
             ),
-            "PG rebuild must preserve page readability via SQL pages + Hot memberships"
+            "PG offline rebuild must preserve page readability via SQL pages + Hot memberships"
         );
         neha_record::entities::verify_hot_state_parity(&rebuilt, &expected_base_state).unwrap();
     }
@@ -5618,8 +5934,9 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         .await
         .unwrap();
 
-    // Restore lagging projection marker at seq=5 (raw append cleared it) so
-    // the next open enters CatchUp rather than Rebuild.
+    // Restore lagging projection marker at seq=5 (raw append cleared it) with
+    // a forward-compatible manifest 33 so the next open enters CatchUp and the
+    // catching-up writer resigns the frozen manifest 32.
     {
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
@@ -5629,10 +5946,10 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
              ($1, 'projection_seq', '5'), \
              ($1, 'hot_state_manifest_version', $2), \
              ($1, 'max_authority_kind_version', $3) \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+            ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
         )
         .bind(*space.as_uuid())
-        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        .bind("33")
         .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
         .execute(tx.conn_mut())
         .await
@@ -5645,6 +5962,12 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
     assert_eq!(
         projected.last_seq().await.unwrap(),
         Seq::from_i64(7).unwrap()
+    );
+    assert_eq!(
+        postgres_marker(&pool, space, "hot_state_manifest_version")
+            .await
+            .as_deref(),
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     let caught_up_page = projected
         .reader()

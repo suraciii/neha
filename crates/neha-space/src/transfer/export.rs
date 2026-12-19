@@ -923,22 +923,19 @@ fn resolve_export_meta(
             "source meta.min_reader_version {min_reader_version} is outside 0..={SCHEMA_VERSION}"
         )));
     }
-    let current_manifest: i64 = crate::projection::HOT_STATE_MANIFEST_VERSION
-        .parse()
-        .expect("the hot-state manifest version is decimal");
     let hot_state_manifest_version = match raw.hot_state_manifest_version.as_deref() {
         Some(value) => {
-            let parsed: i64 = value.parse().map_err(|_| {
-                TransferError::source(format!(
-                    "source meta.hot_state_manifest_version is not an integer: {value:?}"
-                ))
-            })?;
-            if parsed < 0 || parsed > current_manifest {
+            if value.parse::<i64>().is_err() {
                 return Err(TransferError::source(format!(
-                    "source meta.hot_state_manifest_version {parsed} is outside 0..={current_manifest}"
+                    "source meta.hot_state_manifest_version is not an integer: {value:?}"
                 )));
             }
-            value.to_owned()
+            if !crate::projection::manifest_version_compatible(Some(value)) {
+                return Err(TransferError::source(format!(
+                    "source meta.hot_state_manifest_version {value:?} is not supported by this build"
+                )));
+            }
+            crate::projection::HOT_STATE_MANIFEST_VERSION.to_owned()
         }
         None if last_seq == 0 => crate::projection::HOT_STATE_MANIFEST_VERSION.to_owned(),
         None => {
@@ -3873,6 +3870,56 @@ mod tests {
         pool.close().await;
         assert!(!out.exists());
         assert_no_export_leftovers(out_dir.path());
+    }
+
+    #[test]
+    fn export_manifest_reads_compatible_versions_and_writes_frozen_32() {
+        let space_id = Id::new();
+        let meta = SpaceExportMeta {
+            space_id,
+            name: "Source Space".to_owned(),
+            address: "source".to_owned(),
+            schema_version: SCHEMA_VERSION,
+            host_schema_version: 17,
+        };
+        let raw = |manifest: Option<&str>| RawSourceMeta {
+            schema_version: SCHEMA_VERSION,
+            space_scope: Some(space_id.to_string()),
+            last_seq: Some("7".to_owned()),
+            floor_seq: Some("0".to_owned()),
+            projection_seq: Some("7".to_owned()),
+            hot_state_manifest_version: manifest.map(str::to_owned),
+            max_authority_kind_version: Some(
+                crate::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
+            ),
+            used_bot_workspace_dirs: Some("[]".to_owned()),
+            min_reader_version: Some(SCHEMA_VERSION.to_string()),
+        };
+        for (input, expected) in [
+            (Some("32"), Some("32")),
+            (Some("33"), Some("32")),
+            (Some("31"), None),
+            (Some("032"), None),
+            (Some("+32"), None),
+            (Some("broken"), None),
+            (None, None),
+        ] {
+            let result = resolve_export_meta(&meta, raw(input));
+            match expected {
+                Some(version) => {
+                    let resolved = result
+                        .unwrap_or_else(|error| panic!("{input:?} must be readable: {error}"));
+                    assert_eq!(resolved.hot_state_manifest_version, version, "{input:?}");
+                }
+                None => {
+                    let error = result.expect_err(input.unwrap_or("missing"));
+                    assert!(
+                        matches!(error, TransferError::InvalidSource(_)),
+                        "{input:?}: unexpected error {error:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]

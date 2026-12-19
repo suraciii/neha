@@ -24,6 +24,10 @@ impl PostgresFixture {
         ContractStores {
             _directory: directory,
             store,
+            rebuild: super::RebuildMode::PostgresOffline {
+                pool: (**pool).clone(),
+                space_id,
+            },
         }
     }
 }
