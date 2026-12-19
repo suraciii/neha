@@ -37,10 +37,10 @@ pub use routes::{
     ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability,
     CreatedInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
     EmailChangeResponse, EnterDestination, EnterSpaceRequest, ExternalProviderView, HostMe,
-    IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse, LinkedIdentityView,
-    MailTestResponse, ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationView,
-    ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete, SpaceView,
-    SpacesResponse, UrlResponse,
+    IdentitiesResponse, ImportedSpace, InvitationsResponse, LinkedIdentityResponse,
+    LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
+    ReceivedSpaceInvitationView, ReceivedSpaceInvitationsResponse, SessionView,
+    SpaceInvitationComplete, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use store::{
     HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation, HostSpace,

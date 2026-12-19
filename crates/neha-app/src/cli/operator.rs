@@ -1,6 +1,7 @@
 //! Deployment Operators manage Accounts, Spaces, and Account invitations.
 
 use std::io::{BufRead as _, IsTerminal as _};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
@@ -32,7 +33,7 @@ pub(super) enum OperatorCommand {
     },
     /// List every deployment Space.
     Spaces,
-    /// Disable or restore a deployment Space.
+    /// Disable, restore, or import a deployment Space.
     Space {
         #[command(subcommand)]
         command: SpaceCommand,
@@ -515,6 +516,20 @@ pub(super) enum SpaceCommand {
         /// The Space identifier or address.
         space: String,
     },
+    /// Import a verified export archive as a new Space owned by --owner.
+    Import {
+        /// The exported `.tar.gz` archive.
+        file: PathBuf,
+        /// The deployment Account that becomes the new Space's Owner (id or email).
+        #[arg(long, value_name = "ACCOUNT")]
+        owner: String,
+        /// The new Space's name; leave it out to name it "Imported Space".
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// The address prefix; leave it out to let the deployment choose.
+        #[arg(long, value_name = "SLUG")]
+        address: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -690,19 +705,42 @@ async fn spaces(credential: HostCredential) -> Result<()> {
 }
 
 async fn space(credential: HostCredential, command: SpaceCommand) -> Result<()> {
-    if let SpaceCommand::Restore { space } = command {
-        let id = space_target(&credential, &space).await?;
-        host::restore_deleted_space(&credential, &id).await?;
-        println!("Restored Space {id}. Old credentials remain invalid; open it normally to enter.");
-        return Ok(());
+    match command {
+        SpaceCommand::Import {
+            file,
+            owner,
+            name,
+            address,
+        } => {
+            import_space(
+                &credential,
+                &file,
+                &owner,
+                name.as_deref(),
+                address.as_deref(),
+            )
+            .await
+        }
+        SpaceCommand::Restore { space } => {
+            let id = space_target(&credential, &space).await?;
+            host::restore_deleted_space(&credential, &id).await?;
+            println!(
+                "Restored Space {id}. Old credentials remain invalid; open it normally to enter."
+            );
+            Ok(())
+        }
+        SpaceCommand::Disable { space } => change_space_state(&credential, &space, true).await,
+        SpaceCommand::Resume { space } => change_space_state(&credential, &space, false).await,
     }
-    let (target, disabled) = match command {
-        SpaceCommand::Disable { space } => (space, true),
-        SpaceCommand::Resume { space } => (space, false),
-        SpaceCommand::Restore { .. } => unreachable!("a restore was handled above"),
-    };
-    let id = space_target(&credential, &target).await?;
-    let space = host::set_space_disabled(&credential, &id, disabled).await?;
+}
+
+async fn change_space_state(
+    credential: &HostCredential,
+    target: &str,
+    disabled: bool,
+) -> Result<()> {
+    let id = space_target(credential, target).await?;
+    let space = host::set_space_disabled(credential, &id, disabled).await?;
     if disabled {
         println!(
             "Disabled Space {} ({}).",
@@ -717,6 +755,98 @@ async fn space(credential: HostCredential, command: SpaceCommand) -> Result<()> 
         );
     }
     Ok(())
+}
+
+/// Imports one export archive as a new Space owned by `--owner`.
+async fn import_space(
+    credential: &HostCredential,
+    file: &Path,
+    owner: &str,
+    name: Option<&str>,
+    address: Option<&str>,
+) -> Result<()> {
+    let owner_id = owner_account_id(credential, owner).await?;
+    let imported = host::admin_import_space(credential, file, &owner_id, name, address)
+        .await
+        .map_err(import_refusal)?;
+    println!(
+        "Imported Space {} ({}).",
+        escape_text(&imported.name),
+        imported.space_id
+    );
+    println!("Address: {}.", escape_text(&imported.address));
+    Ok(())
+}
+
+/// Resolves `--owner` to one deployment Account id by id, username, or email.
+async fn owner_account_id(credential: &HostCredential, target: &str) -> Result<String> {
+    let target = target.trim();
+    if target.is_empty() {
+        bail!("--owner names a deployment Account id or email");
+    }
+    let accounts = host::admin_accounts(credential).await?;
+    select_owner_account(&accounts, target)
+}
+
+/// Picks the one deployment Account `target` names, or refuses clearly.
+fn select_owner_account(accounts: &[host::AdminAccountView], target: &str) -> Result<String> {
+    if let Ok(id) = target.parse::<Id>()
+        && let Some(account) = accounts.iter().find(|account| account.account.id == id)
+    {
+        return Ok(account.account.id.to_string());
+    }
+    let matches: Vec<_> = accounts
+        .iter()
+        .filter(|account| {
+            host::identifier(&account.account).eq_ignore_ascii_case(target)
+                || account
+                    .account
+                    .email
+                    .as_deref()
+                    .is_some_and(|email| email.eq_ignore_ascii_case(target))
+                || account
+                    .account
+                    .username
+                    .as_deref()
+                    .is_some_and(|username| username.eq_ignore_ascii_case(target))
+        })
+        .collect();
+    match matches.as_slice() {
+        [account] => Ok(account.account.id.to_string()),
+        [] => bail!("no deployment Account matches {target}; pass an Account id or email"),
+        _ => bail!("more than one deployment Account matches {target}; pass the Account id"),
+    }
+}
+
+/// Adds the likely cause to a refused Space import.
+fn import_refusal(error: anyhow::Error) -> anyhow::Error {
+    let Some(refusal) = error.downcast_ref::<host::HostRefusal>() else {
+        return error;
+    };
+    match refusal.status() {
+        reqwest::StatusCode::BAD_REQUEST => error.context(
+            "check that --owner names an active deployment Account, --name and --address are valid, and the archive is a complete `neha-space-export/1` export",
+        ),
+        reqwest::StatusCode::UNAUTHORIZED => error.context(
+            "the saved deployment session is no longer valid; run `neha login --url <root>` again",
+        ),
+        reqwest::StatusCode::FORBIDDEN => error.context(
+            "importing a Space needs an Operator Account, and the request must come from the deployment's own origin",
+        ),
+        reqwest::StatusCode::NOT_FOUND => {
+            error.context("the deployment or the owner Account was not found; check --owner")
+        }
+        reqwest::StatusCode::CONFLICT => error.context(
+            "that Space address is already in use, or this deployment hosts only one Space; pass a different --address or import into a multi-Space deployment",
+        ),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
+            error.context("the archive is larger than this deployment accepts")
+        }
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR => error.context(
+            "the deployment could not finish the import; check its Space list before retrying",
+        ),
+        _ => error,
+    }
 }
 
 async fn space_target(credential: &HostCredential, target: &str) -> Result<String> {
@@ -2275,9 +2405,10 @@ mod tests {
         OperatorComputeCommand, OperatorMailCommand, OperatorOAuthClientCommand,
         OperatorPluginsCommand, PluginSettingsUpdate, PublicDirectoryFlag, SpaceCommand,
         apply_plugin_settings_update, build_oauth_client_input, client_secret_line,
-        credit_grant_row, find_oauth_client, hosted_compute_text, invitation_status,
-        invitation_token, normalized_client_url, oauth_client_lines, oauth_secret_choice,
-        operator_usage_text, parse_bool_flag, plugin_settings_lines,
+        credit_grant_row, find_oauth_client, hosted_compute_text, import_refusal,
+        invitation_status, invitation_token, normalized_client_url, oauth_client_lines,
+        oauth_secret_choice, operator_usage_text, parse_bool_flag, plugin_settings_lines,
+        select_owner_account,
     };
     use crate::cli::usage::UsageKind;
     use crate::cli::{Cli, Top};
@@ -3650,5 +3781,186 @@ mod tests {
         let mut operator = member;
         operator.is_operator = true;
         super::ensure_operator(&operator).unwrap();
+    }
+
+    #[test]
+    fn operator_space_import_parses_archive_owner_and_options() {
+        let Top::Operator {
+            command:
+                OperatorCommand::Space {
+                    command:
+                        SpaceCommand::Import {
+                            file,
+                            owner,
+                            name,
+                            address,
+                        },
+                },
+        } = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "space",
+            "import",
+            "export.tar.gz",
+            "--owner",
+            "ada@example.test",
+            "--name",
+            "Work",
+            "--address",
+            "work",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("`neha operator space import` is the Import command");
+        };
+        assert_eq!(file, std::path::PathBuf::from("export.tar.gz"));
+        assert_eq!(owner, "ada@example.test");
+        assert_eq!(name.as_deref(), Some("Work"));
+        assert_eq!(address.as_deref(), Some("work"));
+
+        let Top::Operator {
+            command:
+                OperatorCommand::Space {
+                    command:
+                        SpaceCommand::Import {
+                            file,
+                            owner,
+                            name,
+                            address,
+                        },
+                },
+        } = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "space",
+            "import",
+            "export.tar.gz",
+            "--owner",
+            "01890a5d-ac96-774b-bcce-b302099a805d",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("`neha operator space import` accepts only --owner");
+        };
+        assert_eq!(file, std::path::PathBuf::from("export.tar.gz"));
+        assert_eq!(owner, "01890a5d-ac96-774b-bcce-b302099a805d");
+        assert_eq!(name, None);
+        assert_eq!(address, None);
+
+        assert!(
+            Cli::try_parse_from(["neha", "operator", "space", "import", "export.tar.gz"]).is_err()
+        );
+    }
+
+    fn admin_account(
+        id: Id,
+        email: Option<&str>,
+        username: Option<&str>,
+    ) -> crate::host::AdminAccountView {
+        crate::host::AdminAccountView {
+            account: neha_host::HostAccount {
+                id,
+                email: email.map(str::to_owned),
+                username: username.map(str::to_owned),
+                email_verified: true,
+                display_name: "Account".to_owned(),
+                is_operator: false,
+                space_quota: 0,
+                status: "active".to_owned(),
+                created_at: 0,
+            },
+            has_authenticator: false,
+        }
+    }
+
+    #[test]
+    fn owner_selection_accepts_one_id_email_or_username_and_refuses_ambiguity() {
+        let owner = Id::new();
+        let accounts = vec![
+            admin_account(owner, Some("ada@example.test"), None),
+            admin_account(Id::new(), None, Some("grace")),
+        ];
+        assert_eq!(
+            select_owner_account(&accounts, &owner.to_string()).unwrap(),
+            owner.to_string()
+        );
+        assert_eq!(
+            select_owner_account(&accounts, "ADA@EXAMPLE.TEST").unwrap(),
+            owner.to_string()
+        );
+        assert_eq!(
+            select_owner_account(&accounts, "GRACE").unwrap(),
+            accounts[1].account.id.to_string()
+        );
+
+        let missing = select_owner_account(&accounts, "nobody@example.test").unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .contains("no deployment Account matches")
+        );
+
+        // A second account with the same identifier is refused, not guessed.
+        let mut duplicated = accounts.clone();
+        duplicated.push(admin_account(Id::new(), Some("ada@example.test"), None));
+        let ambiguous = select_owner_account(&duplicated, "ada@example.test").unwrap_err();
+        assert!(
+            ambiguous
+                .to_string()
+                .contains("more than one deployment Account"),
+            "{ambiguous}"
+        );
+    }
+
+    #[test]
+    fn import_refusal_names_the_likely_cause_and_keeps_the_deployment_sentence() {
+        use crate::host::HostRefusal;
+        use reqwest::StatusCode;
+
+        let explained = |status: StatusCode, code: &str| {
+            format!(
+                "{:#}",
+                import_refusal(anyhow::Error::new(HostRefusal::for_test_code(
+                    status,
+                    code,
+                    "the deployment explains itself",
+                )))
+            )
+        };
+        let invalid = explained(StatusCode::BAD_REQUEST, "invalid_argument");
+        assert!(
+            invalid.contains("--owner") && invalid.contains("--address"),
+            "{invalid}"
+        );
+        let unauthorized = explained(StatusCode::UNAUTHORIZED, "unauthorized");
+        assert!(unauthorized.contains("no longer valid"), "{unauthorized}");
+        let forbidden = explained(StatusCode::FORBIDDEN, "forbidden");
+        assert!(forbidden.contains("Operator"), "{forbidden}");
+        let missing = explained(StatusCode::NOT_FOUND, "not_found");
+        assert!(missing.contains("--owner"), "{missing}");
+        let conflict = explained(StatusCode::CONFLICT, "address_taken");
+        assert!(
+            conflict.contains("already in use") && conflict.contains("--address"),
+            "{conflict}"
+        );
+        assert!(
+            conflict.contains("the deployment explains itself"),
+            "{conflict}"
+        );
+        let too_large = explained(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+        assert!(too_large.contains("larger"), "{too_large}");
+        let failed = explained(StatusCode::INTERNAL_SERVER_ERROR, "import_failed");
+        assert!(
+            failed.contains("could not finish the import") && failed.contains("Space list"),
+            "{failed}"
+        );
+        // An unlisted status keeps only the deployment's own refusal.
+        let unknown = explained(StatusCode::IM_A_TEAPOT, "teapot");
+        assert!(
+            unknown.contains("the deployment refused (teapot): the deployment explains itself"),
+            "{unknown}"
+        );
     }
 }

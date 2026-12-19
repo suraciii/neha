@@ -30,6 +30,7 @@ mod local_stop;
 
 mod processes;
 mod questions;
+mod space_export;
 mod spaces;
 mod standing_work;
 mod subagents;

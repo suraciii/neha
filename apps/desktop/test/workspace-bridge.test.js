@@ -1054,3 +1054,171 @@ test("Save As stops before replacing the target when the Space changes mid-downl
   assert.equal(fs.existsSync(target), false);
   assert.deepEqual(fs.readdirSync(savedDir), [], "no temporary file is left behind");
 });
+
+test("Space export saves the verified archive where the User chooses", async (t) => {
+  const main = loadBridge(t);
+  const save = registered(main, "saveSpaceExportAs");
+  let fetched = null;
+  const session = {
+    fetch: async (url, init) => {
+      fetched = { url: String(url), init };
+      return new Response("archive bytes", {
+        status: 200,
+        headers: { "content-type": "application/gzip" },
+      });
+    },
+  };
+  const acme = spaceSender(main, ACME, ACME, session);
+  activate(main, ACME);
+  const savedDir = path.join(main.home, "exports");
+  fs.mkdirSync(savedDir, { recursive: true });
+  const target = path.join(savedDir, "neha-space-export.tar.gz");
+
+  // Cancelling the dialog downloads nothing and writes nothing.
+  main.setSaveDialogResult({ canceled: true });
+  assert.deepEqual(plain(await save(eventOf(acme), "")), { ok: true, canceled: true });
+  assert.equal(main.saveDialogs.at(-1).options.defaultPath, "neha-space-export.tar.gz");
+  assert.deepEqual(main.saveDialogs.at(-1).options.filters, [
+    { name: "Neha Space export", extensions: ["tar.gz"] },
+  ]);
+  assert.equal(fetched, null);
+
+  // A custom name stays one safe file name and gains the archive suffix.
+  main.setSaveDialogResult({ canceled: true });
+  await save(eventOf(acme), "../../notes");
+  assert.equal(main.saveDialogs.at(-1).options.defaultPath, ".._.._notes.tar.gz");
+
+  // Success streams from this Space's own export route with this page's
+  // session, writes the whole archive, and reports the chosen path.
+  main.setSaveDialogResult({ canceled: false, filePath: target });
+  assert.deepEqual(plain(await save(eventOf(acme), "neha-space-export.tar.gz")), {
+    ok: true,
+    path: target,
+  });
+  assert.equal(fs.readFileSync(target, "utf8"), "archive bytes");
+  assert.deepEqual(fs.readdirSync(savedDir), ["neha-space-export.tar.gz"]);
+  assert.equal(fetched.url, `${ACME}/api/space/export`);
+  assert.equal(fetched.init.redirect, "error");
+  assert.equal(fetched.init.headers.accept, "application/gzip");
+
+  // A refused export leaves the chosen target untouched and no temp file.
+  session.fetch = async () => new Response('{"code":"forbidden"}', { status: 403 });
+  fs.writeFileSync(target, "keep");
+  const refused = await save(eventOf(acme), "neha-space-export.tar.gz");
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, "The Space data could not be exported.");
+  assert.equal(fs.readFileSync(target, "utf8"), "keep");
+  assert.deepEqual(fs.readdirSync(savedDir), ["neha-space-export.tar.gz"]);
+
+  // An unwritable target reports a gentle failure and leaves no temp file.
+  main.setSaveDialogResult({
+    canceled: false,
+    filePath: path.join(main.home, "not-there", "neha-space-export.tar.gz"),
+  });
+  session.fetch = async () => download("archive bytes");
+  const unwritable = await save(eventOf(acme), "");
+  assert.equal(unwritable.ok, false);
+  assert.equal(fs.existsSync(path.join(main.home, "not-there")), false);
+});
+
+test("Space export allows one save at a time and drops a stale page", async (t) => {
+  const main = loadBridge(t);
+  const save = registered(main, "saveSpaceExportAs");
+  const savedDir = path.join(main.home, "exports");
+  fs.mkdirSync(savedDir, { recursive: true });
+  const session = { fetch: async () => download("archive bytes") };
+  const acme = spaceSender(main, ACME, ACME, session);
+  const studio = spaceSender(main, STUDIO, STUDIO, session);
+  activate(main, ACME);
+
+  // One dialog at a time.
+  let opened;
+  let release;
+  const opening = new Promise((resolve) => {
+    opened = resolve;
+  });
+  main.setSaveDialogResult(
+    () =>
+      new Promise((resolve) => {
+        opened();
+        release = () => resolve({ canceled: false, filePath: path.join(savedDir, "one.tar.gz") });
+      }),
+  );
+  const first = save(eventOf(acme), "");
+  await opening;
+  const dialogsBefore = main.saveDialogs.length;
+  const second = await save(eventOf(acme), "");
+  assert.equal(second.ok, false);
+  assert.match(second.error, /already in progress/i);
+  assert.equal(main.saveDialogs.length, dialogsBefore, "the concurrent request opens no dialog");
+  release();
+  assert.deepEqual(plain(await first), {
+    ok: true,
+    path: path.join(savedDir, "one.tar.gz"),
+  });
+
+  // A dialog that throws releases the lock for the next export.
+  main.setSaveDialogResult(() => {
+    throw new Error("dialog failed to open");
+  });
+  assert.equal((await save(eventOf(acme), "")).ok, false);
+
+  // A page hidden to the tray or Dock never opens a dialog.
+  activate(main, ACME);
+  main.setSaveDialogResult({ canceled: true });
+  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => false };
+  assert.equal((await save(eventOf(acme), "")).ok, false);
+  assert.equal(main.saveDialogs.length, dialogsBefore + 1, "the hidden window opened no dialog");
+
+  // Switching Space while the dialog is open downloads nothing.
+  main.context.mainWindow = { isDestroyed: () => false, isVisible: () => true };
+  const staleDir = path.join(main.home, "stale");
+  fs.mkdirSync(staleDir, { recursive: true });
+  main.setSaveDialogResult(async () => {
+    activate(main, STUDIO);
+    return { canceled: false, filePath: path.join(staleDir, "stale.tar.gz") };
+  });
+  const stale = await save(eventOf(acme), "");
+  assert.equal(stale.ok, false);
+  assert.equal(stale.error, "This page can no longer export this Space.");
+  assert.deepEqual(fs.readdirSync(staleDir), []);
+
+  // Switching Space mid-download removes the temporary file before rename.
+  activate(main, ACME);
+  let releaseDownload;
+  let started;
+  const downloadStarted = new Promise((resolve) => {
+    started = resolve;
+  });
+  session.fetch = async () => {
+    started();
+    return new Promise((resolve) => {
+      releaseDownload = () => resolve(download("archive bytes"));
+    });
+  };
+  const target = path.join(staleDir, "mid.tar.gz");
+  main.setSaveDialogResult({ canceled: false, filePath: target });
+  const pending = save(eventOf(acme), "");
+  await downloadStarted;
+  activate(main, STUDIO);
+  releaseDownload();
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "This page can no longer export this Space.");
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(fs.readdirSync(staleDir), [], "no temporary file is left behind");
+
+  // A subframe, an inactive Space, and a trusted page are refused.
+  activate(main, ACME);
+  main.setSaveDialogResult({ canceled: true });
+  const dialogsBeforeRefusal = main.saveDialogs.length;
+  const subframe = { ...acme.mainFrame, routingId: acme.mainFrame.routingId + 1 };
+  assert.equal((await save(eventOf(acme, subframe), "")).ok, false);
+  assert.equal((await save(eventOf(studio), "")).ok, false);
+  assert.equal(
+    (await save({ sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } }, ""))
+      .ok,
+    false,
+  );
+  assert.equal(main.saveDialogs.length, dialogsBeforeRefusal);
+});

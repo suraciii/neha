@@ -196,6 +196,14 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         typeof fileId === "string" ? fileId : "",
         typeof fileName === "string" ? fileName : "",
       ),
+    // Exports this Space's data and Files to a portable archive the User
+    // chooses. The main process downloads it with this page's session from
+    // the Space's own origin.
+    saveSpaceExportAs: (fileName) =>
+      ipcRenderer.invoke(
+        CHANNELS.saveSpaceExportAs,
+        typeof fileName === "string" ? fileName : "",
+      ),
     onLocalComputerCode: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on(CHANNELS.localComputerCode, listener);

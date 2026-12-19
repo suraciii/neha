@@ -56,6 +56,7 @@ const CHANNELS = Object.freeze({
   verifyDroppedFolder: "desktop:verify-dropped-folder",
   openSpaceFile: "desktop:open-space-file",
   saveSpaceFileAs: "desktop:save-space-file-as",
+  saveSpaceExportAs: "desktop:save-space-export-as",
   // A Space page's native notification and the shell's open request back.
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",

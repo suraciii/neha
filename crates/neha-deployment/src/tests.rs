@@ -37,6 +37,7 @@ mod dual_origin;
 mod email_change;
 mod external;
 mod identity;
+mod import_export;
 mod invitations;
 mod landing;
 mod mail_smtp;

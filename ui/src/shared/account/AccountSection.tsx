@@ -12,7 +12,7 @@ import {
   type User,
 } from "@/shared/api";
 import { createResendCooldown } from "@/shared/authentication";
-import { spacePageBridge } from "@/shared/desktop";
+import { saveSpaceExportAsInDesktop, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
@@ -211,6 +211,36 @@ export default function AccountSection(props: {
       return openShortcutLayer({ id: "phone-connect", close: closePhone });
     },
   );
+  // The export runs in the desktop shell against this page's own session. A
+  // browser and an older shell have no bridge method, so the action stays
+  // hidden there and on Hosted deployments.
+  const [exportBusy, setExportBusy] = createSignal(false);
+  const [exportStatus, setExportStatus] = createSignal<string | null>(null);
+  const [exportError, setExportError] = createSignal<string | null>(null);
+  const canExportLocalData = () =>
+    isLocalDeployment(props.deployment) &&
+    typeof spacePageBridge()?.saveSpaceExportAs === "function";
+  async function exportLocalData(): Promise<void> {
+    if (exportBusy()) return;
+    setExportBusy(true);
+    setExportStatus(null);
+    setExportError(null);
+    try {
+      const answer = await saveSpaceExportAsInDesktop();
+      if (answer.canceled) return;
+      if (!answer.ok) {
+        setExportError(t("settings.account.exportData.failed"));
+        return;
+      }
+      setExportStatus(
+        answer.path
+          ? t("settings.account.exportData.donePath", { path: answer.path })
+          : t("settings.account.exportData.done"),
+      );
+    } finally {
+      setExportBusy(false);
+    }
+  }
   const [localHostIdentity, setLocalHostIdentity] = createSignal<HostMe | null>(null);
   const hostIdentity = () =>
     props.hostIdentity !== undefined ? props.hostIdentity : localHostIdentity();
@@ -689,6 +719,25 @@ export default function AccountSection(props: {
         }
       />
       <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
+      <Show when={canExportLocalData()}>
+        <div class="row">
+          <span class="row__text">
+            <span class="row__name">{t("settings.account.exportData.label")}</span>
+            <span class="row__meta">{t("settings.account.exportData.hint")}</span>
+          </span>
+          <Button variant="quiet" disabled={exportBusy()} onClick={() => void exportLocalData()}>
+            {exportBusy() ? t("common.working") : t("settings.account.exportData.action")}
+          </Button>
+        </div>
+        <Show when={exportStatus()}>
+          <p class="panel__note" role="status">
+            {exportStatus()}
+          </p>
+        </Show>
+        <Show when={exportError()}>
+          <Banner tone="error">{exportError()}</Banner>
+        </Show>
+      </Show>
     </section>
   );
 

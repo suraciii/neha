@@ -51,6 +51,7 @@ const CHANNELS = Object.freeze({
   verifyDroppedFolder: "desktop:verify-dropped-folder",
   openSpaceFile: "desktop:open-space-file",
   saveSpaceFileAs: "desktop:save-space-file-as",
+  saveSpaceExportAs: "desktop:save-space-export-as",
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
   spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
@@ -247,6 +248,14 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.invoke(
         CHANNELS.saveSpaceFileAs,
         typeof fileId === "string" ? fileId : "",
+        typeof fileName === "string" ? fileName : "",
+      ),
+    // Exports this Space's data and Files to a portable archive the User
+    // chooses. The main process downloads it with this page's session from
+    // the Space's own origin.
+    saveSpaceExportAs: (fileName) =>
+      ipcRenderer.invoke(
+        CHANNELS.saveSpaceExportAs,
         typeof fileName === "string" ? fileName : "",
       ),
     onLocalComputerCode: (callback) => {

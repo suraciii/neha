@@ -13,6 +13,7 @@ mod lifecycle;
 pub(crate) use lifecycle::ClusterRejoin;
 mod membership;
 mod placement;
+mod space_import;
 mod space_routes;
 mod spaces;
 

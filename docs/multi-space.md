@@ -700,6 +700,72 @@ CLI saves the Host Session and selects the invited Space.
 For a scripted Hosted setup or invitation, pass the two identities separately:
 `neha join '<link>' --email owner@example.com --name 'Hosted Owner'`.
 
+## Exporting and importing a Space
+
+A single Space can move between deployments as a verified archive. This carries
+the Space's business record and the Files and installed Plugin archives those
+rows reference; it never carries signing keys, Provider or MCP credentials,
+Vault values, Channel credentials, Host Sessions, or password hashes. Local
+Computer Workspaces, derived caches, staging bytes, and archived Workspaces are
+left behind as well.
+
+The archive format is `neha-space-export/1`: a gzip-compressed tar stream with
+one JSONL entry per whitelisted business table, content-addressed File and
+Plugin blobs, and a trailing manifest that records each entry's SHA-256 and
+size. Export validates every referenced blob, and import rejects a truncated,
+tampered, reordered, or path-escaping archive before it is visible.
+
+On a Local deployment, export from the desktop app's Local Settings under
+**Devices & security** (a multi-member Local Space calls it **Account &
+security**) with the quiet **Export local data** button. The desktop app asks
+where to save the archive, proposes `neha-space-export.tar.gz`, streams the
+Space's own export route into a temporary file, and reports the chosen path. A
+browser or a Hosted Space shows no such button. The same export is available
+offline with:
+
+```bash
+neha space export --to /path/neha-space-export.tar.gz \
+  [--space <space-id>] [--data <deployment-root>]
+```
+
+`--data` defaults to `NEHA_HOME`. A Local deployment root holds `spaces/<id>/`
+for each Space; a single Space is chosen automatically, while several Spaces
+need `--space <id>`. A legacy single-Space root with `db/neha.sqlite3` directly
+under it also works. Stop the Space before running the CLI export; a running
+Space is refused with a clear message, while the desktop button and the
+Space's HTTP export use a read-only database snapshot beside the running
+Space. The CLI's stopped-Space check runs before the snapshot; if a Space
+starts between that check and the read, the snapshot still reads one
+consistent point in time, so the race cannot corrupt the archive.
+
+An Operator imports an archive as a brand-new Space owned by one deployment
+Account (never as a merge into an existing Space):
+
+```bash
+neha operator space import /path/neha-space-export.tar.gz \
+  --owner <account-id-or-email> [--name <name>] [--address <slug>]
+```
+
+`--owner` names an existing deployment Account by id, username, or email. When
+`--name` is omitted the new Space is named **Imported Space**; when `--address`
+is omitted the deployment suggests a free address from that name. The import
+assigns a new Space id, records the owner's Membership, and keeps the
+Space's historical Messages, Pages, Boards, Memories, and Plugin metadata
+readable under the new id. Historical members other than the source Owner are
+kept only as read-only authors of past Messages and Boards; they receive no
+login, no Membership, and no identity on the target deployment. Every imported
+Standing Work starts paused. Source Computers and their grants are not kept:
+on a Hosted target the Owner gets the default Hosted Computer and imported Bots
+are rebound to it; on a Local target Bots are rebound to the Local default
+Computer. Provider keys, Vault values, MCP credentials, and SSH credentials
+must be entered again on the target Space.
+
+The target must be able to hold more than one Space; a single-Space deployment
+refuses the import with a conflict and explains why. An import that fails at
+any point removes the new Space's rows, its Home directory, and any uploaded
+blobs, so no partial Space appears. The command prints only the new Space's
+name, id, and address.
+
 ## Backing up and restoring a deployment
 
 An Operator stops the deployment, then runs
@@ -838,8 +904,8 @@ invitations and creates or revokes one.
 
 The commands are also available as `neha operator admission`, `neha operator accounts`,
 `neha operator account disable|resume`, `neha operator spaces`,
-`neha operator space disable|resume`, `neha operator space restore`, and
-`neha operator address release`.
+`neha operator space disable|resume`, `neha operator space restore`,
+`neha operator space import`, and `neha operator address release`.
 
 ## What is not here yet
 

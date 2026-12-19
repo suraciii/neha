@@ -109,6 +109,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "pickLocalFolder",
     "resolveDroppedFolderPath",
     "retryLocalComputer",
+    "saveSpaceExportAs",
     "saveSpaceFileAs",
     "setLocale",
     "setTimeZone",
@@ -200,6 +201,7 @@ test("a trusted page keeps the list bridge", () => {
     "resolveDroppedFolderPath",
     "openSpaceFile",
     "saveSpaceFileAs",
+    "saveSpaceExportAs",
   ]) {
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }
@@ -266,9 +268,12 @@ test("a Space page opens its Workspace and Files only through the narrow bridge"
   assert.equal(await bridge.resolveDroppedFolderPath({ path: "" }), null);
   assert.deepEqual(await bridge.openSpaceFile(id, "Report.pdf"), { ok: true });
   assert.deepEqual(await bridge.saveSpaceFileAs(id, "Report.pdf"), { ok: true });
+  assert.deepEqual(await bridge.saveSpaceExportAs(), { ok: true });
+  assert.deepEqual(await bridge.saveSpaceExportAs("neha-space-export.tar.gz"), { ok: true });
   // A non-string argument cannot smuggle another shape across the bridge.
   await bridge.openSpaceFile(123, null);
   await bridge.saveSpaceFileAs({}, ["Report.pdf"]);
+  await bridge.saveSpaceExportAs({}, ["other.tar.gz"]);
   assert.deepEqual(
     JSON.parse(JSON.stringify(page.calls)),
     [
@@ -277,8 +282,11 @@ test("a Space page opens its Workspace and Files only through the narrow bridge"
       ["desktop:verify-dropped-folder", "/projects/dropped"],
       ["desktop:open-space-file", id, "Report.pdf"],
       ["desktop:save-space-file-as", id, "Report.pdf"],
+      ["desktop:save-space-export-as", ""],
+      ["desktop:save-space-export-as", "neha-space-export.tar.gz"],
       ["desktop:open-space-file", "", ""],
       ["desktop:save-space-file-as", "", ""],
+      ["desktop:save-space-export-as", ""],
     ],
   );
 

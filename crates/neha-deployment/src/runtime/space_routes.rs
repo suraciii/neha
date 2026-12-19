@@ -55,6 +55,10 @@ pub(crate) fn router(hosting: Arc<DeploymentRuntime>) -> Router {
         .route("/api/host/admin/spaces/{id}", patch(set_space_disabled))
         .route("/api/host/admin/spaces/{id}/restore", post(restore_space))
         .route(
+            "/api/host/admin/spaces/import",
+            post(super::space_import::import_space),
+        )
+        .route(
             "/api/host/admin/spaces/release-address",
             post(release_address),
         )

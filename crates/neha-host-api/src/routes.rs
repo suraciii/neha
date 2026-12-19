@@ -312,6 +312,17 @@ pub struct CreatedSpaceResponse {
     pub space: HostSpace,
 }
 
+/// The answer that imports one portable Space archive into a fresh Space.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedSpace {
+    /// The new Space's identifier.
+    pub space_id: Id,
+    /// The new Space's readable subdomain prefix.
+    pub address: String,
+    /// The new Space's readable name.
+    pub name: String,
+}
+
 /// One Space row in the Operator's Space list.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]

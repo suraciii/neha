@@ -6,6 +6,7 @@
 - `deployment-restore`: Restoring a verified snapshot, invalidating Sessions/Vault-issued tokens, requiring Local Computers to re-pair, and preserving the prior directory as `<data>.before-restore-<UTC>` under `--force`.
 - `offline-account-recovery`: Resetting a locked-out Account's password (`--password-stdin` or hidden terminal prompt) or removing its Authenticator while the deployment is stopped.
 - `device-connect-cli`: Signing in a remote CLI (`neha login --device-code`) or connecting a phone browser (`neha connect-qr [--watch]`).
+- `space-export-import`: Exporting one Local Space's whitelisted business data, Files, and Plugin archives into a verified `.tar.gz` (`neha space export --to <path> [--space <id>] [--data <root>]`, or the desktop Local Settings **Export local data** button) and importing it as a new Space owned by one Account on another deployment (`neha operator space import <archive> --owner <account> [--name <name>] [--address <slug>]`), with secrets/password hashes/sessions stripped, source members read-only, Standing Work paused, Computers rebound, and failures rolled back.
 
 ## How to get to it (user POV)
 
@@ -15,6 +16,8 @@
   - `neha deployment restore --from <snapshot> --data <dir> [--force]`
   - `neha deployment reset-password --account <user-or-email> [--data <dir>] [--password-stdin]`
   - `neha deployment reset-authenticator --account <user-or-email> [--data <dir>]`
+  - `neha space export --to <archive.tar.gz> [--space <id>] [--data <dir>]` (Space stopped; refuses a running Space)
+  - `neha operator space import <archive.tar.gz> --owner <account-id-or-email> [--name <name>] [--address <slug>]` (Operator sign-in; target must allow another Space)
 - Interactive remote auth uses `neha login --device-code` and `neha connect-qr [--watch]` (requires external HTTPS origin or Remote Access enabled).
 
 ## Driving it with control-neha
@@ -42,3 +45,5 @@ Observed success: `proof.json` reports `checks.deployment_backup.exitCode === 0`
 - `neha deployment backup` and `restore` require the deployment to be stopped (unless `--allow-running` skips `*.pid`/`*.sock`); `control-neha.mjs smoke` stops `neha serve` cleanly before backing up.
 - `restore --force` writes a sibling `<home>.before-restore-<UTC>` directory next to `NEHA_HOME`; `control-neha.mjs teardown` cleans those siblings automatically when removing disposable homes.
 - `neha deployment reset-password` never accepts a password on the command line (enforced by `cli_exposes_no_raw_secret_value_flags`); use `--password-stdin` in automation.
+- `neha space export` finds the Space under `--data`/`NEHA_HOME`; modern Local roots hold `spaces/<id>/`, a legacy single-Space root holds `db/neha.sqlite3`. Several Spaces require `--space <id>`. A running Space is refused; use the desktop **Export local data** button or the Space HTTP export while it runs. The stopped-Space lock check runs before the read-only snapshot; a Space starting in that window still leaves a consistent point-in-time snapshot, so the race is harmless.
+- `neha operator space import` resolves `--owner` by Host Account id, email, or username; omitted `--name`/`--address` query parameters are not sent (the deployment names the Space **Imported Space** and suggests a free address). A single-Space deployment answers `409` and refuses to create a second Space. Provider/Vault/MCP/SSH secrets and password hashes do not travel in the archive and must be re-entered or reset on the target.
