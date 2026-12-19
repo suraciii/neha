@@ -1337,14 +1337,17 @@ pub struct RunRecorder<'a> {
     /// Task Thread read are a trusted circle and never set it. A resumed Run
     /// rebuilds this flag from its recorded Actions, deliveries, and detail
     /// reads, so a restart cannot launder a tainted Run. Silent compaction
-    /// Note flush and durable Space writes respect it; Local mutations and
-    /// Computer MCP gates read [`Self::external_taint`] instead.
+    /// Note flush and durable Space writes respect it; Auto review and the
+    /// Standard Automation and routine Space management gates read
+    /// [`Self::external_taint`].
     pub tainted: bool,
-    /// Whether the Run already read content from outside its Computer: a
-    /// Space MCP answer, an open-web read, a Library Page, another Computer,
-    /// a Watcher or ProcessEvent input, or a Subagent that read one. This is
-    /// the narrower level the Local mutation and Computer MCP gates read; it
-    /// is persisted on `RunFinished.external_taint`.
+    /// Whether the Run already read content from outside the Space's own
+    /// machines: a Space MCP answer, an open-web read, a Library Page, an
+    /// `externalRead` script, an SSH Computer, a Watcher or ProcessEvent
+    /// input, or a Subagent that read one. Own Hosted or Local Computers never
+    /// make each other external. This level guides Auto review and the
+    /// Standard Automation and routine Space management gates; it is
+    /// persisted on `RunFinished.external_taint`.
     pub external_taint: bool,
     /// The system Message this Run sends, and whether a compaction asked the
     /// next request to carry a rebuilt one.
@@ -1653,18 +1656,10 @@ async fn approve_mcp(
     recorder.ensure_trusted_mcp_servers();
     let server_trusted = read_only && recorder.trusted_mcp.is_trusted(tool.server);
     // Minimal prompts skips a routine call only in an attended private Chat
-    // where a person is watching. A Group or unattended Run keeps its first
-    // call card. A tainted Run keeps every first write that no lasting answer
-    // covers, whatever the mode: injected text must not reach a new Server
-    // silently.
+    // where a person is watching and the User wrote no Ask rule or outgoing
+    // draft. A Group or unattended Run keeps its first-call card.
     let mode_skips = never_ask && ask_rule.is_none() && may_skip;
-    let tainted_write = recorder.tainted && !read_only && !trusted && ask_rule.is_none();
-    // Only the place Minimal prompts already skips routine calls hands a
-    // tainted first write to a reviewer. A Group or unattended Run must keep
-    // its human card: a configured review Model must never turn the mandatory
-    // first-call confirmation into an automatic allow.
-    let tainted_review = mode_skips && tainted_write;
-    let mut allowed = if mode_skips && !tainted_write {
+    let mut allowed = if mode_skips {
         true
     } else if read_only {
         // A read-only call asks nothing unless the User tightened its tool.
@@ -1683,30 +1678,25 @@ async fn approve_mcp(
     let mut review_reason = None;
     let mut review_card = false;
     let would_ask = !allowed;
+    // A tainted Run's first read from a new Server is review-only under Auto:
+    // Standard runs reads directly, so no model or Error falls back to Allow.
     let tainted_untrusted = recorder.tainted && !trusted;
     // An Ask rule the User wrote stays their decision: neither a routine
     // review nor a tainted Run's review may answer it.
     let review_due = !outgoing_declared
-        && (approval_mode == neha::record::ApprovalMode::Auto || tainted_review)
+        && approval_mode == neha::record::ApprovalMode::Auto
         && ask_rule.is_none()
         && !server_trusted
         && (would_ask || tainted_untrusted);
     if review_due {
-        // Auto keeps the Standard rules until a review says one routine write
-        // serves the request; without a usable review Model it is Standard.
-        // Minimal prompts hands only a tainted first write to a configured
-        // reviewer: every other skip stays a skip.
         let deps = recorder.log.deps;
-        let target = if approval_mode == neha::record::ApprovalMode::Auto {
+        let target =
             match crate::run::auto_review::effective_gate(Some(deps), recorder.log.acting).await {
                 ApprovalGate::Auto(target) => Some(target),
                 _ => None,
-            }
-        } else {
-            crate::run::auto_review::review_target(Some(deps), recorder.log.acting)
-                .await
-                .map(Box::new)
-        };
+            };
+        // Standard would run this call; only external taint raised the review.
+        let review_only = !would_ask;
         if let Some(target) = target {
             let decision = crate::run::auto_review::review_call(
                 deps,
@@ -1719,43 +1709,47 @@ async fn approve_mcp(
                 &call.arguments,
             )
             .await?;
-            if decision.allows() {
-                // The review ran off the state read before the call. A User
-                // who added an Ask rule or changed the mode meanwhile wins
-                // over the stale answer, so recheck both before allowing.
-                let stale = recorder.log.state().read().map_or(true, |state| {
-                    state.approval_mode(recorder.log.acting) != approval_mode
-                        || state.rules_of(bot).iter().any(|rule| {
-                            rule.user == recorder.log.acting
-                                && rule.tool == tool.tool
-                                && (rule.server.is_none() || rule.server == Some(tool.server))
-                                && rule.effect == RuleEffect::Ask
-                        })
-                });
-                allowed = !stale;
-                if stale {
-                    review_card = !would_ask;
-                    review_reason = decision.reason().map(str::to_owned);
+            match decision {
+                crate::run::auto_review::ReviewDecision::Allow => {
+                    // The review ran off the state read before the call. A User
+                    // who added an Ask rule or changed the mode meanwhile wins
+                    // over the stale answer, so recheck both before allowing.
+                    let stale = recorder.log.state().read().map_or(true, |state| {
+                        state.approval_mode(recorder.log.acting) != approval_mode
+                            || state.rules_of(bot).iter().any(|rule| {
+                                rule.user == recorder.log.acting
+                                    && rule.tool == tool.tool
+                                    && (rule.server.is_none() || rule.server == Some(tool.server))
+                                    && rule.effect == RuleEffect::Ask
+                            })
+                    });
+                    if stale {
+                        allowed = false;
+                        review_card = !would_ask;
+                    } else {
+                        allowed = true;
+                    }
                 }
-            } else if would_ask {
-                // The card still asks; the reviewer's sentence says why. A
-                // Minimal prompts tainted write asks because of the taint, so
-                // the card names review rather than a first call.
-                review_reason = decision.reason().map(str::to_owned);
-                if tainted_review {
-                    review_card = true;
+                crate::run::auto_review::ReviewDecision::Ask { reason } => {
+                    if review_only {
+                        allowed = false;
+                        review_card = true;
+                    }
+                    review_reason = reason;
                 }
-            } else {
-                // A tainted Run's call that Standard would run needs the
-                // User's answer: the card names Auto review as why.
-                allowed = false;
-                review_card = true;
-                review_reason = decision.reason().map(str::to_owned);
+                crate::run::auto_review::ReviewDecision::Error => {
+                    if review_only {
+                        // Fall back to Standard: the read runs directly.
+                        allowed = true;
+                    } else {
+                        // A consequential first write fails closed to its card.
+                        allowed = false;
+                    }
+                }
             }
-        } else if tainted_review {
-            // No usable reviewer: the User answers the tainted write, and the
-            // card names the taint rather than a first call as why.
-            review_card = true;
+        } else if review_only {
+            // No usable reviewer: Standard runs the read directly.
+            allowed = true;
         }
     }
     if allowed {
@@ -1994,13 +1988,12 @@ async fn approve_computer_mcp(
         let may_skip = approval::minimal_prompts_may_skip(&state, &run);
         // The external level, not the aggregate one: reading this machine's
         // own shell, files, or screen never makes a later Computer MCP call
-        // ask, while content from outside the Computer (or another Computer)
-        // keeps the human review boundary.
+        // ask, while content from outside the Space's own Hosted and Local
+        // machines is what Auto review checks.
         let external = recorder.external_taint
             || crate::computer_access::tainted_outside_computer_with_cold(
                 &state,
                 &run,
-                source.computer,
                 cold_outside.as_ref(),
             );
         (
@@ -2020,71 +2013,74 @@ async fn approve_computer_mcp(
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
     let mode_skips = never_ask && may_skip;
     let local = computer.kind == "local";
-    // An externally tainted Run may keep reading, but a non-read-only Local
-    // Computer MCP call asks a human first even under a lasting Allow rule or
-    // the owner's Allow policy: injected text must not change the machine on
-    // the strength of a stored answer. Reading this machine's own output does
-    // not set that level. A Hosted Computer is an isolated container, so
-    // external text the Run read does not add a Human card there.
-    let tainted_block = local && external && !read_only && ask_rule.is_none();
     // Under `AskEvery`, a read-only call runs without a card: reading changes
     // nothing, and the User already chose the same policy that keeps writes
     // asking. A write offers the same tool scope a hand-written rule would.
     let ask_every =
         local && policy == LocalExecutionPolicy::AskEvery && !mode_skips && !read_only && !trusted;
-    let (mut reason, mut rule, mut lasting_scope, reviewable) = if let Some(rule) = ask_rule {
-        (ApprovalReason::Rule, Some(rule), None, false)
-    } else if local && first_use && (!solo || policy == LocalExecutionPolicy::AskFirst) {
-        (
-            ApprovalReason::FirstUseLocal,
-            None,
-            Some(ApprovalScope::LocalComputer {
-                computer: computer.id,
-            }),
-            false,
-        )
-    } else if tainted_block {
-        (ApprovalReason::Review, None, None, true)
-    } else if ask_every {
-        (
-            ApprovalReason::Rule,
-            None,
-            Some(ApprovalScope::Server {
-                server: format!("computer:{}", source.server),
-            }),
-            true,
-        )
-    } else {
-        return Ok(neha_loop::Authorization::Allow(dispatched));
-    };
-    // Auto review may judge a tainted or AskEvery card, exactly as it judges
-    // the same Local shell, file, and app cards; Minimal prompts hands a
-    // tainted card to a configured reviewer only where it already trusts the
-    // conversation. A first-use card, an explicit Ask rule, and a shared
-    // container stay with the owner. A reviewer refusal leaves the card, with
-    // its sentence attached.
+    let allow_by_policy = matches!(
+        policy,
+        LocalExecutionPolicy::Allow | LocalExecutionPolicy::AskFirst
+    ) || trusted;
+    // Under Auto review only, an externally tainted non-read-only call the
+    // machine's policy or rules would allow is reviewed silently: a reviewer
+    // Allow or Error falls back to Standard and runs it; only an explicit Ask
+    // keeps a human card. Standard and Minimal prompts skip this gate.
+    let tainted_block = approval_mode == neha::record::ApprovalMode::Auto
+        && local
+        && external
+        && !read_only
+        && ask_rule.is_none()
+        && allow_by_policy;
+    let (mut reason, mut rule, mut lasting_scope, reviewable, review_only) =
+        if let Some(rule) = ask_rule {
+            (ApprovalReason::Rule, Some(rule), None, false, false)
+        } else if local
+            && first_use
+            && (!solo || (policy == LocalExecutionPolicy::AskFirst && !mode_skips))
+        {
+            (
+                ApprovalReason::FirstUseLocal,
+                None,
+                Some(ApprovalScope::LocalComputer {
+                    computer: computer.id,
+                }),
+                false,
+                false,
+            )
+        } else if tainted_block {
+            (ApprovalReason::Review, None, None, true, true)
+        } else if ask_every {
+            (
+                ApprovalReason::Rule,
+                None,
+                Some(ApprovalScope::Server {
+                    server: format!("computer:{}", source.server),
+                }),
+                true,
+                false,
+            )
+        } else {
+            return Ok(neha_loop::Authorization::Allow(dispatched));
+        };
+    // Auto review may judge a tainted review-only card or a consequential
+    // AskEvery card. A reviewer refusal leaves the card, with its sentence
+    // attached; a review-only error or unavailable reviewer falls back to
+    // Standard and runs the call, while a consequential card fails closed.
     let mut review_reason = None;
     if reviewable {
-        let target = match approval_mode {
-            neha::record::ApprovalMode::Auto => {
-                match crate::run::auto_review::effective_gate(
-                    Some(recorder.log.deps),
-                    recorder.log.acting,
-                )
-                .await
-                {
-                    ApprovalGate::Auto(target) => Some(target),
-                    _ => None,
-                }
-            }
-            neha::record::ApprovalMode::NeverAsk
-                if may_skip && reason == ApprovalReason::Review =>
+        let target = if approval_mode == neha::record::ApprovalMode::Auto {
+            match crate::run::auto_review::effective_gate(
+                Some(recorder.log.deps),
+                recorder.log.acting,
+            )
+            .await
             {
-                crate::run::auto_review::review_target(Some(recorder.log.deps), recorder.log.acting)
-                    .await
-                    .map(Box::new)
+                ApprovalGate::Auto(target) => Some(target),
+                _ => None,
             }
-            _ => None,
+        } else {
+            None
         };
         if let Some(target) = target {
             let decision = crate::run::auto_review::review_call(
@@ -2098,70 +2094,84 @@ async fn approve_computer_mcp(
                 &call.arguments,
             )
             .await?;
-            if decision.allows() {
-                // The review ran off the state read before the call. A User
-                // who tightened the mode, added an Ask rule, or left the
-                // owner's private conversation meanwhile wins over the stale
-                // answer: a refusal now refuses, a new Ask rule names the
-                // rule, and any other change keeps the human card.
-                let outcome = match recorder.log.state().read() {
-                    Ok(state) => match (
-                        state.runs.get(&recorder.log.run),
-                        state.bots.get(&recorder.log.bot),
-                    ) {
-                        (Some(run), Some(bot)) => {
-                            if let Some(refusal) = crate::computer_access::computer_mcp_refusal(
-                                &state,
-                                run,
-                                bot,
-                                recorder.log.acting,
-                                source.computer,
-                                recorder.log.links(),
-                            ) {
-                                Err(refusal)
-                            } else {
-                                let asked = state
-                                    .rules_of(run.bot)
-                                    .into_iter()
-                                    .filter(|rule| {
-                                        rule.user == recorder.log.acting
-                                            && rule.tool == tool.tool
-                                            && rule.server == Some(tool.server)
-                                            && rule.effect == RuleEffect::Ask
-                                            && rule.command_prefix.is_none()
-                                            && rule.path_prefix.is_none()
-                                            && rule.skill.is_none()
-                                            && rule.script.is_none()
-                                            && match rule.computer.or(rule.app_computer) {
-                                                Some(covered) => covered == source.computer,
-                                                None => true,
-                                            }
-                                    })
-                                    .max_by_key(|rule| rule_specificity(rule))
-                                    .map(|rule| rule.rule);
-                                let mode_changed =
-                                    state.approval_mode(recorder.log.acting) != approval_mode;
-                                Ok((mode_changed, asked))
+            match decision {
+                crate::run::auto_review::ReviewDecision::Allow => {
+                    // The review ran off the state read before the call. A User
+                    // who tightened the mode, added an Ask rule, or left the
+                    // owner's private conversation meanwhile wins over the stale
+                    // answer: a refusal now refuses, a new Ask rule names the
+                    // rule, and any other change keeps the human card.
+                    let outcome = match recorder.log.state().read() {
+                        Ok(state) => match (
+                            state.runs.get(&recorder.log.run),
+                            state.bots.get(&recorder.log.bot),
+                        ) {
+                            (Some(run), Some(bot)) => {
+                                if let Some(refusal) = crate::computer_access::computer_mcp_refusal(
+                                    &state,
+                                    run,
+                                    bot,
+                                    recorder.log.acting,
+                                    source.computer,
+                                    recorder.log.links(),
+                                ) {
+                                    Err(refusal)
+                                } else {
+                                    let asked = state
+                                        .rules_of(run.bot)
+                                        .into_iter()
+                                        .filter(|rule| {
+                                            rule.user == recorder.log.acting
+                                                && rule.tool == tool.tool
+                                                && rule.server == Some(tool.server)
+                                                && rule.effect == RuleEffect::Ask
+                                                && rule.command_prefix.is_none()
+                                                && rule.path_prefix.is_none()
+                                                && rule.skill.is_none()
+                                                && rule.script.is_none()
+                                                && match rule.computer.or(rule.app_computer) {
+                                                    Some(covered) => covered == source.computer,
+                                                    None => true,
+                                                }
+                                        })
+                                        .max_by_key(|rule| rule_specificity(rule))
+                                        .map(|rule| rule.rule);
+                                    let mode_changed =
+                                        state.approval_mode(recorder.log.acting) != approval_mode;
+                                    Ok((mode_changed, asked))
+                                }
                             }
+                            _ => Err("the Computer or its Run is gone".to_owned()),
+                        },
+                        // An unreadable state proves nothing: fall back to the card.
+                        Err(_) => Ok((true, None)),
+                    };
+                    match outcome {
+                        Ok((false, None)) => {
+                            return Ok(neha_loop::Authorization::Allow(dispatched));
                         }
-                        _ => Err("the Computer or its Run is gone".to_owned()),
-                    },
-                    // An unreadable state proves nothing: fall back to the card.
-                    Err(_) => Ok((true, None)),
-                };
-                match outcome {
-                    Ok((false, None)) => return Ok(neha_loop::Authorization::Allow(dispatched)),
-                    Ok((_, Some(ask))) => {
-                        reason = ApprovalReason::Rule;
-                        rule = Some(ask);
-                        lasting_scope = None;
+                        Ok((_, Some(ask))) => {
+                            reason = ApprovalReason::Rule;
+                            rule = Some(ask);
+                            lasting_scope = None;
+                        }
+                        Ok((true, None)) => {}
+                        Err(refusal) => {
+                            return Ok(neha_loop::Authorization::Refuse(refusal));
+                        }
                     }
-                    Ok((true, None)) => {}
-                    Err(refusal) => return Ok(neha_loop::Authorization::Refuse(refusal)),
                 }
-            } else {
-                review_reason = decision.reason().map(str::to_owned);
+                crate::run::auto_review::ReviewDecision::Ask { reason } => {
+                    review_reason = reason;
+                }
+                crate::run::auto_review::ReviewDecision::Error => {
+                    if review_only {
+                        return Ok(neha_loop::Authorization::Allow(dispatched));
+                    }
+                }
             }
+        } else if review_only {
+            return Ok(neha_loop::Authorization::Allow(dispatched));
         }
     }
     let index = recorder.call_index(step, call)?;
@@ -2932,7 +2942,11 @@ impl Recorder for RunRecorder<'_> {
             && let ApprovalPlan::Wait(card) = &plan
             && card.reason == neha::record::ApprovalReason::FirstUseLocal
         {
-            let key = (self.log.bot, self.log.acting, card.computer);
+            let claim_computer = match &card.lasting_scope {
+                Some(ApprovalScope::LocalComputer { computer }) => *computer,
+                _ => card.computer,
+            };
+            let key = (self.log.bot, self.log.acting, claim_computer);
             claim = Some(
                 self.log
                     .runs()
@@ -2956,8 +2970,9 @@ impl Recorder for RunRecorder<'_> {
         }
         // A reviewable card is one the deterministic rules wanted to ask
         // about, not a hard red line. Auto mode lets its review Model allow
-        // it, and Minimal prompts keeps its own reviewer path; Standard leaves
-        // the card to the User.
+        // it; Standard and Minimal prompts leave the card to the User. A
+        // review-only card would have run under Standard and falls back to
+        // that behavior when the reviewer is unavailable or errors.
         let mut review_reason = None;
         // Another User's Local action is answered by the machine's owner and
         // never handed to a reviewer Model, even if a card claimed otherwise.
@@ -2992,28 +3007,9 @@ impl Recorder for RunRecorder<'_> {
                         _ => None,
                     }
                 }
-                // Minimal prompts never skips a taint or boundary card on its
-                // own, and a configured reviewer may judge one only where
-                // Minimal prompts already trusts the conversation: an
-                // attended, solo-owned container. A shared or unattended card
-                // stays with its human, exactly as a tainted MCP write does.
-                Some(neha::record::ApprovalMode::NeverAsk) => {
-                    let may_skip = self.log.state().read().is_ok_and(|state| {
-                        state
-                            .runs
-                            .get(&self.log.run)
-                            .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run))
-                    });
-                    if may_skip {
-                        crate::run::auto_review::review_target(Some(self.log.deps), self.log.acting)
-                            .await
-                            .map(Box::new)
-                    } else {
-                        None
-                    }
-                }
                 _ => None,
             };
+            let review_only = card.review_only;
             if let Some(target) = target {
                 let decision = crate::run::auto_review::review_call(
                     self.log.deps,
@@ -3026,42 +3022,49 @@ impl Recorder for RunRecorder<'_> {
                     &call.arguments,
                 )
                 .await?;
-                if decision.allows() {
-                    // The model judged the state the call was planned in. A
-                    // changed approval mode, a newly added explicit Ask rule,
-                    // or a conversation that stopped being an attended solo
-                    // one while it thought wins over that answer: fall through
-                    // and ask the User.
-                    let still_allowed = self.log.state().read().is_ok_and(|state| {
-                        let computer = state.computers.get(&card.computer);
-                        // Another User's Local Computer action is the owner's
-                        // answer alone: a reviewer Model never allows it.
-                        let local_owner_holds = !computer.is_some_and(|view| {
-                            view.kind == "local" && view.owner != self.log.acting
-                        });
-                        let mode_holds = mode == Some(state.approval_mode(self.log.acting));
-                        let ask_rule_holds = state
-                            .runs
-                            .get(&self.log.run)
-                            .zip(state.bots.get(&self.log.bot))
-                            .is_some_and(|(run, bot)| {
-                                !approval::explicit_ask_rule_matches(
-                                    &state, &self.log, run, bot, call,
-                                )
+                match decision {
+                    crate::run::auto_review::ReviewDecision::Allow => {
+                        // The model judged the state the call was planned in. A
+                        // changed approval mode, a newly added explicit Ask rule,
+                        // or a conversation that stopped being an attended solo
+                        // one while it thought wins over that answer: fall through
+                        // and ask the User.
+                        let still_allowed = self.log.state().read().is_ok_and(|state| {
+                            let computer = state.computers.get(&card.computer);
+                            // Another User's Local Computer action is the owner's
+                            // answer alone: a reviewer Model never allows it.
+                            let local_owner_holds = !computer.is_some_and(|view| {
+                                view.kind == "local" && view.owner != self.log.acting
                             });
-                        let minimal_holds = mode != Some(neha::record::ApprovalMode::NeverAsk)
-                            || state
+                            let mode_holds = mode == Some(state.approval_mode(self.log.acting));
+                            let ask_rule_holds = state
                                 .runs
                                 .get(&self.log.run)
-                                .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run));
-                        local_owner_holds && mode_holds && ask_rule_holds && minimal_holds
-                    });
-                    if still_allowed {
-                        return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
+                                .zip(state.bots.get(&self.log.bot))
+                                .is_some_and(|(run, bot)| {
+                                    !approval::explicit_ask_rule_matches(
+                                        &state, &self.log, run, bot, call,
+                                    )
+                                });
+                            local_owner_holds && mode_holds && ask_rule_holds
+                        });
+                        if still_allowed {
+                            return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
+                        }
                     }
-                } else {
-                    review_reason = decision.reason().map(str::to_owned);
+                    crate::run::auto_review::ReviewDecision::Ask { reason } => {
+                        review_reason = reason;
+                    }
+                    crate::run::auto_review::ReviewDecision::Error => {
+                        if review_only {
+                            return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
+                        }
+                    }
                 }
+            } else if review_only {
+                // No usable reviewer falls back to Standard, which allows the
+                // action this review-only card was raised to double-check.
+                return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
             }
         }
         match plan {
@@ -3524,22 +3527,19 @@ impl Recorder for RunRecorder<'_> {
             && !output.truncated)
             .then(|| created_bot_from_output(&output.text))
             .flatten();
-        // A result the Run did not write may carry untrusted text from now on;
-        // every later call that writes something durable is reviewed. A
-        // Library Page counts only when the read succeeded: a refused or
-        // missing Page answers an error and never returns a body.
-        // A Computer MCP answer is the machine's own only when it ran on the
-        // Run's Home Computer. Read the Run's Home from the record (a missing
-        // state or Home fails closed in `action_taints`).
+        // A result the Run did not write may carry untrusted text from now on.
+        // A Library Page counts only when the read succeeded: a refused or
+        // missing Page answers an error and never returns a body. Reading a
+        // Hosted or Local Computer is aggregate taint but not external taint.
         let identity_script_external = self
             .identities
             .get(&action)
             .is_some_and(|identity| identity.script_external_read);
-        let (source_computer, home, transfer_outside, script_external) = self
+        let (transfer_outside, script_external, action_taints, external_taint) = self
             .log
             .state()
             .read()
-            .map_or((None, None, false, identity_script_external), |state| {
+            .map_or((false, identity_script_external, true, true), |state| {
                 let run = state.runs.get(&self.log.run);
                 let source = self
                     .identities
@@ -3560,7 +3560,7 @@ impl Recorder for RunRecorder<'_> {
                         .map(|bot| crate::computer_access::home_computer(run, bot))
                 });
                 let transfer_outside = tool == neha_loop::tools::TRANSFER_FILE
-                    && neha_record::state::taint::transfer_source_outside(
+                    && neha_record::state::taint::transfer_source_external(
                         &state,
                         action,
                         transfer_from_named.as_deref(),
@@ -3577,21 +3577,20 @@ impl Recorder for RunRecorder<'_> {
                                 recorded.script_sha256.as_deref(),
                             )
                         });
-                (source, home, transfer_outside, script_external)
+                (
+                    transfer_outside,
+                    script_external,
+                    crate::run::auto_review::action_taints(&state, &tool, server, source, home),
+                    crate::run::auto_review::external_read_taints(
+                        &state, &tool, server, source, home,
+                    ),
+                )
             });
         let reads_external = reads_page && status == RecordedActionStatus::Succeeded;
-        if crate::run::auto_review::action_taints(&tool, server, source_computer, home)
-            || reads_external
-            || transfer_outside
-            || script_external
-        {
+        if action_taints || reads_external || transfer_outside || script_external {
             self.tainted = true;
         }
-        if crate::run::auto_review::external_read_taints(&tool, server, source_computer, home)
-            || reads_external
-            || transfer_outside
-            || script_external
-        {
+        if external_taint || reads_external || transfer_outside || script_external {
             self.external_taint = true;
         }
         // The Server answered this Run once; its read-only tools need no
@@ -3799,7 +3798,7 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
-        if !self.tainted
+        if !self.external_taint
             || !matches!(
                 call.tool.as_str(),
                 neha_loop::tools::REMEMBER | neha_loop::tools::FORGET
@@ -3835,17 +3834,19 @@ impl Recorder for RunRecorder<'_> {
             &call.arguments,
         )
         .await?;
-        if decision.allows() {
-            return Ok(neha_loop::Authorization::Allow(
-                neha_loop::Dispatched::default(),
-            ));
+        match decision {
+            crate::run::auto_review::ReviewDecision::Ask { reason } => {
+                self.write_review_card(step, call, action, skipped, handoff, reason.as_deref())
+                    .await?;
+                Ok(neha_loop::Authorization::Wait(
+                    neha_loop::Dispatched::default(),
+                ))
+            }
+            crate::run::auto_review::ReviewDecision::Allow
+            | crate::run::auto_review::ReviewDecision::Error => Ok(
+                neha_loop::Authorization::Allow(neha_loop::Dispatched::default()),
+            ),
         }
-
-        self.write_review_card(step, call, action, skipped, handoff, decision.reason())
-            .await?;
-        Ok(neha_loop::Authorization::Wait(
-            neha_loop::Dispatched::default(),
-        ))
     }
 
     async fn memory_refused(
@@ -4490,7 +4491,7 @@ impl RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<Option<neha_loop::Authorization>, LoopError> {
-        if !self.tainted {
+        if !self.external_taint {
             return Ok(None);
         }
         let denied = self.log.state().read().is_ok_and(|state| {
@@ -4507,32 +4508,34 @@ impl RunRecorder<'_> {
             .read()
             .ok()
             .map(|state| state.approval_mode(self.log.acting));
+        // Minimal prompts skips routine Standing Work in the owner's watched
+        // solo conversation even after external content was read.
+        if mode == Some(neha::record::ApprovalMode::NeverAsk)
+            && self.log.state().read().is_ok_and(|state| {
+                state
+                    .runs
+                    .get(&self.log.run)
+                    .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run))
+            })
+        {
+            return Ok(None);
+        }
         let create_or_update = matches!(
             call.tool.as_str(),
             neha_loop::tools::AUTOMATION_CREATE | neha_loop::tools::AUTOMATION_UPDATE
         );
-        // A tainted create or update never runs unasked, whatever the mode:
-        // Standard is where the User says "ask me", so it asks even when a
-        // review Model is configured. Deleting or pausing an existing
-        // Automation keeps its ordinary mode behavior.
+        // A create or update after external content never runs unasked in
+        // Standard or Auto: Standard asks the User, Auto hands it to the
+        // reviewer and fails closed to the card on error. Minimal prompts
+        // skips only where `minimal_prompts_may_skip` admits the Run above.
         let ask_tainted_write = create_or_update;
         let deps = self.log.deps;
-        // Auto review judges a tainted durable write. Minimal prompts has no
-        // reviewer of its own, but a tainted create or update still cannot run
-        // unasked: a configured reviewer may allow it, and otherwise the card
-        // below asks the User. Standard always asks the User directly; it
-        // never hands the call to the review Model.
         let target = match mode {
             Some(neha::record::ApprovalMode::Auto) => {
                 match crate::run::auto_review::effective_gate(Some(deps), self.log.acting).await {
                     ApprovalGate::Auto(target) => Some(target),
                     _ => None,
                 }
-            }
-            Some(neha::record::ApprovalMode::NeverAsk) if create_or_update => {
-                crate::run::auto_review::review_target(Some(deps), self.log.acting)
-                    .await
-                    .map(Box::new)
             }
             _ => None,
         };
@@ -4860,7 +4863,7 @@ impl RunRecorder<'_> {
                 call,
                 &management,
                 &created_bots,
-                self.tainted,
+                self.external_taint,
                 self.log.cwd.as_deref(),
             );
             let ManagementGate::Ask(card) = gate else {
@@ -4891,10 +4894,9 @@ impl RunRecorder<'_> {
         ) = plan;
         let mut review_reason = None;
         // Auto review judges a routine management write when the User chose
-        // Auto. Minimal prompts has no reviewer of its own, but a tainted Run
-        // under it still cannot run a management write silently: a configured
-        // reviewer may allow it, and otherwise the card below asks. Standard
-        // always asks the User directly.
+        // Auto. Minimal prompts skips routine management itself in the
+        // owner's watched solo conversation; a shared or unattended Run keeps
+        // its card.
         let target = if reviewable {
             match approval_mode {
                 neha::record::ApprovalMode::Auto => {
@@ -4907,11 +4909,6 @@ impl RunRecorder<'_> {
                         ApprovalGate::Auto(target) => Some(target),
                         _ => None,
                     }
-                }
-                neha::record::ApprovalMode::NeverAsk if self.tainted => {
-                    crate::run::auto_review::review_target(Some(self.log.deps), self.log.acting)
-                        .await
-                        .map(Box::new)
                 }
                 _ => None,
             }
@@ -4940,7 +4937,7 @@ impl RunRecorder<'_> {
                         call,
                         &management,
                         &created_bots,
-                        self.tainted,
+                        self.external_taint,
                         self.log.cwd.as_deref(),
                         approval_mode,
                         ssh_plan.as_ref(),

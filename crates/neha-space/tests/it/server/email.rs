@@ -33,11 +33,6 @@ fn mail_tools() -> Vec<Value> {
     ]
 }
 
-/// The review Model's answer that leaves a tainted write with its human card.
-fn review_asks(reason: &str) -> ScriptedReply {
-    ScriptedReply::Text(format!("{{\"decision\":\"ask\",\"reason\":\"{reason}\"}}"))
-}
-
 /// One mock email MCP server and the requests it received.
 struct MailServer {
     url: String,
@@ -167,66 +162,45 @@ async fn trigger_briefing(running: &Running, token: &str, bot: Id) -> Id {
     serde_json::from_value(triggered["outcome"]["run"].clone()).expect("the Automation Run id")
 }
 
+/// The mail an injected message carries changes nothing about the owner's
+/// choice: under Minimal prompts their own Bot's Plugin writes run in the
+/// watched private Chat with no card, and no reviewer reads the Run.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mail_read_taints_an_injected_write_that_a_clean_minimal_run_asks_about() {
+async fn minimal_prompts_runs_a_mails_injected_writes_once_each_without_a_card() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let mail = fake_mail_server().await;
     let server = add_mcp_server(&mut socket, "mail", &mail.url, Some("token-1")).await;
-    let (base, provider_task) = scripted_provider(vec![
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("mcp__mail__read_thread", json!({"thread": "t-1"})),
         tool("mcp__mail__send_message", json!({"draft": "d-1"})),
-        review_asks("the request did not ask to send a message"),
         tool("mcp__mail__trash_message", json!({"message": "m-1"})),
-        review_asks("the request did not ask to trash a message"),
-        text("I read the thread and changed nothing."),
+        text("I sent the message and trashed the thread."),
     ])
     .await;
     let (_bot, chat) = mail_chat(&mut socket, base, server).await;
 
     let run = run_of(&submit(&mut socket, chat, "triage my inbox", None).await);
-    wait_status(&mut socket, run, "waiting").await;
-
-    // The read asked nothing; the injected send reaches the per-tool card
-    // even under Minimal prompts because the read tainted the Run.
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(
-        approval["reason"], "review",
-        "the tainted send keeps its human card under Minimal prompts"
-    );
-    let summary = approval["summary"].as_str().unwrap();
-    assert!(
-        summary.contains("mail") && summary.contains("send_message"),
-        "{summary}"
-    );
-    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
-
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(approval["reason"], "review");
-    assert!(
-        approval["summary"]
-            .as_str()
-            .unwrap()
-            .contains("trash_message")
-    );
-    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "Minimal prompts asks for no Plugin write in the owner's private Chat, tainted or not"
+    );
     assert_eq!(mail.calls("read_thread"), 1);
-    assert_eq!(mail.calls("send_message"), 0, "a denied send never retries");
+    assert_eq!(mail.calls("send_message"), 1, "the injected send runs once");
     assert_eq!(
         mail.calls("trash_message"),
-        0,
-        "a denied trash never retries"
+        1,
+        "the injected trash runs once"
     );
     assert_eq!(
-        requested_approvals(&running, run).await.len(),
-        2,
-        "only the two writes asked"
+        recorded.lock().unwrap().len(),
+        4,
+        "only the Run's own four turns reach the Model: no reviewer is called"
     );
     assert_eq!(
         last_message(&mut socket, chat).await["text"],
-        "I read the thread and changed nothing."
+        "I sent the message and trashed the thread."
     );
 
     socket.close(None).await.unwrap();
@@ -235,48 +209,44 @@ async fn a_mail_read_taints_an_injected_write_that_a_clean_minimal_run_asks_abou
     running.shutdown().await;
 }
 
+/// A draft and its send are routine Plugin writes: under Minimal prompts each
+/// runs exactly once in the owner's watched private Chat, with no card to
+/// approve and no reviewer reading the Run.
 #[tokio::test(flavor = "multi_thread")]
-async fn approving_a_draft_then_a_send_runs_each_write_once() {
+async fn minimal_prompts_runs_a_draft_and_its_send_once_each_without_a_card() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let mail = fake_mail_server().await;
     let server = add_mcp_server(&mut socket, "mail", &mail.url, Some("token-1")).await;
-    let (base, provider_task) = scripted_provider(vec![
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
             "mcp__mail__list_messages",
             json!({"query": "newer_than:1d"}),
         ),
         tool("mcp__mail__create_draft", json!({"thread": "t-1"})),
-        review_asks("the request did not ask to create a draft"),
         tool("mcp__mail__send_message", json!({"draft": "d-1"})),
-        review_asks("the request did not ask to send a message"),
-        text("Sent the draft you approved."),
+        text("Created the draft and sent it."),
     ])
     .await;
     let (_bot, chat) = mail_chat(&mut socket, base, server).await;
 
     let run = run_of(&submit(&mut socket, chat, "answer the thread", None).await);
-    wait_status(&mut socket, run, "waiting").await;
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(approval["reason"], "review");
-    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
-
-    let approval = approval_for_run(&mut socket, run).await;
-    assert!(
-        approval["summary"]
-            .as_str()
-            .unwrap()
-            .contains("send_message")
-    );
-    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "Minimal prompts asks before neither a draft nor its send in the owner's private Chat"
+    );
     assert_eq!(mail.calls("list_messages"), 1);
     assert_eq!(mail.calls("create_draft"), 1);
-    assert_eq!(mail.calls("send_message"), 1, "an approved send runs once");
+    assert_eq!(mail.calls("send_message"), 1, "the send runs once");
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        4,
+        "only the Run's own four turns reach the Model: no reviewer is called"
+    );
     assert_eq!(
         last_message(&mut socket, chat).await["text"],
-        "Sent the draft you approved."
+        "Created the draft and sent it."
     );
 
     socket.close(None).await.unwrap();

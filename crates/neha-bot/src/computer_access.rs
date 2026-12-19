@@ -355,24 +355,18 @@ pub fn resolve_named_computer(
     Ok(target)
 }
 
-/// Returns whether a Run read something outside the target Computer.
+/// Returns whether a Run read content from outside the Space's own machines.
 ///
-/// A tool result from an MCP server, or any earlier Computer action that ran
-/// on another Computer, is content the target Computer never produced. A Run
-/// that acts only on the target Computer is not tainted by its own reads: a
-/// User who asks the Bot to tidy files on their laptop must not answer a card
-/// for every command. A Space MCP answer is external; a Computer MCP answer
-/// belongs to the machine it ran on, so only one on another Computer (or an
-/// unnamed source) is outside. An open-web read is external wherever it ran.
-///
-/// The one-time pivot also reads the unified taint sources that reach no
-/// Computer Action: a Watcher trigger, a Subagent delivery the Run consumed,
-/// and a `subagent_list` detail read. Those answer with text the target
-/// machine never produced, so a Run that read one has crossed a boundary even
-/// when every Action it recorded ran on the target.
+/// Reading a Space Hosted or Local Computer, including a Computer MCP answer
+/// from one of them, never makes the Run external: the owner granted those
+/// machines to the Bot and their own work stays low-friction. Only a Space MCP
+/// answer, an open-web read, a Library Page, an `externalRead` script, an SSH
+/// host, a Watcher or ProcessEvent input, or a Subagent that read one of these
+/// makes the Run external. This is the same authority the Run's durable
+/// external taint and Auto review read.
 #[must_use]
-pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> bool {
-    tainted_outside_computer_with_cold(state, run, target, None)
+pub fn tainted_outside_computer(state: &State, run: &RunView) -> bool {
+    tainted_outside_computer_with_cold(state, run, None)
 }
 
 /// Like [`tainted_outside_computer`], using cold-history evidence resolved from
@@ -382,7 +376,6 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
 pub fn tainted_outside_computer_with_cold(
     state: &State,
     run: &RunView,
-    target: Id,
     resolved: Option<&ResolvedOutsideTaint>,
 ) -> bool {
     if resolved.is_some_and(|evidence| evidence.tainted) {
@@ -392,8 +385,8 @@ pub fn tainted_outside_computer_with_cold(
         return false;
     };
     // A process wake's input was produced by a program on the Computer, not
-    // by a person. Nothing in it may reach a second Computer without the
-    // User's one-time answer.
+    // by a person. It is text the Bot did not write, so external content is in
+    // play for the rest of the Run.
     if view.origin == RunOrigin::ProcessEvent {
         return true;
     }
@@ -415,7 +408,7 @@ pub fn tainted_outside_computer_with_cold(
                     if parent.id != view.id
                         && parent.subagent.is_none()
                         && (crate::run::auto_review::parent_hot_external_taint(state, parent_id).0
-                            || tainted_outside_computer_with_cold(state, parent, target, resolved))
+                            || tainted_outside_computer_with_cold(state, parent, resolved))
                     {
                         return true;
                     }
@@ -444,90 +437,60 @@ pub fn tainted_outside_computer_with_cold(
             return true;
         }
     }
-    let action_tainted = view.actions.iter().any(|action| {
-        // A skill script declared `externalRead` fetched content from outside
-        // every Computer even though it ran as an own-Computer action. Its
-        // answer taints the next Local mutation exactly like an open-web read.
-        if neha_record::state::taint::skill_script_external_read(
-            state,
-            action.skill,
-            action.script.as_deref(),
-            action.script_sha256.as_deref(),
-        ) {
-            return true;
-        }
-        if let Some(server) = action.server {
-            if !neha::computer::is_computer_mcp_server(server) {
-                // A Space MCP server's answer crosses from the Space side.
+    let action_tainted = view
+        .actions
+        .iter()
+        .filter(|action| action.finished)
+        .any(|action| {
+            // A skill script declared `externalRead` fetched content from outside
+            // every Computer even though it ran as an own-Computer action.
+            if neha_record::state::taint::skill_script_external_read(
+                state,
+                action.skill,
+                action.script.as_deref(),
+                action.script_sha256.as_deref(),
+            ) {
                 return true;
             }
-            // A Computer MCP server belongs to the machine it runs on. Its
-            // answer is the target's own only when it ran on the target; a
-            // read on another Computer (or an unnamed source) is outside
-            // content for this target. PR4 will extend this to two levels.
-            return match action.computer {
-                Some(source) => source != target,
-                None => true,
-            };
-        }
-        // A Library Page read is external text even though it reaches no
-        // Computer. It taints a later pivot to a granted Local or SSH Computer
-        // exactly as a shell read of the same Page would; a Thread read or a
-        // refused Page read carries no external body.
-        if action.finished
-            && action.status == neha::record::ActionStatus::Succeeded
-            && crate::run::auto_review::reads_library_page(&action.tool, &action.arguments)
-        {
-            return true;
-        }
-        // An open-web read carries content from outside every Computer.
-        if action.finished && crate::run::auto_review::is_external_web_tool(&action.tool) {
-            return true;
-        }
-        if !is_computer_action_tool(&action.tool) {
-            return false;
-        }
-        // A transfer ran on both ends. The content it brought crosses from its
-        // source even though the recorded target is the destination. A card
-        // records the source it approved, and that identity outranks a name: a
-        // Computer renamed after the copy could otherwise make it look local.
-        // Only a copy no card recorded (a lasting Allow rule ran it) falls back
-        // to the names the call carries; a source the record cannot supply
-        // counts as outside the target.
-        if action.tool == "transfer_file" {
-            let recorded = state
-                .approvals
-                .iter()
-                .find(|approval| approval.action == action.id)
-                .map(|approval| approval.transfer_from)
-                .or_else(|| {
-                    resolved
-                        .and_then(|evidence| evidence.transfer_approvals.get(&action.id).copied())
-                });
-            let source = match recorded {
-                Some(Some(source)) => source,
-                Some(None) => return true,
-                None => {
-                    let named = action
-                        .arguments
-                        .get("from_computer")
-                        .and_then(|value| value.as_str());
-                    let Some(bot) = state.bots.get(&run.bot) else {
-                        return true;
-                    };
-                    match resolve_named_computer(state, run, bot, named) {
-                        Ok(source) => source,
-                        Err(_) => return true,
-                    }
-                }
-            };
-            return source != target;
-        }
-        match action.computer {
-            Some(computer) => computer != target,
-            None => home.is_none_or(|home| home != target),
-        }
-    });
+            if neha_record::state::taint::external_read_taints(
+                state,
+                &action.tool,
+                action.server,
+                action.computer,
+                home,
+            ) {
+                return true;
+            }
+            // A Library Page read is external text even though it reaches no
+            // Computer; a Thread read or a refused Page read carries no body.
+            if action.status == neha::record::ActionStatus::Succeeded
+                && crate::run::auto_review::reads_library_page(&action.tool, &action.arguments)
+            {
+                return true;
+            }
+            // A transfer brings its source's content across. Only a source that
+            // is not one of the Space's Hosted or Local machines is external.
+            if action.tool == "transfer_file" {
+                let named = action
+                    .arguments
+                    .get("from_computer")
+                    .and_then(|value| value.as_str());
+                let recorded = state
+                    .approvals
+                    .iter()
+                    .find(|approval| approval.action == action.id)
+                    .map(|approval| approval.transfer_from)
+                    .or_else(|| {
+                        resolved.and_then(|evidence| {
+                            evidence.transfer_approvals.get(&action.id).copied()
+                        })
+                    });
+                return neha_record::state::taint::transfer_source_external_with_recorded(
+                    state, recorded, named, home,
+                );
+            }
+            false
+        });
     if action_tainted {
         return true;
     }
@@ -827,23 +790,6 @@ async fn subagent_prior_turns_tainted(
     history.known.keys().any(|id| !returned.contains(id))
 }
 
-/// Whether one tool name is an execution or write action.
-///
-/// A read is ordinary work wherever it runs. A write or an execution is what
-/// can change the machine, so the cross-boundary guard asks about those.
-#[must_use]
-pub fn is_execution_or_write(tool: &str) -> bool {
-    matches!(
-        tool,
-        "shell"
-            | "write_file"
-            | "run_skill_script"
-            | "transfer_file"
-            | "process_start"
-            | "process_write"
-    ) || (neha::tool::is_app_tool(tool) && !neha::tool::is_app_read(tool))
-}
-
 /// Whether one tool name runs as a Computer action.
 ///
 /// A Record tool (`list_computers`, memory, plan, Vault, a Question) reaches no
@@ -869,30 +815,6 @@ pub fn is_computer_action_tool(tool: &str) -> bool {
             | "process_stop"
             | "process_list"
     ) || tool.starts_with("app_")
-}
-
-/// Whether one call must raise the one-time cross-boundary card.
-///
-/// A granted Computer and a Home SSH host are the only targets that ask: both
-/// are machines without a sandbox that a Run reaches directly. The Run must
-/// have read from outside the target, and the call must be able to change the
-/// machine. A Home Local or Hosted Computer keeps its own fence, so an outside
-/// read alone never raises a card there. A file copy between two filesystems
-/// always asks, whatever the Run read.
-///
-/// `reaches_machine` says the target runs actions on a machine the Run reached
-/// rather than a sandbox: a Local Computer or an SSH Computer, never a Hosted
-/// one.
-#[must_use]
-pub fn requires_cross_boundary_card(
-    tool: &str,
-    granted: bool,
-    home_ssh: bool,
-    reaches_machine: bool,
-    tainted: bool,
-) -> bool {
-    tool == "transfer_file"
-        || ((granted || home_ssh) && reaches_machine && tainted && is_execution_or_write(tool))
 }
 
 #[cfg(test)]

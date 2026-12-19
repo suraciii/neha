@@ -45,6 +45,7 @@ pub(crate) async fn approval_decide(
     // keeps one-time answers: the machine owner's "all my Bots" answer to the
     // first use of their own machine is the only lasting path there, and
     // `check_answer_shape` below is what admits it.
+    let first_use_computer = first_use_consent_computer(&view);
     let (group, solo, computer_owner) = {
         let state = context
             .state
@@ -54,7 +55,10 @@ pub(crate) async fn approval_decide(
             answerable_group(&state, &view, account.id)?,
             crate::state::StateAccess::is_solo_owner_container(&*state, view.chat, account.id)
                 && view.acting == account.id,
-            state.computers.get(&view.computer).map(|view| view.owner),
+            state
+                .computers
+                .get(&first_use_computer)
+                .map(|view| view.owner),
         )
     };
     let machine_all =
@@ -280,7 +284,7 @@ pub(crate) async fn approval_decide(
         // The owner's answer covers every Bot of theirs on this Computer; the
         // result names the scope so a client can say so.
         result["scope"] = json!(ApprovalScope::LocalComputer {
-            computer: view.computer
+            computer: first_use_computer
         });
     }
     if allow
@@ -295,7 +299,7 @@ pub(crate) async fn approval_decide(
             EventKind::LocalExecutionPolicySet,
             Author::User(account.id),
             json!({
-                "computer": view.computer,
+                "computer": first_use_computer,
                 "policy": neha::record::LocalExecutionPolicy::Allow,
             }),
         ));
@@ -355,7 +359,7 @@ pub(crate) async fn approval_decide(
     if view.reason == ApprovalReason::FirstUseLocal {
         context
             .runs
-            .release_first_use((view.bot, view.acting, view.computer));
+            .release_first_use((view.bot, view.acting, first_use_computer));
     }
 
     Ok(Outcome {
@@ -516,6 +520,18 @@ fn refuse_non_owner_grant(
     Ok(())
 }
 
+/// The Computer whose first use a lasting answer consents to: the target
+/// machine on an ordinary first-use card, or the transferred source that the
+/// card's lasting range names when a copy's destination is another Computer.
+fn first_use_consent_computer(view: &ApprovalView) -> Id {
+    if view.reason == ApprovalReason::FirstUseLocal
+        && let Some(ApprovalScope::LocalComputer { computer }) = &view.lasting_scope
+    {
+        return *computer;
+    }
+    view.computer
+}
+
 /// Refuses an answer whose shape the approval cannot take: a lasting denial, or
 /// a lasting first use that is not the machine owner's "all my Bots" answer.
 fn check_answer_shape(
@@ -538,7 +554,7 @@ fn check_answer_shape(
         && view.reason == ApprovalReason::FirstUseLocal
         && !(matches!(
             view.lasting_scope,
-            Some(ApprovalScope::LocalComputer { computer }) if computer == view.computer
+            Some(ApprovalScope::LocalComputer { .. })
         ) && computer_owner == Some(account))
     {
         return Err(ApiError::invalid_argument(
@@ -613,7 +629,7 @@ async fn record_expiry(
     if view.reason == ApprovalReason::FirstUseLocal {
         context
             .runs
-            .release_first_use((view.bot, view.acting, view.computer));
+            .release_first_use((view.bot, view.acting, first_use_consent_computer(view)));
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

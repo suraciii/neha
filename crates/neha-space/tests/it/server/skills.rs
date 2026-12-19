@@ -1868,7 +1868,7 @@ async fn a_second_account_cannot_add_a_skill_to_another_library() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_allowed_local_machine_runs_a_skill_script_without_a_card() {
+async fn minimal_prompts_runs_a_local_shell_and_a_skill_script_without_a_card() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
@@ -1913,21 +1913,23 @@ async fn an_allowed_local_machine_runs_a_skill_script_without_a_card() {
     )
     .await;
 
-    // The machine's first use is a card even under Minimal prompts; the
-    // owner's lasting answer switches the machine to its Allow policy.
+    // The paired Local Computer is the owner's own machine, and the owner is
+    // watching this private Chat: Minimal prompts skips the machine's
+    // first-use card, and the shell reaches the Computer at once.
     let first = run_of(&submit(&mut local.socket, local.chat, "pwd", None).await);
-    let approval = approval_for_run(&mut local.socket, first).await;
-    assert_eq!(approval["reason"], "first_use_local");
-    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, true).await;
     let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace").await;
     assert!(matches!(action, WireAction::Shell { .. }));
     assert_eq!(
         wait_run(&mut local.socket, first).await["status"],
         "succeeded"
     );
+    assert!(
+        requested_approvals(&running, first).await.is_empty(),
+        "Minimal prompts raises no first-use card for the owner's paired Local Computer"
+    );
 
-    // A native Local Computer's Allow policy covers a skill script too: the
-    // script is a command like any other, so no second consent card asks.
+    // The same choice covers a skill script: on a native Local Computer the
+    // script is a command like any other, so no card asks before it either.
     let second = run_of(&submit(&mut local.socket, local.chat, "run the script", None).await);
     let action = answer_next_action(&mut local.device, "hello one").await;
     assert!(matches!(action, WireAction::RunScript { .. }), "{action:?}");
@@ -1937,7 +1939,7 @@ async fn an_allowed_local_machine_runs_a_skill_script_without_a_card() {
     );
     assert!(
         requested_approvals(&running, second).await.is_empty(),
-        "the machine's Allow policy covers the script"
+        "Minimal prompts raises neither a first-use nor a first-script card"
     );
 
     local.device.close(None).await.unwrap();

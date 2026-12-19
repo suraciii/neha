@@ -213,16 +213,32 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // their control and bidi characters as escapes and the heading wraps them.
   const tool = () => toolDisplayName(props.approval.tool, Boolean(props.approval.server));
 
+  // The machine a first-use card asks about. A copy's first-use answer can
+  // name the Local source through its lasting range while its action runs on
+  // the Hosted destination, so the card names the machine it consents to.
+  const namedComputerId = () => {
+    const scope = props.approval.lasting_scope;
+    if (
+      props.approval.reason === "first_use_local" &&
+      scope &&
+      typeof scope === "object" &&
+      "local_computer" in scope
+    ) {
+      return scope.local_computer.computer;
+    }
+    return props.approval.computer;
+  };
   // The machine this action would run on, when the record names one: the
   // approval carries its id, and the Chat's Computers say its name and kind.
   const targetComputer = () => {
-    const listed = props.computers?.find((computer) => computer.id === props.approval.computer);
+    const id = namedComputerId();
+    const listed = props.computers?.find((computer) => computer.id === id);
     if (listed) return listed;
     const home = props.computer;
-    return home && home.id === props.approval.computer ? home : null;
+    return home && home.id === id ? home : null;
   };
   const targetName = () => {
-    const computer = props.approval.computer;
+    const computer = namedComputerId();
     if (!computer) return null;
     // The Home record names its own machine when the Chat's list omits it: a
     // Bot shared with a reader does not list a Computer that reader cannot see.

@@ -183,7 +183,7 @@ describe("ApprovalsSection approval mode", () => {
     const available = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
     expect(
       available.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("A review model checks routine writes and tainted changes");
+    ).toContain("A review model checks routine writes and changes after reading external content");
     expect(available.queryByText(/no usable review model right now/)).toBeNull();
     available.unmount();
 
@@ -201,13 +201,13 @@ describe("ApprovalsSection approval mode", () => {
     const label = (name: RegExp) =>
       view.getByRole("radio", { name }).closest("label")?.textContent ?? "";
     expect(label(/Standard/)).toContain(
-      "Sandbox and read-only actions run automatically; external writes and risky actions ask.",
+      "Sandbox, reads, and allowed personal computers run directly; external writes and risky actions ask.",
     );
     expect(label(/Minimal prompts/)).toContain(
-      "Skip routine prompts in private Chats and solo Groups or Boards; high-risk and tainted actions still ask.",
+      "Skip routine prompts on your own computers and tools in private Chats and solo Groups or Boards; explicit rules and high-risk boundaries still ask.",
     );
     expect(label(/Auto review/)).toContain(
-      "A review model checks routine writes and tainted changes, asking you when uncertain.",
+      "A review model checks routine writes and changes after reading external content, asking you when uncertain.",
     );
     expect(view.container.textContent).not.toContain("config.toml");
     expect(view.container.textContent).not.toContain("External writes and this machine ask first.");
@@ -442,7 +442,7 @@ describe("ApprovalsSection Personal computers", () => {
     expect(select.value).toBe("allow");
     expect(select.disabled).toBe(true);
     expect(hint()).toContain(
-      "All Bots run directly; changes after reading external content still ask.",
+      "All Bots run directly in your private Chats and solo Groups or Boards.",
     );
     await waitFor(() =>
       expect(onSetExecutionPolicy).toHaveBeenCalledWith(

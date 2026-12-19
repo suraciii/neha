@@ -613,22 +613,24 @@ pub struct RunFinished {
     /// Whether the Run read text it did not write (the aggregate level).
     ///
     /// `true` covers both its own Computer's shell, file, screen, and Computer
-    /// MCP reads and content from outside that Computer. It is the level
-    /// durable Space writes and Subagent inheritance respect; Local mutations
-    /// use [`Self::external_taint`]. `false` is a Run that read only the
+    /// MCP reads and content from outside the Space's own machines. It is the
+    /// level durable Space writes and Subagent inheritance respect;
+    /// [`Self::external_taint`] drives Auto review and the Standard Automation
+    /// and routine Space management gates. `false` is a Run that read only the
     /// Conversation itself, and a missing value is a record written before the
     /// field existed. A reader treats a missing value as tainted, so an old
     /// end can never launder a Run.
     #[serde(default)]
     pub tainted: Option<bool>,
-    /// Whether the Run read content from outside its Computer.
+    /// Whether the Run read content from outside the Space's own machines.
     ///
-    /// `true` means a Space MCP answer, an open-web read, a Library Page,
-    /// another Computer, a Watcher or ProcessEvent input, or a Subagent that
-    /// read one reached the Run. A missing value is a record written before
-    /// the field existed: a reader treats it as external, so an old end can
-    /// never launder a Run on the external axis either. Every new end records
-    /// this value explicitly.
+    /// `true` means a Space MCP answer, an open-web read, a Library Page, an
+    /// `externalRead` script, an SSH Computer, a Watcher or ProcessEvent
+    /// input, or a Subagent that read one reached the Run. Hosted and Local
+    /// Computers in the same Space never count as external to each other. A
+    /// missing value is a record written before the field existed: a reader
+    /// treats it as external, so an old end can never launder a Run on the
+    /// external axis either. Every new end records this value explicitly.
     #[serde(default)]
     pub external_taint: Option<bool>,
     /// Whether Subagents this Run spawned were still active or awaiting

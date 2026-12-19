@@ -329,7 +329,7 @@ async fn minimal_prompts_keeps_the_ssh_action_card() {
     bot.teardown(running).await;
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn a_granted_ssh_command_asks_by_default_and_a_foreign_read_makes_it_a_pivot() {
+async fn a_granted_ssh_command_asks_ssh_action_even_after_a_read_on_its_home() {
     let (_dir, running, invite) = running().await;
     let mut home = SshBot::open(
         &running,
@@ -385,10 +385,17 @@ async fn a_granted_ssh_command_asks_by_default_and_a_foreign_read_makes_it_a_piv
     );
 
     // A Run that read on its Home Computer and then executes on the granted
-    // one asks the one-time pivot card instead.
+    // one asks the same SSH card: a read on the Bot's own Home is no external
+    // taint, so no pivot card replaces the machine-bound SSH card. The card
+    // still names the granted host and offers the lasting answer a later
+    // command there would otherwise need again.
     let second = run_of(&submit(&mut home.socket, home.chat, "two", None).await);
-    let card = answer_card(&mut home.socket, second, "cross_computer_pivot", false).await;
-    assert_eq!(card["lasting_scope"], Value::Null, "{card}");
+    let card = answer_card(&mut home.socket, second, "ssh_action", false).await;
+    assert_eq!(card["computer"], json!(granted), "{card}");
+    assert!(
+        card["lasting_scope"].is_object(),
+        "the card offers the machine-bound lasting answer: {card}"
+    );
     assert_eq!(
         wait_run(&mut home.socket, second).await["status"],
         "succeeded"
@@ -456,9 +463,9 @@ async fn a_transfer_between_ssh_computers_runs_and_a_read_only_target_is_refused
     }
 
     // Both ends are real: the bytes leave the Home host and land on the
-    // granted one.
+    // granted one. An SSH destination keeps its ordinary SSH card.
     let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
-    answer_card(&mut home.socket, run, "cross_computer_pivot", false).await;
+    answer_card(&mut home.socket, run, "ssh_action", false).await;
     assert_eq!(wait_run(&mut home.socket, run).await["status"], "succeeded");
     let finished = finished_actions(&running, run).await;
     assert_eq!(finished.len(), 1, "{finished:?}");
@@ -707,10 +714,11 @@ async fn a_transfer_approval_does_not_authorize_a_computer_that_moved() {
     move_ssh_workspace(&mut home.socket, beta_computer, &approved).await;
 
     // The copy's card records the receiving Computer's settings, so moving
-    // that Computer while the card waits must stop the bytes from landing.
+    // that Computer while the card waits must stop the bytes from landing. An
+    // SSH destination asks through its ordinary SSH card.
     let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
     let card = approval_for_run(&mut home.socket, run).await;
-    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    assert_eq!(card["reason"], "ssh_action", "{card}");
     let sealed = requested_approvals(&running, run).await;
     assert_eq!(sealed.len(), 1, "{sealed:?}");
     assert!(
@@ -922,7 +930,7 @@ async fn a_transfer_card_copies_from_the_computers_it_approved_after_a_rename() 
 
     let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
     let card = approval_for_run(&mut home.socket, run).await;
-    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    assert_eq!(card["reason"], "ssh_action", "{card}");
     let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
 
     // Swap the two names while the card waits. The recorded ends must not
@@ -1480,10 +1488,12 @@ async fn a_transfer_approval_does_not_authorize_a_source_computer_that_moved() {
     }
 
     // The copy's card records the source Computer's settings, so moving that
-    // Computer while the card waits must stop the bytes from being read.
+    // Computer while the card waits must stop the bytes from being read. The
+    // SSH destination asks through its ordinary SSH card, which still seals
+    // the source.
     let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
     let card = approval_for_run(&mut home.socket, run).await;
-    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    assert_eq!(card["reason"], "ssh_action", "{card}");
     let sealed = requested_approvals(&running, run).await;
     assert_eq!(sealed.len(), 1, "{sealed:?}");
     assert!(
@@ -1581,7 +1591,7 @@ async fn a_transfer_refuses_a_destination_changed_while_the_source_is_read() {
 
     let run = run_of(&submit(&mut home.socket, home.chat, "copy", None).await);
     let card = approval_for_run(&mut home.socket, run).await;
-    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    assert_eq!(card["reason"], "ssh_action", "{card}");
     let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
     decide_approval(&mut home.socket, approval, true, false).await;
     assert!(
@@ -1650,12 +1660,14 @@ async fn a_transfer_to_a_local_computer_seals_the_ssh_source_settings() {
     )
     .await;
 
-    // The Local destination card records the SSH source it resolved and seals
-    // that source's settings, so moving the source while the card waits
-    // refuses the copy instead of reading from an unseen machine.
+    // The Local Home destination is used for the first time, so its card is
+    // the owner's first-use question. That card records the SSH source it
+    // resolved and seals that source's settings, so moving the source while
+    // the card waits refuses the copy instead of reading from an unseen
+    // machine.
     let run = run_of(&submit(&mut local.socket, local.chat, "copy", None).await);
     let card = approval_for_run(&mut local.socket, run).await;
-    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    assert_eq!(card["reason"], "first_use_local", "{card}");
     let sealed = requested_approvals(&running, run).await;
     assert_eq!(sealed.len(), 1, "{sealed:?}");
     assert_eq!(

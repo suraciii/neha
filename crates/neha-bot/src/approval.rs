@@ -577,13 +577,14 @@ pub fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
 ///
 /// The list is deliberately small: a command that can change the machine, run
 /// another program, or write a file never appears here. `find`, `fd`, `rg`,
-/// `git`, `env`, `date`, `hostname`, `tree`, `df`, and `free` carry extra
-/// argument checks below because some of their flags execute a command, write
-/// a file, or do more than observe.
-const READ_ONLY_COMMANDS: [&str; 34] = [
+/// `git`, `env`, `date`, `hostname`, `tree`, `df`, `free`, and `command`
+/// carry extra argument checks below because some of their flags execute a
+/// command, write a file, or do more than observe.
+const READ_ONLY_COMMANDS: [&str; 35] = [
     "pwd", "ls", "dir", "cat", "head", "tail", "wc", "stat", "file", "which", "where", "type",
     "uname", "whoami", "hostname", "date", "env", "printenv", "echo", "printf", "rg", "grep", "fd",
     "tree", "find", "git", "uptime", "nproc", "free", "df", "du", "id", "lscpu", "lsblk",
+    "command",
 ];
 
 /// The long options a read-only segment may carry.
@@ -689,9 +690,10 @@ fn long_option_is_read_only(argument: &str) -> bool {
 /// This is the single authority the approval planner and the Caution badge
 /// share. It fails closed: a form it cannot prove read-only counts as a
 /// mutation. A command must be one or more segments separated by `;`, `&&`,
-/// `||`, or `|`, with no redirection, command substitution, subshell,
-/// backgrounding, newline, or unbalanced quote, and every segment's first word
-/// must be an allowlisted read-only command.
+/// `||`, or `|`, with no redirection beyond POSIX-safe `2>/dev/null` and
+/// `2>&1`, no command substitution or subshell beyond `find`'s escaped
+/// grouping, no backgrounding, newline, or unbalanced quote, and every
+/// segment's first word must be an allowlisted read-only command.
 #[must_use]
 pub fn is_read_only_shell_command(command: &str) -> bool {
     is_read_only_shell_command_for(command, PathStyle::Posix)
@@ -719,10 +721,29 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
         return false;
     }
     let command = command.trim();
+    if command.is_empty() {
+        return false;
+    }
+    // POSIX shells can discard stderr or merge it into stdout without
+    // writing a file; those two standalone tokens are removed before the
+    // fail-closed redirection check, and only on POSIX. `find` grouping uses
+    // the same narrow token removal, limited to segments that start with
+    // `find`.
+    let redirection_stripped = if style == PathStyle::Posix {
+        strip_posix_safe_redirections(command)
+    } else {
+        command.to_owned()
+    };
+    let command = if style == PathStyle::Posix {
+        strip_find_group_tokens(&redirection_stripped)
+    } else {
+        redirection_stripped
+    };
+    let command = command.trim();
     if command.is_empty()
         || command.contains(['\n', '\r', '`', '>', '<', '(', ')'])
         || odd_quotes(command)
-        || unquoted_expansion(command)
+        || unquoted_expansion(command, style)
     {
         return false;
     }
@@ -743,6 +764,217 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
         }
     }
     saw_segment
+}
+
+/// Removes POSIX-safe stderr redirect tokens from one command.
+///
+/// Only the standalone tokens `2>/dev/null` and `2>&1` at a word boundary
+/// outside quotes disappear. Every other `>` or `<`, a token attached to
+/// another word or quoted, stays in the text for the caller to refuse.
+fn strip_posix_safe_redirections(command: &str) -> String {
+    const SAFE: [&str; 2] = ["2>/dev/null", "2>&1"];
+    let chars: Vec<char> = command.chars().collect();
+    let mut out = String::with_capacity(command.len());
+    let mut single = false;
+    let mut double = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let character = chars[i];
+        if single {
+            out.push(character);
+            single = character != '\'';
+            i += 1;
+            continue;
+        }
+        if double {
+            out.push(character);
+            if character == '\\' {
+                if let Some(&next) = chars.get(i + 1) {
+                    out.push(next);
+                    i += 2;
+                    continue;
+                }
+            } else if character == '"' {
+                double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match character {
+            '\'' => {
+                single = true;
+                out.push(character);
+                i += 1;
+            }
+            '"' => {
+                double = true;
+                out.push(character);
+                i += 1;
+            }
+            '\\' => {
+                out.push(character);
+                if let Some(&next) = chars.get(i + 1) {
+                    out.push(next);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => {
+                let previous = i.checked_sub(1).map(|index| chars[index]);
+                let stripped = SAFE.iter().find_map(|token| {
+                    let token: Vec<char> = token.chars().collect();
+                    (chars.get(i..i + token.len()) == Some(token.as_slice())
+                        && is_redirection_boundary(previous)
+                        && is_redirection_boundary(chars.get(i + token.len()).copied()))
+                    .then_some(token.len())
+                });
+                if let Some(length) = stripped {
+                    i += length;
+                } else {
+                    out.push(character);
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Returns whether one character separates a bare shell token that a
+/// redirection or grouping allowance recognizes.
+fn is_word_separator(character: char) -> bool {
+    character.is_whitespace() || matches!(character, '|' | ';' | '&')
+}
+
+/// Returns whether a boundary beside a bare token is a word boundary.
+fn is_bare_token_boundary(character: Option<char>) -> bool {
+    match character {
+        None => true,
+        Some(character) => is_word_separator(character),
+    }
+}
+
+/// Returns whether a boundary beside `2>/dev/null` or `2>&1` is allowed.
+///
+/// A trailing `&` is refused so `2>/dev/null&` cannot hide backgrounding.
+fn is_redirection_boundary(character: Option<char>) -> bool {
+    match character {
+        None => true,
+        Some(character) => is_word_separator(character) && character != '&',
+    }
+}
+
+/// Removes standalone `\(` and `\)` group tokens from `find` segments.
+///
+/// A token is recognized only outside quotes, only when it stands alone as a
+/// word, and only after a segment whose first word is a literal `find`. Every
+/// other parenthesis or backslash stays in the text for the caller to refuse,
+/// and stripping stops at `;`, `|`, and `&` so another command's segment
+/// cannot borrow the allowance.
+fn strip_find_group_tokens(command: &str) -> String {
+    let chars: Vec<char> = command.chars().collect();
+    let mut out = String::with_capacity(command.len());
+    let mut single = false;
+    let mut double = false;
+    let mut i = 0;
+    let mut in_word = false;
+    let mut first_word = String::new();
+    let mut first_word_quoted = false;
+    let mut words_in_segment = 0;
+    let mut first_word_is_find = false;
+    while i < chars.len() {
+        let character = chars[i];
+        if single {
+            out.push(character);
+            single = character != '\'';
+            i += 1;
+            continue;
+        }
+        if double {
+            out.push(character);
+            if character == '\\' {
+                if let Some(&next) = chars.get(i + 1) {
+                    out.push(next);
+                    i += 2;
+                    continue;
+                }
+            } else if character == '"' {
+                double = false;
+            }
+            i += 1;
+            continue;
+        }
+        let standalone_group = character == '\\'
+            && matches!(chars.get(i + 1), Some('(' | ')'))
+            && first_word_is_find
+            && !in_word
+            && is_bare_token_boundary(i.checked_sub(1).and_then(|index| chars.get(index)).copied())
+            && is_bare_token_boundary(chars.get(i + 2).copied());
+        if standalone_group {
+            i += 2;
+            continue;
+        }
+        match character {
+            '\'' => {
+                single = true;
+                in_word = true;
+                if words_in_segment == 0 {
+                    first_word_quoted = true;
+                }
+                out.push(character);
+                i += 1;
+            }
+            '"' => {
+                double = true;
+                in_word = true;
+                if words_in_segment == 0 {
+                    first_word_quoted = true;
+                }
+                out.push(character);
+                i += 1;
+            }
+            character if is_word_separator(character) => {
+                if in_word {
+                    if words_in_segment == 0 {
+                        first_word_is_find = !first_word_quoted && first_word == "find";
+                    }
+                    words_in_segment += 1;
+                    in_word = false;
+                }
+                if matches!(character, '|' | ';' | '&') {
+                    words_in_segment = 0;
+                    first_word_is_find = false;
+                    first_word.clear();
+                    first_word_quoted = false;
+                }
+                out.push(character);
+                i += 1;
+            }
+            '\\' => {
+                out.push(character);
+                in_word = true;
+                if words_in_segment == 0 {
+                    first_word_quoted = true;
+                }
+                if let Some(&next) = chars.get(i + 1) {
+                    out.push(next);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            character => {
+                in_word = true;
+                if words_in_segment == 0 {
+                    first_word.push(character);
+                }
+                out.push(character);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Returns whether a character lets a shell read words the classifier cannot.
@@ -868,6 +1100,13 @@ fn read_only_shell_segment(segment: &str) -> bool {
                 || arg.starts_with("--seconds")
                 || arg.starts_with("--count")
         }),
+        // `command` normally runs its arguments as a program; only the `-v`
+        // lookup form reports a name's resolution and runs nothing. At least
+        // one target is required and no later argument may look like an
+        // option, so `command rm -rf /` and `command -v -p x` stay refused.
+        "command" => {
+            args.len() >= 2 && args[0] == "-v" && !args[1..].iter().any(|arg| arg.starts_with('-'))
+        }
         _ => true,
     }
 }
@@ -991,11 +1230,15 @@ fn read_only_git(args: &[&str]) -> bool {
 /// comma into array elements (`rg "a","--pre=evil" x`) and expands an unquoted
 /// `@` as splatting (`rg @args x`), so both count as expansions too. A
 /// single-quoted form is literal text and stays allowed; inside double quotes
-/// a `$` still expands.
-fn unquoted_expansion(command: &str) -> bool {
+/// a `$` still expands. On POSIX, a leading `~` or `~/...` word is an allowed
+/// home path while `~user` and a mid-word `~` stay refused; Windows keeps
+/// refusing unquoted `~`.
+fn unquoted_expansion(command: &str, style: PathStyle) -> bool {
     let mut single = false;
     let mut double = false;
-    for character in command.chars() {
+    let mut word_start = true;
+    let mut characters = command.chars().peekable();
+    while let Some(character) = characters.next() {
         if single {
             if character == '\'' {
                 single = false;
@@ -1011,13 +1254,38 @@ fn unquoted_expansion(command: &str) -> bool {
             continue;
         }
         match character {
-            '\'' => single = true,
-            '"' => double = true,
+            '\'' => {
+                single = true;
+                word_start = false;
+            }
+            '"' => {
+                double = true;
+                word_start = false;
+            }
+            character if is_word_separator(character) => word_start = true,
+            '~' if style == PathStyle::Posix
+                && word_start
+                && tilde_is_home_prefix(characters.peek().copied()) =>
+            {
+                word_start = false;
+            }
             '$' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '\\' | ',' | '@' => return true,
-            _ => {}
+            _ => word_start = false,
         }
     }
     false
+}
+
+/// Returns whether the character after a `~` keeps it a home path prefix.
+///
+/// `~` alone and `~/...` name the home directory; a separator ends the word.
+/// Anything else (`~user`, `~foo`, `~]`) makes the `~` an expansion to refuse.
+fn tilde_is_home_prefix(next: Option<char>) -> bool {
+    match next {
+        None => true,
+        Some('/') => true,
+        Some(character) => is_word_separator(character),
+    }
 }
 
 /// Returns whether a command carries an odd number of one quote character.
@@ -3152,6 +3420,79 @@ mod read_tests {
             assert!(
                 !super::is_read_only_shell_command(command),
                 "{command:?} must not classify as read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_only_shell_command_allows_posix_stderr_home_find_groups_and_command_lookup() {
+        for command in [
+            "whoami; hostname; echo ---; ls -a ~ 2>/dev/null | head -40; echo ---; ls -a ~/.config 2>/dev/null; echo ---; find ~ -maxdepth 4 \\( -iname \"*mail*\" -o -iname \"*imap*\" -o -iname \"*smtp*\" -o -iname \"*thunderbird*\" \\) 2>/dev/null | head -30",
+            "command -v himalaya 2>&1",
+            "command -v himalaya",
+            "command -v foo bar",
+            "ls ~",
+            "ls ~/dir",
+            "ls 2>/dev/null | head -5",
+            "ls 2>&1; pwd",
+            "find . \\( -name a \\)",
+        ] {
+            assert!(
+                super::is_read_only_shell_command(command),
+                "{command:?} must stay read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_only_shell_command_refuses_unsafe_redirect_home_find_and_command_forms() {
+        for command in [
+            "ls > /tmp/out",
+            "ls 2>/tmp/err",
+            "ls 2>>/dev/null",
+            "ls 1>/dev/null",
+            "ls 2>&1>file",
+            "ls 2>/dev/null>out",
+            "ls x2>/dev/null",
+            "ls 2>/dev/nullx",
+            "echo \"2>/dev/null\"",
+            "echo '2>/dev/null'",
+            "ls 2>/dev/null &",
+            "ls 2>/dev/null&",
+            "ls 2>&1&",
+            "ls 2>/dev/null; rm -rf /",
+            "2>/dev/null",
+            "ls ~root",
+            "ls foo~bar",
+            "ls ~/foo~bar",
+            "find . -delete",
+            "find . -exec rm {} +",
+            "(ls)",
+            "echo $(whoami)",
+            "find . \\( -name a \\) -delete",
+            "find . \\( -name a \\) -exec rm {} +",
+            "ls \\(",
+            "sh -c 'find . \\( -name a \\)'",
+            "command rm -rf /",
+            "command -v",
+            "command -v -p ls",
+            "command -v ls -x",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command(command),
+                "{command:?} must not classify as read-only"
+            );
+        }
+        for command in [
+            "ls 2>/dev/null",
+            "ls 2>&1",
+            "ls ~",
+            "ls ~/.config",
+            "find . \\( -name a \\)",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "{command:?} must not classify as read-only on Windows"
             );
         }
     }

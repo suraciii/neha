@@ -2315,9 +2315,10 @@ pub struct LocalExecutionPolicySet {
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum LocalExecutionPolicy {
-    /// The owner's Bots run commands and read or write files directly on this
-    /// machine, without an approval card, while the owner is watching a
-    /// private conversation of their own and the Run read nothing external.
+    /// The owner's Bots run routine commands and read or write files directly
+    /// on this machine while the owner is watching a private conversation of
+    /// their own, whatever the Run read; Auto review checks a later change
+    /// after external content.
     Allow,
     /// The first use asks once; a lasting answer turns the policy into Allow.
     /// A newly paired remote Local Computer starts here.

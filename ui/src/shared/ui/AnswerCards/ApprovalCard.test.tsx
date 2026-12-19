@@ -1028,6 +1028,30 @@ describe("ApprovalCard", () => {
     );
   });
 
+  it("names the Local source a transfer first-use card consents to", () => {
+    const scope = { local_computer: { computer: "c4" } };
+    const named: Approval = {
+      ...firstUse,
+      tool: "transfer_file",
+      summary: "transfer_file on this Computer",
+      computer: "c1",
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    };
+    const view = card(named, false, true, computers);
+    expect(element(view.container, ".approval__head h2").textContent).toBe(
+      "Allow Scout to use pluto?",
+    );
+    expect(element(view.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on pluto.",
+    );
+    expect(buttons(view.container).map((button) => button.textContent)).toEqual([
+      "Only Scout",
+      "Allow all Bots on pluto",
+      "Deny",
+    ]);
+  });
+
   it("names the target machine in Chinese first-use copy without 本机", async () => {
     const scope = { local_computer: { computer: "c4" } };
     const named: Approval = {

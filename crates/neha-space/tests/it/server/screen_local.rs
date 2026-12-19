@@ -1702,15 +1702,18 @@ async fn revoking_accessibility_releases_local_control_but_keeps_the_watch() {
     running.shutdown().await;
 }
 
+// A paired Local Computer is the owner's own machine: under Minimal prompts
+// its first-use card is skipped in the owner's private Chat, and the app read
+// reaches the daemon at once.
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_keeps_the_first_use_local_card() {
+async fn minimal_prompts_skips_the_first_use_local_card() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task) =
         scripted_provider(vec![tool("app_windows", json!({})), text("done")]).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
-    let (_bot, chat) = local_bot(&mut socket, computer, "Scout").await;
+    let (bot, chat) = local_bot(&mut socket, computer, "Scout").await;
     let mut device = local_daemon(&running, &machine, computer, true, true).await;
     wait_online(&mut socket, computer).await;
     command(
@@ -1723,14 +1726,27 @@ async fn never_ask_keeps_the_first_use_local_card() {
     .await;
 
     let run = run_of(&submit(&mut socket, chat, "list the windows", None).await);
-    wait_status(&mut socket, run, "waiting").await;
-    let approval = approval_for_run(&mut socket, run).await;
+    // The read reaches the daemon with no card in between.
+    let (id, named, action) = match next_host_frame(&mut device).await {
+        HostFrame::Action {
+            id, bot, action, ..
+        } => (id, bot, action),
+        other => panic!("expected the app read on the Local Computer, got {other:?}"),
+    };
+    assert_eq!(named, bot.to_string());
     assert_eq!(
-        approval["reason"], "first_use_local",
-        "app control runs outside the file sandbox, so Minimal prompts keeps its card"
+        action,
+        WireAction::Screen {
+            command: ScreenCommand::AppWindows { query: None },
+        }
     );
-    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    reply_action(&mut device, id, ActionStatus::Succeeded, "one window").await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "Minimal prompts raises no first-use card for the owner's paired Local Computer"
+    );
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
 
     device.close(None).await.ok();
     socket.close(None).await.unwrap();

@@ -218,8 +218,8 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
         .expect("the child Run names its Subagent")
 }
 
-/// A tainted Run's Standing Work creation under Standard, as the data a card
-/// carries when the taint is the reason it asks.
+/// An externally tainted Run's Standing Work creation under Standard, as the
+/// data a card carries when the taint is the reason it asks.
 fn draft_automation() -> Value {
     json!({
         "name": "follow up",
@@ -252,13 +252,14 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
             ],
             vec![
                 // The child reads external text, so its detail read taints the parent.
-                hold_tool("shell", json!({"command": "printf untrusted"})),
+                hold_tool("mcp__source__read_issue", json!({})),
                 text("the child found 42"),
             ],
         )
         .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
-    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let _source_task = enable_external_source_mcp(&mut socket, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -284,7 +285,8 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     );
 
     // Run B reads the Subagent's detail, so its later Standing Work write is a
-    // Review card under Standard. A clean Run's same write runs without one.
+    // Review card under Standard: the detail carries the child's external
+    // read. A clean Run's same write runs without one.
     let tainted = run_of(
         &submit(
             &mut socket,
@@ -298,7 +300,8 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     let approval = approval_for_run(&mut socket, tainted).await;
     assert_eq!(
         approval["reason"], "review",
-        "reading a Subagent detail taints the Run, so Standard asks before the write"
+        "reading a Subagent detail that read externally taints the Run, so Standard asks \
+         before the write"
     );
 
     // The live flag is gone after a restart; the recorded reply and answer
@@ -373,13 +376,14 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
             ],
             vec![
                 // The child reads external text, so its detail read taints the parent.
-                hold_tool("shell", json!({"command": "printf untrusted"})),
+                hold_tool("mcp__source__read_issue", json!({})),
                 text("the child found 42"),
             ],
         )
         .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let _source_task = enable_external_source_mcp(&mut socket, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -608,14 +612,17 @@ async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
                 text("done"),
             ],
             vec![
-                tool("shell", json!({"command": "printf untrusted"})),
+                // The first turn reads external text, so the continuation that
+                // restates its answer starts tainted.
+                tool("mcp__source__read_issue", json!({})),
                 text("the child read the value"),
                 text("it was the untrusted value"),
             ],
         )
         .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
-    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let _source_task = enable_external_source_mcp(&mut socket, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -702,8 +709,10 @@ async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
 }
 
 /// One continuation turn waiting on its first MCP write, with an earlier turn
-/// that did (or did not) read external text. The continuation has not ended, so
-/// its own durable flag is still `None`.
+/// that did (or did not) read text its own Computer produced. Such a read is
+/// aggregate taint only, never external; it is the flag the cold lookup must
+/// read. The continuation has not ended, so its own durable flag is still
+/// `None`.
 struct WaitingContinuation {
     running: Running,
     socket: Socket,
@@ -737,6 +746,7 @@ async fn continuation_waiting_on_mcp(tainted_prior: bool) -> WaitingContinuation
     let send_index = 3;
     let mut child_script = if tainted_prior {
         vec![
+            // A read of the Bot's own Hosted shell: aggregate taint, not external.
             hold_tool("shell", json!({"command": "printf untrusted"})),
             text("the child read the value"),
         ]

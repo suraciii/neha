@@ -1688,20 +1688,23 @@ plan: Array<PlanEntry>,
  * Whether the Run read text it did not write (the aggregate level).
  *
  * It covers its own Computer's shell, file, screen, and Computer MCP
- * reads as well as content from outside that Computer. It is rebuilt from
- * the record, so a restart cannot launder a tainted Run: `false` is
- * clean, and a missing value (a Run that has not finished, or a record
- * written before the field existed) is treated as tainted. The narrower
- * [`Self::external_taint`] drives Local mutation and cross-Computer gates.
+ * reads as well as content from outside the Space's own machines. It is
+ * rebuilt from the record, so a restart cannot launder a tainted Run:
+ * `false` is clean, and a missing value (a Run that has not finished, or
+ * a record written before the field existed) is treated as tainted. The
+ * narrower [`Self::external_taint`] drives Auto review and the Standard
+ * Automation and routine Space management gates.
  */
 tainted: boolean | null,
 /**
- * Whether the Run read content from outside its Computer.
+ * Whether the Run read content from outside the Space's own machines.
  *
- * This is the narrower level the Local mutation and cross-Computer gates
- * read: `true` means a Space MCP answer, an open-web read, a Library
- * Page, another Computer, a Watcher or ProcessEvent input, or a Subagent
- * that read one reached the Run. It is rebuilt from the record, so a
+ * It is the narrower level Auto review and the Standard Automation and
+ * routine Space management gates read: `true` means a Space MCP answer,
+ * an open-web read, a Library Page, an `externalRead` script, an SSH
+ * Computer, a Watcher or ProcessEvent input, or a Subagent that read one
+ * reached the Run. Hosted and Local Computers in the same Space never
+ * count as external to each other. It is rebuilt from the record, so a
  * restart cannot launder a Run: `false` is clean, and a missing value (a
  * Run that has not finished, or a record written before the field
  * existed) is treated as external.

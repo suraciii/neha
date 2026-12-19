@@ -168,7 +168,7 @@ async fn a_lasting_first_use_sets_the_machine_policy_and_ask_first_asks_again() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_keeps_the_first_local_use_card() {
+async fn minimal_prompts_skips_the_first_local_use_card() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
@@ -185,11 +185,9 @@ async fn never_ask_keeps_the_first_local_use_card() {
     )
     .await;
     let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
-    // The per-machine execution policy is the owner's explicit choice, so
-    // Minimal prompts never skips its first-use question.
-    let approval = approval_for_run(&mut local.socket, run).await;
-    assert_eq!(approval["reason"], "first_use_local");
-    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, true).await;
+    // A paired Local Computer is the owner's own machine, and a person is
+    // watching this private Chat: Minimal prompts skips the machine's
+    // first-use question, and the shell reaches the Computer with no card.
     let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
     assert_eq!(
         action,
@@ -200,6 +198,14 @@ async fn never_ask_keeps_the_first_local_use_card() {
     assert_eq!(
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "done"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "Minimal prompts raises no first-use card in the owner's private Chat"
     );
 
     local.device.close(None).await.unwrap();
@@ -2668,12 +2674,17 @@ async fn a_repeated_denied_call_is_refused_without_a_second_card() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_keeps_a_first_local_use_in_a_group() {
+async fn minimal_prompts_skips_a_solo_groups_first_local_use_and_keeps_a_shared_groups() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
         &invite,
-        vec![tool("shell", json!({"command": "pwd"})), text("done")],
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("solo done"),
+            tool("shell", json!({"command": "pwd"})),
+            text("shared done"),
+        ],
     )
     .await;
     command(
@@ -2684,6 +2695,25 @@ async fn never_ask_keeps_a_first_local_use_in_a_group() {
         },
     )
     .await;
+    let bot = local.bot;
+    let send_to = |group: Id, text: &str| {
+        CommandCall::MessageSend(neha::surface::MessageSend {
+            chat: group,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        })
+    };
+    // A private Group whose only human is the owner carries the same trust as
+    // the owner's Chat: its Run skips the first-use card under Minimal
+    // prompts, and the shell reaches the Computer.
     let group: Id = serde_json::from_value(
         command(
             &mut local.socket,
@@ -2700,30 +2730,50 @@ async fn never_ask_keeps_a_first_local_use_in_a_group() {
             .clone(),
     )
     .unwrap();
-    let queued = command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::MessageSend(neha::surface::MessageSend {
-            chat: group,
-            text: "run pwd".to_owned(),
-            file: None,
-            files: Vec::new(),
-            cwd: None,
-            cwd_writable: None,
-            mentions: vec![local.bot],
-            all_bots: false,
-            reply_to: None,
-            in_flight_mode: None,
-            app_context: Vec::new(),
-        }),
+    let queued = command(&mut local.socket, Id::new(), send_to(group, "run pwd")).await;
+    let run = run_of(&queued);
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "a Group only the owner sits in skips the first-use card too"
+    );
+
+    // A second human makes the Group shared, so nobody there chose the next
+    // action: the same Run keeps its first-use card under Minimal prompts.
+    let (member, _member_token) = add_joined_member(&running, "Grace").await;
+    let shared: Id = serde_json::from_value(
+        command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
+                name: "Shared work".to_owned(),
+                users: vec![member],
+                bots: vec![local.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
     )
-    .await;
+    .unwrap();
+    let queued = command(&mut local.socket, Id::new(), send_to(shared, "run pwd")).await;
     let run = run_of(&queued);
     wait_status(&mut local.socket, run, "waiting").await;
     let approval = approval_for_run(&mut local.socket, run).await;
     assert_eq!(
         approval["reason"], "first_use_local",
-        "a Group Run keeps the Local first use's card under Minimal prompts"
+        "a shared Group keeps the Local first use's card under Minimal prompts"
     );
     decide_approval(
         &mut local.socket,
@@ -2736,6 +2786,24 @@ async fn never_ask_keeps_a_first_local_use_in_a_group() {
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"
     );
+    let history = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ConversationRead {
+            conversation: shared,
+            from: None,
+            thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        history.as_array().unwrap().last().unwrap()["text"],
+        "shared done"
+    );
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
@@ -2743,8 +2811,11 @@ async fn never_ask_keeps_a_first_local_use_in_a_group() {
     running.shutdown().await;
 }
 
+/// A Bot with full access has no file fence, and Minimal prompts still skips
+/// the first-use card of the owner's paired Local Computer in the owner's
+/// private Chat: the paired machine's policy, not the fence, decides.
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_keeps_a_first_local_use_with_full_access() {
+async fn minimal_prompts_skips_a_first_local_use_with_full_access() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
@@ -2767,22 +2838,20 @@ async fn never_ask_keeps_a_first_local_use_with_full_access() {
     )
     .await;
     let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
-    wait_status(&mut local.socket, run, "waiting").await;
-    let approval = approval_for_run(&mut local.socket, run).await;
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
     assert_eq!(
-        approval["reason"], "first_use_local",
-        "full access has no file fence, so Minimal prompts keeps the first use"
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
     );
-    decide_approval(
-        &mut local.socket,
-        id_of(&approval["approval"]),
-        false,
-        false,
-    )
-    .await;
     assert_eq!(
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "full access adds no first-use card under Minimal prompts in the owner's private Chat"
     );
 
     local.device.close(None).await.unwrap();

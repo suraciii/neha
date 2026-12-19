@@ -291,8 +291,8 @@ pub struct SpaceManagementApproval {
     pub attended: bool,
     /// Whether the call runs in a private Chat rather than a Group or Board.
     pub private_chat: bool,
-    /// Whether the Run read content it did not write.
-    pub tainted: bool,
+    /// Whether the Run read content from outside the Space's own machines.
+    pub external_taint: bool,
     /// Whether every Bot the call names belongs to the acting User.
     pub all_named_bots_owned: bool,
     /// Whether the Computer the call names belongs to the acting User; true
@@ -320,10 +320,11 @@ impl SpaceManagementApproval {
         }
     }
 
-    /// Returns whether the Run is attended, in a private Chat, and not tainted.
+    /// Returns whether the Run is attended, in a private Chat, and externally
+    /// clean.
     #[must_use]
     pub fn clean_attended_private_chat(&self) -> bool {
-        self.attended && self.private_chat && !self.tainted
+        self.attended && self.private_chat && !self.external_taint
     }
 }
 
@@ -2869,7 +2870,7 @@ mod tests {
             ..clean
         };
         let tainted = SpaceManagementApproval {
-            tainted: true,
+            external_taint: true,
             ..clean
         };
         let group = SpaceManagementApproval {
@@ -2929,7 +2930,7 @@ mod tests {
                     ..foreign_computer
                 },
                 SpaceManagementApproval {
-                    tainted: true,
+                    external_taint: true,
                     ..foreign_computer
                 },
                 SpaceManagementApproval {
@@ -2976,7 +2977,7 @@ mod tests {
         // outside a clean private Chat; Auto review never skips it.
         for context in [
             SpaceManagementApproval {
-                tainted: true,
+                external_taint: true,
                 ..allowing
             },
             SpaceManagementApproval {
@@ -3259,7 +3260,7 @@ mod tests {
             clean_private(),
             unattended(),
             SpaceManagementApproval {
-                tainted: true,
+                external_taint: true,
                 ..clean_private()
             },
         ] {

@@ -1917,12 +1917,12 @@ const app = {
   "settings.appearance.system.hint": "Switch between light and dark with your device.",
   "settings.approvals.auto": "Auto review",
   "settings.approvals.auto.hint":
-    "A review model checks routine writes and tainted changes, asking you when uncertain.",
+    "A review model checks routine writes and changes after reading external content, asking you when uncertain.",
   "settings.approvals.unavailable":
     "Auto review has no usable review model right now; standard rules apply for now.",
   "settings.approvals.computers.error": "The execution policy was not saved.",
   "settings.approvals.computers.policy.allow":
-    "All Bots run directly; changes after reading external content still ask.",
+    "All Bots run directly in your private Chats and solo Groups or Boards.",
   "settings.approvals.computers.policy.askEvery":
     "Reads run directly; writes and commands ask every time.",
   "settings.approvals.computers.policy.askFirst": "Confirm once before each Bot's first use.",
@@ -1947,10 +1947,10 @@ const app = {
   "settings.approvals.model.title": "Approval model",
   "settings.approvals.neverAsk": "Minimal prompts",
   "settings.approvals.neverAsk.hint":
-    "Skip routine prompts in private Chats and solo Groups or Boards; high-risk and tainted actions still ask.",
+    "Skip routine prompts on your own computers and tools in private Chats and solo Groups or Boards; explicit rules and high-risk boundaries still ask.",
   "settings.approvals.standard": "Standard",
   "settings.approvals.standard.hint":
-    "Sandbox and read-only actions run automatically; external writes and risky actions ask.",
+    "Sandbox, reads, and allowed personal computers run directly; external writes and risky actions ask.",
   "settings.approvals.rules.author": "Made by {name}",
   "settings.approvals.rules.count.one": "1 rule",
   "settings.approvals.rules.count.other": "{count} rules",
@@ -2173,7 +2173,7 @@ const app = {
   "settings.computers.pair.next.linux": "(Linux), or",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":
-    "Runs your routine actions directly; still asks before changing files or running commands after reading external content.",
+    "Runs your actions directly in private Chats and solo Groups or Boards; Auto review still checks changes after reading external content.",
   "settings.computers.policy.askEvery": "Ask every time",
   "settings.computers.policy.askEvery.hint":
     "Reads run directly; each command and file write asks first.",

@@ -944,7 +944,7 @@ mod approval {
                     Some(granted),
                     "the card records the source its precheck resolved"
                 );
-                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.reason, ApprovalReason::SshAction);
             }
             ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
             ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
@@ -1040,7 +1040,7 @@ mod approval {
                     if with_ask_rule {
                         assert_eq!(card.reason, ApprovalReason::Rule);
                     } else {
-                        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
                     }
                 }
                 ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
@@ -1075,7 +1075,7 @@ mod approval {
                     "the Local destination card records the source SSH settings"
                 );
                 assert_eq!(card.ssh_settings, None);
-                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
             }
             ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
             ApprovalPlan::Allow(_) => panic!("an SSH to Local copy always asks"),
@@ -1083,9 +1083,137 @@ mod approval {
     }
 
     #[tokio::test]
+    async fn a_transfer_from_an_unused_ask_first_local_source_asks_its_first_use() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("hosted", false, None).await;
+        let source = panel.grant_local("pluto", "/home/ada");
+        let arguments = json!({
+            "from_computer": source.to_string(),
+            "from_path": "note.txt",
+            "to_path": "copied.txt",
+        });
+        for mode in [ApprovalMode::Standard, ApprovalMode::Auto] {
+            set_mode(&panel, mode);
+            match panel.plan("transfer_file", arguments.clone()) {
+                ApprovalPlan::Wait(card) => {
+                    assert_eq!(card.computer, panel.computer, "{mode:?}: Hosted target");
+                    assert_eq!(
+                        card.reason,
+                        ApprovalReason::FirstUseLocal,
+                        "{mode:?}: the unused Local source asks once"
+                    );
+                    assert_eq!(
+                        card.lasting_scope,
+                        Some(ApprovalScope::LocalComputer { computer: source }),
+                        "{mode:?}: the lasting answer names the source Local Computer"
+                    );
+                    assert_eq!(card.transfer_from, Some(source));
+                    assert!(!card.auto_review, "{mode:?}: the first use stays human");
+                }
+                ApprovalPlan::Refuse(reason) => panic!("{mode:?}: the copy asks: {reason}"),
+                ApprovalPlan::Allow(_) => panic!("{mode:?}: an unused AskFirst source asks"),
+            }
+        }
+
+        // Minimal prompts skips the paired source's first use in the owner's
+        // watched solo Chat, as it does for a target Local Computer.
+        set_mode(&panel, ApprovalMode::NeverAsk);
+        assert!(
+            matches!(
+                panel.plan("transfer_file", arguments.clone()),
+                ApprovalPlan::Allow(_)
+            ),
+            "Minimal prompts skips the unused source Local first use"
+        );
+
+        // Once the source's first use was answered for this Bot, the Hosted
+        // target allows the copy without a card in every mode.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.insert_first_use_allowed((panel.bot.id, panel.acting, source));
+        }
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::NeverAsk,
+            ApprovalMode::Auto,
+        ] {
+            set_mode(&panel, mode);
+            assert!(
+                matches!(
+                    panel.plan("transfer_file", arguments.clone()),
+                    ApprovalPlan::Allow(_)
+                ),
+                "{mode:?}: an answered source first use adds no card"
+            );
+        }
+
+        // An Allow policy on the source is already lasting consent.
+        let panel = panel_with("hosted", false, None).await;
+        let source = panel.grant_local("pluto", "/home/ada");
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .computers
+            .get_mut(&source)
+            .expect("the source Local Computer")
+            .execution_policy = Some(LocalExecutionPolicy::Allow);
+        set_mode(&panel, ApprovalMode::Standard);
+        assert!(
+            matches!(
+                panel.plan(
+                    "transfer_file",
+                    json!({
+                        "from_computer": source.to_string(),
+                        "from_path": "note.txt",
+                        "to_path": "copied.txt",
+                    }),
+                ),
+                ApprovalPlan::Allow(_)
+            ),
+            "an Allow source runs the copy to a Hosted target directly"
+        );
+    }
+
+    #[tokio::test]
+    async fn minimal_prompts_skips_an_unused_granted_local_in_the_owners_chat() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("hosted", false, None).await;
+        let local = panel.grant_local("pluto", "/home/ada");
+        set_mode(&panel, ApprovalMode::Standard);
+        match panel.plan("shell", json!({"command": "himalaya", "computer": local})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+                assert_eq!(
+                    card.lasting_scope,
+                    Some(ApprovalScope::LocalComputer { computer: local })
+                );
+            }
+            _ => panic!("Standard asks the first use of an unused AskFirst Local"),
+        }
+
+        set_mode(&panel, ApprovalMode::NeverAsk);
+        for (tool, arguments) in [
+            ("shell", json!({"command": "himalaya", "computer": local})),
+            (
+                "write_file",
+                json!({"path": "notes.txt", "content": "done", "computer": local}),
+            ),
+        ] {
+            assert!(
+                matches!(panel.plan(tool, arguments), ApprovalPlan::Allow(_)),
+                "Minimal prompts skips an unused AskFirst granted Local {tool}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_hosted_transfer_allows_the_locked_bot_folder_and_refuses_other_roots() {
         let panel = panel_with("hosted", false, None).await;
-        let source = panel.grant_ssh("Web Box", "/srv");
+        panel.grant_ssh("Web Box", "/srv");
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state
@@ -1112,12 +1240,12 @@ mod approval {
 
         // The Bot's locked folder under the Hosted Workspace is writable.
         match transfer("/workspace/Scout/notes.txt") {
-            ApprovalPlan::Wait(card) => {
-                assert_eq!(card.computer, panel.computer);
-                assert_eq!(card.transfer_from, Some(source));
-            }
+            ApprovalPlan::Allow(_) => {}
             ApprovalPlan::Refuse(reason) => panic!("the locked folder is writable: {reason}"),
-            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+            ApprovalPlan::Wait(card) => panic!(
+                "a Hosted transfer from an SSH source runs without a card: {:?}",
+                card.reason
+            ),
         }
         // Once the folder is locked, the Bot's identifier is not its folder.
         let id_path = format!("/workspace/{}/notes.txt", panel.bot.id);
@@ -1157,9 +1285,12 @@ mod approval {
             .workspace_dir = None;
         let id_path = format!("/workspace/{}/notes.txt", panel.bot.id);
         match transfer(&id_path) {
-            ApprovalPlan::Wait(card) => assert_eq!(card.transfer_from, Some(source)),
+            ApprovalPlan::Allow(_) => {}
             ApprovalPlan::Refuse(reason) => panic!("an old Bot keeps its id folder: {reason}"),
-            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+            ApprovalPlan::Wait(card) => panic!(
+                "a Hosted transfer from an SSH source runs without a card: {:?}",
+                card.reason
+            ),
         }
         match transfer("/workspace/Scout/notes.txt") {
             ApprovalPlan::Refuse(reason) => {
@@ -1254,27 +1385,23 @@ mod approval {
     }
 
     #[tokio::test]
-    async fn a_tainted_subagent_delivery_forces_the_pivot_on_a_granted_ssh() {
+    async fn a_tainted_subagent_delivery_keeps_a_granted_ssh_allow_rule() {
         let panel = panel(false).await;
         let granted = panel.grant_ssh("Web Box", "/srv");
         write_shell_rule_for(&panel, granted, RuleEffect::Allow, "ls");
         consume_delivery(&panel, true);
 
-        match panel.plan(
-            "shell",
-            json!({"command": "ls /srv", "computer": "Web Box"}),
-        ) {
-            ApprovalPlan::Wait(card) => {
-                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
-                assert_eq!(card.rule, None, "the pivot outranks the lasting rule");
-                assert_eq!(card.lasting_scope, None, "the pivot answers once");
-            }
-            _ => panic!("a tainted delivery forces the pivot on a granted SSH host"),
-        }
+        assert!(matches!(
+            panel.plan(
+                "shell",
+                json!({"command": "ls /srv", "computer": "Web Box"}),
+            ),
+            ApprovalPlan::Allow(_)
+        ));
     }
 
     #[tokio::test]
-    async fn a_home_ssh_ignores_a_lasting_allow_after_an_mcp_read() {
+    async fn a_home_ssh_keeps_its_lasting_allow_after_an_mcp_read() {
         let panel = panel(false).await;
         write_rule(&panel, RuleEffect::Allow, "pwd");
 
@@ -1291,14 +1418,13 @@ mod approval {
 
         // An MCP answer is content the Home SSH host never produced.
         record_action(&panel, "search", Some(Id::new()));
-        match panel.plan("shell", json!({"command": "pwd"})) {
-            ApprovalPlan::Wait(card) => {
-                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
-                assert_eq!(card.rule, None, "the lasting rule must not answer it");
-                assert_eq!(card.lasting_scope, None, "the card answers once");
-            }
-            _ => panic!("an MCP read forces the one-time card on the Home SSH host"),
-        }
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "pwd"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "external taint does not add a card to an SSH host's lasting rule"
+        );
         assert!(
             matches!(
                 panel.plan("read_file", json!({"path": "notes.txt"})),
@@ -1309,7 +1435,7 @@ mod approval {
     }
 
     #[tokio::test]
-    async fn a_tainted_subagent_read_forces_a_one_time_card_on_a_home_ssh() {
+    async fn a_tainted_subagent_read_keeps_a_home_ssh_allow_rule() {
         let clean = panel(false).await;
         write_rule(&clean, RuleEffect::Allow, "ls");
         read_subagent_detail(&clean, false);
@@ -1324,18 +1450,17 @@ mod approval {
         let tainted = panel(false).await;
         write_rule(&tainted, RuleEffect::Allow, "ls");
         read_subagent_detail(&tainted, true);
-        match tainted.plan("shell", json!({"command": "ls /var/log"})) {
-            ApprovalPlan::Wait(card) => {
-                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
-                assert_eq!(card.rule, None, "the lasting rule must not answer it");
-                assert_eq!(card.lasting_scope, None, "the card answers once");
-            }
-            _ => panic!("a tainted detail read forces the one-time card on a Home SSH host"),
-        }
+        assert!(
+            matches!(
+                tainted.plan("shell", json!({"command": "ls /var/log"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a tainted detail read does not add a card to an SSH host's lasting rule"
+        );
     }
 
     #[tokio::test]
-    async fn a_tainted_parents_subagent_forces_cross_computer_pivot() {
+    async fn a_tainted_parents_subagent_keeps_the_home_ssh_rule() {
         let panel = panel(false).await;
         write_rule(&panel, RuleEffect::Allow, "ls");
         let parent_id = Id::new();
@@ -1368,14 +1493,13 @@ mod approval {
             child.subagent = Some(Id::new());
             child.subagent_parent = Some(parent_id);
         }
-        match panel.plan("shell", json!({"command": "ls /var/log"})) {
-            ApprovalPlan::Wait(card) => {
-                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
-                assert_eq!(card.rule, None, "the pivot outranks the lasting rule");
-                assert_eq!(card.lasting_scope, None, "the pivot answers once");
-            }
-            _ => panic!("a tainted parent's Subagent must not bypass CrossComputerPivot"),
-        }
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "ls /var/log"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a tainted parent's Subagent keeps the SSH host's lasting rule"
+        );
     }
 
     #[tokio::test]
@@ -1466,6 +1590,47 @@ mod approval {
                 assert!(reason.contains("already tried this action"), "{reason}");
             }
             _ => panic!("a denied write is refused, never reviewed again"),
+        }
+    }
+
+    /// A ProcessEvent wake types terminal input on text a program printed;
+    /// every approval mode keeps its human Review card, never a reviewer.
+    #[tokio::test]
+    async fn a_process_event_process_write_keeps_its_human_card_in_every_mode() {
+        use neha::record::{ApprovalMode, RunOrigin};
+
+        let panel = panel_with("local", false, None).await;
+        panel.allow_first_use();
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .runs
+            .get_mut(&panel.run.id)
+            .expect("the run is projected")
+            .origin = RunOrigin::ProcessEvent;
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::NeverAsk,
+            ApprovalMode::Auto,
+        ] {
+            set_mode(&panel, mode);
+            match panel
+                .plan_async(
+                    neha_loop::tools::PROCESS_WRITE,
+                    json!({"session": "bg-1", "input": "make install\n"}),
+                )
+                .await
+            {
+                ApprovalPlan::Wait(card) => {
+                    assert_eq!(card.reason, ApprovalReason::Review, "{mode:?}");
+                    assert!(!card.auto_review, "{mode:?}: no reviewer judges a wake");
+                    assert!(!card.review_only, "{mode:?}");
+                    assert!(card.lasting_scope.is_none(), "{mode:?}: one-time only");
+                }
+                _ => panic!("{mode:?}: a ProcessEvent write always waits for its User"),
+            }
         }
     }
 
@@ -1604,6 +1769,24 @@ mod approval {
             .expect("the Space state")
             .approval_modes
             .insert(panel.acting, mode);
+    }
+
+    /// Resolves the cold external-taint evidence of the panel's Run from the
+    /// record, as the async approval path does before planning a card.
+    async fn resolved_cold_outside_taint(
+        panel: &Panel,
+    ) -> neha_bot::computer_access::ResolvedOutsideTaint {
+        let evidence = {
+            let state = panel.space.state.read().expect("the Space state");
+            let run = state.runs.get(&panel.run.id).expect("the panel Run");
+            neha_bot::computer_access::cold_outside_taint(&state, run)
+                .expect("the panel Run has cold taint evidence")
+        };
+        neha_bot::computer_access::resolve_outside_taint(
+            &panel.space.plane.store.reader(),
+            &evidence,
+        )
+        .await
     }
 
     /// Returns the card one plan waits for, or panics with the actual plan.
@@ -1946,6 +2129,13 @@ mod approval {
                     json!({"path": "notes.txt", "content": "from outside"}),
                 ),
             ] {
+                if mode == ApprovalMode::NeverAsk {
+                    assert!(
+                        matches!(panel.plan(tool, arguments), ApprovalPlan::Allow(_)),
+                        "Minimal prompts skips the paired Local first use in the owner's watched solo Chat"
+                    );
+                    continue;
+                }
                 let card = wait_card(panel.plan(tool, arguments));
                 assert_eq!(
                     card.reason,
@@ -2233,6 +2423,17 @@ mod approval {
         let panel = panel_with("local", false, None).await;
         panel.set_policy(LocalExecutionPolicy::Allow);
         record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+        let write = || {
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "from outside"}),
+            )
+        };
+        assert!(
+            matches!(write(), ApprovalPlan::Allow(_)),
+            "Standard lets an allowed Local mutation run after external content"
+        );
+        set_mode(&panel, neha::record::ApprovalMode::Auto);
 
         for (tool, arguments) in [
             (
@@ -2252,6 +2453,10 @@ mod approval {
                 "a tainted {tool} is reviewed"
             );
             assert!(card.auto_review, "Auto review may judge a tainted {tool}");
+            assert!(
+                card.review_only,
+                "Standard would allow a tainted {tool}; only Auto review raises the card"
+            );
             assert_eq!(card.lasting_scope, None);
         }
 
@@ -2308,12 +2513,21 @@ mod approval {
                     image: None,
                 });
         }
-        let card = wait_card(panel.plan(
-            "write_file",
-            json!({"path": "notes.txt", "content": "from mail"}),
-        ));
+        let write = || {
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "from mail"}),
+            )
+        };
+        assert!(
+            matches!(write(), ApprovalPlan::Allow(_)),
+            "Standard lets the allowed Local write run after the script read"
+        );
+        set_mode(&panel, neha::record::ApprovalMode::Auto);
+        let card = wait_card(write());
         assert_eq!(card.reason, ApprovalReason::Review);
         assert!(card.auto_review);
+        assert!(card.review_only);
         assert!(card.lasting_scope.is_none());
     }
 
@@ -2334,6 +2548,7 @@ mod approval {
         panel.set_policy(LocalExecutionPolicy::Allow);
         panel.allow_first_use();
         record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+        set_mode(&panel, neha::record::ApprovalMode::Auto);
 
         // A plain quoted-free command stays a read-only pipeline on Windows.
         assert!(matches!(
@@ -2345,24 +2560,42 @@ mod approval {
         let card = wait_card(panel.plan("shell", json!({"command": "grep 'todo' src"})));
         assert_eq!(card.reason, ApprovalReason::Review);
         assert!(card.auto_review);
+        assert!(card.review_only);
     }
 
     #[tokio::test]
-    async fn minimal_prompts_never_skips_a_tainted_local_mutation() {
+    async fn minimal_prompts_skips_a_tainted_local_mutation_in_a_solo_chat() {
         let panel = panel_with("local", false, None).await;
         panel.set_policy(LocalExecutionPolicy::Allow);
         panel.allow_first_use();
         set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
         record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
 
+        assert!(
+            matches!(
+                panel.plan("write_file", json!({"path": "notes.txt", "content": "x"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "Minimal prompts skips routine Local mutations after external content"
+        );
+
+        // A shared Group keeps the human card in Minimal prompts.
+        let shared = panel_with("local", false, None).await;
+        shared.set_policy(LocalExecutionPolicy::Allow);
+        shared.allow_first_use();
+        set_mode(&shared, neha::record::ApprovalMode::NeverAsk);
+        record_action(&shared, "mcp__srv__fetch", Some(Id::new()));
+        let second = Id::new();
+        shared.move_to_group(shared.bot.owner, Some(second), false);
         let card =
-            wait_card(panel.plan("write_file", json!({"path": "notes.txt", "content": "x"})));
+            wait_card(shared.plan("write_file", json!({"path": "notes.txt", "content": "x"})));
         assert_eq!(card.reason, ApprovalReason::Review);
         assert!(card.auto_review);
+        assert!(!card.review_only);
     }
 
     #[tokio::test]
-    async fn evicted_consumed_deliveries_and_parent_resolve_taint_from_projection() {
+    async fn evicted_consumed_deliveries_and_parent_resolve_external_taint_from_projection() {
         let panel = panel(false).await;
         write_path_rule(&panel, panel.computer, RuleEffect::Allow, "/srv");
         let ssh_config = panel
@@ -2474,14 +2707,14 @@ mod approval {
         {
             let state = panel.space.state.read().unwrap();
             assert!(
-                neha_bot::computer_access::tainted_outside_computer(
-                    &state,
-                    &panel.run,
-                    panel.computer
-                ),
+                neha_bot::computer_access::tainted_outside_computer(&state, &panel.run,),
                 "synchronous Hot-only scan stays fail-closed without projection access"
             );
         }
+        assert!(
+            !resolved_cold_outside_taint(&panel).await.tainted,
+            "the projection proves the evicted clean child delivery clean"
+        );
         assert!(
             matches!(
                 panel
@@ -2503,8 +2736,8 @@ mod approval {
             "bound SSH recheck must also resolve evicted clean child delivery"
         );
 
-        // 2. Evicted TAINTED consumed delivery: both async approval and bound
-        // SSH recheck fail closed and require CrossComputerPivot.
+        // 2. Evicted TAINTED consumed delivery: external taint adds no card
+        // to an SSH action the User's lasting Allow rule already covers.
         panel
             .space
             .state
@@ -2514,22 +2747,29 @@ mod approval {
             .get_mut(&panel.run.id)
             .unwrap()[0]
             .consumed_deliveries = vec![tainted_child];
-        let card = wait_card(
-            panel
-                .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
-                .await,
+        assert!(
+            resolved_cold_outside_taint(&panel).await.tainted,
+            "the projection resolves the evicted tainted child delivery externally"
         );
-        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+        assert!(
+            matches!(
+                panel
+                    .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                    .await,
+                ApprovalPlan::Allow(_)
+            ),
+            "external taint does not add a card to a rule-covered SSH write"
+        );
         let log = panel.log();
         assert!(
-            !neha_bot::run::journal::bound_ssh_decision_holds(
+            neha_bot::run::journal::bound_ssh_decision_holds(
                 &log,
                 &write_call,
                 (&ssh_config, "/srv"),
             )
             .await
             .unwrap(),
-            "evicted tainted child delivery must revoke direct SSH allow"
+            "a lasting SSH rule still holds after an evicted tainted child delivery"
         );
 
         // 3a. Evicted CLEAN parent of a Subagent: sync Hot-only scan fails
@@ -2546,14 +2786,14 @@ mod approval {
             let state = panel.space.state.read().unwrap();
             let current = state.runs.get(&panel.run.id).unwrap();
             assert!(
-                neha_bot::computer_access::tainted_outside_computer(
-                    &state,
-                    current,
-                    panel.computer
-                ),
+                neha_bot::computer_access::tainted_outside_computer(&state, current,),
                 "synchronous Hot-only scan must fail closed when subagent_parent left Hot"
             );
         }
+        assert!(
+            !resolved_cold_outside_taint(&panel).await.tainted,
+            "the projection proves the evicted clean parent clean"
+        );
         assert!(
             matches!(
                 panel
@@ -2575,29 +2815,37 @@ mod approval {
             "bound SSH recheck must allow evicted clean parent"
         );
 
-        // 3b. Evicted TAINTED parent of a Subagent: both sync and async fail
-        // closed, never laundering an evicted tainted parent.
+        // 3b. Evicted TAINTED parent of a Subagent: sync fails closed, while
+        // the async record resolves the parent's external taint and the
+        // lasting SSH Allow rule still covers the action.
         {
             let mut state = panel.space.state.write().unwrap();
             let run = state.runs.get_mut(&panel.run.id).unwrap();
             run.subagent_parent = Some(evicted_tainted_parent);
         }
-        let card = wait_card(
-            panel
-                .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
-                .await,
+        assert!(
+            resolved_cold_outside_taint(&panel).await.tainted,
+            "the projection resolves the evicted tainted parent externally"
         );
-        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+        assert!(
+            matches!(
+                panel
+                    .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                    .await,
+                ApprovalPlan::Allow(_)
+            ),
+            "external taint from an evicted parent does not add an SSH card"
+        );
         let log = panel.log();
         assert!(
-            !neha_bot::run::journal::bound_ssh_decision_holds(
+            neha_bot::run::journal::bound_ssh_decision_holds(
                 &log,
                 &write_call,
                 (&ssh_config, "/srv"),
             )
             .await
             .unwrap(),
-            "evicted tainted parent must fail closed on bound SSH recheck"
+            "a lasting SSH rule still holds after an evicted tainted parent"
         );
     }
 
@@ -2756,31 +3004,42 @@ mod approval {
 
     #[tokio::test]
     async fn an_always_ask_script_waits_on_hosted_before_any_policy_shortcut() {
+        use neha::record::ApprovalMode;
+
         let panel = panel_with("hosted", false, None).await;
         let skill_id = add_script_skill(&panel, "email", "mail-send.sh", true, false, false);
-        let plan = panel.plan(
-            "run_skill_script",
-            json!({
-                "skill": "email",
-                "script": "mail-send.sh",
-                "arguments": ["--to", "ada@example.com", "--subject", "Hi", "--body", "Hello"],
-            }),
-        );
-        let ApprovalPlan::Wait(card) = plan else {
-            panic!("an always-ask script must wait on Hosted");
-        };
-        assert_eq!(card.reason, ApprovalReason::Rule);
-        assert!(!card.auto_review);
-        assert!(card.lasting_scope.is_none());
-        assert!(card.outgoing_draft.is_none());
-        assert_eq!(
-            card.dispatched.script.as_ref().map(|script| script.skill),
-            Some(skill_id)
-        );
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::Auto,
+            ApprovalMode::NeverAsk,
+        ] {
+            set_mode(&panel, mode);
+            let plan = panel.plan(
+                "run_skill_script",
+                json!({
+                    "skill": "email",
+                    "script": "mail-send.sh",
+                    "arguments": ["--to", "ada@example.com", "--subject", "Hi", "--body", "Hello"],
+                }),
+            );
+            let ApprovalPlan::Wait(card) = plan else {
+                panic!("{mode:?}: an always-ask script must wait on Hosted");
+            };
+            assert_eq!(card.reason, ApprovalReason::Rule);
+            assert!(!card.auto_review);
+            assert!(card.lasting_scope.is_none());
+            assert!(card.outgoing_draft.is_none());
+            assert_eq!(
+                card.dispatched.script.as_ref().map(|script| script.skill),
+                Some(skill_id)
+            );
+        }
     }
 
     #[tokio::test]
     async fn an_outgoing_draft_script_waits_with_a_draft_and_never_lasts() {
+        use neha::record::ApprovalMode;
+
         let panel = panel_with("local", false, None).await;
         let skill_id = add_script_skill(&panel, "email", "mail-send.sh", false, false, true);
         {
@@ -2810,25 +3069,33 @@ mod approval {
             "--body",
             "Old body",
         ]);
-        let plan = panel.plan(
-            "run_skill_script",
-            json!({"skill": "email", "script": "mail-send.sh", "arguments": arguments}),
-        );
-        let ApprovalPlan::Wait(card) = plan else {
-            panic!("an outgoing draft script must wait over an Allow rule");
-        };
-        let draft = card
-            .outgoing_draft
-            .as_ref()
-            .expect("the card carries a draft");
-        assert_eq!(draft.source, "email");
-        assert_eq!(draft.values.to, "old@example.com");
-        assert_eq!(draft.values.subject.as_deref(), Some("Old"));
-        assert!(card.lasting_scope.is_none());
-        assert!(!card.auto_review);
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::Auto,
+            ApprovalMode::NeverAsk,
+        ] {
+            set_mode(&panel, mode);
+            let plan = panel.plan(
+                "run_skill_script",
+                json!({"skill": "email", "script": "mail-send.sh", "arguments": arguments}),
+            );
+            let ApprovalPlan::Wait(card) = plan else {
+                panic!("{mode:?}: an outgoing draft script must wait over an Allow rule");
+            };
+            let draft = card
+                .outgoing_draft
+                .as_ref()
+                .expect("the card carries a draft");
+            assert_eq!(draft.source, "email");
+            assert_eq!(draft.values.to, "old@example.com");
+            assert_eq!(draft.values.subject.as_deref(), Some("Old"));
+            assert!(card.lasting_scope.is_none());
+            assert!(!card.auto_review);
+        }
 
         // A call whose values do not form a valid draft still waits, as an
         // ordinary forced approval card with no draft to edit.
+        set_mode(&panel, ApprovalMode::Standard);
         let plan = panel.plan(
             "run_skill_script",
             json!({
@@ -2842,6 +3109,104 @@ mod approval {
         };
         assert!(card.outgoing_draft.is_none());
         assert!(card.lasting_scope.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_hosted_home_and_granted_local_share_one_clean_trust_boundary() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("hosted", false, None).await;
+        let local = panel.grant_local("pluto", "/home/ada");
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.insert_first_use_allowed((panel.bot.id, panel.bot.owner, local));
+            state
+                .computers
+                .get_mut(&local)
+                .expect("the granted Laptop")
+                .execution_policy = Some(LocalExecutionPolicy::AskFirst);
+        }
+        // A Hosted Home shell and file read are the Run's own work in the
+        // Space, never external content for its granted Local Computer.
+        record_action(&panel, "shell", None);
+        record_action(&panel, "read_file", None);
+
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::NeverAsk,
+            ApprovalMode::Auto,
+        ] {
+            set_mode(&panel, mode);
+            for (tool, arguments) in [
+                ("shell", json!({"command": "himalaya", "computer": local})),
+                ("shell", json!({"command": "python3", "computer": local})),
+                (
+                    "write_file",
+                    json!({"path": "notes.txt", "content": "done", "computer": local}),
+                ),
+                ("shell", json!({"command": "cargo test"})),
+                (
+                    "write_file",
+                    json!({"path": "notes.txt", "content": "done"}),
+                ),
+            ] {
+                assert!(
+                    matches!(panel.plan(tool, arguments), ApprovalPlan::Allow(_)),
+                    "{mode:?} must run the allowed granted Local {tool} without a card; \
+                     Auto review therefore makes no reviewer call for a card that never waits"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_saved_secret_fill_keeps_its_human_card_in_every_mode() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("local", false, None).await;
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.vault.push(neha_record::state::VaultView {
+                entry: Id::new(),
+                owner: panel.bot.owner,
+                kind: neha::vault::VaultKind::Secret,
+                name: "deploy-login".to_owned(),
+                label: "Deploy".to_owned(),
+                hint: "Deployment login".to_owned(),
+                bots: neha::vault::VaultBots::All,
+                template: None,
+                schema: None,
+                values: None,
+                ephemeral_run: None,
+                sealed: None,
+                seq: neha::seq::Seq::from_i64(1).unwrap(),
+            });
+        }
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::Auto,
+            ApprovalMode::NeverAsk,
+        ] {
+            set_mode(&panel, mode);
+            let plan = panel.plan(
+                "screen_act",
+                json!({
+                    "actions": [{"kind": "type_secret", "entry": "deploy-login"}],
+                    "observe": false,
+                }),
+            );
+            let ApprovalPlan::Wait(card) = plan else {
+                panic!("{mode:?}: a saved secret blind-fill must always wait");
+            };
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(
+                !card.auto_review,
+                "{mode:?}: no reviewer judges a secret fill"
+            );
+            assert!(!card.review_only);
+            assert!(card.lasting_scope.is_none());
+        }
     }
 }
 

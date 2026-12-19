@@ -302,22 +302,34 @@ describe("i18n", () => {
     const english = catalogs["en-US"] as Record<string, string>;
     const chinese = catalogs["zh-CN"] as Record<string, string>;
     expect(english["settings.approvals.standard.hint"]).toBe(
-      "Sandbox and read-only actions run automatically; external writes and risky actions ask.",
+      "Sandbox, reads, and allowed personal computers run directly; external writes and risky actions ask.",
     );
     expect(english["settings.approvals.neverAsk.hint"]).toBe(
-      "Skip routine prompts in private Chats and solo Groups or Boards; high-risk and tainted actions still ask.",
+      "Skip routine prompts on your own computers and tools in private Chats and solo Groups or Boards; explicit rules and high-risk boundaries still ask.",
     );
     expect(english["settings.approvals.auto.hint"]).toBe(
-      "A review model checks routine writes and tainted changes, asking you when uncertain.",
+      "A review model checks routine writes and changes after reading external content, asking you when uncertain.",
+    );
+    expect(english["settings.approvals.computers.policy.allow"]).toBe(
+      "All Bots run directly in your private Chats and solo Groups or Boards.",
+    );
+    expect(english["settings.computers.policy.allow.hint"]).toBe(
+      "Runs your actions directly in private Chats and solo Groups or Boards; Auto review still checks changes after reading external content.",
     );
     expect(chinese["settings.approvals.standard.hint"]).toBe(
-      "沙盒与只读自动放行，外部写入与高风险操作先询问。",
+      "沙盒、只读与已允许的个人电脑自动放行，外部写入与高风险操作先询问。",
     );
     expect(chinese["settings.approvals.neverAsk.hint"]).toBe(
-      "私聊和个人群组跳过常规确认，高风险和受污点操作仍询问。",
+      "私聊和个人群组跳过本机与常规确认，显式规则和高风险边界仍询问。",
     );
     expect(chinese["settings.approvals.auto.hint"]).toBe(
-      "由模型判断常规写入与受污点变更，不确定时再交给你确认。",
+      "由模型判断常规写入与读过外部内容后的变更，不确定时再交给你确认。",
+    );
+    expect(chinese["settings.approvals.computers.policy.allow"]).toBe(
+      "在你的私聊和个人群组中，所有 Bot 直接执行。",
+    );
+    expect(chinese["settings.computers.policy.allow.hint"]).toBe(
+      "在你的私聊和个人群组中直接执行；开启自动审批时，读过外部内容后的变更仍会交由模型判断。",
     );
     expect(english["settings.approvals.source.config"]).toBe("Deployment config");
     expect(chinese["settings.approvals.source.config"]).toBe("部署配置");
@@ -339,6 +351,7 @@ describe("i18n", () => {
     const forbidden = /\b(?:Workspaces?|Canvase?s?|Vaults?|Primary|Subagents?|Computers?)\b/i;
     for (const [key, value] of Object.entries(chinese)) {
       expect(value, key).not.toContain("计算机");
+      expect(value, key).not.toContain("受污点");
       expect(withoutData(value), key).not.toMatch(forbidden);
     }
     expect(chinese["bot.computer.workspace"]).toBe("工作目录");
