@@ -114,6 +114,7 @@ RUN apt-get update \
         locales \
         nftables \
         pandoc \
+        poppler-data \
         poppler-utils \
         procps \
         python3 \
@@ -132,6 +133,7 @@ RUN apt-get update \
         xfonts-base \
         fonts-noto-cjk \
         fonts-noto-color-emoji \
+        fonts-wqy-zenhei \
         dbus-x11 \
         ibus \
         ibus-gtk3 \
@@ -207,15 +209,40 @@ RUN set -eu; \
     pnpm --version
 
 # Debian bookworm has no `python3-pptx` package, so uv installs the pinned
-# wheel into the system Python at build time. The image's Python needs no
-# PYTHONPATH, and the smoke check proves every office library imports and the
-# preinstalled conversion tools and CJK fonts are usable.
-RUN uv pip install --system --break-system-packages --no-cache "python-pptx==1.0.2" \
+# wheel and its transitive dependencies into the system Python at build time.
+# Every package is version- and hash-locked for both Worker architectures.
+#
+# Reportlab cannot load the CFF outlines of `fonts-noto-cjk`, and matplotlib
+# 3.6.3 only indexes the JP face of that TTC. `fonts-wqy-zenhei` is a
+# TrueType collection whose `WenQuanYi Zen Hei` face both libraries find, so
+# system matplotlib defaults and the build smoke tests use it. `poppler-data`
+# supplies the CJK CMaps for non-embedded CID PDFs.
+COPY deploy/office-requirements.txt /tmp/office-requirements.txt
+RUN uv pip install --system --break-system-packages --no-cache \
+        --require-hashes -r /tmp/office-requirements.txt \
+    && rm -f /tmp/office-requirements.txt \
+    && sed -i \
+        -e 's/^#font.sans-serif:.*/font.sans-serif: WenQuanYi Zen Hei, DejaVu Sans/' \
+        -e 's/^#axes.unicode_minus:.*/axes.unicode_minus: False/' /etc/matplotlibrc \
+    && sed -i 's#<cachedir prefix="xdg">fontconfig</cachedir>#<cachedir>/tmp/fontconfig</cachedir>#' /etc/fonts/fonts.conf \
     && MPLBACKEND=Agg MPLCONFIGDIR=/tmp/matplotlib python3 -c 'import docx, matplotlib, openpyxl, pypdf, pptx, reportlab' \
+    && MPLBACKEND=Agg MPLCONFIGDIR=/tmp/matplotlib python3 -c 'import warnings, matplotlib; warnings.filterwarnings("error", message=".*findfont.*"); matplotlib.use("Agg"); assert matplotlib.rcParams["font.sans-serif"][0] == "WenQuanYi Zen Hei"; assert matplotlib.rcParams["axes.unicode_minus"] is False; from matplotlib import font_manager, pyplot; assert font_manager.findfont(font_manager.FontProperties(family="WenQuanYi Zen Hei"), fallback_to_default=False).endswith("wqy-zenhei.ttc"); fig, ax = pyplot.subplots(figsize=(4, 2)); ax.bar(["一班", "二班"], [85, 92]); ax.set_title("中文成绩图表"); fig.savefig("/tmp/w209-matplotlib-smoke.png")' \
+    && test -s /tmp/w209-matplotlib-smoke.png \
+    && python3 -c 'from reportlab.pdfbase import pdfmetrics; from reportlab.pdfbase.ttfonts import TTFont; from reportlab.pdfgen import canvas; pdfmetrics.registerFont(TTFont("WenQuanYiZenHei", "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", subfontIndex=0)); c = canvas.Canvas("/tmp/w209-reportlab-smoke.pdf"); c.setFont("WenQuanYiZenHei", 18); c.drawString(72, 720, "中文 PDF 烟测 成绩统计"); c.save()' \
+    && pdftotext /tmp/w209-reportlab-smoke.pdf - | grep -q '中文 PDF 烟测 成绩统计' \
+    && pdftoppm -png -r 100 /tmp/w209-reportlab-smoke.pdf /tmp/w209-reportlab-smoke \
+    && test -s /tmp/w209-reportlab-smoke-1.png \
+    && python3 -c 'from reportlab.pdfbase import pdfmetrics; from reportlab.pdfbase.cidfonts import UnicodeCIDFont; from reportlab.pdfgen import canvas; pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light")); c = canvas.Canvas("/tmp/w209-cid-smoke.pdf"); c.setFont("STSong-Light", 18); c.drawString(72, 720, "中文 CID 烟测 成绩统计"); c.save()' \
+    && pdftotext /tmp/w209-cid-smoke.pdf - | grep -q '中文 CID 烟测 成绩统计' \
+    && pdftoppm -png -r 100 /tmp/w209-cid-smoke.pdf /tmp/w209-cid-smoke \
+    && test -s /tmp/w209-cid-smoke-1.png \
     && fc-cache -f \
     && soffice --version \
     && pandoc --version \
-    && fc-list | grep -qi 'Noto Sans CJK SC'
+    && fc-list | grep -qi 'Noto Sans CJK SC' \
+    && fc-list | grep -qi 'WenQuanYi Zen Hei' \
+    && test -f /usr/share/poppler/cMap/Adobe-GB1/UniGB-UCS2-H \
+    && rm -rf /tmp/matplotlib /tmp/fontconfig /tmp/w209-matplotlib-smoke.png /tmp/w209-reportlab-smoke.pdf /tmp/w209-reportlab-smoke-1.png /tmp/w209-cid-smoke.pdf /tmp/w209-cid-smoke-1.png
 
 # himalaya is the single-file Rust mail CLI the official email plugin drives.
 # Verify the pinned release archive for both Worker architectures before the

@@ -174,4 +174,22 @@ describe("Discover filtering", () => {
     flush(() => setLocale("en-US"));
     expect(orderBrowseEntries(mixed, data)).toEqual(mixed);
   });
+
+  it("keeps two unranked built-ins in input order after the ranked ones for zh-CN", () => {
+    const freshtool = entry({ name: "freshtool" });
+    const anothertool = entry({ name: "anothertool" });
+    const email = entry({ name: "email" });
+    const remoteA = entry({ index: 1, name: "remote-z" });
+    const remoteB = entry({ index: 1, name: "remote-a" });
+    const mixed = [freshtool, remoteA, email, anothertool, remoteB];
+
+    flush(() => setLocale("zh-CN"));
+    expect(orderBrowseEntries(mixed, data).map((item) => item.name)).toEqual([
+      "email",
+      "freshtool",
+      "anothertool",
+      "remote-z",
+      "remote-a",
+    ]);
+  });
 });

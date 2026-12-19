@@ -338,6 +338,7 @@ class DeploymentLayoutTests(unittest.TestCase):
         caddy = service_block(compose, "caddy")
         relay = service_block(compose, "relay")
         self.assertIn("name: neha-relay", compose)
+
         self.assertIn("image: caddy:2.10-alpine", caddy)
         self.assertIn("- \"80:80\"", caddy)
         self.assertIn("- \"443:443\"", caddy)
@@ -388,6 +389,32 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertIn("./config", env)
         self.assertIn("UID 10001", env)
         self.assertNotIn("./tokens.toml", env)
+
+    def test_worker_office_python_is_hash_locked_and_cjk_fonts_render(self) -> None:
+        dockerfile = (ROOT / "space.Dockerfile").read_text(encoding="utf-8")
+        worker_stage = [block for block in re.split(r"(?m)^(?=FROM )", dockerfile) if block.startswith("FROM ")][5]
+        requirements = (ROOT / "office-requirements.txt").read_text(encoding="utf-8")
+
+        self.assertIn("COPY deploy/office-requirements.txt /tmp/office-requirements.txt", worker_stage)
+        self.assertIn("--require-hashes -r /tmp/office-requirements.txt", worker_stage)
+        self.assertNotIn('"python-pptx==1.0.2"', worker_stage)
+        for package in ("lxml", "pillow", "python-pptx", "typing-extensions", "xlsxwriter"):
+            self.assertRegex(requirements, rf"(?m)^{package}==\S+ \\")
+        self.assertIn("--only-binary :all:", requirements)
+        self.assertGreaterEqual(requirements.count("--hash=sha256:"), 200)
+
+        for fact in (
+            "fonts-wqy-zenhei",
+            "fonts-noto-cjk",
+            "poppler-data",
+            "WenQuanYi Zen Hei",
+            "font.sans-serif: WenQuanYi Zen Hei, DejaVu Sans",
+            "axes.unicode_minus: False",
+            "<cachedir>/tmp/fontconfig</cachedir>",
+            "UniGB-UCS2-H",
+            "rm -rf /tmp/matplotlib /tmp/fontconfig",
+        ):
+            self.assertIn(fact, worker_stage)
 
     def test_compose_pulls_published_images_and_preserves_the_r1_contract(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")

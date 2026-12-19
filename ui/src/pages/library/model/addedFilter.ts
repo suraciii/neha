@@ -7,7 +7,7 @@ import type {
 } from "@/shared/api";
 import { type BrowseFilter, matchesBrowseFilter } from "./browseFilter";
 import { updateEntry } from "./selectors";
-import { displayPackageName } from "./text";
+import { displayPackageName, packageKeywords } from "./text";
 
 // The directory entry an installed package can narrow by. A package installed
 // from a repository, or an older record, may have no entry; it is then an item
@@ -46,6 +46,27 @@ export interface AddedMatches {
   skills: Skill[];
 }
 
+// The searchable words one installed package contributes to the Added view.
+// An official built-in without a directory entry keeps its localized search
+// keywords; every other package narrows by its own name and display name.
+export function addedPackageFields(
+  pkg: InstalledPackage,
+  browse: PackageBrowseView | null,
+): (string | null | undefined)[] {
+  const entry = browseEntryFor(pkg, browse);
+  const keywords =
+    entry === null && pkg.source === "builtin://official" ? packageKeywords(pkg.name) : [];
+  return [pkg.name, displayPackageName(pkg.name, pkg.source), ...keywords];
+}
+
+export function matchesAddedPackage(
+  pkg: InstalledPackage,
+  browse: PackageBrowseView | null,
+  filter: BrowseFilter,
+): boolean {
+  return matchesAdded(browseEntryFor(pkg, browse), addedPackageFields(pkg, browse), browse, filter);
+}
+
 // The installed packages, custom MCP servers, and custom Skills the Discover
 // filter still matches, in the order Added lists them. Both the overview's
 // count and its rows read this, so a row and the count cannot disagree.
@@ -57,14 +78,7 @@ export function addedMatches(
   filter: BrowseFilter,
 ): AddedMatches {
   return {
-    packages: packages.filter((pkg) =>
-      matchesAdded(
-        browseEntryFor(pkg, browse),
-        [pkg.name, displayPackageName(pkg.name, pkg.source)],
-        browse,
-        filter,
-      ),
-    ),
+    packages: packages.filter((pkg) => matchesAddedPackage(pkg, browse, filter)),
     servers: servers
       .filter((server) => server.plugin == null)
       .filter((server) => matchesAdded(null, [server.name], browse, filter)),
