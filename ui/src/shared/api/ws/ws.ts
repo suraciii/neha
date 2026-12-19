@@ -907,6 +907,7 @@ export class Commands {
             "primary_bot",
             "presence",
             "standing_work",
+            "standing_work_workdays",
             "process_events",
             "background_processes",
             "mcp_oauth_client",

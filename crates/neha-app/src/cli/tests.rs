@@ -161,7 +161,9 @@ use super::providers;
 
 use clap::Parser as _;
 
-use super::{Cli, Top, bot::parse_bot_computer, parse_thinking};
+use super::{
+    Cli, Top, bot::parse_bot_computer, parse_thinking, standing_work::StandingWorkCommand,
+};
 
 use super::{
     ApprovalCard, Decision, LastingScope, TakeoverChoice, control_release_advice,
@@ -184,7 +186,9 @@ use super::approvals::{
     rule_add_line, rule_add_report, rule_rows, validate_rule_arguments, write_approval_details,
 };
 
-use super::standing_work::{standing_local_time, standing_skip_reason_text, standing_trigger_text};
+use super::standing_work::{
+    parse_workdays, standing_local_time, standing_skip_reason_text, standing_trigger_text,
+};
 use super::{CleanupStyle, cleanup_notice};
 use neha::record::StandingSkipReason;
 
@@ -650,6 +654,10 @@ fn standing_work_triggers_read_as_human_sentences() {
             json!({"kind": "schedule", "monthly": {"day": 31, "time": "17:45"}}),
             "Every month on day 31 at 17:45",
         ),
+        (
+            json!({"kind": "schedule", "workdays": {"calendar": "CN", "time": "07:30"}}),
+            "Chinese workdays at 07:30 (with adjusted weekends)",
+        ),
     ] {
         let trigger: neha::record::StandingTrigger =
             serde_json::from_value(trigger).expect("a trigger fixture");
@@ -666,6 +674,34 @@ fn standing_work_triggers_read_as_human_sentences() {
         standing_local_time("2026-01-02T01:00:00Z", "Asia/Taipei").unwrap(),
         "2026-01-02 09:00:00 +08:00 (Asia/Taipei)"
     );
+}
+
+#[test]
+fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
+    let work = Id::new();
+    let id = work.to_string();
+    let Top::StandingWork {
+        command:
+            StandingWorkCommand::Update {
+                work: parsed,
+                workdays,
+            },
+    } = parse(&["standing-work", "update", &id, "--workdays", "CN:07:30"])
+    else {
+        panic!("standing-work update --workdays parses");
+    };
+    assert_eq!(parsed, work);
+    assert_eq!(workdays, "CN:07:30");
+    assert_eq!(
+        parse_workdays("CN:07:30").unwrap(),
+        neha::record::StandingWorkdays {
+            calendar: "CN".to_owned(),
+            time: "07:30".to_owned(),
+        }
+    );
+    for bad in ["", "CN", "CN:7:30", "CN:24:00", "XX:07:30", ":07:30"] {
+        assert!(parse_workdays(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]

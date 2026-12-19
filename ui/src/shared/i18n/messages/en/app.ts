@@ -458,6 +458,12 @@ const app = {
   "bot.model.thinking.hint": "How much the Model reasons before it answers.",
   "bot.model.thinking.levels": "Thinking level",
   "bot.model.thinking.runsAt": "runs at {level}",
+  "bot.model.thinking.short.high": "High",
+  "bot.model.thinking.short.low": "Low",
+  "bot.model.thinking.short.max": "Max",
+  "bot.model.thinking.short.medium": "Medium",
+  "bot.model.thinking.short.minimal": "Minimal",
+  "bot.model.thinking.short.off": "Off",
   "bot.model.thinking.unavailable":
     "{level} is not available for this Model. The nearest available level is {nearest}.",
   "bot.model.unavailable": "No longer available",
@@ -601,6 +607,9 @@ const app = {
   "bot.standing.trigger.once": "Once at {at}",
   "bot.standing.trigger.watch": "{interval}, watching {command}",
   "bot.standing.trigger.weekly": "Every {days} at {time}",
+  "bot.standing.trigger.workdays": "China workdays at {time} (adjusted days included)",
+  "bot.standing.trigger.workdays.unknownYear":
+    "The public-holiday table for that year is not updated yet; weekdays run Monday to Friday for now.",
   "bot.standing.watcherHint":
     "Run now checks the command once. Work starts only if its output or exit code changes.",
   "bot.standing.when": "When to run",
@@ -2587,7 +2596,7 @@ const app = {
   "settings.spaceUsage.defaultLimit.clearMembers":
     "This removes the monthly limit for {names}. They and future Members will no longer have a default cap.",
   "settings.spaceUsage.defaultLimit.hint":
-    "Per member without an override. Resets monthly (UTC). Zero is a zero allowance.",
+    "Per member without an override, in USD. Resets monthly (UTC). Zero is a zero allowance.",
   "settings.spaceUsage.defaultLimit.ownerOnly": "Only the Space Owner can change this.",
   "settings.spaceUsage.defaultLimit.placeholder": "Unlimited",
   "settings.spaceUsage.defaultLimit.save": "Save limit",
@@ -2595,7 +2604,7 @@ const app = {
   "settings.spaceUsage.defaultLimit.title": "Default monthly Member limit",
   "settings.spaceUsage.detail.title": "Usage detail",
   "settings.spaceUsage.input.hint":
-    "Enter 0 for a zero allowance. To remove a limit, choose Set unlimited.",
+    "Amounts are in USD. Enter 0 for a zero allowance; to remove a limit, choose Set unlimited.",
   "settings.spaceUsage.input.label": "Monthly limit (USD)",
   "settings.spaceUsage.invalidUsdEmpty":
     "Enter an amount. To remove a limit, choose Set unlimited.",
@@ -2678,6 +2687,8 @@ const app = {
   "settings.usage.detail.dimension": "Breakdown by",
   "settings.usage.detail.title": "Usage details",
   "settings.usage.detail.unpriced": "Unpriced calls",
+  "settings.usage.estimateNote":
+    "Costs are estimates, not a bill. Chinese-language views convert amounts at the reference rate 1 USD = ¥7.2; billing is in USD.",
   "settings.usage.kind.all": "All",
   "settings.usage.kind.compute": "Computers",
   "settings.usage.kind.model": "Models",

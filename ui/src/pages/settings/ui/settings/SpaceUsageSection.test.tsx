@@ -739,6 +739,17 @@ describe("SpaceUsageSection limits", () => {
     expect(view.queryByText("$25.00")).toBeNull();
   });
 
+  it("labels limits in USD and notes the estimate basis in Chinese", () => {
+    flush(() => setLocale("zh-CN"));
+    const view = renderSection();
+    expect(view.container.textContent).toContain(
+      "费用为估算，仅供参考。中文界面按参考汇率 1 USD 兑 ¥7.2 换算，实际按 USD 结算。",
+    );
+    expect(view.container.textContent).not.toContain("月度限额（USD）");
+    click(view.getByRole("button", { name: "修改" }));
+    expect(view.getByLabelText<HTMLInputElement>("每月限额（USD）")).toBeTruthy();
+  });
+
   it("rejects an empty default limit, saves 0 explicitly, and keeps full USD precision", async () => {
     const onSetDefaultLimit = vi.fn(async () => true);
     const view = renderSection({ onSetDefaultLimit });

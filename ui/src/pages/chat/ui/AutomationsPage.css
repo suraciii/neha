@@ -85,6 +85,12 @@
     white-space: nowrap;
   }
 
+  .automations-page__hint {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
   .automations-page__state {
     flex: none;
     color: var(--ink-4);

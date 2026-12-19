@@ -13,8 +13,9 @@ use neha::error::ErrorCode;
 use neha::surface::{
     BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES,
     MAX_MESSAGE_PAGE_LIMIT, MESSAGE_FILES_CAPABILITY, MESSAGE_PAGINATION_CAPABILITY,
-    MIN_PROTOCOL_VERSION, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY,
-    ServerFrame, VAULT_SECURE_FORMS_CAPABILITY, parse_client_frame, protocol_version_supported,
+    MIN_PROTOCOL_VERSION, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION,
+    STANDING_WORK_WORKDAYS_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
+    VAULT_SECURE_FORMS_CAPABILITY, parse_client_frame, protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -657,6 +658,47 @@ async fn handle_socket(
                             .await;
                             continue;
                         }
+                        // Changing a Standing Work trigger is refused unless the
+                        // client knows workday schedules: an older client would
+                        // replace a `workdays` trigger with the `daily` one it
+                        // understands and silently lose the statutory calendar.
+                        // Pausing, renaming, or editing the prompt still works.
+                        let replaces_workdays = match &command {
+                            CommandCall::StandingWorkUpdate(update) if update.trigger.is_some() => {
+                                server
+                                    .plane
+                                    .state
+                                    .read()
+                                    .ok()
+                                    .and_then(|state| {
+                                        state.standing_work.get(&update.work).map(|work| {
+                                            matches!(
+                                                &work.trigger,
+                                                neha::record::StandingTrigger::Schedule(schedule)
+                                                    if schedule.workdays.is_some()
+                                            )
+                                        })
+                                    })
+                                    .unwrap_or(false)
+                            }
+                            _ => false,
+                        };
+                        if let Some(message) = legacy_standing_work_trigger_refusal(
+                            &capabilities,
+                            &command,
+                            replaces_workdays,
+                        ) {
+                            let _ = send(
+                                &out,
+                                ServerFrame::Error {
+                                    id: Some(id),
+                                    code: ErrorCode::Forbidden,
+                                    message,
+                                },
+                            )
+                            .await;
+                            continue;
+                        }
                         let mut context = server.command_context_for_connection(connection.id());
                         context.browser_origin = browser_origin.clone();
                         let command_span = tracing::info_span!(
@@ -691,6 +733,10 @@ async fn handle_socket(
                         // as compatible dice pictures on wire answers.
                         let gummy_bot_picture_projection =
                             projects_gummy_bot_pictures(&capabilities, &command);
+                        // A client that predates workday schedules reads them
+                        // as the ordinary daily schedule its vocabulary knows.
+                        let standing_work_workdays_projection =
+                            projects_standing_work_workdays(&capabilities, &command);
                         // A client that does not declare `message_pagination_v1`
                         // still receives a bare `Array<MessageView>` safely
                         // capped to the newest `MAX_MESSAGE_PAGE_LIMIT` entries.
@@ -765,6 +811,9 @@ async fn handle_socket(
                         if gummy_bot_picture_projection {
                             crate::audience::degrade_gummy_bot_pictures(&mut result);
                         }
+                        if let Some(projection) = standing_work_workdays_projection {
+                            project_standing_work_workdays_response(projection, &mut result);
+                        }
                         if legacy_message_list
                             && let Some(messages) =
                                 result.get_mut("messages").map(serde_json::Value::take)
@@ -835,6 +884,7 @@ fn negotiate_hello(
             SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
             MESSAGE_FILES_CAPABILITY.to_owned(),
             neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
+            STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -881,6 +931,76 @@ async fn send(out: &mpsc::Sender<ServerFrame>, frame: ServerFrame) -> Result<(),
 enum VaultSecureFormsProjection {
     VaultList,
     AttentionList,
+}
+
+/// Which Standing Work command answer needs the workdays trigger projection.
+#[derive(Clone, Copy)]
+enum StandingWorkWorkdaysProjection {
+    List,
+    Update,
+}
+
+/// Refuses a Standing Work update that changes the trigger from a client
+/// without [`STANDING_WORK_WORKDAYS_CAPABILITY`].
+///
+/// Such a client cannot name or read the `workdays` schedule, so letting its
+/// update through would replace a workday trigger with a weekday one. Updates
+/// that only pause, rename, or change the prompt keep working.
+fn legacy_standing_work_trigger_refusal(
+    capabilities: &HashSet<String>,
+    command: &CommandCall,
+    replaces_workdays: bool,
+) -> Option<String> {
+    match command {
+        CommandCall::StandingWorkUpdate(update)
+            if update.trigger.is_some()
+                && replaces_workdays
+                && !capabilities.contains(STANDING_WORK_WORKDAYS_CAPABILITY) =>
+        {
+            Some(format!(
+                "changing a Standing Work trigger requires the {STANDING_WORK_WORKDAYS_CAPABILITY} capability"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Whether this command's answer carries a Standing Work trigger a client
+/// without [`STANDING_WORK_WORKDAYS_CAPABILITY`] cannot decode.
+fn projects_standing_work_workdays(
+    capabilities: &HashSet<String>,
+    command: &CommandCall,
+) -> Option<StandingWorkWorkdaysProjection> {
+    if capabilities.contains(STANDING_WORK_WORKDAYS_CAPABILITY) {
+        return None;
+    }
+    match command {
+        CommandCall::StandingWorkList { .. } => Some(StandingWorkWorkdaysProjection::List),
+        CommandCall::StandingWorkUpdate(_) => Some(StandingWorkWorkdaysProjection::Update),
+        _ => None,
+    }
+}
+
+/// Rewrites workday schedules in a Standing Work command answer to the daily
+/// schedule an older client decodes.
+fn project_standing_work_workdays_response(
+    projection: StandingWorkWorkdaysProjection,
+    result: &mut serde_json::Value,
+) {
+    match projection {
+        StandingWorkWorkdaysProjection::List => {
+            if let Some(works) = result.as_array_mut() {
+                for work in works {
+                    crate::audience::degrade_standing_work_view(work);
+                }
+            }
+        }
+        StandingWorkWorkdaysProjection::Update => {
+            if let Some(work) = result.get_mut("work") {
+                crate::audience::degrade_standing_work_view(work);
+            }
+        }
+    }
 }
 
 /// Strips `ephemeral_only` and degrades `format: "one_time_code"` from Vault
@@ -1039,9 +1159,12 @@ fn projects_gummy_bot_pictures(capabilities: &HashSet<String>, command: &Command
 mod tests {
     use super::{
         BOT_PICTURE_GUMMY_CAPABILITY, ErrorCode, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION,
-        SERVICE_RESTART, ServerFrame, VaultSecureFormsProjection, background_change_is_readable,
-        degrade_process_event_origins, negotiate_hello, project_vault_secure_forms_response,
-        projects_gummy_bot_pictures, projects_process_event_origins, stopping_close,
+        SERVICE_RESTART, STANDING_WORK_WORKDAYS_CAPABILITY, ServerFrame,
+        StandingWorkWorkdaysProjection, VaultSecureFormsProjection, background_change_is_readable,
+        degrade_process_event_origins, legacy_standing_work_trigger_refusal, negotiate_hello,
+        project_standing_work_workdays_response, project_vault_secure_forms_response,
+        projects_gummy_bot_pictures, projects_process_event_origins,
+        projects_standing_work_workdays, stopping_close,
     };
     use axum::extract::ws::Message;
     use neha::record::{Author, EventDraft, EventKind};
@@ -1119,6 +1242,129 @@ mod tests {
         assert_eq!(
             result["chats"][0]["bot_picture"],
             json!({"engine": "dice", "colour": "orange", "value": 1})
+        );
+    }
+
+    #[test]
+    fn an_older_client_reads_a_workdays_schedule_as_daily_and_cannot_change_a_trigger() {
+        use neha::record::{
+            StandingDaily, StandingSchedule, StandingTrigger, StandingWorkUpdate, StandingWorkdays,
+        };
+
+        let daily = StandingTrigger::Schedule(StandingSchedule {
+            daily: Some(StandingDaily {
+                time: "09:00".to_owned(),
+            }),
+            ..StandingSchedule::default()
+        });
+        let workdays = StandingTrigger::Schedule(StandingSchedule {
+            workdays: Some(StandingWorkdays {
+                calendar: "CN".to_owned(),
+                time: "07:30".to_owned(),
+            }),
+            ..StandingSchedule::default()
+        });
+        let update_with_trigger = CommandCall::StandingWorkUpdate(StandingWorkUpdate {
+            work: neha::id::Id::new(),
+            trigger: Some(workdays),
+            ..StandingWorkUpdate::default()
+        });
+        let update_paused = CommandCall::StandingWorkUpdate(StandingWorkUpdate {
+            work: neha::id::Id::new(),
+            paused: Some(true),
+            ..StandingWorkUpdate::default()
+        });
+
+        let baseline = HashSet::new();
+        let capable = HashSet::from([STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()]);
+        // A trigger rewrite from a client without the capability is refused
+        // with the capability name; a pause-only update and a capable
+        // client's update keep working.
+        let refusal = legacy_standing_work_trigger_refusal(&baseline, &update_with_trigger, true)
+            .expect("a legacy trigger update is refused");
+        assert!(
+            refusal.contains(STANDING_WORK_WORKDAYS_CAPABILITY),
+            "{refusal}"
+        );
+        assert!(legacy_standing_work_trigger_refusal(&baseline, &update_paused, true).is_none());
+        assert!(
+            legacy_standing_work_trigger_refusal(&capable, &update_with_trigger, true).is_none()
+        );
+        // A legacy client still edits the trigger of a work that has no
+        // workday schedule; only a workdays trigger would be silently lost.
+        assert!(
+            legacy_standing_work_trigger_refusal(&baseline, &update_with_trigger, false).is_none()
+        );
+        // Even a daily trigger rewrite is refused for a legacy client because
+        // it could overwrite a workdays trigger it cannot see.
+        let daily_update = CommandCall::StandingWorkUpdate(StandingWorkUpdate {
+            work: neha::id::Id::new(),
+            trigger: Some(daily),
+            ..StandingWorkUpdate::default()
+        });
+        assert!(legacy_standing_work_trigger_refusal(&baseline, &daily_update, true).is_some());
+
+        // The listing answer is an array; the update answer carries `work`.
+        let list = CommandCall::StandingWorkList { bot: None };
+        assert!(matches!(
+            projects_standing_work_workdays(&baseline, &list),
+            Some(StandingWorkWorkdaysProjection::List)
+        ));
+        assert!(projects_standing_work_workdays(&capable, &list).is_none());
+        assert!(matches!(
+            projects_standing_work_workdays(&baseline, &update_with_trigger),
+            Some(StandingWorkWorkdaysProjection::Update)
+        ));
+        assert!(projects_standing_work_workdays(&capable, &update_with_trigger).is_none());
+        assert!(
+            projects_standing_work_workdays(
+                &baseline,
+                &CommandCall::StandingWorkRemove {
+                    work: neha::id::Id::new(),
+                },
+            )
+            .is_none()
+        );
+
+        let mut list_result = json!([
+            {
+                "work": neha::id::Id::new(),
+                "trigger": {"kind": "schedule", "workdays": {"calendar": "CN", "time": "07:30"}},
+                "next_due": "2026-02-13T23:30:00Z"
+            },
+            {
+                "work": neha::id::Id::new(),
+                "trigger": {"kind": "schedule", "daily": {"time": "09:00"}}
+            }
+        ]);
+        project_standing_work_workdays_response(
+            StandingWorkWorkdaysProjection::List,
+            &mut list_result,
+        );
+        assert_eq!(
+            list_result[0]["trigger"],
+            json!({"kind": "schedule", "daily": {"time": "07:30"}})
+        );
+        assert_eq!(list_result[0]["next_due"], json!("2026-02-13T23:30:00Z"));
+        assert_eq!(
+            list_result[1]["trigger"],
+            json!({"kind": "schedule", "daily": {"time": "09:00"}})
+        );
+
+        let mut update_result = json!({
+            "user": neha::id::Id::new(),
+            "work": {
+                "work": neha::id::Id::new(),
+                "trigger": {"kind": "schedule", "workdays": {"calendar": "CN", "time": "08:00"}}
+            }
+        });
+        project_standing_work_workdays_response(
+            StandingWorkWorkdaysProjection::Update,
+            &mut update_result,
+        );
+        assert_eq!(
+            update_result["work"]["trigger"],
+            json!({"kind": "schedule", "daily": {"time": "08:00"}})
         );
     }
 
@@ -1258,8 +1504,13 @@ mod tests {
                 neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
                 neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
                 neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
+                STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
             ],
-            "the hello keeps the protocol-43 capabilities and advertises no direct staging"
+            "the hello keeps the protocol-43 capabilities, adds workdays, and advertises no direct staging"
+        );
+        assert!(
+            capabilities.contains(&STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()),
+            "the hello advertises the workday-schedule capability: {capabilities:?}"
         );
 
         for rejected in [min - 1, current + 1] {

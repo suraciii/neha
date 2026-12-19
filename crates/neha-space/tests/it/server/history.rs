@@ -194,7 +194,7 @@ async fn a_compacted_chat_recalls_the_original_words_with_the_history_tools() {
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 8_000, 100),
+        provider_add_limits(base, 8_800, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;

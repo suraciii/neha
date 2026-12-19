@@ -208,6 +208,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
               <section class="host__section" aria-labelledby="host-admin-usage-title">
                 <h2 id="host-admin-usage-title">{t("console.admin.usage.title")}</h2>
                 <p class="host__muted">{t("console.admin.usage.hint")}</p>
+                <p class="host__muted">{t("console.admin.usage.estimateNote")}</p>
 
                 <fieldset class="host__filters" aria-label={t("console.admin.usage.periodLabel")}>
                   <For each={USAGE_PERIODS}>

@@ -1770,6 +1770,7 @@ fn hello_capabilities() -> Vec<String> {
         MESSAGE_PAGINATION_CAPABILITY.to_owned(),
         MESSAGE_FILES_CAPABILITY.to_owned(),
         neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
+        neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
     ]
 }
 
@@ -1819,6 +1820,12 @@ mod tests {
                 .iter()
                 .any(|capability| capability == neha::surface::MESSAGE_FILES_CAPABILITY),
             "the Hello carries the multi-File capability: {capabilities:?}"
+        );
+        assert!(
+            capabilities.iter().any(|capability| {
+                capability == neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY
+            }),
+            "the Hello carries the workday schedule capability: {capabilities:?}"
         );
     }
 

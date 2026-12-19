@@ -21,8 +21,16 @@ import type {
   ProviderTestResult,
   ThinkingLevel,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
+import {
+  vendorDocUrl as catalogVendorDocUrl,
+  POPULAR_VENDOR_ORDER,
+  popularVendorLimit,
+  popularVendorOrder,
+  vendorDisplayName,
+  vendorMatchesQuery,
+} from "@/shared/lib/domain/cnProviders";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { providerTestMessage } from "@/shared/lib/providerTest";
 import Badge from "@/shared/ui/Badge";
@@ -37,31 +45,15 @@ import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VendorPicker from "@/shared/ui/VendorPicker";
+import { curatePreviewModels, isPreferredDefault, rankPreviewModels } from "./modelCuration";
 import "./ProviderConnectForm.css";
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
 
-// The Providers a reader is most likely to connect, in the order the catalog
-// grid shows them. Every leading entry is selectable in the embedded catalog,
-// so real directories never fall back to arbitrary alphabetical entries.
-export const POPULAR_VENDOR_ORDER = [
-  "openai",
-  "anthropic",
-  "deepseek",
-  "siliconflow",
-  "alibaba",
-  "moonshotai",
-  "zhipuai",
-  "volcengine",
-  "fireworks-ai",
-  "minimax",
-  "openrouter",
-  "google",
-  "xai",
-  "groq",
-  "mistral",
-];
+// Kept exported from the form for existing callers; the order itself lives
+// with the locale-aware vendor mapping in shared/domain.
+export { POPULAR_VENDOR_ORDER };
 
 function safeDocUrl(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -290,7 +282,7 @@ function VendorCard(props: {
       onClick={() => props.onPick(props.vendor)}
     >
       <ProviderMark name={props.vendor.name} vendor={props.vendor.id} size="sm" bare />
-      <span class="provider-catalog__card-name">{props.vendor.name}</span>
+      <span class="provider-catalog__card-name">{vendorDisplayName(props.vendor, locale())}</span>
     </button>
   );
 }
@@ -347,6 +339,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [testResult, setTestResult] = createSignal<ProviderTestResult | null>(null);
   const [discoveryQuery, setDiscoveryQuery] = createSignal("");
   const [picked, setPicked] = createSignal<Set<string>>(new Set());
+  const [curatedDefault, setCuratedDefault] = createSignal<string | null>(null);
   let form: HTMLFormElement | undefined;
 
   // The previous step's controls are unmounted. Restore focus only after an
@@ -360,7 +353,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   }
 
   const known = () => props.vendors.find((entry) => entry.id === vendor());
-  const vendorDocUrl = () => safeDocUrl(known()?.doc);
+  const vendorDocUrl = () => {
+    const entry = known();
+    return entry ? safeDocUrl(catalogVendorDocUrl(entry, locale())) : null;
+  };
+  const displayVendorName = (entry: CatalogVendor) => vendorDisplayName(entry, locale());
   const mode = () => (connectable().length > 0 ? (chosenMode() ?? "catalog") : "custom");
   const isOnboardingQuick = () =>
     props.onboarding === true && mode() === "catalog" && known() === undefined && !browseAll();
@@ -376,13 +373,29 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     const count = pickedNames().length;
     return total > 0 && count > 0 && count < total;
   };
+  const previewVendor = () => {
+    const preview = discovery();
+    if (!preview) return null;
+    return preview.vendor ?? preview.metadata_vendor ?? (mode() === "catalog" ? vendor() : null);
+  };
   const activeDefaultModel = createMemo(() => {
     const preview = discovery();
     if (!preview) return null;
-    if (preview.default_model && picked().has(preview.default_model)) {
-      const matched = preview.models.find((entry) => entry.name === preview.default_model);
+    const vendorId = previewVendor();
+    const curated = curatedDefault();
+    if (curated && picked().has(curated)) {
+      const matched = preview.models.find((entry) => entry.name === curated);
       if (matched?.tools) return matched.name;
     }
+    if (preview.default_model && picked().has(preview.default_model)) {
+      const matched = preview.models.find((entry) => entry.name === preview.default_model);
+      if (matched && isPreferredDefault(matched, vendorId)) return matched.name;
+    }
+    const ranked = rankPreviewModels(
+      preview.models.filter((entry) => picked().has(entry.name)),
+      vendorId,
+    );
+    if (ranked.length > 0) return ranked[0]?.name ?? null;
     const ordered = discoveredModels();
     return (
       ordered.find((entry) => picked().has(entry.name) && entry.tools && !deprecated(entry))
@@ -396,8 +409,16 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const defaultCandidate = createMemo(() => {
     const preview = discovery();
     if (!preview) return null;
+    const curated = curatedDefault();
+    if (curated) return curated;
+    const vendorId = previewVendor();
+    if (preview.default_model) {
+      const matched = preview.models.find((entry) => entry.name === preview.default_model);
+      if (matched && isPreferredDefault(matched, vendorId)) return preview.default_model;
+    }
+    const ranked = rankPreviewModels(preview.models, vendorId);
+    if (ranked.length > 0) return ranked[0]?.name ?? null;
     return (
-      preview.default_model ??
       discoveredModels().find((entry) => entry.tools && !deprecated(entry))?.name ??
       discoveredModels().find((entry) => entry.tools)?.name ??
       discoveredModels()[0]?.name ??
@@ -447,24 +468,26 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     return entries.length > 0 && entries.every((entry) => picked().has(entry.name));
   });
   const popularVendors = createMemo(() => {
+    const language = locale();
     const entries = connectable();
     // A small directory is its own shortlist: every vendor fits one screen, so
     // asking for a search first would only hide what the reader already sees.
     if (entries.length <= 12) {
       return [...entries].sort((left, right) => left.name.localeCompare(right.name));
     }
+    const limit = popularVendorLimit(language);
     const byId = new Map(entries.map((entry) => [entry.id, entry]));
     const popular: CatalogVendor[] = [];
-    for (const id of POPULAR_VENDOR_ORDER) {
+    for (const id of popularVendorOrder(language)) {
       const entry = byId.get(id);
-      if (entry) popular.push(entry);
-      if (popular.length === 6) break;
+      if (entry && !popular.some((known) => known.id === entry.id)) popular.push(entry);
+      if (popular.length === limit) break;
     }
-    // A directory that no longer lists enough of the familiar six fills the
+    // A directory that no longer lists enough of the familiar entries fills the
     // grid from its own order, so the shortlist never collapses to one card.
-    if (popular.length < 6) {
+    if (popular.length < limit) {
       for (const entry of entries) {
-        if (popular.length === 6) break;
+        if (popular.length === limit) break;
         if (!popular.some((known) => known.id === entry.id)) popular.push(entry);
       }
     }
@@ -474,12 +497,19 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     [...connectable()].sort((left, right) => left.name.localeCompare(right.name)),
   );
   const filteredVendors = createMemo(() => {
-    const needle = vendorQuery().trim().toLowerCase();
+    const needle = vendorQuery().trim();
     if (needle === "") return [];
-    return connectable().filter(
-      (entry) =>
-        entry.name.toLowerCase().includes(needle) || entry.id.toLowerCase().includes(needle),
-    );
+    const language = locale();
+    const order = popularVendorOrder(language);
+    const rank = new Map(order.map((id, index) => [id, index]));
+    return connectable()
+      .filter((entry) => vendorMatchesQuery(entry, needle, language))
+      .sort((left, right) => {
+        const leftRank = rank.get(left.id) ?? order.length;
+        const rightRank = rank.get(right.id) ?? order.length;
+        if (leftRank !== rightRank) return leftRank - rightRank;
+        return left.name.localeCompare(right.name);
+      });
   });
   const officialVendor = createMemo(() => {
     const address = customBaseUrl().trim().replace(/\/+$/, "");
@@ -708,6 +738,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setDiscoveryError(null);
     setDiscoveryQuery("");
     setPicked(new Set<string>());
+    setCuratedDefault(null);
     setCurateOpen(false);
   }
 
@@ -721,6 +752,20 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     // an onCancel that closes its add form instead.
     setChosenMode("custom");
     props.onCancel();
+  }
+
+  function applyPreview(
+    preview: ProviderPreviewResult,
+    previewVendorId: string | null,
+    openCurator?: boolean,
+  ) {
+    const curation = curatePreviewModels(preview.models, preview.default_model, previewVendorId);
+    setDiscovery(preview);
+    setCuratedDefault(curation.curated ? curation.defaultModel : null);
+    setPicked(new Set(curation.selected));
+    if (openCurator !== undefined) setCurateOpen(openCurator);
+    setDiscoveryLoading(false);
+    setDiscoveryError(null);
   }
 
   async function runDiscovery(options: { automatic: boolean }) {
@@ -749,6 +794,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       setDiscoveryLoading(true);
       setDiscovery(null);
       setPicked(new Set<string>());
+      setCuratedDefault(null);
       setDiscoveryQuery("");
       setCurateOpen(false);
       let preview: ProviderPreviewResult;
@@ -766,10 +812,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         return;
       }
       if (request !== discoveryRequest) return;
-      setDiscovery(preview);
-      setPicked(new Set(preview.models.map((entry) => entry.name)));
-      setDiscoveryLoading(false);
-      setDiscoveryError(null);
+      applyPreview(preview, preview.vendor ?? currentVendor, false);
       return;
     }
 
@@ -791,6 +834,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     setDiscoveryLoading(true);
     setDiscovery(null);
     setPicked(new Set<string>());
+    setCuratedDefault(null);
     setDiscoveryQuery("");
     let preview: ProviderPreviewResult;
     try {
@@ -808,11 +852,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       return;
     }
     if (request !== discoveryRequest) return;
-    setDiscovery(preview);
-    setPicked(new Set(preview.models.map((entry) => entry.name)));
-    setCurateOpen(!options.automatic);
-    setDiscoveryLoading(false);
-    setDiscoveryError(null);
+    applyPreview(
+      preview,
+      preview.metadata_vendor ?? (metadataVendor() === "" ? null : metadataVendor()),
+      !options.automatic,
+    );
     // An endpoint without /models leaves the manual Model path as the way
     // forward, so it opens where the reader is looking.
     if (preview.models.length === 0) setManualOpen(true);
@@ -1150,7 +1194,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                       <>
                         <p class="caption">
                           {t("settings.providers.metadataVendor.adopted", {
-                            vendor: entry().name,
+                            vendor: displayVendorName(entry()),
                           })}
                         </p>
                         <Button
@@ -1170,7 +1214,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                       <>
                         <p class="caption">
                           {t("settings.providers.metadataVendor.official", {
-                            vendor: hint().name,
+                            vendor: displayVendorName(hint()),
                           })}
                         </p>
                         <Button
@@ -1182,7 +1226,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                           }}
                         >
                           {t("settings.providers.metadataVendor.use", {
-                            vendor: hint().name,
+                            vendor: displayVendorName(hint()),
                           })}
                         </Button>
                       </>
@@ -1307,7 +1351,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           {(entry) => (
             <div class="provider-catalog__picked">
               <ProviderMark name={entry().name} vendor={entry().id} size="sm" />
-              <span class="provider-catalog__picked-name">{entry().name}</span>
+              <span class="provider-catalog__picked-name">{displayVendorName(entry())}</span>
               <Button variant="link" onClick={changeVendor}>
                 {t("settings.providers.change")}
               </Button>
@@ -1485,10 +1529,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   >
                     <Icon name={curateOpen() ? "chevron-up" : "chevron-down"} size="sm" />
                     {isCuratedSubset()
-                      ? t("settings.models.preview.curateActive", {
-                          enabled: pickedNames().length,
-                          total: preview().models.length,
-                        })
+                      ? curateOpen()
+                        ? t("settings.models.preview.curateActive", {
+                            enabled: pickedNames().length,
+                            total: preview().models.length,
+                          })
+                        : t("settings.models.preview.expandAll", {
+                            total: preview().models.length,
+                          })
                       : t("settings.models.preview.curate")}
                   </Button>
                 </Show>
@@ -1659,7 +1707,10 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               emptyLabel={t("settings.providers.metadataVendor.none")}
               searchPlaceholder={t("settings.models.quick.search")}
               value={metadataVendor()}
-              options={connectable().map((entry) => ({ value: entry.id, label: entry.name }))}
+              options={connectable().map((entry) => ({
+                value: entry.id,
+                label: displayVendorName(entry),
+              }))}
               onChange={(value) => {
                 touchCustom();
                 setMetadataVendor(value);

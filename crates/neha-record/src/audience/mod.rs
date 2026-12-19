@@ -1963,6 +1963,22 @@ pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event 
             event.version = 1;
         }
     }
+    // A workday schedule is a trigger shape and field an older reader's
+    // schedule decoder cannot decode. Such a reader reads the same local time
+    // as a daily schedule and the version written before workdays existed.
+    // The recorded event keeps the workdays trigger and version 2 either way.
+    if matches!(
+        kind,
+        EventKind::StandingWorkAdded | EventKind::StandingWorkUpdated
+    ) && !capabilities.contains(neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY)
+    {
+        if let Some(trigger) = data.get_mut("trigger") {
+            degrade_standing_workdays_trigger(trigger);
+        }
+        if event.version > neha::record::KIND_VERSION {
+            event.version = neha::record::KIND_VERSION;
+        }
+    }
     // A Run a background process woke is a value an older client's closed
     // `RunOrigin` cannot decode. It reads the older vocabulary's ordinary
     // unattended Run instead: the record and a capable client keep the real
@@ -2576,6 +2592,43 @@ pub fn degrade_vault_secure_forms_schema(schema: &mut Value) {
             object.remove("format");
         }
     }
+}
+
+/// Rewrites a serialized Standing Work trigger whose schedule names
+/// `workdays` to the equivalent `daily` schedule an older reader decodes.
+///
+/// Returns whether the trigger carried a workdays schedule and was rewritten.
+pub fn degrade_standing_workdays_trigger(trigger: &mut Value) -> bool {
+    let Some(object) = trigger.as_object_mut() else {
+        return false;
+    };
+    if object.get("kind").and_then(Value::as_str) != Some("schedule") {
+        return false;
+    }
+    let Some(time) = object
+        .get("workdays")
+        .and_then(|workdays| workdays.get("time"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    for key in ["at", "every_seconds", "daily", "weekly", "monthly"] {
+        object.remove(key);
+    }
+    object.insert("daily".to_owned(), serde_json::json!({ "time": time }));
+    object.remove("workdays");
+    true
+}
+
+/// Rewrites a serialized Standing Work view's `trigger` for a reader without
+/// [`neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY`].
+///
+/// Returns whether the view carried a workdays trigger and was rewritten.
+pub fn degrade_standing_work_view(value: &mut Value) -> bool {
+    value
+        .get_mut("trigger")
+        .is_some_and(degrade_standing_workdays_trigger)
 }
 
 /// Rewrites a serialized `BotPicture::Gummy` value to a compatible `dice`

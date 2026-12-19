@@ -112,6 +112,7 @@ const console: Record<ConsoleKey, string> = {
     "暂停所有 Space 的部署模型访问？使用自有模型提供商的 Space 不受影响。",
   "console.admin.models.paused": "部署模型已全局暂停",
   "console.admin.models.priceHint": "上线前请先设置价格",
+  "console.admin.models.pricingUsd": "单价按 USD / 1M Token 填写。",
   "console.admin.models.providerConnect": "连接提供商",
   "console.admin.models.providerKey": "API 密钥",
   "console.admin.models.providerMode.catalog": "内置模型目录",
@@ -186,6 +187,8 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.usage.computersSub": "{runtime} · {sessions} 个会话",
   "console.admin.usage.daily.title": "每日用量",
   "console.admin.usage.empty": "这个周期没有托管用量。",
+  "console.admin.usage.estimateNote":
+    "费用为估算，仅供参考。中文界面按参考汇率 1 USD 兑 ¥7.2 换算，实际按 USD 结算。",
   "console.admin.usage.hint": "这个部署的部署模型与托管电脑用量。",
   "console.admin.usage.kind.all": "全部",
   "console.admin.usage.kind.compute": "电脑",

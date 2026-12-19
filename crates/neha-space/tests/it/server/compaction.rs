@@ -21,10 +21,12 @@ async fn a_long_chat_compacts_before_the_run() {
         text("done after compaction"),
     ])
     .await;
+    // The prompt budget includes the current tool schemas; adjust it when
+    // the advertised schemas grow so the third run is still the first to cross it.
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 8_500, 100),
+        provider_add_limits(base, 8_900, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;

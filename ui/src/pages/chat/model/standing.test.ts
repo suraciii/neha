@@ -2,7 +2,13 @@ import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import type { RecordEvent, StandingWorkView } from "@/shared/api";
 import { setTimeZonePreference } from "@/shared/lib/timeZone";
-import { applyStandingWorkEvent, standingNext, standingRelative, standingWhen } from "./standing";
+import {
+  applyStandingWorkEvent,
+  standingNext,
+  standingRelative,
+  standingWhen,
+  standingWorkdayHint,
+} from "./standing";
 
 function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
   return {
@@ -85,6 +91,35 @@ describe("Standing Work formatting", () => {
     const text = standingNext("2026-01-08T02:00:00.000Z", "UTC", "en-US", now);
     expect(text).toContain("in 2 hours");
     expect(text).toContain("02:00");
+  });
+
+  it("words workday schedules and notes an unlisted calendar year", () => {
+    const workdays = {
+      kind: "schedule" as const,
+      workdays: { calendar: "CN", time: "07:30" },
+    };
+    expect(standingWhen(workdays, "Asia/Shanghai", "zh-CN")).toBe("中国工作日 07:30（含调休）");
+    expect(standingWhen(workdays, "Asia/Shanghai", "en-US")).toBe(
+      "China workdays at 07:30 (adjusted days included)",
+    );
+    expect(
+      standingWorkdayHint(workdays, "2027-12-30T23:30:00.000Z", "Asia/Shanghai", "zh-CN"),
+    ).toBeNull();
+    expect(
+      standingWorkdayHint(workdays, "2028-01-03T07:30:00.000Z", "Asia/Shanghai", "zh-CN"),
+    ).toBe("该年份法定节假日表尚未更新，暂按周一至周五执行");
+    expect(
+      standingWorkdayHint(workdays, "2028-01-03T07:30:00.000Z", "Asia/Shanghai", "en-US"),
+    ).toContain("public-holiday table");
+    expect(
+      standingWorkdayHint(
+        { kind: "schedule", daily: { time: "07:30" } },
+        "2028-01-03T07:30:00.000Z",
+        "Asia/Shanghai",
+        "zh-CN",
+      ),
+    ).toBeNull();
+    expect(standingWorkdayHint(workdays, null, "Asia/Shanghai", "zh-CN")).toBeNull();
   });
 
   it("falls back to the reader's display zone when a saved zone is unknown", () => {

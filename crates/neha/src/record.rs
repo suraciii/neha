@@ -60,7 +60,7 @@ mod data {
         StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
         StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
         StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-        StandingWorkStopped, StandingWorkUpdate, parse_standing_time,
+        StandingWorkStopped, StandingWorkUpdate, StandingWorkdays, parse_standing_time,
     };
     pub use vault::{
         CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
@@ -89,9 +89,9 @@ pub use data::{
     StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason,
     StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded,
     StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
-    StandingWorkStopped, StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated,
-    TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
-    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    StandingWorkStopped, StandingWorkUpdate, StandingWorkdays, SubagentAnswered, TakeoverAnswer,
+    TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined,
+    VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
     apply_outgoing_draft_override, parse_standing_time,
 };
 
@@ -452,6 +452,10 @@ impl EventKind {
             // reader that predates the field refuses the event instead of
             // hydrating the standard tier over the setting the Space holds.
             Self::ComputerUpdated => 2,
+            // Version 2 adds a `workdays` trigger to a Standing Work schedule.
+            // A reader that predates it refuses the event instead of failing
+            // to decode its payload.
+            Self::StandingWorkAdded | Self::StandingWorkUpdated => 2,
             _ => KIND_VERSION,
         }
     }
@@ -546,6 +550,18 @@ impl EventKind {
         {
             return Err(EventDataError::Data(
                 "a Computer update with a screen geometry requires version 2".to_owned(),
+            ));
+        }
+        if matches!(self, Self::StandingWorkAdded | Self::StandingWorkUpdated)
+            && version < 2
+            && data
+                .as_object()
+                .and_then(|event| event.get("trigger"))
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|trigger| trigger.contains_key("workdays"))
+        {
+            return Err(EventDataError::Data(
+                "a Standing Work with workdays requires version 2".to_owned(),
             ));
         }
         if self == Self::MessageAdded {

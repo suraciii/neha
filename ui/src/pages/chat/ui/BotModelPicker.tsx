@@ -14,6 +14,7 @@ import {
   modelProviderSource,
   modelSourceLabel,
   modelThinks,
+  modelUsable,
   providerEnabled,
   providerSourceName,
 } from "@/shared/lib/modelPresentation";
@@ -216,6 +217,12 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   const chosen = () =>
     props.model === "" ? defaultModel() : props.models.find((known) => known.id === props.model);
 
+  // Models this Bot can actually choose: enabled, on an enabled Provider, with
+  // tools, and not a Personal Model blocked for a non-private Bot.
+  const usableModels = createMemo(() =>
+    props.models.filter((model) => selectable(model) && modelUsable(model, props.providers)),
+  );
+
   // What is wrong with the pair the Bot holds now. A paused Provider hides its
   // Models from the list above but the value still names one, so the capsule
   // and the chooser's head must say why it cannot work.
@@ -235,7 +242,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   const markHint = (mark: "paused" | "disabled") =>
     mark === "paused" ? t("bot.model.paused.hint") : t("bot.model.disabled.hint");
 
-  const levelName = (level: string) => t(`level.${level as ThinkingLevel}`);
+  // The chooser names effort with short everyday words; the rest of the app
+  // keeps the longer level labels.
+  const levelName = (level: string) => t(`bot.model.thinking.short.${level as ThinkingLevel}`);
 
   // Follow default plus the levels the chosen Model accepts, cheapest first.
   // A segmented track holds at most four peers; a longer list degrades to one
@@ -246,14 +255,23 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   ]);
   const segmentedEffort = () => effortChoices().length <= 4;
 
-  // Fold only an entirely inherited, usable pair. A level can be chosen
+  // Fold an entirely inherited, usable pair, or a Bot whose Space offers just
+  // one usable Model and holds it without warning. A level can be chosen
   // independently of the Model and must remain visible too.
   const compact = () =>
     props.variant === "pill" &&
-    props.model === "" &&
     props.thinking === "" &&
-    followsDefault() &&
-    currentMarks().length === 0;
+    currentMarks().length === 0 &&
+    !gone() &&
+    ((props.model === "" && followsDefault()) ||
+      (usableModels().length === 1 && chosen() === usableModels()[0]));
+
+  // Offer effort only when the chosen Model reasons and lists at least one
+  // level beside the inherited default.
+  const offersThinking = () => {
+    const model = chosen();
+    return model !== undefined && modelThinks(model) && props.levels.length > 0;
+  };
 
   // The row's value says what the Bot uses. A Bot that follows a Space default
   // says so rather than naming a Model the User never chose.
@@ -504,7 +522,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                             )}
                           </Show>
                           <span class="bot-model__meta-line">
-                            <ModelCaps model={model} class="bot-model__meta" />
+                            <ModelCaps model={model} class="bot-model__meta" compact />
                             <Show when={metadataUnavailable(model)}>
                               <span
                                 class="model-note"
@@ -543,7 +561,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
             </Show>
           </div>
 
-          <Show when={chosen() && modelThinks(chosen() as Model)}>
+          <Show when={offersThinking()}>
             <div class="bot-model__effort">
               <span class="bot-model__effort-label">{t("bot.model.thinking.levels")}</span>
               <Show

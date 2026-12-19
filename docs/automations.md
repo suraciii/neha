@@ -11,6 +11,8 @@ An Automation is work you give a Bot once, to run later or repeat. Create one by
 
 A Schedule can run once, daily, weekly, monthly, or at a custom interval. It keeps the time zone from when you created it, so a repeating local time stays local. Every repeating interval, including a Schedule's custom interval, is at least 5 minutes; a shorter interval is refused and tells you the minimum.
 
+A Schedule can also repeat at a local time on a workday calendar. Ask for a Chinese workday, for example "每个工作日早上 7:30 提醒我备课", and the Bot uses the `CN` calendar: 2025–2027 include the State Council's public holidays and adjusted weekend workdays, and later years follow Monday to Friday until a newer table is added. A Space Operator may add future years with a JSON file named by `NEHA_WORKDAY_CALENDARS`; built-in years cannot be overridden. The row shows the next run and, when its year has no table yet, says that weekdays run Monday to Friday for now.
+
 A Watcher runs one command on the Bot's Computer. Its first check saves a baseline. Later checks compare standard output and the exit code with that baseline.
 
 An unchanged Watcher check starts no Bot work, writes no Message, changes no Working or unread state, sends no Notification, uses no Model, and counts as no failure. When the output or exit code changes, the Bot starts one normal Run and receives the values from before and after the change.
@@ -107,9 +109,10 @@ target/debug/neha standing-work pause "$AUTOMATION_ID"
 target/debug/neha standing-work resume "$AUTOMATION_ID"
 target/debug/neha standing-work run "$AUTOMATION_ID"
 target/debug/neha standing-work delete "$AUTOMATION_ID"
+target/debug/neha standing-work update "$AUTOMATION_ID" --workdays CN:07:30
 ```
 
-The CLI has no create or direct edit command. Ask the Bot in a Chat or Group.
+The CLI has no create command and no direct edit for other triggers. Ask the Bot in a Chat or Group.
 
 ## Not included
 

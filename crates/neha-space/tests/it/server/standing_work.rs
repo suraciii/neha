@@ -9,6 +9,7 @@ use neha::record::{
 };
 use neha::surface::{
     CommandCall, MessageSend, NOTIFICATION_MUTE_CAPABILITY, STANDING_WORK_CAPABILITY,
+    STANDING_WORK_WORKDAYS_CAPABILITY,
 };
 use neha_space::HotControlState;
 use neha_space::test_support::expiry::{Clock, ManualClock};
@@ -447,6 +448,80 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     .await;
     assert_eq!(after_delete, first_a);
     socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_client_reads_workdays_as_daily_and_cannot_rewrite_the_trigger() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "workdays",
+                "when": {
+                    "kind": "schedule",
+                    "workdays": {"calendar": "CN", "time": "07:30"}
+                },
+                "prompt": "prepare the lesson"
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    let mut legacy = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let listed = list_work(&mut legacy, fixture.local.bot).await;
+    assert_eq!(
+        listed[0]["trigger"],
+        json!({"kind": "schedule", "daily": {"time": "07:30"}})
+    );
+    let rewrite = CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        work,
+        trigger: Some(
+            serde_json::from_value(json!({"kind": "schedule", "daily": {"time": "08:00"}}))
+                .unwrap(),
+        ),
+        ..neha::record::StandingWorkUpdate::default()
+    });
+    let refused = try_command(&mut legacy, Id::new(), rewrite)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, neha::error::ErrorCode::Forbidden);
+    assert!(
+        refused.1.contains(STANDING_WORK_WORKDAYS_CAPABILITY),
+        "{}",
+        refused.1
+    );
+    // Pausing or renaming still works for the same legacy client.
+    let paused = try_command(
+        &mut legacy,
+        Id::new(),
+        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+            work,
+            paused: Some(true),
+            ..neha::record::StandingWorkUpdate::default()
+        }),
+    )
+    .await;
+    assert!(paused.is_ok(), "{paused:?}");
+    let mut capable = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY, STANDING_WORK_WORKDAYS_CAPABILITY],
+    )
+    .await;
+    let listed = list_work(&mut capable, fixture.local.bot).await;
+    assert_eq!(
+        listed[0]["trigger"]["workdays"],
+        json!({"calendar": "CN", "time": "07:30"})
+    );
+    legacy.close(None).await.unwrap();
+    capable.close(None).await.unwrap();
     fixture.shutdown().await;
 }
 

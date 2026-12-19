@@ -758,6 +758,7 @@ const core: Record<CoreKey, string> = {
   "settings.models.preview.curate": "自定义模型名单",
   "settings.models.preview.curateActive": "自定义模型名单（{enabled}/{total}）",
   "settings.models.preview.defaultBadge": "默认",
+  "settings.models.preview.expandAll": "展开全部 {total} 个模型",
   "settings.models.preview.fetch": "获取可用模型",
   "settings.models.preview.fetching": "正在获取可用模型…",
   "settings.models.preview.hiddenSelected": "另有 {count} 个已选模型未在当前搜索中显示。",

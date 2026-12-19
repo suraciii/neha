@@ -168,11 +168,9 @@ pub fn next_local_time(
     hour: u8,
     minute: u8,
 ) -> Option<Timestamp> {
-    let first = after.0.to_zoned_datetime(zone.clone()).date();
-    for offset in 0..200_000_i32 {
-        let date = first.checked_add(jiff::Span::new().days(offset)).ok()?;
+    next_local_time_on_day(after, zone, 200_000, hour, minute, |date| {
         if weekday.is_some_and(|wanted| wanted != date.weekday() as u8) {
-            continue;
+            return false;
         }
         if let Some(day) = month_day {
             let last = (1..=31)
@@ -182,8 +180,37 @@ pub fn next_local_time(
                 })
                 .unwrap_or(28);
             if i16::from(day).min(i16::from(last)) != i16::from(date.day()) {
-                continue;
+                return false;
             }
+        }
+        true
+    })
+}
+
+/// Returns the next local wall-clock occurrence strictly after `after` on a
+/// local calendar day accepted by `matches_day`, searching at most `max_days`
+/// calendar days ahead.
+///
+/// Nonexistent DST wall times are skipped rather than moved to another instant.
+#[must_use]
+pub fn next_local_time_on_day(
+    after: Timestamp,
+    zone: jiff::tz::TimeZone,
+    max_days: u32,
+    hour: u8,
+    minute: u8,
+    mut matches_day: impl FnMut(jiff::civil::Date) -> bool,
+) -> Option<Timestamp> {
+    if hour >= 24 || minute >= 60 {
+        return None;
+    }
+    let first = after.0.to_zoned_datetime(zone.clone()).date();
+    for offset in 0..=max_days {
+        let date = first
+            .checked_add(jiff::Span::new().days(i32::try_from(offset).ok()?))
+            .ok()?;
+        if !matches_day(date) {
+            continue;
         }
         let datetime = date.at(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0);
         if let Ok(zoned) = zone.to_ambiguous_zoned_datetime(datetime).unambiguous()

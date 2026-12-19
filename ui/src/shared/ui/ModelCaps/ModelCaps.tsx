@@ -16,14 +16,17 @@ export function shortTokens(tokens: number): string {
 // What a Model can do, as the compact line beside its name: its context
 // window, the capabilities it actually has, and its rate. A capability the
 // Model lacks is left out rather than drawn as a crossed-out mark, so the line
-// stays short and never reads as a warning.
-export default function ModelCaps(props: { model: Model; class?: string }) {
+// stays short and never reads as a warning. `compact` keeps only the capability
+// marks for a chooser row, leaving context and rate to the Model settings.
+export default function ModelCaps(props: { model: Model; class?: string; compact?: boolean }) {
   const rate = () => formatModelRate(props.model.pricing);
   return (
     <span class={["model-caps", props.class ?? ""].filter(Boolean).join(" ")}>
-      <Tooltip content={t("bot.model.context", { limit: `${props.model.context_limit}` })}>
-        <span class="model-caps__text">{shortTokens(props.model.context_limit)}</span>
-      </Tooltip>
+      {props.compact ? null : (
+        <Tooltip content={t("bot.model.context", { limit: `${props.model.context_limit}` })}>
+          <span class="model-caps__text">{shortTokens(props.model.context_limit)}</span>
+        </Tooltip>
+      )}
       {props.model.reads_images ? (
         <Tooltip content={t("bot.model.readsImages")}>
           <span class="model-caps__mark" role="img" aria-label={t("bot.model.readsImages")}>
@@ -45,7 +48,9 @@ export default function ModelCaps(props: { model: Model; class?: string }) {
           </span>
         </Tooltip>
       ) : null}
-      {rate() ? <span class="model-caps__text model-caps__rate">{rate()}</span> : null}
+      {!props.compact && rate() ? (
+        <span class="model-caps__text model-caps__rate">{rate()}</span>
+      ) : null}
     </span>
   );
 }

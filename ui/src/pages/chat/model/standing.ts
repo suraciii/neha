@@ -251,7 +251,51 @@ export function standingWhen(
       time: trigger.monthly.time,
     });
   }
+  if (trigger.workdays !== undefined && trigger.workdays !== null) {
+    if (trigger.workdays.calendar === "CN") {
+      return t("bot.standing.trigger.workdays", { time: trigger.workdays.time }, locale);
+    }
+    return `${trigger.workdays.calendar} ${trigger.workdays.time}`;
+  }
   return "";
+}
+
+function yearInZone(value: string, timeZone: string): number | null {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  try {
+    return Number(new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric" }).format(date));
+  } catch {
+    try {
+      return Number(
+        new Intl.DateTimeFormat("en-US", {
+          timeZone: effectiveTimeZone(),
+          year: "numeric",
+        }).format(date),
+      );
+    } catch {
+      return null;
+    }
+  }
+}
+
+// The gentle notice a workday schedule shows when its next due date falls in
+// a year the offline calendar does not know. The backend still schedules the
+// day by the weekday fallback; the row says so plainly.
+export function standingWorkdayHint(
+  trigger: StandingWorkView["trigger"],
+  nextDue: string | null,
+  timeZone: string,
+  locale: Locale,
+): string | null {
+  if (nextDue === null) return null;
+  if (trigger.kind !== "schedule" || trigger.workdays === undefined || trigger.workdays === null) {
+    return null;
+  }
+  if (trigger.workdays.calendar !== "CN") return null;
+  const year = yearInZone(nextDue, timeZone);
+  if (year === null || (year >= 2025 && year <= 2027)) return null;
+  return t("bot.standing.trigger.workdays.unknownYear", undefined, locale);
 }
 
 export function standingAbsolute(value: string, timeZone: string, locale: Locale): string {

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   type CatalogVendor,
+  type PreviewModel,
   type ProviderPreviewResult,
   type ProviderProtocol,
   type ProviderTestResult,
@@ -11,10 +12,16 @@ import {
 import { setLocale } from "@/shared/i18n";
 import ProviderConnectForm, {
   type CustomProviderInput,
+  type ProviderConnectInput,
   vendorConnectArguments,
 } from "./ProviderConnectForm";
 
-function vendor(id: string, name: string, api: string | null = null): CatalogVendor {
+function vendor(
+  id: string,
+  name: string,
+  api: string | null = null,
+  doc: string | null = null,
+): CatalogVendor {
   return {
     id,
     name,
@@ -23,7 +30,7 @@ function vendor(id: string, name: string, api: string | null = null): CatalogVen
     selectable: true,
     api,
     env: [],
-    doc: null,
+    doc,
     model_count: 1,
   };
 }
@@ -35,6 +42,108 @@ const vendors = [
 const directory = Array.from({ length: 13 }, (_, index) =>
   vendor(`vendor-${index}`, `Vendor ${index}`),
 );
+
+function previewModel(name: string, overrides: Partial<PreviewModel> = {}): PreviewModel {
+  return {
+    name,
+    context_limit: 128_000,
+    max_output: 8_192,
+    reads_images: false,
+    thinks: false,
+    tools: true,
+    thinking: null,
+    thinking_levels: [],
+    ...overrides,
+  };
+}
+
+function providerPreview(
+  vendorId: string,
+  models: PreviewModel[],
+  defaultModel: string | null,
+): ProviderPreviewResult {
+  return {
+    vendor: vendorId,
+    protocol: "chat_completions",
+    base_url: `https://api.${vendorId}.test/v1`,
+    metadata_vendor: vendorId,
+    discovery_mode: "discover",
+    default_model: defaultModel,
+    models,
+  };
+}
+
+// A directory large enough to show the popular grid, with the domestic direct
+// entries the Chinese grid leads with alongside the international ones.
+const zhDirectory = [
+  vendor(
+    "deepseek",
+    "DeepSeek",
+    "https://api.deepseek.com",
+    "https://api-docs.deepseek.com/quick_start/pricing",
+  ),
+  vendor(
+    "alibaba-cn",
+    "Alibaba (China)",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "https://www.alibabacloud.com/help/en/model-studio/models",
+  ),
+  vendor(
+    "moonshotai-cn",
+    "Moonshot AI (China)",
+    "https://api.moonshot.cn/v1",
+    "https://platform.moonshot.cn/docs/api/chat",
+  ),
+  vendor(
+    "volcengine",
+    "Volcengine Ark",
+    "https://ark.cn-beijing.volces.com/api/v3",
+    "https://www.volcengine.com/docs/82379/1330310",
+  ),
+  vendor(
+    "zhipuai",
+    "Zhipu AI",
+    "https://open.bigmodel.cn/api/paas/v4",
+    "https://docs.bigmodel.cn/cn/guide/start/pricing",
+  ),
+  vendor(
+    "siliconflow-cn",
+    "SiliconFlow (China)",
+    "https://api.siliconflow.cn/v1",
+    "https://cloud.siliconflow.com/models",
+  ),
+  vendor(
+    "minimax-cn",
+    "MiniMax (minimax.cn)",
+    "https://api.minimax.cn/anthropic/v1",
+    "https://platform.minimaxi.com/docs/guides/quickstart",
+  ),
+  vendor(
+    "stepfun",
+    "StepFun (China)",
+    "https://api.stepfun.com/v1",
+    "https://platform.stepfun.com/docs/zh/overview/concept",
+  ),
+  vendor(
+    "tencent-tokenhub",
+    "Tencent TokenHub",
+    "https://tokenhub.tencentmaas.com/v1",
+    "https://cloud.tencent.com/document/product/1823/130050",
+  ),
+  vendor("openai", "OpenAI", "https://api.openai.com/v1"),
+  vendor("anthropic", "Anthropic"),
+  vendor("google", "Google"),
+  vendor("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+  vendor("xai", "xAI"),
+  vendor("groq", "Groq"),
+  vendor("mistral", "Mistral"),
+  vendor("fireworks-ai", "Fireworks AI", "https://api.fireworks.ai/inference/v1/"),
+  vendor("alibaba", "Alibaba", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+  vendor("moonshotai", "Moonshot AI", "https://api.moonshot.ai/v1"),
+  vendor("siliconflow", "SiliconFlow", "https://api.siliconflow.com/v1"),
+  vendor("minimax", "MiniMax (minimax.io)", "https://api.minimax.io/anthropic/v1"),
+  vendor("acme", "Acme", "https://api.acme.test/v1"),
+];
 
 function form(
   options: {
@@ -57,6 +166,7 @@ function form(
   let submitted: CustomProviderInput | null = null;
   let tested: { baseUrl: string; apiKey: string; protocol: ProviderProtocol } | null = null;
   const testResult = options.testResult;
+  const onConnect = vi.fn(async (_input: ProviderConnectInput) => true);
   const onProvider = vi.fn(async (input: CustomProviderInput) => {
     submitted = input;
     return options.providerResult ?? true;
@@ -69,7 +179,7 @@ function form(
       initialVendor={initialVendor() === "" ? undefined : initialVendor()}
       initialMode={initialMode()}
       onboarding={options.onboarding}
-      onConnect={async () => true}
+      onConnect={onConnect}
       onProvider={onProvider}
       onCancel={() => undefined}
       onPreviewProvider={
@@ -96,6 +206,7 @@ function form(
     setInitialVendor,
     setInitialMode,
     setFailure,
+    onConnect,
     onProvider,
     submitted: () => submitted,
     tested: () => tested,
@@ -399,6 +510,129 @@ describe("ProviderConnectForm", () => {
     ]);
   });
 
+  it("leads the Chinese popular grid with domestic direct endpoints and Chinese names", () => {
+    setLocale("zh-CN");
+    const view = form({ vendors: zhDirectory });
+    const ids = () =>
+      [...view.container.querySelectorAll(".provider-catalog__card")].map((card) =>
+        card.getAttribute("name"),
+      );
+    const names = () =>
+      [...view.container.querySelectorAll(".provider-catalog__card-name")].map((name) =>
+        name.textContent?.trim(),
+      );
+    expect(ids()).toEqual([
+      "vendor:deepseek",
+      "vendor:alibaba-cn",
+      "vendor:moonshotai-cn",
+      "vendor:volcengine",
+      "vendor:zhipuai",
+      "vendor:siliconflow-cn",
+      "vendor:minimax-cn",
+      "vendor:stepfun",
+      "vendor:tencent-tokenhub",
+      "vendor:openai",
+      "vendor:anthropic",
+      "vendor:google",
+    ]);
+    expect(names()).toEqual([
+      "DeepSeek",
+      "阿里云百炼",
+      "Kimi",
+      "火山方舟",
+      "智谱",
+      "硅基流动",
+      "MiniMax",
+      "阶跃星辰",
+      "腾讯云大模型",
+      "OpenAI",
+      "Anthropic",
+      "Google",
+    ]);
+
+    // The English grid keeps its familiar international order and names.
+    flush(() => setLocale("en-US"));
+    expect(ids().slice(0, 6)).toEqual([
+      "vendor:openai",
+      "vendor:anthropic",
+      "vendor:deepseek",
+      "vendor:siliconflow",
+      "vendor:alibaba",
+      "vendor:moonshotai",
+    ]);
+    expect(names().slice(0, 6)).toEqual([
+      "OpenAI",
+      "Anthropic",
+      "DeepSeek",
+      "SiliconFlow",
+      "Alibaba",
+      "Moonshot AI",
+    ]);
+  });
+
+  it("shows the Chinese direct provider choices in first-run onboarding", () => {
+    setLocale("zh-CN");
+    const view = form({ vendors: zhDirectory, onboarding: true });
+    const names = [
+      ...view.container.querySelectorAll(".provider-quick__choices .provider-catalog__card-name"),
+    ].map((name) => name.textContent?.trim());
+    expect(names).toHaveLength(12);
+    expect(names).toEqual(
+      expect.arrayContaining(["阿里云百炼", "Kimi", "火山方舟", "智谱", "硅基流动"]),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "智谱" })));
+    expect(view.container.textContent).toContain("智谱");
+    expect(view.container.querySelector('input[name="api_key"]')).not.toBeNull();
+  });
+
+  it("finds Chinese brand aliases in provider search and keeps English ids searchable", () => {
+    setLocale("zh-CN");
+    const view = form({ vendors: zhDirectory });
+    const ids = () =>
+      [...view.container.querySelectorAll(".provider-catalog__card")].map((card) =>
+        card.getAttribute("name"),
+      );
+    const cases: Array<[string, string[]]> = [
+      ["智谱", ["vendor:zhipuai"]],
+      ["豆包", ["vendor:volcengine"]],
+      ["百炼", ["vendor:alibaba-cn"]],
+      ["千问", ["vendor:alibaba-cn"]],
+      ["通义", ["vendor:alibaba-cn"]],
+      ["硅基流动", ["vendor:siliconflow-cn"]],
+      ["阶跃", ["vendor:stepfun"]],
+      ["月之暗面", ["vendor:moonshotai-cn"]],
+      ["腾讯", ["vendor:tencent-tokenhub"]],
+      ["kimi", ["vendor:moonshotai-cn"]],
+      ["MiniMax", ["vendor:minimax-cn", "vendor:minimax"]],
+    ];
+    for (const [query, expected] of cases) {
+      input(view.container, "vendor_search", query);
+      expect(ids(), query).toEqual(expected);
+    }
+
+    flush(() => setLocale("en-US"));
+    input(view.container, "vendor_search", "openai");
+    expect(ids()).toEqual(["vendor:openai"]);
+    input(view.container, "vendor_search", "moonshot");
+    expect(ids()).toEqual(["vendor:moonshotai", "vendor:moonshotai-cn"]);
+    input(view.container, "vendor_search", "alibaba");
+    expect(ids()).toEqual(["vendor:alibaba", "vendor:alibaba-cn"]);
+  });
+
+  it("opens domestic key consoles in Chinese and keeps catalog docs in English", () => {
+    setLocale("zh-CN");
+    const view = form({ vendors: zhDirectory, initialVendor: "alibaba-cn" });
+    const docLink = () =>
+      view.container.querySelector<HTMLAnchorElement>(".provider-key-field__doc");
+    expect(docLink()?.href).toBe("https://bailian.console.aliyun.com/");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "更换模型提供商" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "硅基流动" })));
+    expect(docLink()?.href).toBe("https://cloud.siliconflow.cn/");
+
+    flush(() => setLocale("en-US"));
+    expect(docLink()?.href).toBe("https://cloud.siliconflow.com/models");
+  });
+
   it("turns only the field that failed red", () => {
     const view = form({ initialMode: "custom" });
     input(view.container, "base_url", "https://api.acme.test/v1");
@@ -514,11 +748,25 @@ describe("ProviderConnectForm", () => {
       expect(view.container.textContent).toContain("Found 12 Models · Default: acme-pro"),
     );
     expect(view.container.querySelector(".provider-preview__list")).toBeNull();
+    // A large directory opens with a curated starter set and its default
+    // already chosen; the rest stays behind the explicit expand control.
+    expect(view.getByRole("button", { name: "Show all 12 models" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Connect & enable 3 Models" })).toBeTruthy();
 
-    // Expand Choose Models (>10 models reveals search + hidden-selected indicator).
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Choose Models" })));
+    // Expand the curated choice (>10 models reveals search + hidden-selected indicator).
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Show all 12 models" })));
     const search = view.container.querySelector<HTMLInputElement>('[name="discovery_search"]');
     expect(search).not.toBeNull();
+    const boxes = [
+      ...view.container.querySelectorAll<HTMLInputElement>('input[name^="discover_"]'),
+    ];
+    expect(boxes.filter((box) => box.checked)).toHaveLength(3);
+    expect(
+      view.container.querySelector<HTMLInputElement>('[name="discover_acme-pro"]')?.checked,
+    ).toBe(true);
+    expect(
+      view.container.querySelector<HTMLInputElement>('[name="discover_acme-m11"]')?.checked,
+    ).toBe(false);
     flush(() => fireEvent.click(view.getByRole("button", { name: "Only default" })));
     expect(view.getByRole("button", { name: "Connect & enable 1 Models" })).toBeTruthy();
 
@@ -537,6 +785,113 @@ describe("ProviderConnectForm", () => {
         defaultModel: "acme-pro",
       }),
     );
+  });
+
+  it("curates a large Volcengine catalog onto a Seed default instead of the newest Kimi model", async () => {
+    const volcengine = vendor(
+      "volcengine",
+      "Volcengine Ark",
+      "https://ark.cn-beijing.volces.com/api/v3",
+      "https://www.volcengine.com/docs/82379/1330310",
+    );
+    const preview = providerPreview(
+      "volcengine",
+      [
+        previewModel("kimi-k3-1-pro", { release_date: "2026-10-23", reads_images: true }),
+        previewModel("kimi-k3-1-pro-261024", {
+          release_date: "2026-10-23",
+          reads_images: true,
+        }),
+        previewModel("deepseek-v4-1-flash-261017", {
+          release_date: "2026-10-17",
+          reads_images: true,
+        }),
+        previewModel("deepseek-v4-pro-ga-260813", { release_date: "2026-08-13" }),
+        previewModel("doubao-seed-2-1-lite-260915", {
+          release_date: "2026-09-15",
+          reads_images: true,
+        }),
+        previewModel("doubao-seed-2-1-pro-260915", {
+          release_date: "2026-06-23",
+          reads_images: true,
+        }),
+        previewModel("doubao-seed-2-1-pro-260628", {
+          release_date: "2026-06-23",
+          reads_images: true,
+        }),
+        previewModel("glm-5-3-flash-260828", {
+          release_date: "2026-08-26",
+          reads_images: true,
+        }),
+      ],
+      "kimi-k3-1-pro",
+    );
+    const view = form({
+      vendors: [volcengine],
+      initialVendor: "volcengine",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Found 8 Models · Default: doubao-seed-2-1-pro-260915",
+      ),
+    );
+    expect(view.container.textContent).toContain("Connect & enable 3 Models");
+    submit(view.container);
+    await waitFor(() => expect(view.onConnect).toHaveBeenCalled());
+    const sent = view.onConnect.mock.calls[0]?.[0];
+    expect(sent?.vendor).toBe("volcengine");
+    expect(sent?.defaultModel).toBe("doubao-seed-2-1-pro-260915");
+    expect(sent?.enabledModels).toHaveLength(3);
+    expect(sent?.enabledModels).toContain("doubao-seed-2-1-pro-260915");
+    expect(sent?.enabledModels?.some((name) => name.startsWith("kimi"))).toBe(false);
+  });
+
+  it("curates a large Zhipu AI catalog onto the GLM mainline instead of the legal model", async () => {
+    const zhipu = vendor(
+      "zhipuai",
+      "Zhipu AI",
+      "https://open.bigmodel.cn/api/paas/v4",
+      "https://docs.bigmodel.cn/cn/guide/start/pricing",
+    );
+    const preview = providerPreview(
+      "zhipuai",
+      [
+        previewModel("glm-4.5-flash", { release_date: "2025-07-28" }),
+        previewModel("glm-4.6v", { release_date: "2025-12-08", reads_images: true }),
+        previewModel("glm-4.7", { release_date: "2025-12-22" }),
+        previewModel("glm-5", { release_date: "2026-02-12" }),
+        previewModel("glm-5.1", { release_date: "2026-04-07" }),
+        previewModel("glm-5.2", { release_date: "2026-06-13" }),
+        previewModel("glm-5.3", { release_date: "2026-08-14" }),
+        previewModel("glm-5.3-flash", { release_date: "2026-08-26", reads_images: true }),
+        previewModel("glm-5.3-flashx", { release_date: "2026-09-18", reads_images: true }),
+        previewModel("glm-5.3-flashx-legal", {
+          release_date: "2026-11-02",
+          reads_images: true,
+        }),
+      ],
+      "glm-5.3-flashx-legal",
+    );
+    const view = form({
+      vendors: [zhipu],
+      initialVendor: "zhipuai",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Found 10 Models · Default: glm-5.3"),
+    );
+    expect(view.container.textContent).toContain("Connect & enable 3 Models");
+    submit(view.container);
+    await waitFor(() => expect(view.onConnect).toHaveBeenCalled());
+    const sent = view.onConnect.mock.calls[0]?.[0];
+    expect(sent?.vendor).toBe("zhipuai");
+    expect(sent?.defaultModel).toBe("glm-5.3");
+    expect([...(sent?.enabledModels ?? [])].sort()).toEqual(["glm-5.1", "glm-5.2", "glm-5.3"]);
   });
 
   it("blocks submit when only non-tool Models remain enabled and discloses catalog fallback", async () => {

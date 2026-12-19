@@ -816,6 +816,7 @@ const core = {
   "settings.models.preview.curate": "Choose Models",
   "settings.models.preview.curateActive": "Choose Models ({enabled}/{total})",
   "settings.models.preview.defaultBadge": "Default",
+  "settings.models.preview.expandAll": "Show all {total} models",
   "settings.models.preview.fetch": "Fetch available models",
   "settings.models.preview.fetching": "Fetching available models…",
   "settings.models.preview.hiddenSelected": "{count} selected hidden by search.",

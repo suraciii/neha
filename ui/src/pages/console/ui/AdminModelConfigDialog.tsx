@@ -190,6 +190,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
 
         <section class="host__billing-form" aria-label={t("settings.models.pricing.title")}>
           <h3>{t("settings.models.pricing.title")}</h3>
+          <p class="host__muted">{t("console.admin.models.pricingUsd")}</p>
           <div class="host__billing-grid">
             <Field label={t("settings.models.pricing.input")}>
               <Input

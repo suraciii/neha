@@ -6,7 +6,8 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::{
-    StandingOutcome, StandingSkipReason, StandingTrigger, StandingWeekday, StandingWorkUpdate,
+    StandingOutcome, StandingSchedule, StandingSkipReason, StandingTrigger, StandingWeekday,
+    StandingWorkUpdate, StandingWorkdays,
 };
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
@@ -50,6 +51,14 @@ pub(super) enum StandingWorkCommand {
     Delete {
         /// The Standing Work identifier.
         work: Id,
+    },
+    /// Change one Standing Work to a workday calendar schedule.
+    Update {
+        /// The Standing Work identifier.
+        work: Id,
+        /// A workday schedule as `CALENDAR:HH:MM`, for example `CN:07:30`.
+        #[arg(long)]
+        workdays: String,
     },
 }
 
@@ -148,9 +157,62 @@ pub(super) async fn standing_work(command: StandingWorkCommand) -> Result<()> {
             }
             println!("Deleted Standing Work {work}.");
         }
+        StandingWorkCommand::Update { work, workdays } => {
+            let workdays = parse_workdays(&workdays)?;
+            let trigger = StandingTrigger::Schedule(StandingSchedule {
+                workdays: Some(workdays),
+                ..StandingSchedule::default()
+            });
+            let change = StandingWorkUpdate {
+                work,
+                trigger: Some(trigger),
+                ..StandingWorkUpdate::default()
+            };
+            change
+                .validate()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let result: StandingWorkUpdateResult =
+                client::command_typed(&credential, CommandCall::StandingWorkUpdate(change))
+                    .await
+                    .with_context(|| format!("cannot update Standing Work {work}"))?;
+            let view = &result.work;
+            println!(
+                "Updated Standing Work {work} ({}).",
+                escape_text(&view.name)
+            );
+            println!(
+                "  when to run {}",
+                escape_text(&standing_trigger_text(&view.trigger, &view.time_zone)?)
+            );
+            println!("  next run {}", standing_next_due(view)?);
+        }
     }
 
     Ok(())
+}
+
+/// Parses `CALENDAR:HH:MM` into the record's workday schedule value.
+pub(super) fn parse_workdays(raw: &str) -> Result<StandingWorkdays> {
+    let (calendar, time) = raw
+        .split_once(':')
+        .with_context(|| format!("{raw:?} is not CALENDAR:HH:MM, for example CN:07:30"))?;
+    let calendar = calendar.trim();
+    let time = time.trim();
+    if calendar.is_empty() || neha::record::parse_standing_time(time).is_none() {
+        bail!("{raw:?} is not CALENDAR:HH:MM, for example CN:07:30");
+    }
+    let workdays = StandingWorkdays {
+        calendar: calendar.to_owned(),
+        time: time.to_owned(),
+    };
+    // The record owner validates the calendar name and time together.
+    StandingTrigger::Schedule(StandingSchedule {
+        workdays: Some(workdays.clone()),
+        ..StandingSchedule::default()
+    })
+    .validate()
+    .map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(workdays)
 }
 
 /// Pauses or resumes one Standing Work and prints its new next run.
@@ -348,6 +410,15 @@ pub(super) fn standing_trigger_text(trigger: &StandingTrigger, zone: &str) -> Re
                     "Every month on day {} at {}",
                     monthly.day, monthly.time
                 ));
+            }
+            if let Some(workdays) = &schedule.workdays {
+                return Ok(match workdays.calendar.as_str() {
+                    "CN" => format!(
+                        "Chinese workdays at {} (with adjusted weekends)",
+                        workdays.time
+                    ),
+                    other => format!("Workdays of calendar {other} at {}", workdays.time),
+                });
             }
             bail!("the Standing Work schedule has no supported trigger")
         }

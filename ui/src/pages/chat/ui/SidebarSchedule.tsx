@@ -15,7 +15,12 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { LoadingState } from "@/shared/ui/Spinner";
 import Switch from "@/shared/ui/Switch";
-import { type StandingWorkState, standingNext, standingWhen } from "../model/standing";
+import {
+  type StandingWorkState,
+  standingNext,
+  standingWhen,
+  standingWorkdayHint,
+} from "../model/standing";
 
 // The settings entries the overview can open. Memory is a section of the Bot's
 // settings, so the row opens it directly rather than the rules tab.
@@ -82,6 +87,16 @@ function ScheduleRow(props: {
         <span class={`computer__schedule-next computer__schedule-next--${state()}`}>
           {nextLine(props.work)}
         </span>
+        <Show
+          when={standingWorkdayHint(
+            props.work.trigger,
+            props.work.next_due,
+            props.work.time_zone,
+            locale(),
+          )}
+        >
+          {(hint) => <span class="computer__schedule-hint">{hint()}</span>}
+        </Show>
       </Button>
       <Show when={!props.work.done}>
         <Switch

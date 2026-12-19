@@ -68,4 +68,18 @@ describe("ModelCaps", () => {
     expect(contextTip?.textContent).toBe("Context 200000");
     expect(contextAnchor.getAttribute("aria-describedby")).toBe(contextTip?.id);
   });
+
+  it("keeps only capability marks in the compact chooser variant", () => {
+    const view = render(() => (
+      <ModelCaps compact model={model({ pricing: { input: 3_000_000, output: 15_000_000 } })} />
+    ));
+    expect(view.container.textContent).not.toContain("200K");
+    expect(view.container.textContent).not.toContain("$3.00");
+    const marks = [...view.container.querySelectorAll<HTMLElement>(".model-caps__mark")];
+    expect(marks.map((mark) => mark.getAttribute("aria-label"))).toEqual([
+      "Reads images",
+      "Calls tools",
+      "Supports thinking levels",
+    ]);
+  });
 });

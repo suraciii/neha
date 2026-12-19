@@ -185,6 +185,52 @@ pub struct StandingOps<'a> {
     pub quota: Option<&'a dyn BotQuotaPort>,
 }
 
+/// Returns the event version a Standing Work trigger payload requires.
+///
+/// Only the `workdays` schedule needs the newer event version: a reader that
+/// predates it refuses the event instead of failing to decode a workday
+/// trigger as an ordinary schedule. Every other trigger keeps version 1 so
+/// the record stays readable by an older Space while no workdays schedule is
+/// recorded.
+fn trigger_event_version(trigger: &StandingTrigger) -> u16 {
+    match trigger {
+        StandingTrigger::Schedule(schedule) if schedule.workdays.is_some() => 2,
+        _ => neha::record::KIND_VERSION,
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::trigger_event_version;
+    use neha::record::{
+        StandingDaily, StandingSchedule, StandingTrigger, StandingWatch, StandingWorkdays,
+    };
+
+    #[test]
+    fn only_a_workdays_trigger_writes_event_version_two() {
+        let workdays = StandingTrigger::Schedule(StandingSchedule {
+            workdays: Some(StandingWorkdays {
+                calendar: "CN".to_owned(),
+                time: "07:30".to_owned(),
+            }),
+            ..StandingSchedule::default()
+        });
+        assert_eq!(trigger_event_version(&workdays), 2);
+        let daily = StandingTrigger::Schedule(StandingSchedule {
+            daily: Some(StandingDaily {
+                time: "09:00".to_owned(),
+            }),
+            ..StandingSchedule::default()
+        });
+        assert_eq!(trigger_event_version(&daily), 1);
+        let watch = StandingTrigger::Watch(StandingWatch {
+            command: "true".to_owned(),
+            every_seconds: 900,
+        });
+        assert_eq!(trigger_event_version(&watch), 1);
+    }
+}
+
 impl<'a> StandingOps<'a> {
     /// Whether one Bot's Computer is ready for a scheduled firing.
     ///
@@ -245,7 +291,8 @@ impl<'a> StandingOps<'a> {
             Author::Bot(bot),
             serde_json::to_value(&data).map_err(BotError::json)?,
         )
-        .acting(creator);
+        .acting(creator)
+        .at_version(trigger_event_version(&data.trigger));
         draft.validate().map_err(invalid_event)?;
         let next_due = match &data.trigger {
             StandingTrigger::Schedule(schedule) => match schedule.at {
@@ -322,12 +369,17 @@ impl<'a> StandingOps<'a> {
                 "a completed one-time Standing Work cannot be paused or changed",
             ));
         }
+        let version = data
+            .trigger
+            .as_ref()
+            .map_or(neha::record::KIND_VERSION, trigger_event_version);
         let draft = EventDraft::new(
             EventKind::StandingWorkUpdated,
             Author::Bot(work.bot),
             serde_json::to_value(&data).map_err(BotError::json)?,
         )
-        .acting(account);
+        .acting(account)
+        .at_version(version);
         draft.validate().map_err(invalid_event)?;
         let at = self.expiry.clock().now();
         let next = neha_record::state::update_standing_work(&work, &data, at, account);
