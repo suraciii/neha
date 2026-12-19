@@ -1,15 +1,19 @@
 //! Deployment Space lifecycle and selection commands.
 
 use std::io::{BufRead, IsTerminal as _, Write};
+use std::path::{Path, PathBuf};
 
 use crate::host::{self, HostCredential, InvitationLanding, InvitationLandingKind};
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
 use neha_host::SpaceView;
 use neha_space::commands::responses::SpaceInfoResult;
 use neha_space::server::SpaceDirectoryInvitation;
+use neha_space::transfer::{SpaceExportMeta, export_sqlite_snapshot};
+use sqlx::Connection as _;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
 use crate::client::{self, Credential};
 
@@ -80,6 +84,18 @@ pub(super) enum SpaceCommand {
         )]
         max_uses: u32,
     },
+    /// Export this Local Space's data and Files to a portable archive.
+    Export {
+        /// Where to write the `.tar.gz` archive.
+        #[arg(long, value_name = "PATH")]
+        to: PathBuf,
+        /// The Space id when the Local deployment holds more than one Space.
+        #[arg(long, value_name = "ID")]
+        space: Option<Id>,
+        /// The deployment's data root; defaults to NEHA_HOME.
+        #[arg(long, value_name = "ROOT", env = "NEHA_HOME")]
+        data: Option<PathBuf>,
+    },
 }
 
 pub(super) async fn run(command: SpaceCommand) -> Result<()> {
@@ -97,7 +113,178 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
             label,
             max_uses,
         } => invite(board, group, label.as_deref(), max_uses).await,
+        SpaceCommand::Export { to, space, data } => export_space(&to, space, data.as_deref()).await,
     }
+}
+
+/// The Local Space an offline export reads.
+#[derive(Debug)]
+struct LocalSpaceTarget {
+    /// The Space home holding `db/neha.sqlite3` and `blobs/`.
+    home: PathBuf,
+    /// The Space's persistent identity.
+    space_id: Id,
+    /// The name the Host records, when one is readable.
+    name: String,
+    /// The address the Host records, when one is readable.
+    address: String,
+}
+
+/// Exports one stopped Local Space to a verified archive.
+async fn export_space(to: &Path, space: Option<Id>, data: Option<&Path>) -> Result<()> {
+    let root = data
+        .context("pass --data <path> or set NEHA_HOME to the Local deployment's data directory")?;
+    let target = resolve_local_space(root, space).await?;
+    ensure_export_stopped(&target)?;
+    let meta = SpaceExportMeta {
+        space_id: target.space_id,
+        name: target.name.clone(),
+        address: target.address.clone(),
+        schema_version: neha_space::SCHEMA_VERSION,
+        host_schema_version: neha_host::HOST_SCHEMA_VERSION,
+    };
+    let db_path = target.home.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    let _summary = export_sqlite_snapshot(&db_path, &target.home.join("blobs"), &meta, to)
+        .await
+        .map_err(|error| anyhow::anyhow!(error).context("the Space could not be exported"))?;
+    println!("Exported Space {} to {}.", target.space_id, to.display());
+    Ok(())
+}
+
+/// Resolves the Local Space an offline export names.
+///
+/// A Local deployment root holds `spaces/<id>/` with each Space's own database
+/// and blobs; a legacy single-Space root holds `db/neha.sqlite3` directly. A
+/// bare single Space selects itself, while several Spaces need `--space`.
+async fn resolve_local_space(root: &Path, requested: Option<Id>) -> Result<LocalSpaceTarget> {
+    let root = std::fs::canonicalize(root)
+        .with_context(|| format!("cannot read the Local deployment root {}", root.display()))?;
+    ensure!(root.is_dir(), "{} is not a directory", root.display());
+    let database = root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    if database.is_file() {
+        let space_id = read_space_scope(&database).await?;
+        if let Some(requested) = requested
+            && requested != space_id
+        {
+            bail!(
+                "this Local Space is {space_id}, not {requested}; leave --space out for a single-Space root"
+            );
+        }
+        return Ok(LocalSpaceTarget {
+            home: root,
+            space_id,
+            name: String::new(),
+            address: String::new(),
+        });
+    }
+    let spaces_root = root.join("spaces");
+    ensure!(
+        spaces_root.is_dir(),
+        "{} is not a Local deployment data root: it has neither `spaces/` nor `db/{}`",
+        root.display(),
+        neha_space::SPACE_DATABASE_FILE
+    );
+    let mut candidates: Vec<(Id, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(&spaces_root)
+        .with_context(|| format!("cannot read {}", spaces_root.display()))?
+    {
+        let entry = entry.context("cannot inspect a Local deployment Space")?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(id) = name.parse::<Id>() else {
+            continue;
+        };
+        let path = entry.path();
+        if !path
+            .join("db")
+            .join(neha_space::SPACE_DATABASE_FILE)
+            .is_file()
+        {
+            continue;
+        }
+        candidates.push((id, path));
+    }
+    candidates.sort_by_key(|(id, _)| *id);
+    if candidates.is_empty() {
+        bail!("no Space found under {}", spaces_root.display());
+    }
+    let (space_id, home) = match requested {
+        Some(id) => candidates
+            .into_iter()
+            .find(|(candidate, _)| *candidate == id)
+            .with_context(|| format!("this Local deployment holds no Space with id {id}"))?,
+        None => match candidates.as_slice() {
+            [(id, path)] => (*id, path.clone()),
+            many => {
+                let ids = many
+                    .iter()
+                    .map(|(id, _)| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                bail!(
+                    "this Local deployment holds {} Spaces; pass --space <id> to choose one (ids: {ids})",
+                    many.len()
+                );
+            }
+        },
+    };
+    let mut name = String::new();
+    let mut address = String::new();
+    if let Ok(store) = neha_host::HostStore::open_offline(&root).await
+        && let Ok(spaces) = store.all_spaces().await
+        && let Some(row) = spaces.into_iter().find(|row| row.id == space_id)
+    {
+        name = row.name;
+        address = row.address;
+    }
+    Ok(LocalSpaceTarget {
+        home,
+        space_id,
+        name,
+        address,
+    })
+}
+
+/// Reads the persistent `space_scope` marker from one Space database.
+async fn read_space_scope(db_path: &Path) -> Result<Id> {
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .create_if_missing(false);
+    let mut connection = SqliteConnection::connect_with(&options)
+        .await
+        .with_context(|| format!("cannot open the Space database {}", db_path.display()))?;
+    let scope: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'space_scope'")
+            .fetch_optional(&mut connection)
+            .await
+            .context("cannot read the Space identity")?;
+    let _ = connection.close().await;
+    let scope = scope.context(
+        "the Space database has no space_scope marker; this is not a complete Local Space",
+    )?;
+    scope
+        .parse::<Id>()
+        .context("the Space database's space_scope is not a Space id")
+}
+
+/// Refuses to export while a Space serves this home.
+///
+/// The export itself reads a single SQLite snapshot and is safe beside a
+/// running writer, but an offline CLI export should not race a live Space's
+/// writes: a running Space is told to stop, or the user exports from the
+/// desktop app, whose route takes the same read-only snapshot.
+fn ensure_export_stopped(target: &LocalSpaceTarget) -> Result<()> {
+    let running = neha_space::home::home_lock_held(&target.home)
+        .map_err(|error| anyhow::anyhow!("cannot check whether the Space is running: {error}"))?;
+    if running {
+        bail!(
+            "Space {} is running; stop the Space before running `neha space export`, or export from the desktop app while it runs",
+            target.space_id
+        );
+    }
+    Ok(())
 }
 
 /// The longest label a Space invitation carries, in characters.
@@ -1062,5 +1249,185 @@ mod tests {
         assert!(leave_err.contains("--yes"), "{leave_err}");
         super::require_leave_confirmation(true, false).unwrap();
         super::require_leave_confirmation(false, true).unwrap();
+    }
+
+    use std::path::{Path, PathBuf};
+
+    use super::{export_space, read_space_scope, resolve_local_space};
+    use neha::id::Id;
+    use sqlx::Connection as _;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+
+    fn space_export_command(arguments: &[&str]) -> (PathBuf, Option<Id>, Option<PathBuf>) {
+        let mut argv = vec!["neha", "space", "export"];
+        argv.extend(arguments.iter().copied());
+        let Top::Space {
+            command: SpaceCommand::Export { to, space, data },
+        } = Cli::try_parse_from(argv).unwrap().command
+        else {
+            panic!("`neha space export` is the Export command");
+        };
+        (to, space, data)
+    }
+
+    #[test]
+    fn space_export_parses_its_destination_and_optional_root_and_selection() {
+        let id = Id::new();
+        let (to, space, data) =
+            space_export_command(&["--to", "space.tar.gz", "--data", "/tmp/neha-root"]);
+        assert_eq!(to, PathBuf::from("space.tar.gz"));
+        assert_eq!(space, None);
+        assert_eq!(data, Some(PathBuf::from("/tmp/neha-root")));
+
+        let (_, space, _) = space_export_command(&[
+            "--to",
+            "out.tar.gz",
+            "--space",
+            &id.to_string(),
+            "--data",
+            "/tmp/neha-root",
+        ]);
+        assert_eq!(space, Some(id));
+
+        assert!(Cli::try_parse_from(["neha", "space", "export"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "space",
+                "export",
+                "--to",
+                "out.tar.gz",
+                "--space",
+                "nope"
+            ])
+            .is_err()
+        );
+    }
+
+    async fn direct_space_home(id: Id) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory
+            .path()
+            .join("db")
+            .join(neha_space::SPACE_DATABASE_FILE);
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO meta (key, value) VALUES ('space_scope', ?)")
+            .bind(id.to_string())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+        directory
+    }
+
+    #[tokio::test]
+    async fn a_direct_space_home_reads_its_scope_marker() {
+        let id = Id::new();
+        let home = direct_space_home(id).await;
+        assert_eq!(
+            read_space_scope(&home.path().join("db/neha.sqlite3"))
+                .await
+                .unwrap(),
+            id
+        );
+
+        let target = resolve_local_space(home.path(), None).await.unwrap();
+        assert_eq!(target.space_id, id);
+        assert_eq!(target.home, home.path().canonicalize().unwrap());
+
+        let error = resolve_local_space(home.path(), Some(Id::new()))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_local_deployment_auto_selects_one_space_and_requires_space_for_several() {
+        let root = tempfile::tempdir().unwrap();
+        let first = Id::new();
+        let second = Id::new();
+        for id in [first, second] {
+            let db = root
+                .path()
+                .join("spaces")
+                .join(id.to_string())
+                .join("db")
+                .join(neha_space::SPACE_DATABASE_FILE);
+            std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+            std::fs::write(&db, b"").unwrap();
+        }
+
+        let error = resolve_local_space(root.path(), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("holds 2 Spaces"), "{error}");
+        assert!(error.contains(&first.to_string()), "{error}");
+        assert!(error.contains(&second.to_string()), "{error}");
+        assert!(error.contains("--space"), "{error}");
+
+        let target = resolve_local_space(root.path(), Some(first)).await.unwrap();
+        assert_eq!(target.space_id, first);
+        assert_eq!(
+            target.home,
+            root.path()
+                .canonicalize()
+                .unwrap()
+                .join("spaces")
+                .join(first.to_string())
+        );
+
+        let missing = Id::new();
+        let error = resolve_local_space(root.path(), Some(missing))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no Space with id"), "{error}");
+
+        // Removing the second Space leaves a single Space that selects itself.
+        std::fs::remove_dir_all(root.path().join("spaces").join(second.to_string())).unwrap();
+        let target = resolve_local_space(root.path(), None).await.unwrap();
+        assert_eq!(target.space_id, first);
+    }
+
+    #[tokio::test]
+    async fn export_requires_a_root_and_refuses_a_running_space() {
+        let error = export_space(Path::new("out.tar.gz"), None, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--data") && error.contains("NEHA_HOME"),
+            "{error}"
+        );
+
+        let id = Id::new();
+        let home = direct_space_home(id).await;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.path().join("space.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let to = home.path().join("out.tar.gz");
+        let error = export_space(&to, None, Some(home.path()))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is running"), "{error}");
+        assert!(error.contains("stop the Space"), "{error}");
+        assert!(!to.exists(), "a refused export writes nothing");
+        drop(lock);
     }
 }

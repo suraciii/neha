@@ -9,6 +9,7 @@ mod postgres_cluster;
 mod search;
 mod server;
 mod state_public;
+mod transfer_import;
 mod workers;
 
 use std::time::{Duration, Instant};

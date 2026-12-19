@@ -271,6 +271,10 @@ export interface SpacePageBridge {
   // `canceled` is the User dismissing the dialog, not a failure. An older
   // shell has no such method.
   saveSpaceFileAs?(fileId: string, fileName: string): Promise<SaveSpaceFileResult>;
+  // Saves this Space's verified data and Files archive through a native save
+  // dialog. `canceled` is the User dismissing the dialog, not a failure. An
+  // older shell has no such method.
+  saveSpaceExportAs?(fileName?: string): Promise<SaveSpaceExportResult>;
   // A pairing started from the native menu delivers its one-use code here.
   onLocalComputerCode?(callback: (payload: { code: string }) => void): () => void;
   // The shell's terminal pairing state. Connected means the pairing table, the
@@ -336,6 +340,16 @@ export interface OpenSpaceFileResult {
 /** The shell's answer to saving a copy of a File of this Space. */
 export interface SaveSpaceFileResult {
   ok: boolean;
+  // The User dismissed the save dialog; this is not a failure.
+  canceled?: boolean;
+  error?: string;
+}
+
+/** The shell's answer to exporting this Space's data and Files. */
+export interface SaveSpaceExportResult {
+  ok: boolean;
+  // Where the shell wrote the archive, when the User chose a path.
+  path?: string;
   // The User dismissed the save dialog; this is not a failure.
   canceled?: boolean;
   error?: string;
@@ -494,6 +508,37 @@ export async function saveSpaceFileAsInDesktop(
     };
     return {
       ok: ok === true,
+      ...(canceled === true ? { canceled: true } : {}),
+      ...(typeof error === "string" && error !== "" ? { error } : {}),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** The archive name the desktop save dialog proposes first. */
+export const DEFAULT_SPACE_EXPORT_FILE_NAME = "neha-space-export.tar.gz";
+
+// Exports this Space's data and Files through the desktop shell's native save
+// dialog. A browser and an older shell answer `{ ok: false }`.
+export async function saveSpaceExportAsInDesktop(
+  fileName: string = DEFAULT_SPACE_EXPORT_FILE_NAME,
+): Promise<SaveSpaceExportResult> {
+  const bridge = spacePageBridge();
+  const save = bridge?.saveSpaceExportAs;
+  if (!bridge || typeof save !== "function") return { ok: false };
+  try {
+    const answer: unknown = await save.call(bridge, fileName);
+    if (!answer || typeof answer !== "object") return { ok: false };
+    const { ok, path, canceled, error } = answer as {
+      ok?: unknown;
+      path?: unknown;
+      canceled?: unknown;
+      error?: unknown;
+    };
+    return {
+      ok: ok === true,
+      ...(typeof path === "string" && path !== "" ? { path } : {}),
       ...(canceled === true ? { canceled: true } : {}),
       ...(typeof error === "string" && error !== "" ? { error } : {}),
     };

@@ -632,6 +632,12 @@ const core = {
   "settings.account.email.title": "Change email",
   "settings.account.email.unavailable":
     "This deployment cannot send email, so a verified address cannot change.",
+  "settings.account.exportData.action": "Export local data",
+  "settings.account.exportData.done": "Exported",
+  "settings.account.exportData.donePath": "Exported to {path}",
+  "settings.account.exportData.failed": "The export did not finish. Try again.",
+  "settings.account.exportData.hint": "Save this Space’s data and files as one archive file.",
+  "settings.account.exportData.label": "Local data",
   "settings.account.external.completeFailed": "The link could not be finished. Try again.",
   "settings.account.external.lastSignIn":
     "This is the only way this Account can sign in. {next} first, then unlink.",

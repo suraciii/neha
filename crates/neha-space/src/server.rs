@@ -138,6 +138,7 @@ mod client;
 mod computer_socket;
 mod delegated;
 mod directory;
+mod export;
 pub(crate) mod fanout;
 mod files;
 mod guard;
@@ -155,6 +156,12 @@ mod viewer;
 
 /// How long a browser session cookie lasts: 400 days.
 const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
+/// The Host schema version recorded in one portable Space export's manifest.
+///
+/// `neha-space` does not depend on `neha-host`; the deployment tests assert
+/// this stays equal to `neha_host::HOST_SCHEMA_VERSION` so a Host schema bump
+/// cannot silently drift from exported source metadata.
+pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 17;
 /// Maximum concurrent subscription catch-up / lag-recovery DB reads per Space.
 pub(crate) const CATCHUP_RECOVERY_PERMITS: usize = 8;
 /// How many pairing attempts one User may have in a window.
@@ -175,6 +182,12 @@ pub struct SpaceServer {
     /// The one Run dependency bundle this server shares, kept alive so an
     /// event scope's weak handles outlive each temporary clone.
     run_deps: std::sync::OnceLock<neha_bot::run::RunDeps>,
+    /// This Space's home, for exports that read the local database and blobs.
+    home: Home,
+    /// The PostgreSQL business pool this Space records in, when it runs on
+    /// PostgreSQL rather than SQLite.
+    #[cfg(feature = "postgres")]
+    pg_pool: Option<sqlx::PgPool>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one

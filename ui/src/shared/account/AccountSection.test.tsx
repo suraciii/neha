@@ -13,6 +13,7 @@ import {
   type Session,
   type User,
 } from "@/shared/api";
+import { DEFAULT_SPACE_EXPORT_FILE_NAME } from "@/shared/desktop";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 
@@ -1201,6 +1202,109 @@ describe("AccountSection sign-out self-lockout guard", () => {
     expect(shared.getByRole("heading", { level: 2, name: "Account & security" })).toBeTruthy();
     expect(shared.container.querySelector(".settings-section__meta")?.textContent?.trim()).toBe(
       "Ada · Space Owner",
+    );
+  });
+});
+
+describe("AccountSection local data export", () => {
+  function installExportBridge(answer: unknown): ReturnType<typeof vi.fn> {
+    const saveSpaceExportAs =
+      typeof answer === "function"
+        ? vi.fn(answer as () => Promise<unknown>)
+        : vi.fn(async () => answer);
+    (window as Window).nehaDesktop = {
+      openSpaces: vi.fn(),
+      saveSpaceExportAs,
+    } as unknown as Window["nehaDesktop"];
+    return saveSpaceExportAs;
+  }
+
+  it("shows the export action only on a Local deployment with the desktop bridge", () => {
+    const browser = renderSection(soloLocalDeployment, { soloLocal: true });
+    expect(browser.queryByRole("button", { name: "Export local data" })).toBeNull();
+    browser.unmount();
+
+    installDesktopBridge();
+    const oldShell = renderSection(soloLocalDeployment, { soloLocal: true });
+    expect(oldShell.queryByRole("button", { name: "Export local data" })).toBeNull();
+    oldShell.unmount();
+
+    installExportBridge({ ok: true });
+    const hosted = renderSection({}, { soloLocal: false });
+    expect(hosted.queryByRole("button", { name: "Export local data" })).toBeNull();
+    hosted.unmount();
+
+    const localSolo = renderSection(soloLocalDeployment, { soloLocal: true });
+    expect(localSolo.getByRole("button", { name: "Export local data" })).toBeTruthy();
+    localSolo.unmount();
+
+    const localShared = renderSection(soloLocalDeployment, { soloLocal: false });
+    expect(localShared.getByRole("button", { name: "Export local data" })).toBeTruthy();
+  });
+
+  it("keeps the export disabled while pending and reports the chosen path", async () => {
+    let resolveAnswer!: (value: unknown) => void;
+    const answer = new Promise((resolve) => {
+      resolveAnswer = resolve;
+    });
+    const save = installExportBridge(answer);
+    const view = renderSection(soloLocalDeployment, { soloLocal: true });
+    const button = view.getByRole("button", { name: "Export local data" }) as HTMLButtonElement;
+
+    flush(() => fireEvent.click(button));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(DEFAULT_SPACE_EXPORT_FILE_NAME));
+    expect(button.disabled).toBe(true);
+    expect((view.getByRole("button", { name: "Working…" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    resolveAnswer({ ok: true, path: "/Users/ada/neha-space-export.tar.gz" });
+    const status = await view.findByRole("status");
+    expect(status.textContent).toBe("Exported to /Users/ada/neha-space-export.tar.gz");
+    await waitFor(() =>
+      expect(
+        (view.getByRole("button", { name: "Export local data" }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+  });
+
+  it("keeps a cancel quiet and reports plain success and gentle failure", async () => {
+    const save = installExportBridge({ ok: true, canceled: true });
+    const cancelled = renderSection(soloLocalDeployment, { soloLocal: true });
+    flush(() => fireEvent.click(cancelled.getByRole("button", { name: "Export local data" })));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(cancelled.getByRole("button", { name: "Export local data" })).toBeTruthy(),
+    );
+    expect(cancelled.queryByRole("status")).toBeNull();
+    expect(cancelled.queryByRole("alert")).toBeNull();
+    expect(
+      (cancelled.getByRole("button", { name: "Export local data" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    cancelled.unmount();
+
+    installExportBridge({ ok: true });
+    const plain = renderSection(soloLocalDeployment, { soloLocal: true });
+    flush(() => fireEvent.click(plain.getByRole("button", { name: "Export local data" })));
+    expect((await plain.findByRole("status")).textContent).toBe("Exported");
+    plain.unmount();
+
+    installExportBridge({ ok: false, error: "The Space data could not be exported." });
+    const failed = renderSection(soloLocalDeployment, { soloLocal: true });
+    flush(() => fireEvent.click(failed.getByRole("button", { name: "Export local data" })));
+    expect((await failed.findByRole("alert")).textContent).toContain(
+      "The export did not finish. Try again.",
+    );
+    expect(failed.queryByRole("status")).toBeNull();
+    failed.unmount();
+
+    installExportBridge(async () => {
+      throw new Error("ipc down");
+    });
+    const broken = renderSection(soloLocalDeployment, { soloLocal: true });
+    flush(() => fireEvent.click(broken.getByRole("button", { name: "Export local data" })));
+    expect((await broken.findByRole("alert")).textContent).toContain(
+      "The export did not finish. Try again.",
     );
   });
 });

@@ -207,6 +207,24 @@ To remove yours, choose Remove in **Account & security** and enter a code. If an
 
 From a terminal, `neha authenticator setup` prints the key, `neha authenticator confirm <code>` turns it on, and `neha authenticator remove <code>` removes it. An Operator runs `neha operator account reset-authenticator <account>` for another User. `neha login --name` asks for the code when the Account has one.
 
+## Move or export a Space
+
+A Space can be exported from a Local deployment and imported as a new Space on
+another deployment. On the desktop app, open Local Settings → **Devices &
+security** (or **Account & security** when the Local Space has other Members)
+and choose **Export local data**; the archive is saved where you choose. From
+the CLI, stop the Space and run `neha space export --to <archive.tar.gz>`
+(see [Host many Spaces on one deployment](multi-space.md#exporting-and-importing-a-space)).
+An Operator imports the archive with
+`neha operator space import <archive.tar.gz> --owner <account>`.
+
+The archive preserves Messages, Files, Pages, Boards, Memory, and installed
+Plugins. It does not carry Provider keys, Vault values, MCP or SSH credentials,
+Sessions, or password hashes; sign-in credentials and secrets are entered again
+on the target deployment. Imported Standing Work starts paused, historical
+members stay read-only authors, and Computers are rebound to the target
+deployment's default Computer.
+
 ## Limits
 
 - Choosing Group access for a Page in the viewer or the CLI. A Page created in a Group starts with Group access; [Pages](pages.md#share-a-page) covers the three choices the viewer offers.

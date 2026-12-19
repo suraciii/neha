@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_SPACE_EXPORT_FILE_NAME,
   openLocalWorkspaceOnThisComputer,
   openSpaceFileInDesktop,
   resolveDroppedFolderPath,
   type SpacePageBridge,
+  saveSpaceExportAsInDesktop,
   saveSpaceFileAsInDesktop,
   spacePageBridge,
 } from "./spaces";
@@ -42,6 +44,7 @@ describe("desktop space bridge workspace and file actions", () => {
     await expect(resolveDroppedFolderPath(notes())).resolves.toBeNull();
     await expect(openSpaceFileInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceFileAsInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
 
     installBridge(oldSpaceBridge());
     expect(spacePageBridge()).not.toBeNull();
@@ -49,6 +52,7 @@ describe("desktop space bridge workspace and file actions", () => {
     await expect(resolveDroppedFolderPath(notes())).resolves.toBeNull();
     await expect(openSpaceFileInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceFileAsInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
   });
 
   it("never reaches a launcher page's bridge", async () => {
@@ -62,6 +66,7 @@ describe("desktop space bridge workspace and file actions", () => {
     expect(spacePageBridge()).toBeNull();
     await expect(openLocalWorkspaceOnThisComputer()).resolves.toEqual({ ok: false });
     await expect(openSpaceFileInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
     expect(openLocalWorkspace).not.toHaveBeenCalled();
   });
 
@@ -70,12 +75,17 @@ describe("desktop space bridge workspace and file actions", () => {
     const resolve = vi.fn(async () => "/Users/ada/notes");
     const openSpaceFile = vi.fn(async () => ({ ok: true, revealed: true }));
     const saveSpaceFileAs = vi.fn(async () => ({ ok: false, canceled: true }));
+    const saveSpaceExportAs = vi.fn(async () => ({
+      ok: true,
+      path: "/Users/ada/neha-space-export.tar.gz",
+    }));
     installBridge(
       oldSpaceBridge({
         openLocalWorkspace,
         resolveDroppedFolderPath: resolve,
         openSpaceFile,
         saveSpaceFileAs,
+        saveSpaceExportAs,
       }),
     );
     const file = notes();
@@ -99,6 +109,17 @@ describe("desktop space bridge workspace and file actions", () => {
       canceled: true,
     });
     expect(saveSpaceFileAs).toHaveBeenCalledWith("f1", "notes.txt");
+
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({
+      ok: true,
+      path: "/Users/ada/neha-space-export.tar.gz",
+    });
+    expect(saveSpaceExportAs).toHaveBeenNthCalledWith(1, DEFAULT_SPACE_EXPORT_FILE_NAME);
+    await expect(saveSpaceExportAsInDesktop("team.tar.gz")).resolves.toEqual({
+      ok: true,
+      path: "/Users/ada/neha-space-export.tar.gz",
+    });
+    expect(saveSpaceExportAs).toHaveBeenNthCalledWith(2, "team.tar.gz");
   });
 
   it("keeps a shell refusal and contains a broken call", async () => {
@@ -135,11 +156,34 @@ describe("desktop space bridge workspace and file actions", () => {
         resolveDroppedFolderPath: broken(42) as SpacePageBridge["resolveDroppedFolderPath"],
         openSpaceFile: broken(null) as SpacePageBridge["openSpaceFile"],
         saveSpaceFileAs: broken("no") as SpacePageBridge["saveSpaceFileAs"],
+        saveSpaceExportAs: broken(42) as SpacePageBridge["saveSpaceExportAs"],
       }),
     );
     await expect(openLocalWorkspaceOnThisComputer()).resolves.toEqual({ ok: false });
     await expect(resolveDroppedFolderPath(notes())).resolves.toBeNull();
     await expect(openSpaceFileInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
     await expect(saveSpaceFileAsInDesktop("f1", "notes.txt")).resolves.toEqual({ ok: false });
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
+  });
+
+  it("keeps an export path, cancellation, refusal, and a broken call distinct", async () => {
+    const saveSpaceExportAs = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, path: "/Users/ada/out.tar.gz" })
+      .mockResolvedValueOnce({ ok: true, canceled: true })
+      .mockResolvedValueOnce({ ok: false, error: "The Space data could not be exported." })
+      .mockRejectedValueOnce(new Error("ipc down"));
+    installBridge(oldSpaceBridge({ saveSpaceExportAs }));
+
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({
+      ok: true,
+      path: "/Users/ada/out.tar.gz",
+    });
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: true, canceled: true });
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({
+      ok: false,
+      error: "The Space data could not be exported.",
+    });
+    await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
   });
 });

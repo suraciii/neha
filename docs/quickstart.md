@@ -446,6 +446,17 @@ The terminal's session lasts until it signs out; closing the terminal does not e
 
 Signing in saves the Deployment credential on this machine, so a second terminal does not sign in again. `neha space list` names the reachable Spaces, and `neha space use <address>` picks one without a new code. `neha whoami` prints the live Account and selected Space Membership; `neha logout` ends the Host Session and removes the credential.
 
+## Export a Local Space
+
+To move a Local Space to another deployment, open Local Settings → **Devices &
+security** in the desktop app and choose **Export local data**, or stop the
+Space and run `neha space export --to <archive.tar.gz>`. The archive carries the
+Space's record, Files, and installed Plugins without keys, Vault values,
+Sessions, or password hashes. An Operator imports it with
+`neha operator space import <archive.tar.gz> --owner <account>`. See
+[Exporting and importing a Space](multi-space.md#exporting-and-importing-a-space)
+for the selection flags, rollback behavior, and limits.
+
 ## Limits
 
 - The Hosted Computer runs in a `bubblewrap` sandbox on the Space's machine. The sandbox mounts the machine's system directories read-only and the Computer's Workspace root as the only place where files persist; the run starts in the Bot's own directory inside it, and Bots on the same Computer can reach each other's directories. It has its own `/tmp` and process list, and it shares the machine's network. It cannot see the Space's record, its secrets, its File store, or another Computer's Workspace.

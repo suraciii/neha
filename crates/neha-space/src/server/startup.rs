@@ -835,6 +835,11 @@ impl SpaceServer {
                 .with_private_roots(private_roots.roots().iter().cloned())
         });
         #[cfg(feature = "postgres")]
+        let pg_pool = match &database {
+            crate::postgres::Database::Postgres(pools) => Some((*pools.business).clone()),
+            crate::postgres::Database::Sqlite => None,
+        };
+        #[cfg(feature = "postgres")]
         let (store, identity, ownership): (
             Arc<ProjectedStore>,
             Identity,
@@ -1168,6 +1173,9 @@ impl SpaceServer {
             }),
             run_wake: std::sync::OnceLock::new(),
             run_deps: std::sync::OnceLock::new(),
+            home,
+            #[cfg(feature = "postgres")]
+            pg_pool,
             storage,
             model,
             stopping,
@@ -1745,7 +1753,8 @@ impl SpaceServer {
                 .route(
                     "/api/space/invitations/{invitation_id}/revoke",
                     post(directory::revoke_invitation),
-                );
+                )
+                .route("/api/space/export", get(super::export::export_space));
         }
         if !self.single_origin() {
             router = router

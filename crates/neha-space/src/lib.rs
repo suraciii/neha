@@ -54,6 +54,7 @@ mod store_error;
 #[cfg(test)]
 pub(crate) mod test_fake_s3;
 pub mod ticket;
+pub mod transfer;
 #[doc(hidden)]
 pub mod transport;
 
@@ -120,8 +121,8 @@ pub use home::{
 pub use identity::{Account, Identity, IdentityError};
 pub use secrets::{Secrets, SecretsError};
 pub use server::{
-    ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui, start_with_ui_prepared,
-    start_with_ui_public,
+    SPACE_EXPORT_HOST_SCHEMA_VERSION, ServerError, SpaceServer, Startup, prepare_start, start,
+    start_with_ui, start_with_ui_prepared, start_with_ui_public,
 };
 #[cfg(feature = "test-support")]
 pub use server::{start_with_clock, start_with_worker_config};

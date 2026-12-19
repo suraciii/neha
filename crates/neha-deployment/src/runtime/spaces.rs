@@ -242,7 +242,7 @@ impl DeploymentRuntime {
     /// IPs. Default-only deployments keep creating Spaces because they never
     /// have a non-default candidate; a deployment that wants non-default pools
     /// must finish the rollout's contract first.
-    async fn ensure_compute_pool_allocation_is_safe(&self) -> Result<(), HostingError> {
+    pub(crate) async fn ensure_compute_pool_allocation_is_safe(&self) -> Result<(), HostingError> {
         let default_pool = neha_host_api::store::default_compute_pool();
         if !self.compute_pools.iter().any(|pool| pool != &default_pool) {
             return Ok(());
@@ -835,7 +835,7 @@ impl DeploymentRuntime {
 
     /// Removes one cold Space directory without following a symlink outside the
     /// Spaces root. A missing directory is already in the requested state.
-    async fn remove_space_directory(&self, id: Id) -> Result<(), HostingError> {
+    pub(crate) async fn remove_space_directory(&self, id: Id) -> Result<(), HostingError> {
         let spaces_root = self.cp.config.root.join("spaces");
         let path = self.space_path(id);
         if path.parent() != Some(spaces_root.as_path()) {

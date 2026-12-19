@@ -47,6 +47,11 @@ const MAX_FILE_NAME_BYTES = 120;
 /** Space Files are capped at 32 MiB (`neha::file::MAX_FILE_BYTES`). */
 const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
+/** A whole-Space export streams to disk; this bounds a runaway answer. */
+const MAX_SPACE_EXPORT_BYTES = 8 * 1024 * 1024 * 1024;
+const SPACE_EXPORT_TIMEOUT_MS = 10 * 60_000;
+/** The archive name the native save dialog proposes first. */
+const SPACE_EXPORT_DEFAULT_NAME = "neha-space-export.tar.gz";
 /**
  * The only extensions `openSpaceFile` hands to the system's default app.
  *
@@ -638,11 +643,11 @@ function bodyStream(body) {
 }
 
 /** Streams a download into a new 0600 file, bounded in bytes and time. */
-async function writeDownload(response, target, signal) {
+async function writeDownload(response, target, signal, maxBytes = MAX_DOWNLOAD_BYTES) {
   const declared = Number(response.headers?.get?.("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > MAX_DOWNLOAD_BYTES) {
+  if (Number.isFinite(declared) && declared > maxBytes) {
     try { await response.body?.cancel?.(); } catch {}
-    throw new Error("the File is larger than the download limit");
+    throw new Error("the download is larger than the limit");
   }
   let bytes = 0;
   await pipeline(
@@ -650,7 +655,7 @@ async function writeDownload(response, target, signal) {
     async function* (chunks) {
       for await (const chunk of chunks) {
         bytes += chunk?.byteLength ?? chunk?.length ?? 0;
-        if (bytes > MAX_DOWNLOAD_BYTES) throw new Error("the File is larger than the download limit");
+        if (bytes > maxBytes) throw new Error("the download is larger than the limit");
         yield chunk;
       }
     },
@@ -660,13 +665,13 @@ async function writeDownload(response, target, signal) {
 }
 
 /**
- * Downloads one File from the Space's own origin with this page's session.
+ * Fetches one resource from the Space's own origin with this page's session.
  *
  * The origin comes from the shell's saved Space, never from the renderer;
  * redirects are refused so the session cookie cannot follow a cross-origin
- * answer.
+ * answer. The response body stays a stream for the caller to write to disk.
  */
-async function downloadSpaceFile(event, key, fileId) {
+async function downloadSpaceResource(event, key, route, accept, timeoutMs) {
   const origin = ctx.spaceOriginFor(key);
   if (typeof origin !== "string" || origin === "") throw new Error("this Space has no origin");
   let parsed;
@@ -683,16 +688,58 @@ async function downloadSpaceFile(event, key, fileId) {
     senderSession && typeof senderSession.fetch === "function"
       ? senderSession
       : session.defaultSession;
-  const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
-  const response = await fetcher.fetch(`${parsed.origin}/api/files/${fileId}`, {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const response = await fetcher.fetch(`${parsed.origin}${route}`, {
     redirect: "error",
-    headers: { accept: "*/*" },
+    headers: { accept },
     signal,
   });
   if (!response.ok || !response.body) {
     throw new Error(`the Space answered ${response.status}`);
   }
   return { response, signal };
+}
+
+/**
+ * Downloads one File from the Space's own origin with this page's session.
+ *
+ * The origin comes from the shell's saved Space, never from the renderer;
+ * redirects are refused so the session cookie cannot follow a cross-origin
+ * answer.
+ */
+async function downloadSpaceFile(event, key, fileId) {
+  return downloadSpaceResource(
+    event,
+    key,
+    `/api/files/${fileId}`,
+    "*/*",
+    DOWNLOAD_TIMEOUT_MS,
+  );
+}
+
+/**
+ * Downloads this Space's verified export archive from its own origin with
+ * this page's session. The archive is a gzip tar stream and can be large, so
+ * callers write it to disk instead of buffering it.
+ */
+async function downloadSpaceExport(event, key) {
+  return downloadSpaceResource(
+    event,
+    key,
+    "/api/space/export",
+    "application/gzip",
+    SPACE_EXPORT_TIMEOUT_MS,
+  );
+}
+
+/** The archive name the native dialog proposes: one safe `.tar.gz` file name. */
+function spaceExportFileName(value) {
+  const requested =
+    typeof value === "string" && value.trim() !== ""
+      ? value.trim()
+      : SPACE_EXPORT_DEFAULT_NAME;
+  const named = /\.tar\.gz$/i.test(requested) ? requested : `${requested}.tar.gz`;
+  return safeFileName(named);
 }
 
 /** The one check every preference handler applies before reading or writing. */
@@ -1317,6 +1364,66 @@ function registerIpc() {
       return { ok: false, error: "That file could not be saved." };
     } finally {
       saveDialogOpen = false;
+    }
+  });
+
+  // Exports this Space as a verified archive written where the User chooses.
+  // One dialog and download at a time; the archive lands in a sibling `.tmp`
+  // file and is renamed only when complete, so a failed or cancelled export
+  // leaves no half-written file behind.
+  let exportDialogOpen = false;
+  ipcMain.handle(CHANNELS.saveSpaceExportAs, async (event, fileName) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null || !mayUseSpaceFilesNow(event, key)) {
+      return { ok: false, error: "This page cannot export data from this Space." };
+    }
+    if (exportDialogOpen) {
+      return { ok: false, error: "Another export is already in progress." };
+    }
+    exportDialogOpen = true;
+    try {
+      const options = {
+        defaultPath: spaceExportFileName(fileName),
+        filters: [{ name: "Neha Space export", extensions: ["tar.gz"] }],
+      };
+      const result = ctx.mainWindow
+        ? await dialog.showSaveDialog(ctx.mainWindow, options)
+        : await dialog.showSaveDialog(options);
+      if (!result || result.canceled || typeof result.filePath !== "string" || result.filePath === "") {
+        return { ok: true, canceled: true };
+      }
+      // The dialog is a long await: the page may have switched Space or
+      // navigated while it was open. Check the same sender again before a
+      // byte crosses.
+      if (!mayUseSpaceFilesNow(event, key)) {
+        return { ok: false, error: "This page can no longer export this Space." };
+      }
+      const target = result.filePath;
+      const temporary = path.join(
+        path.dirname(target),
+        `.neha-${randomBytes(8).toString("hex")}.tmp`,
+      );
+      try {
+        const downloaded = await downloadSpaceExport(event, key);
+        await writeDownload(downloaded.response, temporary, downloaded.signal, MAX_SPACE_EXPORT_BYTES);
+        // The download can take a while: re-check the same sender again
+        // before the finished archive replaces the chosen target.
+        if (ctx.keyOf(event.sender) !== key || !mayUseSpaceFilesNow(event, key)) {
+          try { fs.rmSync(temporary, { force: true }); } catch {}
+          return { ok: false, error: "This page can no longer export this Space." };
+        }
+        fs.renameSync(temporary, target);
+      } catch (error) {
+        try { fs.rmSync(temporary, { force: true }); } catch {}
+        ctx.log("the Space data could not be exported:", error?.message || String(error));
+        return { ok: false, error: "The Space data could not be exported." };
+      }
+      return { ok: true, path: target };
+    } catch (error) {
+      ctx.log("the export save dialog could not open:", error?.message || String(error));
+      return { ok: false, error: "The Space data could not be exported." };
+    } finally {
+      exportDialogOpen = false;
     }
   });
 

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
-use reqwest::header::{ORIGIN, SET_COOKIE};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ORIGIN, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,7 +21,8 @@ pub use neha_host::{
 };
 pub use neha_host_api::{
     AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginIndex, AdminPluginSettings,
-    AdminPluginSettingsView, ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationsResponse,
+    AdminPluginSettingsView, ImportedSpace, ReceivedSpaceInvitationAccepted,
+    ReceivedSpaceInvitationsResponse,
 };
 pub use neha_space::commands::plane::DepartureImpact;
 use neha_space::server::{
@@ -1162,6 +1163,75 @@ pub async fn restore_deleted_space(credential: &HostCredential, id: &str) -> Res
         .context("the deployment could not be reached")?;
     accepted(response).await?;
     Ok(())
+}
+
+/// Imports one verified Space archive as a new Space owned by `owner`.
+///
+/// The file streams to the deployment as `application/gzip`; the archive is
+/// never loaded into memory as one buffer and no archive content is logged.
+pub async fn admin_import_space(
+    credential: &HostCredential,
+    archive: &std::path::Path,
+    owner: &str,
+    name: Option<&str>,
+    address: Option<&str>,
+) -> Result<ImportedSpace> {
+    let path_metadata = tokio::fs::symlink_metadata(archive)
+        .await
+        .with_context(|| format!("cannot read the archive {}", archive.display()))?;
+    if path_metadata.file_type().is_symlink() {
+        bail!("the archive {} is a symbolic link", archive.display());
+    }
+    if !path_metadata.is_file() {
+        bail!("the archive {} is not a regular file", archive.display());
+    }
+    let file = tokio::fs::File::open(archive)
+        .await
+        .with_context(|| format!("cannot open the archive {}", archive.display()))?;
+    let metadata = file
+        .metadata()
+        .await
+        .with_context(|| format!("cannot read the archive {}", archive.display()))?;
+    if !metadata.is_file() {
+        bail!("the archive {} is not a regular file", archive.display());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.dev() != path_metadata.dev() || metadata.ino() != path_metadata.ino() {
+            bail!(
+                "the archive {} changed while it was being opened",
+                archive.display()
+            );
+        }
+    }
+    let length = metadata.len();
+    let origin = origin(&credential.url)?;
+    let mut query = vec![("owner", owner)];
+    if let Some(name) = name {
+        query.push(("name", name));
+    }
+    if let Some(address) = address {
+        query.push(("address", address));
+    }
+    let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
+    let response = client()
+        .post(format!("{}/api/host/admin/spaces/import", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .query(&query)
+        .header(CONTENT_TYPE, "application/gzip")
+        .header(CONTENT_LENGTH, length)
+        .body(body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the archive could not be uploaded to the deployment")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not return the imported Space")
 }
 
 /// Releases a purged Space's address reservation for a new Space.
@@ -2932,6 +3002,211 @@ mod tests {
             *calls.lock().unwrap(),
             0,
             "a refused identifier never reaches the deployment"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn space_import_streams_the_archive_with_origin_and_reads_the_created_space() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug, Default)]
+        struct Seen {
+            authorization: String,
+            origin: String,
+            content_type: String,
+            content_length: String,
+            owner: String,
+            name: String,
+            address: String,
+            body: Vec<u8>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct SeenQuery {
+            #[serde(default)]
+            owner: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+            #[serde(default)]
+            address: Option<String>,
+        }
+
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let recorder = seen.clone();
+        let created = Id::new();
+        let app = axum::Router::new().route(
+            "/api/host/admin/spaces/import",
+            axum::routing::post(
+                move |axum::extract::Query(query): axum::extract::Query<SeenQuery>,
+                      headers: axum::http::HeaderMap,
+                      body: axum::body::Bytes| {
+                    let recorder = recorder.clone();
+                    async move {
+                        let header = |name: &str| {
+                            headers
+                                .get(name)
+                                .and_then(|value| value.to_str().ok())
+                                .unwrap_or_default()
+                                .to_owned()
+                        };
+                        let mut seen = recorder.lock().unwrap();
+                        seen.authorization = header("authorization");
+                        seen.origin = header("origin");
+                        seen.content_type = header("content-type");
+                        seen.content_length = header("content-length");
+                        seen.owner = query.owner.unwrap_or_default();
+                        seen.name = query.name.unwrap_or_default();
+                        seen.address = query.address.unwrap_or_default();
+                        seen.body = body.to_vec();
+                        (
+                            reqwest::StatusCode::OK,
+                            axum::Json(json!({
+                                "space_id": created.to_string(),
+                                "address": "work",
+                                "name": "Work",
+                            })),
+                        )
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = HostCredential {
+            version: 1,
+            kind: HostCredentialKind::Host,
+            url: format!("http://{address}"),
+            token: "operator-token".to_owned(),
+            account: serde_json::from_value(json!({
+                "id": "01890a5d-ac96-774b-bcce-b302099a8060",
+                "email": "operator@example.com",
+                "email_verified": true,
+                "display_name": "Operator",
+                "is_operator": true,
+                "space_quota": 1,
+            }))
+            .expect("an Account"),
+            space_id: None,
+            spaces: Vec::new(),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let archive = directory.path().join("space.tar.gz");
+        let contents = b"\x1f\x8bstreamed archive bytes";
+        std::fs::write(&archive, contents).unwrap();
+
+        let imported = admin_import_space(
+            &credential,
+            &archive,
+            "01890a5d-ac96-774b-bcce-b302099a805d",
+            Some("Work"),
+            Some("work"),
+        )
+        .await
+        .expect("the import answer");
+        assert_eq!(
+            imported,
+            ImportedSpace {
+                space_id: created,
+                address: "work".to_owned(),
+                name: "Work".to_owned(),
+            }
+        );
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.authorization, "Bearer operator-token");
+            assert_eq!(seen.origin, format!("http://{address}"));
+            assert_eq!(seen.content_type, "application/gzip");
+            assert_eq!(seen.content_length, contents.len().to_string());
+            assert_eq!(seen.owner, "01890a5d-ac96-774b-bcce-b302099a805d");
+            assert_eq!(seen.name, "Work");
+            assert_eq!(seen.address, "work");
+            assert_eq!(seen.body, contents);
+        }
+
+        // A directory is refused before any request reaches the deployment.
+        let refused = admin_import_space(
+            &credential,
+            directory.path(),
+            "01890a5d-ac96-774b-bcce-b302099a805d",
+            None,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("not a regular file"), "{refused}");
+        #[cfg(unix)]
+        {
+            let link = directory.path().join("archive-link.tar.gz");
+            std::os::unix::fs::symlink(&archive, &link).unwrap();
+            let linked = admin_import_space(
+                &credential,
+                &link,
+                "01890a5d-ac96-774b-bcce-b302099a805d",
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(linked.contains("symbolic link"), "{linked}");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn space_import_keeps_the_deployments_refusal_code_and_status() {
+        let app = axum::Router::new().route(
+            "/api/host/admin/spaces/import",
+            axum::routing::post(|| async {
+                (
+                    reqwest::StatusCode::CONFLICT,
+                    axum::Json(json!({"code": "address_taken", "message": "the address is taken"})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = HostCredential {
+            version: 1,
+            kind: HostCredentialKind::Host,
+            url: format!("http://{address}"),
+            token: "operator-token".to_owned(),
+            account: serde_json::from_value(json!({
+                "id": "01890a5d-ac96-774b-bcce-b302099a8060",
+                "email": "operator@example.com",
+                "email_verified": true,
+                "display_name": "Operator",
+                "is_operator": true,
+                "space_quota": 1,
+            }))
+            .expect("an Account"),
+            space_id: None,
+            spaces: Vec::new(),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let archive = directory.path().join("space.tar.gz");
+        std::fs::write(&archive, b"archive").unwrap();
+        let error = admin_import_space(&credential, &archive, "owner", None, Some("taken"))
+            .await
+            .unwrap_err();
+        let refusal = error.downcast_ref::<HostRefusal>().expect("a refusal");
+        assert_eq!(refusal.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(refusal.code(), "address_taken");
+        assert!(
+            error.to_string().contains("the address is taken"),
+            "{error}"
         );
         server.abort();
     }
