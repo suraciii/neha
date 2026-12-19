@@ -14,6 +14,7 @@ const { originKey } = require("../src/selection");
 const { loadMain } = require("./support/main-harness");
 const {
   MANIFEST,
+  MAX_REDIRECTS,
   RUNTIME_ROOT_ENV,
   SMOKE_IMPORT,
   ensureOfficeRuntime,
@@ -537,6 +538,8 @@ test("installs and verifies the Linux runtime, then takes the idempotent fast pa
     "install",
     "--python",
     path.join(venv.args[4], "bin", "python"),
+    "--only-binary",
+    ":all:",
     ...EXPECTED_PACKAGES.map(({ name, version }) => `${name}==${version}`),
   ]);
   const smoke = fake.calls[2];
@@ -1171,7 +1174,102 @@ test("falls back from a failed or timed-out official uv download to the domestic
   assert.deepEqual((await fs.readdir(failedRoot)).sort(), ["cache", "python"]);
 });
 
-test("retries failed uv commands once with mirror settings and preserves explicit UV_* variables", async (t) => {
+test("walks redirects by hand, refusing an HTTP downgrade, a loop, or a 3xx without a Location", async (t) => {
+  const base = await tempDir(t, "neha-office-redirects-");
+  const home = path.join(base, "home");
+  const fixture = await writeFixture(base, { binary: Buffer.from("fake-uv-redirects") });
+  const archive = fixture.artifact.archive;
+
+  // A redirect inside the loopback test hook is followed to its body.
+  const bytes = await bytesServer(t, fixture.archive);
+  const redirecting = await serve(t, (request, response) => {
+    response.writeHead(302, { location: bytes.url(`/${archive}`) });
+    response.end();
+  });
+  assert.deepEqual(
+    await ensureOfficeRuntime(
+      makeOptions(fixture, path.join(base, "redirected"), home, {
+        url: redirecting.url("/start"),
+        mirror: bytes.url(`/${archive}`),
+        runCommand: fakeUvRunner("linux").runner,
+      }),
+    ),
+    { changed: true },
+  );
+  assert.deepEqual(redirecting.requests, ["/start"]);
+  assert.deepEqual(bytes.requests, [`/${archive}`]);
+
+  // An HTTPS source that bounces to plain HTTP is refused before that
+  // address is requested; the mirror still installs.
+  const hops = [];
+  const logs = [];
+  assert.deepEqual(
+    await ensureOfficeRuntime(
+      makeOptions(fixture, path.join(base, "downgraded"), home, {
+        allowInsecureHttp: false,
+        url: `https://official.invalid/${archive}`,
+        mirror: `https://mirror.invalid/${archive}`,
+        log: (...args) => logs.push(args.join(" ")),
+        fetch: async (url, init) => {
+          hops.push([url, init.redirect]);
+          if (url.startsWith("https://official.invalid")) {
+            return new Response(null, {
+              status: 302,
+              headers: { location: `http://official.invalid/${archive}` },
+            });
+          }
+          return new Response(fixture.archive, { status: 200 });
+        },
+        runCommand: fakeUvRunner("linux").runner,
+      }),
+    ),
+    { changed: true },
+  );
+  assert.deepEqual(
+    hops,
+    [
+      [`https://official.invalid/${archive}`, "manual"],
+      [`https://mirror.invalid/${archive}`, "manual"],
+    ],
+    "the plain-HTTP hop is never requested",
+  );
+  assert.match(logs.join("\n"), /uv download redirect requires an https:\/\/ URL/);
+
+  // A redirect loop and a 3xx without a Location are transport failures.
+  for (const [label, reply, requests] of [
+    [
+      "loop",
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: `https://official.invalid/${archive}` },
+        }),
+      MAX_REDIRECTS + 1,
+    ],
+    ["no location", () => new Response(null, { status: 307 }), 1],
+  ]) {
+    let fetched = 0;
+    await assert.rejects(
+      ensureOfficeRuntime(
+        makeOptions(fixture, path.join(base, label), home, {
+          allowInsecureHttp: false,
+          url: `https://official.invalid/${archive}`,
+          mirror: `https://official.invalid/${archive}`,
+          fetch: async () => {
+            fetched += 1;
+            return reply();
+          },
+          runCommand: fakeUvRunner("linux").runner,
+        }),
+      ),
+      /uv download failed/i,
+      label,
+    );
+    assert.equal(fetched, requests, label);
+  }
+});
+
+test("retries failed uv commands once with mirror settings and keeps explicit UV_* variables except the forced Python", async (t) => {
   const base = await tempDir(t, "neha-office-command-fallback-");
   const home = path.join(base, "home");
   const runtimeRoot = path.join(base, "runtime");
@@ -1234,20 +1332,25 @@ test("retries failed uv commands once with mirror settings and preserves explici
     assert.equal(call.env.UV_DEFAULT_INDEX, "https://mirrors.aliyun.com/pypi/simple/");
   }
 
-  // Explicit user UV_* settings always win, including over mirror defaults.
+  // Explicit user UV_* settings win over the mirror defaults, except the two
+  // that decide which Python uv uses: those are forced to the managed
+  // interpreter under the runtime root, and the conflicting managed-Python
+  // switch never reaches the child.
   const userBase = path.join(base, "user-env");
   const userFixture = await writeFixture(userBase, { binary: Buffer.from("fake-uv-user") });
   const userOfficial = await bytesServer(t, userFixture.archive);
   const userMirror = await bytesServer(t, userFixture.archive);
   const userFake = fakeUvRunner("linux");
+  const userRoot = path.join(userBase, "runtime");
   const userEnv = {
     UV_PYTHON_PREFERENCE: "system",
     UV_PYTHON_INSTALL_DIR: path.join(base, "user-python"),
     UV_CACHE_DIR: path.join(base, "user-cache"),
     UV_PYTHON_INSTALL_MIRROR: "https://user-python.invalid/mirror",
     UV_DEFAULT_INDEX: "https://user-pypi.invalid/simple",
+    UV_NO_MANAGED_PYTHON: "1",
   };
-  const userOptions = makeOptions(userFixture, path.join(userBase, "runtime"), home, {
+  const userOptions = makeOptions(userFixture, userRoot, home, {
     locale: "zh-CN",
     env: userEnv,
     url: userOfficial.url(`/${userFixture.artifact.archive}`),
@@ -1256,20 +1359,35 @@ test("retries failed uv commands once with mirror settings and preserves explici
   });
   assert.deepEqual(await ensureOfficeRuntime(userOptions), { changed: true });
   for (const call of userFake.calls) {
-    for (const [key, value] of Object.entries(userEnv)) {
-      assert.equal(call.env[key], value, key);
+    assert.equal(call.env.UV_PYTHON_PREFERENCE, "only-managed");
+    assert.equal(call.env.UV_PYTHON_INSTALL_DIR, path.join(userRoot, "python"));
+    assert.equal(call.env.UV_NO_MANAGED_PYTHON, undefined);
+    for (const key of ["UV_CACHE_DIR", "UV_PYTHON_INSTALL_MIRROR", "UV_DEFAULT_INDEX"]) {
+      assert.equal(call.env[key], userEnv[key], key);
     }
     assert.equal(call.env.MPLBACKEND, "Agg");
   }
-  const original = { UV_CACHE_DIR: "/keep/cache" };
+  const original = {
+    UV_CACHE_DIR: "/keep/cache",
+    UV_PYTHON_PREFERENCE: "system",
+    UV_PYTHON_INSTALL_DIR: "/elsewhere/python",
+    UV_MANAGED_PYTHON: "1",
+  };
   const built = buildUvEnvironment(original, {
     runtimeRoot,
     manifest: fixture.manifest,
     mirror: true,
   });
-  assert.deepEqual(original, { UV_CACHE_DIR: "/keep/cache" });
+  assert.deepEqual(original, {
+    UV_CACHE_DIR: "/keep/cache",
+    UV_PYTHON_PREFERENCE: "system",
+    UV_PYTHON_INSTALL_DIR: "/elsewhere/python",
+    UV_MANAGED_PYTHON: "1",
+  });
   assert.equal(built.UV_CACHE_DIR, "/keep/cache");
   assert.equal(built.UV_PYTHON_PREFERENCE, "only-managed");
+  assert.equal(built.UV_PYTHON_INSTALL_DIR, path.join(runtimeRoot, "python"));
+  assert.equal(built.UV_MANAGED_PYTHON, undefined);
   assert.equal(built.MPLBACKEND, "Agg");
 });
 
@@ -1548,6 +1666,8 @@ test("sitecustomize configures matplotlib lazily and the smoke command imports a
       "install",
       "--python",
       "/tmp/office/bin/python",
+      "--only-binary",
+      ":all:",
       "python-docx==1.2.0",
       "python-pptx==1.0.2",
     ],

@@ -24,6 +24,10 @@ const HANDOFF_SETTINGS_QUERY: &str = "to=settings";
 const SETTINGS_PATH: &str = "/settings/general";
 
 /// The invitation facts one acceptance carries into the Space entry path.
+///
+/// A caller carries a landing target only when this acceptance owes that
+/// grant; an existing Member accepting a plain Space invitation leaves these
+/// fields empty so no landing authority is applied.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct InvitationEntry<'a> {
     pub(crate) invitation_id: Option<Id>,

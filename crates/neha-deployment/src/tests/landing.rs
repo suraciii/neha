@@ -480,6 +480,7 @@ async fn landing_invitations_validate_hmac_copy_and_register_into_the_board() {
         group_created["invitation"]["landing_title"],
         json!("Research")
     );
+    assert_eq!(group_created["invitation"]["max_uses"], json!(1));
     let group_url = group_created["url"].as_str().expect("the Group URL");
     let group_token = group_url
         .split_once('#')
@@ -504,6 +505,21 @@ async fn landing_invitations_validate_hmac_copy_and_register_into_the_board() {
         invitation_changed_count(&runtime).await >= group_notices_before + 2,
         "each accepted entry records its InvitationChanged notice"
     );
+    let group_invitation = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(group_invitation_id)
+        .await
+        .expect("the Group invitation")
+        .expect("the stored Group invitation");
+    assert_eq!(
+        group_invitation.use_count, 1,
+        "an existing Member consumes one use of a landing invitation"
+    );
+    assert_eq!(group_invitation.used_by, Some(member_id));
+    assert!(group_invitation.used_at.is_some());
     {
         let state = runtime.server.state.read().expect("the Space state");
         assert_eq!(
@@ -529,10 +545,10 @@ async fn landing_invitations_validate_hmac_copy_and_register_into_the_board() {
         &format!("/api/space/invitations/{group_invitation_id}/url"),
     )
     .await;
-    assert_eq!(group_copy.status(), StatusCode::OK);
+    assert_eq!(group_copy.status(), StatusCode::CONFLICT);
     assert_eq!(
-        group_copy.json::<Value>().await.expect("the group URL")["url"],
-        json!(group_url)
+        error_code(&group_copy.json::<Value>().await.expect("the refusal")),
+        "invitation_not_pending"
     );
     let member_group_copy = space_get(
         &fixture,
@@ -1250,6 +1266,384 @@ async fn join_member(
     let (_, _, code) = handed_off_landing(accepted["url"].as_str().expect("a handoff URL"));
     let (_, member_space_cookie) = exchange_landing_handoff(fixture, address, &code, None).await;
     (account, member_root_cookie, member_space_cookie)
+}
+
+#[tokio::test]
+async fn finite_landing_invitation_charges_existing_members_and_expiry_blocks_replay() {
+    let fixture = Fixture::start().await;
+    let (root_cookie, space_id, address, host, owner_cookie, runtime, owner) =
+        open_landing_space(&fixture).await;
+    let space_key: Id = space_id.parse().expect("a Space id");
+    let owner_local = local_account(&fixture, &runtime, space_key, owner.id).await;
+    let board = create_board(&fixture, &runtime, &owner_local, "Private Roadmap").await;
+    let (member_a, member_a_root, _) = join_member(
+        &fixture,
+        &root_cookie,
+        &space_id,
+        &address,
+        "member-a@example.com",
+    )
+    .await;
+    let (member_b, member_b_root, _) = join_member(
+        &fixture,
+        &root_cookie,
+        &space_id,
+        &address,
+        "member-b@example.com",
+    )
+    .await;
+    let member_a_local = local_account(&fixture, &runtime, space_key, member_a.id).await;
+    let member_b_local = local_account(&fixture, &runtime, space_key, member_b.id).await;
+    assert!(
+        runtime
+            .server
+            .state
+            .read()
+            .expect("the Space state")
+            .reads_board(board, member_b_local.id)
+            .is_none(),
+        "the private Board starts unreadable to an existing Space Member"
+    );
+
+    let created = space_post(
+        &fixture,
+        &host,
+        &owner_cookie,
+        "/api/space/invitations",
+        json!({
+            "label": "Private Board once",
+            "max_uses": 1,
+            "landing_kind": "board",
+            "landing_id": board.to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = created.json().await.expect("the landing invitation");
+    let invitation_id: Id = created["invitation"]["id"]
+        .as_str()
+        .expect("an invitation id")
+        .parse()
+        .expect("an invitation identifier");
+    let token = created["url"]
+        .as_str()
+        .expect("the invitation URL")
+        .split_once('#')
+        .map(|(_, token)| token)
+        .expect("a token fragment")
+        .to_owned();
+
+    let accepted = fixture
+        .accept_space_invitation(&member_a_root, &token)
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted: Value = accepted.json().await.expect("the acceptance");
+    assert!(
+        accepted["url"]
+            .as_str()
+            .expect("a handoff URL")
+            .contains(&format!("landing=board%3A{board}")),
+        "an existing Member redeeming a live landing invitation lands on its target"
+    );
+    let stored = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(invitation_id)
+        .await
+        .expect("the invitation")
+        .expect("the stored invitation");
+    assert_eq!(
+        stored.use_count, 1,
+        "an existing Member consumes one use of a landing invitation"
+    );
+    assert_eq!(stored.used_by, Some(member_a.id));
+    assert!(stored.used_at.is_some());
+    {
+        let state = runtime.server.state.read().expect("the Space state");
+        assert_eq!(
+            board_member_role(&state.boards[&board].members, member_a_local.id),
+            Some(GroupRole::Post)
+        );
+        assert!(state.reads_board(board, member_a_local.id).is_some());
+    }
+
+    let refused = fixture
+        .accept_space_invitation(&member_b_root, &token)
+        .await;
+    assert_eq!(
+        refused.status(),
+        StatusCode::BAD_REQUEST,
+        "an exhausted landing link refuses another existing Member"
+    );
+    let stored = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(invitation_id)
+        .await
+        .expect("the invitation")
+        .expect("the stored invitation");
+    assert_eq!(stored.use_count, 1);
+    assert_eq!(stored.used_by, Some(member_a.id));
+    {
+        let state = runtime.server.state.read().expect("the Space state");
+        assert!(
+            state.reads_board(board, member_b_local.id).is_none(),
+            "the refused existing Member gains no Board authority"
+        );
+        assert_eq!(
+            board_member_role(&state.boards[&board].members, member_b_local.id),
+            None
+        );
+    }
+
+    // Revoking the landing Grant must not let the consumed link restore it on
+    // the same Account's retry.
+    super::execute_test_command(
+        &runtime.server,
+        &owner_local,
+        CommandCall::BoardGrantRevoke {
+            board,
+            principal: GroupPrincipal::User {
+                id: member_a_local.id,
+            },
+        },
+    )
+    .await
+    .expect("revoke the landing grant");
+    assert!(
+        runtime
+            .server
+            .state
+            .read()
+            .expect("the Space state")
+            .reads_board(board, member_a_local.id)
+            .is_none()
+    );
+    let retried = fixture
+        .accept_space_invitation(&member_a_root, &token)
+        .await;
+    assert_eq!(
+        retried.status(),
+        StatusCode::OK,
+        "the consuming Account may retry an unexpired consumed landing link"
+    );
+    {
+        let state = runtime.server.state.read().expect("the Space state");
+        assert!(
+            state.reads_board(board, member_a_local.id).is_none(),
+            "a revoked landing Grant must never self-restore from the old link"
+        );
+        assert_eq!(
+            board_member_role(&state.boards[&board].members, member_a_local.id),
+            None
+        );
+    }
+    let stored = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(invitation_id)
+        .await
+        .expect("the invitation")
+        .expect("the stored invitation");
+    assert_eq!(stored.use_count, 1);
+    assert_eq!(stored.used_by, Some(member_a.id));
+
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .set_space_invitation_expiry_for_test(invitation_id, 0)
+        .await
+        .expect("expire the consumed landing link");
+    let expired = fixture
+        .accept_space_invitation(&member_a_root, &token)
+        .await;
+    assert_eq!(
+        expired.status(),
+        StatusCode::BAD_REQUEST,
+        "an expired consumed landing link must not replay"
+    );
+    assert!(
+        runtime
+            .server
+            .state
+            .read()
+            .expect("the Space state")
+            .reads_board(board, member_a_local.id)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn plain_invitations_stay_idempotent_for_existing_members_and_charge_new_members() {
+    let fixture = Fixture::start().await;
+    let (root_cookie, space_id, address, host, owner_cookie, runtime, owner) =
+        open_landing_space(&fixture).await;
+    let space_key: Id = space_id.parse().expect("a Space id");
+    let owner_local = local_account(&fixture, &runtime, space_key, owner.id).await;
+    let board = create_board(&fixture, &runtime, &owner_local, "Plain").await;
+    let (_member_a, member_a_root, _) = join_member(
+        &fixture,
+        &root_cookie,
+        &space_id,
+        &address,
+        "plain-existing@example.com",
+    )
+    .await;
+
+    let plain = space_post(
+        &fixture,
+        &host,
+        &owner_cookie,
+        "/api/space/invitations",
+        json!({"label": "plain", "max_uses": 1}),
+    )
+    .await;
+    assert_eq!(plain.status(), StatusCode::OK);
+    let plain: Value = plain.json().await.expect("the plain invitation");
+    let plain_id: Id = plain["invitation"]["id"]
+        .as_str()
+        .expect("an invitation id")
+        .parse()
+        .expect("an invitation identifier");
+    let plain_token = plain["url"]
+        .as_str()
+        .expect("the invitation URL")
+        .split_once('#')
+        .map(|(_, token)| token)
+        .expect("a token fragment")
+        .to_owned();
+
+    for _ in 0..2 {
+        let accepted = fixture
+            .accept_space_invitation(&member_a_root, &plain_token)
+            .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let accepted: Value = accepted.json().await.expect("the acceptance");
+        assert!(
+            handed_off_landing(accepted["url"].as_str().expect("a handoff URL"))
+                .1
+                .is_none(),
+            "a plain invitation carries no landing"
+        );
+    }
+    let stored = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(plain_id)
+        .await
+        .expect("the invitation")
+        .expect("the stored invitation");
+    assert_eq!(
+        stored.use_count, 0,
+        "an existing Member accepting a plain invitation consumes no use"
+    );
+    assert!(stored.used_at.is_none());
+    assert!(stored.used_by.is_none());
+
+    let (member_b, member_b_root) = fixture
+        .account_cookie_named("plain-new@example.com", "Plain New", 1)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_b_root, &plain_token)
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let stored = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(plain_id)
+        .await
+        .expect("the invitation")
+        .expect("the stored invitation");
+    assert_eq!(stored.use_count, 1);
+    assert_eq!(stored.used_by, Some(member_b.id));
+    assert!(stored.used_at.is_some());
+    let retried = fixture
+        .accept_space_invitation(&member_b_root, &plain_token)
+        .await;
+    assert_eq!(
+        retried.status(),
+        StatusCode::OK,
+        "a consumed plain invitation retries for its consuming Member"
+    );
+    let stored = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(plain_id)
+        .await
+        .expect("the invitation")
+        .expect("the stored invitation");
+    assert_eq!(stored.use_count, 1);
+
+    // A brand-new Member redeeming a landing invitation still receives its
+    // minimal Board Grant and is charged one use.
+    let landing = space_post(
+        &fixture,
+        &host,
+        &owner_cookie,
+        "/api/space/invitations",
+        json!({
+            "label": "new landing",
+            "max_uses": 1,
+            "landing_kind": "board",
+            "landing_id": board.to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(landing.status(), StatusCode::OK);
+    let landing: Value = landing.json().await.expect("the landing invitation");
+    let landing_id: Id = landing["invitation"]["id"]
+        .as_str()
+        .expect("an invitation id")
+        .parse()
+        .expect("an invitation identifier");
+    let landing_token = landing["url"]
+        .as_str()
+        .expect("the invitation URL")
+        .split_once('#')
+        .map(|(_, token)| token)
+        .expect("a token fragment")
+        .to_owned();
+    let (member_c, member_c_root) = fixture
+        .account_cookie_named("plain-landing@example.com", "Plain Landing", 1)
+        .await;
+    let accepted = fixture
+        .accept_space_invitation(&member_c_root, &landing_token)
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let member_c_local = local_account(&fixture, &runtime, space_key, member_c.id).await;
+    let stored = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(landing_id)
+        .await
+        .expect("the invitation")
+        .expect("the stored invitation");
+    assert_eq!(stored.use_count, 1);
+    assert_eq!(stored.used_by, Some(member_c.id));
+    assert!(stored.used_at.is_some());
+    assert_eq!(
+        board_member_role(
+            &runtime.server.state.read().expect("the Space state").boards[&board].members,
+            member_c_local.id
+        ),
+        Some(GroupRole::Post)
+    );
 }
 
 #[tokio::test]

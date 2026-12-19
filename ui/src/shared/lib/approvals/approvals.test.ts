@@ -305,6 +305,7 @@ describe("approvals", () => {
         arguments: { command: "rm -rf build", summary: "清理旧构建产物" },
         summary: "shell: rm -rf build",
         reason: "rule",
+        ambiguous: true,
         review_reason: "the command follows external content",
         cautions: ["not_undoable"],
         lasting_scope: { shell: { prefix: "rm" } },
@@ -325,6 +326,8 @@ describe("approvals", () => {
       arguments: { command: "rm -rf build", summary: "清理旧构建产物" },
       summary: "shell: rm -rf build",
       reason: "rule",
+      // A Group card keeps an ambiguous command open, so the flag travels.
+      ambiguous: true,
       review_reason: "the command follows external content",
       cautions: ["not_undoable"],
       lasting_scope: { shell: { prefix: "rm" } },
@@ -332,6 +335,15 @@ describe("approvals", () => {
       expires_at: "2026-01-01T00:15:00.000Z",
       can_answer: true,
     });
+    // An older Space states no flag, and a stated `false` is not ambiguous:
+    // neither may a Group card read as ambiguous.
+    const older = { ...(event.data as Record<string, unknown>) };
+    delete older.ambiguous;
+    for (const data of [older, { ...older, ambiguous: false }]) {
+      expect(approvalAudience({ ...event, data } as unknown as RecordEvent)).not.toHaveProperty(
+        "ambiguous",
+      );
+    }
 
     // A malformed arguments value is ignored rather than rendered half-read;
     // a reason this client does not know is dropped like an unknown caution.
@@ -405,34 +417,53 @@ describe("approvals", () => {
     }
   });
 
-  it("marks cautions, boundary reasons, drafts, and missing intents as high risk", () => {
+  it("marks cautions, boundary reasons, drafts, ambiguous forms, and missing intents as high risk", () => {
     const lowRisk = {
       tool: "shell",
       arguments: { summary: "检查配置" },
       reason: "rule" as const,
       cautions: [] as Approval["cautions"],
     };
+    // Only policy and rule are low-risk, and only without any other flag.
     expect(isHighRiskApproval(lowRisk)).toBe(false);
-    expect(isHighRiskApproval({ ...lowRisk, reason: "review" })).toBe(false);
+    expect(isHighRiskApproval({ ...lowRisk, reason: "policy" })).toBe(false);
+
+    // Every other reason, every unknown reason, and an absent reason force the
+    // real command open rather than trusting a fold preference.
+    for (const reason of [
+      "review",
+      "first_screen_use",
+      "first_script_run",
+      "first_mcp_call",
+      "first_use_local",
+      "first_app_control",
+      "cross_computer_pivot",
+      "ssh_action",
+      "space_management",
+      "grant",
+      "read_grant",
+      "outgoing_draft",
+      "future_reason",
+    ]) {
+      expect(isHighRiskApproval({ ...lowRisk, reason }), reason).toBe(true);
+    }
+    expect(isHighRiskApproval({ ...lowRisk, reason: undefined })).toBe(true);
+
     for (const caution of ["not_undoable", "changes_security", "shares_data"] as const) {
       expect(isHighRiskApproval({ ...lowRisk, cautions: [caution] }), caution).toBe(true);
     }
-    for (const reason of [
-      "cross_computer_pivot",
-      "ssh_action",
-      "first_use_local",
-      "first_app_control",
-      "space_management",
-    ] as const) {
-      expect(isHighRiskApproval({ ...lowRisk, reason }), reason).toBe(true);
-    }
+    // A caution this client does not know still means the Space flagged risk.
     expect(
       isHighRiskApproval({
         ...lowRisk,
-        reason: "outgoing_draft" as Approval["reason"],
+        cautions: ["future_caution"] as unknown as Approval["cautions"],
       }),
     ).toBe(true);
+
     expect(isHighRiskApproval({ ...lowRisk, outgoing_draft: { source: "email" } })).toBe(true);
+    expect(isHighRiskApproval({ ...lowRisk, ambiguous: true })).toBe(true);
+    expect(isHighRiskApproval({ ...lowRisk, ambiguous: false })).toBe(false);
+
     // No valid intent, even with no caution and an ordinary rule reason.
     expect(isHighRiskApproval({ tool: "write_file", reason: "rule", cautions: [] })).toBe(true);
     expect(
@@ -443,6 +474,77 @@ describe("approvals", () => {
         cautions: [],
       }),
     ).toBe(true);
+  });
+
+  it("forces screen actions, Vault secret fills, and sensitive shell commands open", () => {
+    const lowRisk = {
+      tool: "shell",
+      arguments: { command: "git status", summary: "检查配置" },
+      reason: "rule" as const,
+      cautions: [] as Approval["cautions"],
+    };
+    expect(isHighRiskApproval(lowRisk)).toBe(false);
+
+    // Screen actions can click or type anywhere; a Vault type_secret fill is
+    // never folded behind the Bot's own note.
+    const click = {
+      ...lowRisk,
+      tool: "screen_act",
+      arguments: { actions: [{ kind: "left_click", x: 10, y: 20 }], summary: "点击保存按钮" },
+    };
+    expect(approvalIntent(click)).toBe("点击保存按钮");
+    expect(isHighRiskApproval(click)).toBe(true);
+    const vaultFill = {
+      ...lowRisk,
+      tool: "screen_act",
+      arguments: {
+        actions: [{ kind: "type_secret", entry: "bank", field: "password" }],
+        summary: "填写银行密码",
+      },
+    };
+    expect(approvalIntent(vaultFill)).toBe("填写银行密码");
+    expect(isHighRiskApproval(vaultFill)).toBe(true);
+
+    // A shell command that reads credentials or the environment stays open
+    // even when the Space labels it a rule or policy.
+    for (const reason of ["rule", "policy"] as const) {
+      for (const command of [
+        "cat ~/.ssh/id_rsa",
+        "cat ~/.ssh/id_ed25519",
+        "cat .env",
+        "cat ~/.aws/credentials",
+        "cat ~/.npmrc",
+        "cat ~/.netrc",
+        "cat /etc/shadow",
+        "ls /run/secrets",
+        "printenv",
+        "env",
+        "set",
+      ]) {
+        expect(
+          isHighRiskApproval({
+            ...lowRisk,
+            reason,
+            arguments: { command, summary: "检查配置" },
+          }),
+          `${reason}: ${command}`,
+        ).toBe(true);
+      }
+    }
+
+    // Ordinary non-sensitive commands stay low risk under policy and rule.
+    for (const reason of ["rule", "policy"] as const) {
+      for (const command of ["git status", "rm -rf build/cache", "echo ok"]) {
+        expect(
+          isHighRiskApproval({
+            ...lowRisk,
+            reason,
+            arguments: { command, summary: "检查配置" },
+          }),
+          `${reason}: ${command}`,
+        ).toBe(false);
+      }
+    }
   });
 
   it("remembers the low-risk fold preference in browser storage", () => {

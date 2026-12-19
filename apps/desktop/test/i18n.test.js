@@ -5,6 +5,7 @@ const { test } = require("node:test");
 
 const {
   detectSystemTimeZone,
+  formatComputerStatus,
   matchSupportedLocale,
   messages,
   resolveLocale,
@@ -108,7 +109,14 @@ test("the Chinese native menus use the same Space term as the rest of the produc
 });
 
 test("the Chinese native messages use the product's Chinese terms and never say 计算机", () => {
-  const forbidden = /\b(?:Workspace|Canvas|Vault|Primary|Subagent|Computer)\b|计算机/;
+  // Cover plurals and letter case. Placeholders and quoted data are data, not
+  // copy, so `{computer}` or a code span must not trip the gate.
+  const forbidden = /\b(?:Workspaces?|Canvase?s?|Vaults?|Primary|Subagents?|Computers?)\b/i;
+  const withoutData = (text) =>
+    text
+      .replace(/\{[^}]*\}/g, " ")
+      .replace(/`[^`]*`/g, " ")
+      .replace(/https?:\/\/\S+/g, " ");
   const seen = [];
   const walk = (value, path) => {
     if (typeof value === "string") {
@@ -124,7 +132,59 @@ test("the Chinese native messages use the product's Chinese terms and never say 
   };
   walk(messages("zh-CN"), "zh-CN");
   for (const [path, text] of seen) {
-    assert.equal(forbidden.test(text), false, `${path}: ${text}`);
+    assert.equal(text.includes("计算机"), false, `${path}: ${text}`);
+    assert.equal(forbidden.test(withoutData(text)), false, `${path}: ${text}`);
+  }
+});
+
+test("updateUnsupportedMessage covers every update channel in both locales", () => {
+  const expected = {
+    "en-US": {
+      development: "This is a development build. Automatic updates are unavailable.",
+      unsupported: "This build does not support automatic updates.",
+      nightly: "This is a test build. Automatic updates are unavailable.",
+    },
+    "zh-CN": {
+      development: "这是开发版，无法使用自动更新。",
+      unsupported: "此版本不支持自动更新。",
+      nightly: "这是测试版，无法使用自动更新。",
+    },
+  };
+  for (const locale of ["en-US", "zh-CN"]) {
+    const copy = messages(locale);
+    for (const reason of ["development", "unsupported", "nightly"]) {
+      assert.equal(
+        copy.updateUnsupportedMessage(reason, "fallback message"),
+        expected[locale][reason],
+        `${locale} ${reason}`,
+      );
+    }
+    // An unknown reason falls back to the Space's message, or to empty text.
+    assert.equal(
+      copy.updateUnsupportedMessage("future-channel", "fallback message"),
+      "fallback message",
+    );
+    assert.equal(copy.updateUnsupportedMessage("future-channel"), "");
+  }
+});
+
+test("formatComputerStatus localizes the tray and menu status labels", () => {
+  const statuses = [
+    ["Offline", "离线"],
+    ["Online", "在线"],
+    ["Pairing", "配对中"],
+    ["Being watched remotely", "正在被远程查看"],
+    ["Controlled remotely", "正在被远程控制"],
+    ["Online (3 Spaces)", "在线（3 个 Space）"],
+    ["In use by your Local Space", "正被 本地 Space 使用"],
+    ["In use by a Space", "正被 某个 Space 使用"],
+    ["In use by Ada, Bob", "正被 Ada、Bob 使用"],
+    ["In use by Ada, your Local Space", "正被 Ada、本地 Space 使用"],
+    ["Unknown status", "Unknown status"],
+  ];
+  for (const [status, localized] of statuses) {
+    assert.equal(formatComputerStatus(status, "zh-CN"), localized, status);
+    assert.equal(formatComputerStatus(status, "en-US"), status, status);
   }
 });
 

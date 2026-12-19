@@ -147,9 +147,9 @@ A Subagent has the same two tools, under the parent Run's boundary.
 
 ## Find a File or Page in the Library
 
-`library_search` finds a File by name or a Page by title across the Conversations the Acting User reads and the Bot takes part in. It reads only names and titles, newest first, and never document text; the Bot fetches the item with `neha file get` or `neha page get` to read its contents. With no query it lists the recent items. `kind` narrows the result to Files or Pages, and `limit` keeps the newest 1 to 20 items.
+`library_search` finds a File by name or a Page by title in the Run's current Conversation or Board. It names the Pages this Bot wrote there and the Files in that scope; in a Board it also searches the reference Files uploaded there. A shared Group or Board hides narrowed `OwnerOnly` and `People` Pages, keeping only container-wide Pages the acting User reads. It reads only names and titles, newest first, and never document text; the Bot fetches the item with `neha file get` or `neha page get` to read its contents. With no query it lists the recent items. `kind` narrows the result to Files or Pages, and `limit` keeps the newest 1 to 20 items.
 
-The rows are the Bot's own Library: the Pages it wrote and the Files it delivered. A Page must also stay readable by the Acting User, and a deleted Group or Board, another Bot's Chat, and another User's Chat never appear. The tool needs no approval, runs nothing on the Computer, and a Subagent has it too.
+The rows live in the Run's current Conversation or Board: its own Pages and delivered Files, plus a Board's reference Files. A Page must also stay readable by the Acting User, and a deleted Group or Board, another Bot's Chat, and another User's Chat never appear. The tool needs no approval, runs nothing on the Computer, and a Subagent has it too.
 
 ## Limits
 

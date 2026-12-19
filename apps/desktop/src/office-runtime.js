@@ -38,6 +38,8 @@ const MAX_RECEIPT = 64 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 300_000;
 const SMOKE_TIMEOUT_MS = 60_000;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 20;
 const SMOKE_IMPORT = "import docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib";
 const CHINA_TIME_ZONES = new Set([
   "Asia/Shanghai",
@@ -687,20 +689,27 @@ function prefersMirror(options = {}) {
  *
  * The managed defaults keep Python downloads, the venv, and the cache inside
  * the runtime root, and force uv's managed Python so a Windows Store
- * `WindowsApps/python.exe` stub is never selected. Any variable already set
- * by the caller (including explicit `UV_*` settings) wins and is never
- * overwritten; the domestic mirrors only fill in variables that are unset.
+ * `WindowsApps/python.exe` stub is never selected. Which Python uv uses is
+ * never inherited: `UV_PYTHON_PREFERENCE` and `UV_PYTHON_INSTALL_DIR` are
+ * forced whatever the host holds, because a venv built on a system or custom
+ * interpreter is one the daemon later refuses. The deprecated managed-Python
+ * switches conflict with the forced preference, so they are dropped. Every
+ * other variable already set by the caller (including explicit `UV_*`
+ * settings) wins and is never overwritten; the cache directory and the
+ * domestic mirrors only fill in variables that are unset.
  *
  * @param {Record<string, any>} [baseEnv]
  * @param {{ runtimeRoot?: string, manifest?: any, mirror?: boolean }} [options]
  */
 function buildUvEnvironment(baseEnv, { runtimeRoot, manifest, mirror = false } = {}) {
   const env = { ...(baseEnv ?? {}) };
-  const defaults = {
-    UV_PYTHON_PREFERENCE: "only-managed",
-    UV_PYTHON_INSTALL_DIR: path.join(runtimeRoot, "python"),
-    UV_CACHE_DIR: path.join(runtimeRoot, "cache", "uv"),
-  };
+  env.UV_PYTHON_PREFERENCE = "only-managed";
+  env.UV_PYTHON_INSTALL_DIR = path.join(runtimeRoot, "python");
+  // uv refuses a call that sets either of these together with
+  // `UV_PYTHON_PREFERENCE`, so the host's copy must not reach the child.
+  delete env.UV_MANAGED_PYTHON;
+  delete env.UV_NO_MANAGED_PYTHON;
+  const defaults = { UV_CACHE_DIR: path.join(runtimeRoot, "cache", "uv") };
   if (mirror) {
     defaults.UV_PYTHON_INSTALL_MIRROR = manifest.python.installMirror;
     defaults.UV_DEFAULT_INDEX = manifest.pypi.mirror;
@@ -720,11 +729,15 @@ function venvArgs(pythonVersion, officeDir) {
 }
 
 function pipInstallArgs(pythonPath, packages) {
+  // `--only-binary :all:` refuses every source distribution, so no package's
+  // build backend ever runs on the machine during the install.
   return [
     "pip",
     "install",
     "--python",
     pythonPath,
+    "--only-binary",
+    ":all:",
     ...packages.map(({ name, version }) => `${name}==${version}`),
   ];
 }
@@ -876,13 +889,51 @@ async function execFileDefault(command, args, { env, cwd, timeoutMs, signal }) {
   }
 }
 
+/**
+ * Fetches the archive one hop at a time so every redirect target passes the
+ * same HTTPS rule as the manifest URL before it is requested. A 3xx answer
+ * without a usable `Location`, an over-long chain, or a downgrade to plain
+ * HTTP is refused; the body is read only from the final non-redirect answer.
+ */
+async function fetchThroughRedirects(url, { signal, fetch: fetchImpl, allowInsecureHttp }) {
+  let current = url;
+  for (let hop = 0; ; hop += 1) {
+    const response = await fetchImpl(current, { signal, redirect: "manual" });
+    if (!REDIRECT_STATUSES.has(response.status)) return { response, url: current };
+    const location = response.headers?.get?.("location");
+    try {
+      await response.body?.cancel();
+    } catch {}
+    if (hop >= MAX_REDIRECTS) throw new DownloadError("too many redirects");
+    if (typeof location !== "string" || location === "") {
+      throw new DownloadError(`HTTP ${response.status} without a Location header`);
+    }
+    let next;
+    try {
+      next = new URL(location, current).href;
+    } catch {
+      throw new DownloadError("redirected to an invalid URL");
+    }
+    current = validateDownloadUrl(next, {
+      allowInsecureHttp,
+      label: "uv download redirect",
+    });
+  }
+}
+
 async function downloadArchive(url, artifact, options) {
   const signal = combinedSignal(options.signal, options.downloadTimeoutMs);
+  const allowInsecureHttp = options.allowInsecureHttp === true;
   let response;
   try {
-    response = await options.fetch(url, { signal, redirect: "follow" });
+    ({ response } = await fetchThroughRedirects(url, {
+      signal,
+      fetch: options.fetch,
+      allowInsecureHttp,
+    }));
   } catch (error) {
     if (options.signal?.aborted) throw error;
+    if (error instanceof DownloadError) throw error;
     if (error?.name === "AbortError" || error?.name === "TimeoutError") {
       throw new DownloadError("timed out");
     }
@@ -891,6 +942,8 @@ async function downloadArchive(url, artifact, options) {
   if (!response.ok || !response.body) {
     throw new DownloadError(`HTTP ${response.status}`);
   }
+  // A fetch implementation that followed redirects on its own still lands on
+  // an address that must be HTTPS; the manual walk above checks every hop.
   if (typeof response.url === "string" && response.url !== "") {
     let finalUrl;
     try {
@@ -899,7 +952,7 @@ async function downloadArchive(url, artifact, options) {
       throw new DownloadError("redirected to an invalid URL");
     }
     const allowedHttp =
-      options.allowInsecureHttp === true && finalUrl.protocol === "http:" && isLoopbackHost(finalUrl.hostname);
+      allowInsecureHttp && finalUrl.protocol === "http:" && isLoopbackHost(finalUrl.hostname);
     if (finalUrl.protocol !== "https:" && !allowedHttp) {
       throw new Error("uv download redirected to a non-https URL");
     }
@@ -1287,6 +1340,7 @@ async function ensureOfficeRuntime(options = {}) {
 
 module.exports = {
   MANIFEST,
+  MAX_REDIRECTS,
   RUNTIME_ROOT_ENV,
   SMOKE_IMPORT,
   ensureOfficeRuntime,

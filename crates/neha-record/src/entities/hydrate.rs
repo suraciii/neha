@@ -1333,6 +1333,7 @@ fn hydrate_hot_projections(
             last_failed_run,
             fingerprint: row.fingerprint.clone(),
             can_manage: None,
+            workday_calendar_known: None,
         };
         if state.standing_work.insert(work, view).is_some() {
             return Err(invalid(

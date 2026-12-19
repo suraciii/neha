@@ -709,6 +709,172 @@ fn the_default_model_prefers_tools_and_the_newest_release() {
 }
 
 #[test]
+fn the_default_model_avoids_vertical_and_cobranded_models() {
+    let vertical = catalog_from(
+        r#"{
+                "zhipuai": {
+                    "id": "zhipuai",
+                    "name": "Zhipu AI",
+                    "npm": "@ai-sdk/openai-compatible",
+                    "env": [],
+                    "models": {
+                        "glm-5.3-flashx-legal": {
+                            "id": "glm-5.3-flashx-legal",
+                            "name": "GLM-5.3-FlashX-Legal",
+                            "release_date": "2026-11-02",
+                            "tool_call": true
+                        },
+                        "glm-5.3-flashx": {
+                            "id": "glm-5.3-flashx",
+                            "name": "GLM-5.3-FlashX",
+                            "release_date": "2026-09-18",
+                            "tool_call": true
+                        },
+                        "glm-5.3": {
+                            "id": "glm-5.3",
+                            "name": "GLM-5.3",
+                            "release_date": "2026-08-14",
+                            "tool_call": true
+                        }
+                    }
+                },
+                "openai": {
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "npm": "@ai-sdk/openai",
+                    "env": [],
+                    "models": {
+                        "gpt-6.2-sol-healthcare": {
+                            "id": "gpt-6.2-sol-healthcare",
+                            "name": "GPT-6.2 Sol Healthcare",
+                            "release_date": "2026-11-24",
+                            "tool_call": true
+                        },
+                        "gpt-6.2-sol": {
+                            "id": "gpt-6.2-sol",
+                            "name": "GPT-6.2 Sol",
+                            "release_date": "2026-11-17",
+                            "tool_call": true
+                        }
+                    }
+                },
+                "volcengine": {
+                    "id": "volcengine",
+                    "name": "Volcengine Ark",
+                    "npm": "@ai-sdk/openai-compatible",
+                    "env": [],
+                    "models": {
+                        "kimi-k3-1-pro-261024": {
+                            "id": "kimi-k3-1-pro-261024",
+                            "name": "Kimi K3.1 Pro",
+                            "release_date": "2026-10-23",
+                            "tool_call": true
+                        },
+                        "deepseek-v4-pro-ga-260813": {
+                            "id": "deepseek-v4-pro-ga-260813",
+                            "name": "DeepSeek V4 Pro 0813",
+                            "release_date": "2026-08-13",
+                            "tool_call": true
+                        },
+                        "doubao-seed-2-1-pro-260915": {
+                            "id": "doubao-seed-2-1-pro-260915",
+                            "name": "Seed 2.1 Pro",
+                            "release_date": "2026-06-23",
+                            "modalities": {"input": ["text", "image"]},
+                            "tool_call": true
+                        },
+                        "doubao-seed-2-1-pro-260628": {
+                            "id": "doubao-seed-2-1-pro-260628",
+                            "name": "Seed 2.1 Pro",
+                            "release_date": "2026-06-23",
+                            "tool_call": true
+                        }
+                    }
+                },
+                "gateway": {
+                    "id": "gateway",
+                    "name": "Gateway",
+                    "npm": "@ai-sdk/openai-compatible",
+                    "env": [],
+                    "models": {
+                        "model-legal": {
+                            "id": "model-legal",
+                            "name": "Model Legal",
+                            "release_date": "2026-11-01",
+                            "tool_call": true
+                        },
+                        "model-plain": {
+                            "id": "model-plain",
+                            "name": "Model Plain",
+                            "release_date": "2026-10-01",
+                            "tool_call": true
+                        }
+                    }
+                }
+            }"#,
+    );
+
+    assert_eq!(
+        vertical
+            .provider("zhipuai")
+            .unwrap()
+            .default_model_name()
+            .as_deref(),
+        Some("glm-5.3"),
+        "Zhipu AI leads with its GLM main line, not the legal vertical model"
+    );
+    assert_eq!(
+        vertical
+            .provider("openai")
+            .unwrap()
+            .default_model_name()
+            .as_deref(),
+        Some("gpt-6.2-sol"),
+        "OpenAI leads with its general model, not the healthcare vertical model"
+    );
+    assert_eq!(
+        vertical
+            .provider("volcengine")
+            .unwrap()
+            .default_model_name()
+            .as_deref(),
+        Some("doubao-seed-2-1-pro-260915"),
+        "Volcengine leads with Seed, not the newer hosted Kimi co-brand"
+    );
+    assert_eq!(
+        vertical
+            .provider("gateway")
+            .unwrap()
+            .default_model_name()
+            .as_deref(),
+        Some("model-plain"),
+        "an unknown vendor still avoids a vertical model"
+    );
+}
+
+#[test]
+fn the_shipped_catalog_defaults_avoid_vertical_and_cobranded_models() {
+    let catalog = super::full_seed();
+    for (vendor, expected, forbidden) in [
+        ("zhipuai", "glm-5.3", "legal"),
+        ("zai", "glm-5.3", "legal"),
+        ("openai", "gpt-6.2-sol", "healthcare"),
+        ("volcengine", "doubao-seed-2-1-pro-260915", "kimi"),
+    ] {
+        let chosen = catalog
+            .provider(vendor)
+            .unwrap_or_else(|| panic!("the seed names {vendor}"))
+            .default_model_name()
+            .unwrap_or_else(|| panic!("{vendor} names a default"));
+        assert_eq!(chosen, expected, "{vendor} default");
+        assert!(
+            !chosen.contains(forbidden),
+            "{vendor} default avoids {forbidden}: {chosen}"
+        );
+    }
+}
+
+#[test]
 fn a_cache_without_models_has_no_default_model() {
     let catalog = catalog_from(
         r#"{

@@ -63,6 +63,7 @@ pub(crate) fn list(
                         .get(&work.bot)
                         .is_some_and(|bot| bot.owner == account);
                 work.can_manage = manages.then_some(true);
+                neha_record::state::schedule::fill_workday_calendar_known(&mut work);
                 work
             })
             .collect();
@@ -346,6 +347,10 @@ pub(crate) async fn tool(
                         || state.reads_group(work.conversation, log.acting).is_some()
                 })
                 .cloned()
+                .map(|mut work| {
+                    neha_record::state::schedule::fill_workday_calendar_known(&mut work);
+                    work
+                })
                 .collect();
             work.sort_by_key(|work| work.seq);
             return Ok(json!({"work": work}));

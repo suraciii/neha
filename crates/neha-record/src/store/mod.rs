@@ -2069,6 +2069,27 @@ impl StoreReader {
         until: Option<neha::time::Timestamp>,
         limit: usize,
     ) -> Result<Vec<PageView>, StoreError> {
+        self.search_pages_after(needle_folded, chat, bot, since, until, None, limit)
+            .await
+    }
+
+    /// Reads up to `limit` Pages after `after` in the Page search order
+    /// (`updated DESC, page_id ASC`).
+    ///
+    /// `after` is the `(updated, page_id)` of the previous page's last row, so
+    /// a caller can walk every matching row without gaps or duplicates. The
+    /// cursor comparison matches the read's ordering in both store backends.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_pages_after(
+        &self,
+        needle_folded: &str,
+        chat: Option<Id>,
+        bot: Option<Id>,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        after: Option<(neha::time::Timestamp, Id)>,
+        limit: usize,
+    ) -> Result<Vec<PageView>, StoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -2079,6 +2100,7 @@ impl StoreReader {
                 bot,
                 since,
                 until,
+                after,
                 limit,
             })
             .await?

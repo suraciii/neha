@@ -663,21 +663,21 @@ async fn handle_socket(
                         // replace a `workdays` trigger with the `daily` one it
                         // understands and silently lose the statutory calendar.
                         // Pausing, renaming, or editing the prompt still works.
+                        // The trigger kind is inspected only for a caller who
+                        // may manage the target, so an unrelated client cannot
+                        // probe across Users by naming a guessed identifier.
                         let replaces_workdays = match &command {
                             CommandCall::StandingWorkUpdate(update) if update.trigger.is_some() => {
                                 server
                                     .plane
                                     .state
                                     .read()
-                                    .ok()
-                                    .and_then(|state| {
-                                        state.standing_work.get(&update.work).map(|work| {
-                                            matches!(
-                                                &work.trigger,
-                                                neha::record::StandingTrigger::Schedule(schedule)
-                                                    if schedule.workdays.is_some()
-                                            )
-                                        })
+                                    .map(|state| {
+                                        standing_work_update_replaces_workdays(
+                                            &state,
+                                            account.id,
+                                            update,
+                                        )
                                     })
                                     .unwrap_or(false)
                             }
@@ -940,12 +940,45 @@ enum StandingWorkWorkdaysProjection {
     Update,
 }
 
+/// Whether `account` may manage `update.work` and it replaces a `workdays`
+/// trigger.
+///
+/// A legacy-client refusal is only safe once the caller is known to be the
+/// Standing Work's creator or its Bot's owner. Otherwise a client could tell
+/// whether an arbitrary identifier exists and holds a workday trigger by the
+/// capability refusal, learning another User's task type. The command handler
+/// still answers the ordinary ownership refusal for an unrelated caller.
+fn standing_work_update_replaces_workdays(
+    state: &crate::state::State,
+    account: neha::id::Id,
+    update: &neha::record::StandingWorkUpdate,
+) -> bool {
+    if update.trigger.is_none() {
+        return false;
+    }
+    let Some(work) = state.standing_work.get(&update.work) else {
+        return false;
+    };
+    let manageable = work.creator == account
+        || state
+            .bots
+            .get(&work.bot)
+            .is_some_and(|bot| bot.owner == account);
+    manageable
+        && matches!(
+            &work.trigger,
+            neha::record::StandingTrigger::Schedule(schedule) if schedule.workdays.is_some()
+        )
+}
+
 /// Refuses a Standing Work update that changes the trigger from a client
 /// without [`STANDING_WORK_WORKDAYS_CAPABILITY`].
 ///
 /// Such a client cannot name or read the `workdays` schedule, so letting its
 /// update through would replace a workday trigger with a weekday one. Updates
-/// that only pause, rename, or change the prompt keep working.
+/// that only pause, rename, or change the prompt keep working. The caller is
+/// told this only after [`standing_work_update_replaces_workdays`] confirms
+/// the caller may manage the work.
 fn legacy_standing_work_trigger_refusal(
     capabilities: &HashSet<String>,
     command: &CommandCall,
@@ -1164,7 +1197,7 @@ mod tests {
         degrade_process_event_origins, legacy_standing_work_trigger_refusal, negotiate_hello,
         project_standing_work_workdays_response, project_vault_secure_forms_response,
         projects_gummy_bot_pictures, projects_process_event_origins,
-        projects_standing_work_workdays, stopping_close,
+        projects_standing_work_workdays, standing_work_update_replaces_workdays, stopping_close,
     };
     use axum::extract::ws::Message;
     use neha::record::{Author, EventDraft, EventKind};
@@ -1575,5 +1608,172 @@ mod tests {
                 .get("format")
                 .is_none()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_legacy_workdays_refusal_inspects_only_a_manageable_work() {
+        use crate::commands::fixtures::TestSpace;
+        use neha::id::Id;
+        use neha::record::StandingWorkUpdate;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let creator = Id::new();
+        let stranger = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let workdays = Id::new();
+        let daily = Id::new();
+        space
+            .record(
+                Id::new(),
+                "legacy-workdays-ownership",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(creator),
+                        json!({"display_name": "Creator", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(stranger),
+                        json!({"display_name": "Stranger", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Ops"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "member": {"kind": "user", "id": creator},
+                            "added_by": owner,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "member": {"kind": "bot", "id": bot},
+                            "added_by": owner,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": workdays,
+                            "bot": bot,
+                            "conversation": group,
+                            "creator": creator,
+                            "name": "Workdays",
+                            "trigger": {
+                                "kind": "schedule",
+                                "workdays": {"calendar": "CN", "time": "07:30"},
+                            },
+                            "prompt": "prepare the lesson",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(creator)
+                    .at_version(2),
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": daily,
+                            "bot": bot,
+                            "conversation": group,
+                            "creator": creator,
+                            "name": "Daily",
+                            "trigger": {
+                                "kind": "schedule",
+                                "daily": {"time": "09:00"},
+                            },
+                            "prompt": "prepare the lesson",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(creator),
+                ],
+                json!({}),
+            )
+            .await;
+        let trigger: neha::record::StandingTrigger = serde_json::from_value(json!({
+            "kind": "schedule",
+            "workdays": {"calendar": "CN", "time": "07:30"},
+        }))
+        .unwrap();
+        let update = |work| StandingWorkUpdate {
+            work,
+            trigger: Some(trigger.clone()),
+            ..StandingWorkUpdate::default()
+        };
+        let state = space.state.read().unwrap();
+        // Both managers may trigger the capability refusal.
+        assert!(standing_work_update_replaces_workdays(
+            &state,
+            creator,
+            &update(workdays)
+        ));
+        assert!(standing_work_update_replaces_workdays(
+            &state,
+            owner,
+            &update(workdays)
+        ));
+        // A stranger learns nothing about an unowned workdays task, a daily
+        // task, or a missing identifier from the legacy guard.
+        assert!(!standing_work_update_replaces_workdays(
+            &state,
+            stranger,
+            &update(workdays)
+        ));
+        assert!(!standing_work_update_replaces_workdays(
+            &state,
+            creator,
+            &update(daily)
+        ));
+        assert!(!standing_work_update_replaces_workdays(
+            &state,
+            stranger,
+            &update(Id::new())
+        ));
     }
 }

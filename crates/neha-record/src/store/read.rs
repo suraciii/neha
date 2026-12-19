@@ -1510,6 +1510,10 @@ pub enum ReadRequest {
         bot: Option<Id>,
         since: Option<Timestamp>,
         until: Option<Timestamp>,
+        /// The last Page of the previous search page, as `(updated, id)`;
+        /// the read returns only matches strictly after it in
+        /// `updated DESC, page_id ASC`.
+        after: Option<(Timestamp, Id)>,
         limit: usize,
     },
     PageLibrary {

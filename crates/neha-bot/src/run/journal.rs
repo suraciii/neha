@@ -4649,7 +4649,8 @@ impl RunRecorder<'_> {
     /// through the history reader, and the answer is then recorded like any
     /// other memory answer so a replay reads the same text. The history tools
     /// read at the Run's start cursor, the Group tools at the latest one, and
-    /// the Library tool the Bot's Library under the acting User's boundary.
+    /// the Library tool the current Conversation's or Board's Library, with
+    /// narrowed Page access hidden in a shared container.
     async fn history(
         &mut self,
         step: u32,

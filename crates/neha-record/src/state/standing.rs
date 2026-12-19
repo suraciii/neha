@@ -82,6 +82,7 @@ where
             trigger_generation: 0,
             last_failed_run: None,
             can_manage: None,
+            workday_calendar_known: None,
         },
     );
     Ok(())

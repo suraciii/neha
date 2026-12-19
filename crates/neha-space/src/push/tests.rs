@@ -1144,6 +1144,7 @@ async fn a_standing_work_result_is_addressed_only_to_its_creator() {
             trigger_generation: 0,
             last_failed_run: None,
             can_manage: None,
+            workday_calendar_known: None,
         },
     );
     let (_directory, push) = push().await;

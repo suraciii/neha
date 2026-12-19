@@ -730,6 +730,7 @@ pub async fn read_projection_snapshot(
             bot,
             since,
             until,
+            after,
             limit,
         } => {
             if limit == 0 {
@@ -779,6 +780,15 @@ pub async fn read_projection_snapshot(
             if let Some(until) = until {
                 q.push(" AND updated <= ").bind(until);
             }
+            if let Some((updated, page)) = after {
+                q.push(" AND (updated < ")
+                    .bind(updated)
+                    .push(" OR (updated = ")
+                    .bind(updated)
+                    .push(" AND page_id > ")
+                    .bind(page)
+                    .push("))");
+            }
             q.push(" ORDER BY updated DESC, page_id ASC LIMIT ")
                 .bind(sql_limit);
             let pages = exec
@@ -790,6 +800,12 @@ pub async fn read_projection_snapshot(
             Ok(ReadResponse::Pages(pages))
         }
         ReadRequest::PageLibrary { bot } => {
+            // One Library listing is bounded to its newest items on each side
+            // so a Bot with a long history cannot make one read load every Page
+            // and File it ever produced. The bound matches the Library
+            // listing's public item cap.
+            let item_limit = i64::try_from(neha::surface::MAX_LIBRARY_ITEMS)
+                .map_err(|_| corrupt("library limit"))?;
             let mut pages_q = exec.sql();
             pages_q
                 .push("SELECT ")
@@ -798,7 +814,8 @@ pub async fn read_projection_snapshot(
                 .where_space()
                 .push("bot_id = ")
                 .bind(bot)
-                .push(" ORDER BY updated DESC, page_id ASC");
+                .push(" ORDER BY updated DESC, page_id ASC LIMIT ")
+                .bind(item_limit);
             let pages = exec
                 .fetch_all(pages_q)
                 .await?
@@ -816,13 +833,17 @@ pub async fn read_projection_snapshot(
                 .where_space()
                 .push("author = ")
                 .bind(author)
-                .push(" ORDER BY seq ASC");
-            let files = exec
+                .push(" ORDER BY seq DESC LIMIT ")
+                .bind(item_limit);
+            let mut files = exec
                 .fetch_all(files_q)
                 .await?
                 .iter()
                 .map(|row| FileRow::from_db_row(row)?.into_view())
                 .collect::<Result<Vec<_>, _>>()?;
+            // Keep the Library's established oldest-first File order while
+            // selecting the newest bounded set.
+            files.reverse();
             Ok(ReadResponse::PageLibrary(PageLibraryRows {
                 bot,
                 pages,

@@ -122,6 +122,47 @@ describe("Standing Work formatting", () => {
     expect(standingWorkdayHint(workdays, null, "Asia/Shanghai", "zh-CN")).toBeNull();
   });
 
+  it("trusts the server's workday_calendar_known before the builtin year range", () => {
+    const workdays = {
+      kind: "schedule" as const,
+      workdays: { calendar: "CN", time: "07:30" },
+    };
+    const hint = "该年份法定节假日表尚未更新，暂按周一至周五执行";
+    const nextDue2028 = "2028-01-03T07:30:00.000Z";
+    const nextDue2026 = "2026-01-05T07:30:00.000Z";
+    // A Space with a 2028 calendar override answers true; an older Space that
+    // omits the field keeps the builtin 2025..2027 range and still warns.
+    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", true)).toBeNull();
+    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN")).toBe(hint);
+    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", null)).toBe(hint);
+    // A server answer of false is authoritative even inside the builtin range.
+    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "zh-CN", false)).toBe(hint);
+    expect(standingWorkdayHint(workdays, nextDue2026, "Asia/Shanghai", "zh-CN", false)).toBe(hint);
+    expect(standingWorkdayHint(workdays, nextDue2026, "Asia/Shanghai", "zh-CN", true)).toBeNull();
+    expect(standingWorkdayHint(workdays, nextDue2028, "Asia/Shanghai", "en-US", false)).toContain(
+      "public-holiday table",
+    );
+    // Only a CN workday calendar has a table the server can know.
+    expect(
+      standingWorkdayHint(
+        { kind: "schedule", daily: { time: "07:30" } },
+        nextDue2028,
+        "Asia/Shanghai",
+        "zh-CN",
+        false,
+      ),
+    ).toBeNull();
+    expect(
+      standingWorkdayHint(
+        { kind: "schedule", workdays: { calendar: "US", time: "07:30" } },
+        nextDue2028,
+        "Asia/Shanghai",
+        "zh-CN",
+        false,
+      ),
+    ).toBeNull();
+  });
+
   it("falls back to the reader's display zone when a saved zone is unknown", () => {
     flush(() => setTimeZonePreference("Asia/Tokyo"));
     try {

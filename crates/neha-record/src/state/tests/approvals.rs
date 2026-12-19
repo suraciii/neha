@@ -1665,6 +1665,52 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
 }
 
 #[test]
+fn an_audience_approval_states_the_card_s_ambiguity_flag() {
+    // A Group reader applies the Acting User's forced-open rule, so the
+    // audience projection states the flag exactly as the card does, and a
+    // projection written before the field existed reads none.
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    let mut seq = 20;
+    for ambiguous in [true, false] {
+        let run = Id::new();
+        let approval = Id::new();
+        seq = start_run(&mut state, bot, owner, chat, run, seq);
+        let mut asked = approval_requested(chat, bot, computer, owner, run, approval);
+        asked["ambiguous"] = serde_json::json!(ambiguous);
+        state
+            .apply(&acted_event(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                owner,
+                asked,
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        let view = state.approval(approval).expect("the waiting card").clone();
+        let audience = state
+            .approval_audience(&view, owner)
+            .expect("the owner reads the card");
+        assert_eq!(audience.ambiguous, Some(ambiguous));
+        let wire = serde_json::to_value(&audience).unwrap();
+        assert_eq!(wire["ambiguous"], serde_json::json!(ambiguous));
+        assert_eq!(wire["reason"], serde_json::json!("rule"));
+        assert_eq!(wire["waiting_on"], serde_json::json!(owner));
+        assert_eq!(wire["decided"], serde_json::Value::Null);
+        assert_eq!(wire["cautions"], serde_json::json!(["not_undoable"]));
+        assert_eq!(wire["can_answer"], serde_json::json!(true));
+
+        let mut old = wire;
+        old.as_object_mut()
+            .expect("the projection is an object")
+            .remove("ambiguous");
+        let old: crate::state::ApprovalAudienceView = serde_json::from_value(old).unwrap();
+        assert_eq!(old.ambiguous, None);
+    }
+}
+
+#[test]
 fn an_old_denied_record_replays_to_its_failed_end() {
     let (mut state, owner, bot, chat) = bot_state(1);
     let computer = state.bots[&bot].computer;

@@ -7,6 +7,7 @@
 //! was last confirmed. The seed is read locally; only an explicit refresh and a
 //! stale cache on an existing cache reach the network.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -686,9 +687,12 @@ impl CatalogProvider {
 
     /// Returns the Model a fresh connection should use.
     ///
-    /// A Model that calls tools is preferred; among those the newest release
-    /// date wins, and when none names a date the lexicographically latest id.
-    /// Without a tool-calling Model the first Model stands in.
+    /// A Model that calls tools is preferred; among those a general Model
+    /// leads a specialized vertical Model (`-legal`, `-healthcare`, ...), the
+    /// vendor's own main line leads the partner families it hosts, and a
+    /// mainline variant leads fast or experimental variants. Newer release
+    /// dates, image support, and the larger id break ties. Without a
+    /// tool-calling Model the vendor has no default.
     #[must_use]
     pub fn default_model_name(&self) -> Option<String> {
         let active = |model: &&CatalogModel| model.status.as_deref() != Some("deprecated");
@@ -704,29 +708,254 @@ impl CatalogProvider {
                 .filter(|model| model.tool_call)
                 .collect();
         }
-        if candidates.is_empty() {
-            return None;
-        }
-
-        let newest = candidates
-            .iter()
-            .copied()
-            .filter(|model| model.release_date.is_some())
-            .max_by(|left, right| {
-                left.release_date
-                    .cmp(&right.release_date)
-                    .then_with(|| left.id.cmp(&right.id))
-            });
-        if let Some(newest) = newest {
-            return Some(newest.id.clone());
-        }
-
+        let vendor = Some(self.id.as_str());
         candidates
-            .iter()
-            .map(|model| model.id.as_str())
-            .max()
-            .map(str::to_owned)
+            .into_iter()
+            .max_by(|left, right| {
+                compare_default_models(
+                    vendor,
+                    &DefaultModelCandidate {
+                        id: &left.id,
+                        display_name: Some(&left.name),
+                        release_date: left.release_date.as_deref(),
+                        reads_images: left.reads_images,
+                    },
+                    &DefaultModelCandidate {
+                        id: &right.id,
+                        display_name: Some(&right.name),
+                        release_date: right.release_date.as_deref(),
+                        reads_images: right.reads_images,
+                    },
+                )
+            })
+            .map(|model| model.id.clone())
     }
+}
+
+/// One Model's inputs to a Provider's default choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefaultModelCandidate<'a> {
+    /// The Model id the Provider expects.
+    pub id: &'a str,
+    /// The Model's display name, when it differs from the id.
+    pub display_name: Option<&'a str>,
+    /// The day the vendor released the Model, when the catalog names one.
+    pub release_date: Option<&'a str>,
+    /// Whether the Model reads images as input.
+    pub reads_images: bool,
+}
+
+/// Orders two Models for a Provider's default slot; the greater one wins.
+///
+/// The policy follows the connect form's curated starts so a quick connect or
+/// a CLI command does not land on a vertical or co-branded Model:
+///
+/// 1. A general Model leads a specialized or vertical one (`-legal`,
+///    `-healthcare`, `moderation`, `safety`, `embedding`, `character`, ...).
+/// 2. A known Chinese direct-connect vendor's own main line leads the partner
+///    families it hosts: Volcengine's Seed leads the Kimi and GLM Models it
+///    hosts, and Zhipu AI's GLM leads its hosted families.
+/// 3. A mainline variant leads fast (`flash`, `lite`, `mini`, ...) and
+///    experimental (`evolving`, `exp`, ...) variants.
+/// 4. A newer release date, image support, and then the larger id break ties.
+#[must_use]
+pub fn compare_default_models(
+    vendor: Option<&str>,
+    left: &DefaultModelCandidate<'_>,
+    right: &DefaultModelCandidate<'_>,
+) -> Ordering {
+    let left_label = default_model_label(left);
+    let right_label = default_model_label(right);
+    let rank = |label: &str| -> (u8, u8, u8) {
+        (
+            u8::from(is_specialized_model(label)),
+            family_rank(vendor, label),
+            model_tier(label),
+        )
+    };
+    // A lower rank tuple is better, so reverse that part of the comparison.
+    rank(&right_label)
+        .cmp(&rank(&left_label))
+        .then_with(|| left.release_date.cmp(&right.release_date))
+        .then_with(|| left.reads_images.cmp(&right.reads_images))
+        .then_with(|| left.id.cmp(right.id))
+}
+
+/// Returns the lowercased id and display name the default rules read.
+fn default_model_label(candidate: &DefaultModelCandidate<'_>) -> String {
+    format!(
+        "{} {}",
+        candidate.id,
+        candidate.display_name.unwrap_or_default()
+    )
+    .to_ascii_lowercase()
+}
+
+/// The families a known Chinese direct-connect vendor leads with, in order.
+///
+/// A vendor's own leading families come first; partner families it hosts stay
+/// available but rank after them. This keeps Volcengine on Seed/DeepSeek
+/// rather than the newest Kimi entry it hosts. Vendors not named here rank
+/// only by tier, release date, images, and id.
+const VENDOR_FAMILY_ORDER: &[(&str, &[&str])] = &[
+    ("alibaba", &["qwen", "deepseek", "kimi", "glm"]),
+    ("alibaba-cn", &["qwen", "deepseek", "kimi", "glm"]),
+    ("deepseek", &["deepseek"]),
+    ("minimax", &["minimax"]),
+    ("minimax-cn", &["minimax"]),
+    ("moonshotai", &["kimi"]),
+    ("moonshotai-cn", &["kimi"]),
+    (
+        "siliconflow",
+        &["deepseek", "qwen", "glm", "kimi", "minimax", "step"],
+    ),
+    (
+        "siliconflow-cn",
+        &["deepseek", "qwen", "glm", "kimi", "minimax", "step"],
+    ),
+    ("stepfun", &["step"]),
+    (
+        "tencent-tokenhub",
+        &["hunyuan", "deepseek", "kimi", "glm", "minimax", "step"],
+    ),
+    ("volcengine", &["seed", "deepseek", "glm", "kimi"]),
+    ("zai", &["glm", "deepseek", "kimi"]),
+    ("zhipuai", &["glm", "deepseek", "kimi"]),
+];
+
+/// Keywords that name a vertical, utility, or partner-specialized Model.
+const SPECIALIZED_MARKERS: &[&str] = &[
+    "legal",
+    "moderation",
+    "safety",
+    "guardrail",
+    "guard",
+    "embedding",
+    "embed",
+    "rerank",
+    "tts",
+    "asr",
+    "audio",
+    "ocr",
+    "math",
+    "intent-detect",
+    "deep-research",
+    "character",
+    "healthcare",
+    "medical",
+    "clinical",
+    "finance",
+    "financial",
+    "insurance",
+    "tax",
+];
+
+/// Variants that are fast rather than a vendor's main line.
+const FAST_MARKERS: &[&str] = &[
+    "flash",
+    "flashx",
+    "lite",
+    "mini",
+    "air",
+    "small",
+    "turbo",
+    "highspeed",
+];
+
+/// Variants that are experimental rather than a vendor's main line.
+const EXPERIMENTAL_MARKERS: &[&str] = &["evolving", "experimental", "exp"];
+
+/// Returns the family rank a label takes for one vendor; lower is better.
+fn family_rank(vendor: Option<&str>, label: &str) -> u8 {
+    let Some(vendor) = vendor else {
+        return 0;
+    };
+    let vendor = vendor.trim();
+    let Some((_, order)) = VENDOR_FAMILY_ORDER
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(vendor))
+    else {
+        return 0;
+    };
+    let rank = model_family(label)
+        .and_then(|family| order.iter().position(|known| *known == family))
+        .unwrap_or(order.len());
+    u8::try_from(rank).unwrap_or(u8::MAX)
+}
+
+/// Returns the Model family a lowercased label names, when recognizable.
+fn model_family(label: &str) -> Option<&'static str> {
+    if label.contains("qwen") {
+        Some("qwen")
+    } else if label.contains("glm") {
+        Some("glm")
+    } else if label.contains("deepseek") {
+        Some("deepseek")
+    } else if label.contains("kimi") || label.contains("moonshot") {
+        Some("kimi")
+    } else if label.contains("doubao") || label.contains("seed") {
+        Some("seed")
+    } else if label.contains("minimax") {
+        Some("minimax")
+    } else if label.contains("step") {
+        Some("step")
+    } else if label.contains("hunyuan") || contains_hy_number(label) {
+        Some("hunyuan")
+    } else {
+        None
+    }
+}
+
+/// Returns whether a lowercased label names a Hunyuan Model such as `hy4`.
+fn contains_hy_number(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    bytes.windows(3).enumerate().any(|(index, window)| {
+        window[0] == b'h'
+            && window[1] == b'y'
+            && window[2].is_ascii_digit()
+            && (index == 0 || !bytes[index - 1].is_ascii_lowercase())
+    })
+}
+
+/// Returns whether a lowercased label names a vertical or specialized Model.
+fn is_specialized_model(label: &str) -> bool {
+    SPECIALIZED_MARKERS
+        .iter()
+        .any(|marker| has_ascii_word(label, marker))
+}
+
+/// Returns whether a lowercased label carries one variant tier: mainline 0,
+/// fast 1, or experimental 2.
+fn model_tier(label: &str) -> u8 {
+    if EXPERIMENTAL_MARKERS
+        .iter()
+        .any(|marker| has_ascii_word(label, marker))
+    {
+        2
+    } else if FAST_MARKERS
+        .iter()
+        .any(|marker| has_ascii_word(label, marker))
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// Returns whether a lowercased label carries `marker` as a whole ASCII
+/// alphanumeric token, so `legal` matches `-legal` but not `legacy`.
+fn has_ascii_word(label: &str, marker: &str) -> bool {
+    label.match_indices(marker).any(|(index, _)| {
+        let before = label[..index]
+            .chars()
+            .next_back()
+            .is_none_or(|character| !character.is_ascii_alphanumeric());
+        let after = label[index + marker.len()..]
+            .chars()
+            .next()
+            .is_none_or(|character| !character.is_ascii_alphanumeric());
+        before && after
+    })
 }
 
 /// One Model the catalog knows.
@@ -759,7 +988,7 @@ pub struct CatalogModel {
     pub(crate) reasoning_options: Vec<WireReasoningOption>,
     /// The day the vendor released the Model, when the catalog names one.
     ///
-    /// `default_model_name` orders the Models by it; the wire model drops the
+    /// `default_model_name` ranks equal Models by it; the wire model drops the
     /// field otherwise, so it is kept beside the declared capabilities.
     pub release_date: Option<String>,
     /// The lifecycle status the catalog names, such as `deprecated`.

@@ -641,8 +641,10 @@ pub(super) async fn connect_and_serve(
         crate::local::normalize_dos_path(&active_workspace_path(&active_workspace));
     // A Local Computer reports the managed office Python interpreter the
     // Desktop's background installer verified under `~/.neha/runtime/office`.
-    // A Hosted Worker runs in a container and serves no host runtime.
-    let office_python = if worker {
+    // A Hosted Worker runs in a container and serves no host runtime, and
+    // `NEHA_OFFICE_RUNTIME=0` — the switch that stops the Desktop's
+    // installation — also hides a runtime an earlier install left behind.
+    let office_python = if worker || !crate::local::office_runtime::office_runtime_enabled() {
         None
     } else {
         crate::local::machine_home()

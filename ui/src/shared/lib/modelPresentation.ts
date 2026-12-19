@@ -1,6 +1,7 @@
 import type { Bot, CatalogVendor, Model, Provider } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { distinctName } from "./computerIdentity";
+import { vendorDisplayName } from "./domain/cnProviders";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -45,7 +46,7 @@ export function providerDisplayName(provider: Provider, vendors: CatalogVendor[]
   const named = safeProviderName(provider.name ?? "");
   if (named !== "") return named;
   const known = vendors.find((vendor) => vendor.id === provider.vendor);
-  if (known) return known.name;
+  if (known) return vendorDisplayName(known, locale());
   const host = providerHost(provider);
   if (host !== "") return host;
   return safeProviderName(provider.vendor ?? "") || t("settings.models.provider.unknown");

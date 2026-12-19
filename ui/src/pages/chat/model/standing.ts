@@ -280,19 +280,25 @@ function yearInZone(value: string, timeZone: string): number | null {
 }
 
 // The gentle notice a workday schedule shows when its next due date falls in
-// a year the offline calendar does not know. The backend still schedules the
-// day by the weekday fallback; the row says so plainly.
+// a year the active calendar does not know. The backend still schedules the
+// day by the weekday fallback; the row says so plainly. The Space answers the
+// question directly; an older Space's answer falls back to the built-in range.
 export function standingWorkdayHint(
   trigger: StandingWorkView["trigger"],
   nextDue: string | null,
   timeZone: string,
   locale: Locale,
+  workdayCalendarKnown?: StandingWorkView["workday_calendar_known"] | null,
 ): string | null {
   if (nextDue === null) return null;
   if (trigger.kind !== "schedule" || trigger.workdays === undefined || trigger.workdays === null) {
     return null;
   }
   if (trigger.workdays.calendar !== "CN") return null;
+  if (workdayCalendarKnown === true) return null;
+  if (workdayCalendarKnown === false) {
+    return t("bot.standing.trigger.workdays.unknownYear", undefined, locale);
+  }
   const year = yearInZone(nextDue, timeZone);
   if (year === null || (year >= 2025 && year <= 2027)) return null;
   return t("bot.standing.trigger.workdays.unknownYear", undefined, locale);

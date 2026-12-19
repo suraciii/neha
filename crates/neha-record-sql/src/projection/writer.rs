@@ -1,6 +1,6 @@
 //! Unified SQLite + PostgreSQL projection writes inside the caller's append transaction.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use neha::id::Id;
 use neha::seq::Seq;
@@ -13,6 +13,7 @@ use super::{
     ProjectionRowData, ProjectionTable, ProjectionValue, RunScope,
 };
 use crate::db::{DbExec, DbVal, Dialect, Sql, batch_chunks};
+use crate::store::auxiliary;
 use crate::store::sql_error::SqlError as StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
@@ -135,11 +136,286 @@ pub async fn reset_projections(exec: &mut DbExec<'_>) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// Library pins a projection batch can make unreadable.
+///
+/// The write batch itself only states the new projection. The affected Pages,
+/// Groups, Boards, and the scopes whose access depended on them are captured
+/// before their rows change; after the batch is written, each pin is checked
+/// against the post-batch rows and only the ones its User can no longer see
+/// are deleted. Ordinary Page saves and unrelated entity writes therefore add
+/// one primary-key lookup and no pin scan.
+#[derive(Default)]
+struct LibraryPinCleanup {
+    pages: BTreeSet<Id>,
+    groups: BTreeMap<Id, Vec<Id>>,
+    boards: BTreeMap<Id, Vec<Id>>,
+}
+
+struct PreviousPage {
+    access: String,
+    owner_id: String,
+    chat_id: String,
+    bot_id: String,
+}
+
+struct PreviousGroup {
+    owner_id: String,
+    everyone_role: Option<String>,
+}
+
+struct PreviousBoard {
+    owner_id: String,
+    standalone: i64,
+    everyone_role: Option<String>,
+}
+
+fn projection_id(value: &str) -> Result<Id, StoreError> {
+    value
+        .parse()
+        .map_err(|_| StoreError::Corrupt(format!("projection identifier {value:?} is not an id")))
+}
+
+impl LibraryPinCleanup {
+    async fn prepare(
+        exec: &mut DbExec<'_>,
+        mutations: &[ProjectionMutation],
+    ) -> Result<Self, StoreError> {
+        let mut page_ids = BTreeSet::<String>::new();
+        let mut group_ids = BTreeSet::<String>::new();
+        let mut board_ids = BTreeSet::<String>::new();
+        for mutation in mutations {
+            match mutation {
+                ProjectionMutation::PageUpsert(row) => {
+                    page_ids.insert(row.page_id.clone());
+                }
+                ProjectionMutation::GroupUpsert(row) => {
+                    group_ids.insert(row.group_id.clone());
+                }
+                ProjectionMutation::GroupMembersDelete { group_id }
+                | ProjectionMutation::GroupDelete(group_id) => {
+                    group_ids.insert(group_id.to_string());
+                }
+                ProjectionMutation::BoardUpsert(row) => {
+                    board_ids.insert(row.board_id.clone());
+                }
+                ProjectionMutation::BoardGrantsDelete { board_id }
+                | ProjectionMutation::BoardDelete(board_id) => {
+                    board_ids.insert(board_id.to_string());
+                }
+                _ => {}
+            }
+        }
+
+        let previous_pages = if page_ids.is_empty() {
+            BTreeMap::new()
+        } else {
+            let mut previous = BTreeMap::<String, PreviousPage>::new();
+            let ids: Vec<String> = page_ids.into_iter().collect();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let mut query = exec.sql();
+                query
+                    .push("SELECT page_id, access, owner_id, chat_id, bot_id FROM pages WHERE ")
+                    .where_space()
+                    .push("page_id ")
+                    .in_strings(chunk);
+                for row in exec.fetch_all(query).await? {
+                    previous.insert(
+                        row.get_str("page_id")?,
+                        PreviousPage {
+                            access: row.get_str("access")?,
+                            owner_id: row.get_str("owner_id")?,
+                            chat_id: row.get_str("chat_id")?,
+                            bot_id: row.get_str("bot_id")?,
+                        },
+                    );
+                }
+            }
+            previous
+        };
+        let mut pages = BTreeSet::new();
+        for mutation in mutations {
+            if let ProjectionMutation::PageUpsert(row) = mutation
+                && let Some(previous) = previous_pages.get(&row.page_id)
+                && (previous.access != row.access
+                    || previous.owner_id != row.owner_id
+                    || previous.chat_id != row.chat_id
+                    || previous.bot_id != row.bot_id)
+            {
+                pages.insert(projection_id(&row.page_id)?);
+            }
+        }
+
+        let previous_groups = if group_ids.is_empty() {
+            BTreeMap::new()
+        } else {
+            let mut previous = BTreeMap::<String, PreviousGroup>::new();
+            let ids: Vec<String> = group_ids.into_iter().collect();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let mut query = exec.sql();
+                query
+                    .push("SELECT group_id, owner_id, everyone_role FROM groups WHERE ")
+                    .where_space()
+                    .push("group_id ")
+                    .in_strings(chunk);
+                for row in exec.fetch_all(query).await? {
+                    previous.insert(
+                        row.get_str("group_id")?,
+                        PreviousGroup {
+                            owner_id: row.get_str("owner_id")?,
+                            everyone_role: row.get_opt_str("everyone_role")?,
+                        },
+                    );
+                }
+            }
+            previous
+        };
+        let mut touched_groups = BTreeSet::new();
+        for mutation in mutations {
+            match mutation {
+                ProjectionMutation::GroupUpsert(row) => {
+                    if let Some(previous) = previous_groups.get(&row.group_id)
+                        && (previous.owner_id != row.owner_id
+                            || previous.everyone_role != row.everyone_role)
+                    {
+                        touched_groups.insert(projection_id(&row.group_id)?);
+                    }
+                }
+                ProjectionMutation::GroupMembersDelete { group_id }
+                    if previous_groups.contains_key(&group_id.to_string()) =>
+                {
+                    touched_groups.insert(*group_id);
+                }
+                ProjectionMutation::GroupDelete(group_id)
+                    if previous_groups.contains_key(&group_id.to_string()) =>
+                {
+                    touched_groups.insert(*group_id);
+                }
+                _ => {}
+            }
+        }
+        let mut groups = BTreeMap::<Id, Vec<Id>>::new();
+        if !touched_groups.is_empty() {
+            for group in &touched_groups {
+                groups.insert(*group, Vec::new());
+            }
+            let ids: Vec<String> = touched_groups.iter().map(Id::to_string).collect();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let mut query = exec.sql();
+                query
+                    .push("SELECT group_id, member_id FROM group_members WHERE ")
+                    .where_space()
+                    .push("member_kind = 'bot' AND group_id ")
+                    .in_strings(chunk);
+                for row in exec.fetch_all(query).await? {
+                    let group = projection_id(&row.get_str("group_id")?)?;
+                    let bot = projection_id(&row.get_str("member_id")?)?;
+                    if let Some(bots) = groups.get_mut(&group) {
+                        bots.push(bot);
+                    }
+                }
+            }
+        }
+
+        let previous_boards = if board_ids.is_empty() {
+            BTreeMap::new()
+        } else {
+            let mut previous = BTreeMap::<String, PreviousBoard>::new();
+            let ids: Vec<String> = board_ids.into_iter().collect();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let mut query = exec.sql();
+                query
+                    .push("SELECT board_id, owner_id, standalone, everyone_role FROM boards WHERE ")
+                    .where_space()
+                    .push("board_id ")
+                    .in_strings(chunk);
+                for row in exec.fetch_all(query).await? {
+                    previous.insert(
+                        row.get_str("board_id")?,
+                        PreviousBoard {
+                            owner_id: row.get_str("owner_id")?,
+                            standalone: row.get_int("standalone")?,
+                            everyone_role: row.get_opt_str("everyone_role")?,
+                        },
+                    );
+                }
+            }
+            previous
+        };
+        let mut touched_boards = BTreeSet::new();
+        for mutation in mutations {
+            match mutation {
+                ProjectionMutation::BoardUpsert(row) => {
+                    if let Some(previous) = previous_boards.get(&row.board_id)
+                        && (previous.owner_id != row.owner_id
+                            || previous.standalone != row.standalone
+                            || previous.everyone_role != row.everyone_role)
+                    {
+                        touched_boards.insert(projection_id(&row.board_id)?);
+                    }
+                }
+                ProjectionMutation::BoardGrantsDelete { board_id }
+                    if previous_boards.contains_key(&board_id.to_string()) =>
+                {
+                    touched_boards.insert(*board_id);
+                }
+                ProjectionMutation::BoardDelete(board_id)
+                    if previous_boards.contains_key(&board_id.to_string()) =>
+                {
+                    touched_boards.insert(*board_id);
+                }
+                _ => {}
+            }
+        }
+        let mut boards = BTreeMap::<Id, Vec<Id>>::new();
+        if !touched_boards.is_empty() {
+            for board in &touched_boards {
+                boards.insert(*board, Vec::new());
+            }
+            let ids: Vec<String> = touched_boards.iter().map(Id::to_string).collect();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let mut query = exec.sql();
+                query
+                    .push("SELECT board_id, principal_id FROM board_grants WHERE ")
+                    .where_space()
+                    .push("principal_kind = 'bot' AND board_id ")
+                    .in_strings(chunk);
+                for row in exec.fetch_all(query).await? {
+                    let board = projection_id(&row.get_str("board_id")?)?;
+                    let bot = projection_id(&row.get_str("principal_id")?)?;
+                    if let Some(bots) = boards.get_mut(&board) {
+                        bots.push(bot);
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            pages,
+            groups,
+            boards,
+        })
+    }
+
+    async fn run(self, exec: &mut DbExec<'_>) -> Result<(), StoreError> {
+        for page in self.pages {
+            auxiliary::prune_invisible_library_pins_for_page(exec, page).await?;
+        }
+        for (group, bots) in self.groups {
+            auxiliary::prune_invisible_library_pins_for_group(exec, group, &bots).await?;
+        }
+        for (board, bots) in self.boards {
+            auxiliary::prune_invisible_library_pins_for_board(exec, board, &bots).await?;
+        }
+        Ok(())
+    }
+}
+
 pub async fn write_projections(
     exec: &mut DbExec<'_>,
     mutations: &[ProjectionMutation],
 ) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
+    let library_pin_cleanup = LibraryPinCleanup::prepare(exec, mutations).await?;
     // FTS rows must be removed by the mirrored message rowid before the base
     // row disappears. UNINDEXED message_id is not an FTS deletion key.
     if let Some(conn) = exec.sqlite_conn_mut() {
@@ -287,6 +563,7 @@ pub async fn write_projections(
             exec.execute(q).await?;
         }
     }
+    library_pin_cleanup.run(exec).await?;
     Ok(())
 }
 

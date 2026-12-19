@@ -675,6 +675,21 @@ pub(crate) fn fail_next_workspace_archive_preload_for_test(home: &Home) {
         .expect("archive preload failure marker") = Some(home.root().to_path_buf());
 }
 
+/// Warns about a configured workday calendar override that failed to load.
+///
+/// The start continues with the built-in table and the Monday-to-Friday
+/// fallback beyond it; the operator fixes the file and restarts.
+fn warn_workday_calendar_override(error: Option<&str>) {
+    if let Some(error) = error {
+        tracing::warn!(
+            target: "neha::startup",
+            event = "workday_calendar.override_invalid",
+            error = %error,
+            "NEHA_WORKDAY_CALENDARS could not be loaded; workdays beyond 2027 follow Monday to Friday until the file is fixed"
+        );
+    }
+}
+
 impl SpaceServer {
     /// Opens a home and prepares its invitation when it has no account.
     pub async fn open(home: Home) -> Result<Self, ServerError> {
@@ -722,6 +737,7 @@ impl SpaceServer {
             private_roots,
             delegated,
         } = options;
+        warn_workday_calendar_override(neha::workday_calendar::override_load_error());
         let (
             authority,
             directory,
@@ -4159,5 +4175,73 @@ mod worker_proxy_exempt_tests {
                 "worker channel {path} must ignore X-Forwarded-For"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod workday_calendar_start_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_start_warns_about_an_unreadable_workday_override_and_continues() {
+        use std::sync::{Arc, Mutex};
+        use tracing::Subscriber;
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+        #[derive(Clone, Default)]
+        struct Fields(Arc<Mutex<Vec<Vec<String>>>>);
+        struct Record(Vec<String>);
+        impl Visit for Record {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.0.push(format!("{}={value}", field.name()));
+            }
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                self.0.push(format!("{}={value}", field.name()));
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0.push(format!("{}={value:?}", field.name()));
+            }
+        }
+        impl<S: Subscriber> Layer<S> for Fields {
+            fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+                let mut record = Record(vec![format!("level={}", event.metadata().level())]);
+                event.record(&mut record);
+                self.0.lock().unwrap().push(record.0);
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let override_file = directory.path().join("calendars.json");
+        std::fs::write(&override_file, r#"{"CN": {"2028": "#).unwrap();
+        let error: &'static str = Box::leak(
+            neha::workday_calendar::CalendarOverrides::load(&override_file)
+                .unwrap_err()
+                .into_boxed_str(),
+        );
+        neha::workday_calendar::set_test_override_load_error(Some(error));
+
+        let fields = Fields::default();
+        let subscriber = tracing_subscriber::registry().with(fields.clone());
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let server = SpaceServer::open(home)
+            .await
+            .expect("an invalid workday override must not block startup");
+        neha::workday_calendar::set_test_override_load_error(None);
+        drop(server);
+
+        let events = fields.0.lock().unwrap();
+        assert!(
+            events.iter().any(|record| {
+                record.iter().any(|field| field == "level=WARN")
+                    && record
+                        .iter()
+                        .any(|field| field == "event=workday_calendar.override_invalid")
+                    && record.iter().any(|field| field.contains("calendars.json"))
+            }),
+            "the start warns with the override error: {events:?}"
+        );
     }
 }

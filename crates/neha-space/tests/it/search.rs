@@ -26,6 +26,8 @@ struct Seeded {
     scout: Id,
     scout_chat: Id,
     eve_bot: Id,
+    /// Eve's Chat with her Bot.
+    eve_chat: Id,
     /// Ada's private Group, whose Canvas carries the word "harbor".
     group: Id,
     // Dropped after the Space: it holds the directories the Space uses.
@@ -223,6 +225,7 @@ async fn seeded() -> Seeded {
         scout,
         scout_chat,
         eve_bot,
+        eve_chat,
         group,
         ada_page,
         shared_page,
@@ -713,6 +716,158 @@ async fn a_search_pages_the_newest_pages_and_reports_more() {
     let mut seeded_ids = vec![seeded.ada_page, seeded.shared_page, seeded.group_page];
     seeded_ids.sort();
     assert_eq!(older, seeded_ids, "the seeded Pages follow the newer batch");
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn page_search_reads_past_unreadable_matches_and_bounds_the_library() {
+    let seeded = seeded().await;
+    let t_old = Timestamp::from_microseconds(1_000_000_000).unwrap();
+    let t_mid = Timestamp::from_microseconds(1_500_000_000).unwrap();
+    let t_new = Timestamp::from_microseconds(3_000_000_000).unwrap();
+
+    // More unreadable matches than the old 2,000-row candidate cap, all newer
+    // than the Pages Ada may read.
+    let hidden: Vec<EventDraft> = (0..2_001)
+        .map(|n| {
+            page_created(
+                Id::new(),
+                seeded.eve.id,
+                seeded.eve_bot,
+                seeded.eve_chat,
+                &format!("Starvation hidden {n}"),
+            )
+        })
+        .collect();
+    append_at(&seeded, "search-starvation-hidden", t_new, hidden).await;
+    let files: Vec<EventDraft> = (0..201)
+        .map(|n| {
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::Bot(seeded.eve_bot),
+                json!({
+                    "file": Id::new(),
+                    "chat": seeded.eve_chat,
+                    "name": format!("library-cap-{n}"),
+                    "media_type": "text/plain",
+                    "size": 4,
+                    "sha256": "a".repeat(64),
+                }),
+            )
+            .acting(seeded.eve.id)
+        })
+        .collect();
+    append_at(&seeded, "search-starvation-files", t_new, files).await;
+
+    let mid = Id::new();
+    let mut old_pages: Vec<Id> = (0..21).map(|_| Id::new()).collect();
+    old_pages.sort_unstable();
+    let old: Vec<EventDraft> = old_pages
+        .iter()
+        .enumerate()
+        .map(|(n, page)| {
+            page_created(
+                *page,
+                seeded.ada.id,
+                seeded.scout,
+                seeded.scout_chat,
+                &format!("Starvation visible {n}"),
+            )
+        })
+        .collect();
+    append_at(&seeded, "search-starvation-old", t_old, old).await;
+    append_at(
+        &seeded,
+        "search-starvation-mid",
+        t_mid,
+        vec![page_created(
+            mid,
+            seeded.ada.id,
+            seeded.scout,
+            seeded.scout_chat,
+            "Starvation visible mid",
+        )],
+    )
+    .await;
+
+    let starvation = Search {
+        query: "starvation".to_owned(),
+        ..query()
+    };
+    let answer = search(&seeded, &seeded.ada, starvation.clone())
+        .await
+        .unwrap();
+    let pages = group(&answer, SearchKind::Page)
+        .expect("readable Pages behind unreadable matches are still found");
+    assert_eq!(pages.results.len(), 20);
+    assert!(
+        pages.more,
+        "the twenty-first visible match sets more after the unreadable rows"
+    );
+    let expected_default: Vec<Id> = std::iter::once(mid)
+        .chain(old_pages.iter().copied().take(19))
+        .collect();
+    assert_eq!(
+        pages.results.iter().map(|row| row.id).collect::<Vec<_>>(),
+        expected_default,
+        "the visible matches keep their newest-first, identifier tie-break order"
+    );
+
+    // With only one visible match inside the range, `more` is false even
+    // though 2,001 unreadable matches precede it.
+    let narrowed = Search {
+        since: Some(t_mid),
+        ..starvation.clone()
+    };
+    let answer = search(&seeded, &seeded.ada, narrowed).await.unwrap();
+    let pages = group(&answer, SearchKind::Page).unwrap();
+    assert_eq!(pages.results.len(), 1);
+    assert_eq!(pages.results[0].id, mid);
+    assert!(!pages.more, "no visible match waits behind the ranged page");
+
+    // The widened page carries every visible match after skipping the
+    // unreadable ones, and reports no further visible match.
+    let widened = Search {
+        older: true,
+        ..starvation
+    };
+    let answer = search(&seeded, &seeded.ada, widened).await.unwrap();
+    let pages = group(&answer, SearchKind::Page).unwrap();
+    assert_eq!(pages.results.len(), 22);
+    assert!(!pages.more);
+    let expected_all: Vec<Id> = std::iter::once(mid)
+        .chain(old_pages.iter().copied())
+        .collect();
+    assert_eq!(
+        pages.results.iter().map(|row| row.id).collect::<Vec<_>>(),
+        expected_all
+    );
+
+    // One Library read is bounded on both sides and keeps the newest rows in
+    // their established order.
+    let library = seeded
+        .running
+        .test_fields()
+        .store
+        .reader()
+        .page_library(seeded.eve_bot)
+        .await
+        .unwrap();
+    assert_eq!(
+        library.pages.len(),
+        neha::surface::MAX_LIBRARY_ITEMS,
+        "PageLibrary bounds the Pages it loads"
+    );
+    assert_eq!(
+        library.files.len(),
+        neha::surface::MAX_LIBRARY_ITEMS,
+        "PageLibrary bounds the Files it loads"
+    );
+    let names: Vec<String> = library.files.iter().map(|file| file.name.clone()).collect();
+    assert_eq!(names.first().map(String::as_str), Some("library-cap-1"));
+    assert_eq!(names.last().map(String::as_str), Some("library-cap-200"));
 
     seeded.running.shutdown().await;
     drop(seeded.directory);
