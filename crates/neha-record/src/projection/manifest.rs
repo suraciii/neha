@@ -728,7 +728,9 @@ mod tests {
                 command: Some(neha::id::Id::new()),
                 data,
             };
-        let wakeup = crate::state::WakeupState::from_state(&base).unwrap();
+        let wakeup =
+            crate::state::WakeupState::from_state(&base, &crate::state::ColdStore::complete())
+                .unwrap();
         let run_plan = crate::commit::CommitPlan::build(
             &base,
             Seq::ZERO,

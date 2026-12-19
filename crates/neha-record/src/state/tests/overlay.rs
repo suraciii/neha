@@ -60,8 +60,16 @@ fn apply_both(
     let direct_before = direct.clone();
     let base_before = overlay.base().clone();
     let overlay_before = overlay.materialize();
-    let direct_result = apply_event::<State>(direct, event);
-    let overlay_result = apply_event::<OverlayState<'_>>(overlay, event);
+    let direct_result = apply_event::<State, crate::state::ColdStore>(
+        direct,
+        &mut crate::state::ColdStore::complete(),
+        event,
+    );
+    let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+        overlay,
+        &mut crate::state::ColdStore::complete(),
+        event,
+    );
     assert_eq!(
         direct_result,
         overlay_result,
@@ -70,7 +78,8 @@ fn apply_both(
         event.seq
     );
     assert_eq!(overlay.base(), &base_before, "the immutable base changed");
-    let wakeup = WakeupState::from_state(&direct_before).unwrap();
+    let wakeup =
+        WakeupState::from_state(&direct_before, &crate::state::ColdStore::complete()).unwrap();
     let base_seq = Seq::from_i64(event.seq.as_i64().checked_sub(1).unwrap()).unwrap();
     match CommitPlan::build(
         &direct_before,
@@ -192,6 +201,211 @@ fn apply_both(
 
 pub(super) fn apply_both_ok(direct: &mut State, overlay: &mut OverlayState<'_>, event: &Event) {
     let result = apply_both(direct, overlay, event);
+    assert!(
+        result.is_ok(),
+        "expected {} at {} to succeed, got {result:?}",
+        event.kind.as_str(),
+        event.seq
+    );
+}
+
+/// Applies one event to direct [`ReplayState`] and to an [`OverlayState`] plus
+/// its [`ColdStore`], asserting hot and cold projection parity and checking the
+/// [`CommitPlan`] delta, apply, and wakeup paths agree.
+fn apply_both_cold(
+    direct: &mut ReplayState,
+    overlay: &mut OverlayState<'_>,
+    cold: &mut ColdStore,
+    event: &Event,
+) -> Result<(), String> {
+    let direct_before = direct.clone();
+    let base_before = overlay.base().clone();
+    let overlay_before = overlay.materialize();
+    let cold_before = cold.snapshot();
+    let direct_result = direct.apply(event);
+    let overlay_result = apply_event(overlay, cold, event);
+    assert_eq!(
+        direct_result,
+        overlay_result,
+        "different result for {} at {}",
+        event.kind.as_str(),
+        event.seq
+    );
+    assert_eq!(overlay.base(), &base_before, "the immutable base changed");
+    let base_seq = Seq::from_i64(event.seq.as_i64().checked_sub(1).unwrap()).unwrap();
+    let wakeup = WakeupState::from_state(direct_before.hot(), direct_before.cold()).unwrap();
+    let cold_snapshot = direct_before.cold_snapshot();
+    match CommitPlan::build_with_snapshot(
+        direct_before.hot(),
+        base_seq,
+        vec![event.clone()],
+        &wakeup,
+        event.at,
+        Some(cold_snapshot.clone()),
+    ) {
+        Ok(plan) => {
+            assert!(
+                direct_result.is_ok(),
+                "CommitPlan accepted {} at {} that the reducer rejected: {direct_result:?}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_state_eq_ignoring_ephemeral_with_message(
+                &plan.state_delta().materialize(direct_before.hot()),
+                direct.hot(),
+                format_args!(
+                    "CommitPlan hot delta differs after {} at {}",
+                    event.kind.as_str(),
+                    event.seq
+                ),
+            );
+            let cold_delta = plan.cold_delta().clone();
+            let mut planned_cold = cold_snapshot;
+            cold_delta.apply_to(&mut planned_cold);
+            planned_cold.watermark = event.seq;
+            let direct_cold = direct.cold_snapshot();
+            assert_eq!(
+                planned_cold.memories,
+                direct_cold.memories,
+                "CommitPlan Memories delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_cold.vault_requests,
+                direct_cold.vault_requests,
+                "CommitPlan VaultRequests delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_cold.vault_uses,
+                direct_cold.vault_uses,
+                "CommitPlan vault uses delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            let mut planned = direct_before.hot().clone();
+            let mut planned_wakeup = wakeup;
+            plan.apply(base_seq, &mut planned, &mut planned_wakeup)
+                .unwrap();
+            assert_state_eq_ignoring_ephemeral_with_message(
+                &planned,
+                direct.hot(),
+                format_args!(
+                    "CommitPlan differs after {} at {}",
+                    event.kind.as_str(),
+                    event.seq
+                ),
+            );
+            let after_wakeup = WakeupState::from_state(direct.hot(), direct.cold()).unwrap();
+            assert_eq!(
+                planned_wakeup.next_wakeup_at(&planned, event.at),
+                after_wakeup.next_wakeup_at(direct.hot(), event.at),
+                "CommitPlan wakeup differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+        }
+        Err(error) => {
+            if matches!(
+                &error,
+                CommitPlanError::Projection { message }
+                    if message.contains("duplicate projection primary key")
+            ) {
+                assert!(overlay_result.is_ok());
+            } else {
+                assert!(
+                    direct_result.is_err(),
+                    "CommitPlan rejected {} at {}: {error:?}",
+                    event.kind.as_str(),
+                    event.seq
+                );
+                assert_eq!(direct_result, overlay_result);
+                match error {
+                    CommitPlanError::Event { message, .. } => {
+                        assert_eq!(message, *direct_result.as_ref().unwrap_err());
+                    }
+                    other => panic!("unexpected plan rejection: {other:?}"),
+                }
+            }
+        }
+    }
+    if overlay_result.is_ok() {
+        let delta = overlay.clone().into_delta();
+        assert_state_eq_ignoring_ephemeral_with_message(
+            &delta.materialize(overlay.base()),
+            direct.hot(),
+            format_args!(
+                "StateDelta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            ),
+        );
+        let materialized = overlay.materialize();
+        assert_state_eq_ignoring_ephemeral_with_message(
+            direct.hot(),
+            &materialized,
+            format_args!(
+                "overlay hot state differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            ),
+        );
+        let overlay_cold = cold.snapshot();
+        let direct_cold = direct.cold_snapshot();
+        assert_eq!(
+            overlay_cold.memories,
+            direct_cold.memories,
+            "ColdDelta Memories differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.vault_requests,
+            direct_cold.vault_requests,
+            "ColdDelta VaultRequests differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.vault_uses,
+            direct_cold.vault_uses,
+            "ColdDelta vault uses differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+    } else {
+        let delta = overlay.clone().into_delta();
+        assert_state_eq_ignoring_ephemeral_with_message(
+            &delta.materialize(overlay.base()),
+            &overlay_before,
+            format_args!("a rejected event leaked into StateDelta"),
+        );
+        assert_state_eq_ignoring_ephemeral_with_message(
+            &overlay.materialize(),
+            &overlay_before,
+            format_args!("a rejected event left a partial overlay update"),
+        );
+        assert_eq!(
+            cold.snapshot(),
+            cold_before,
+            "a rejected event leaked into ColdStore"
+        );
+        // Legacy direct application may mutate Hot state before its error; reset
+        // both halves to the last committed overlay snapshot.
+        *direct = ReplayState::from_snapshot(overlay.materialize(), cold_before);
+    }
+    overlay_result
+}
+
+pub(super) fn apply_both_cold_ok(
+    direct: &mut ReplayState,
+    overlay: &mut OverlayState<'_>,
+    cold: &mut ColdStore,
+    event: &Event,
+) {
+    let result = apply_both_cold(direct, overlay, cold, event);
     assert!(
         result.is_ok(),
         "expected {} at {} to succeed, got {result:?}",
@@ -342,12 +556,20 @@ fn a_rejected_event_rolls_back_overlay_but_preserves_legacy_direct_behavior() {
         serde_json::json!({"run": missing, "status": "succeeded"}),
         5,
     );
-    let direct_result = apply_event::<State>(&mut direct, &event);
+    let direct_result = apply_event::<State, crate::state::ColdStore>(
+        &mut direct,
+        &mut crate::state::ColdStore::complete(),
+        &event,
+    );
     assert!(direct_result.is_err());
     // The old reducer touches replay/token collections before checking the Run.
     assert_ne!(&direct, overlay.base());
     let mut overlay = overlay;
-    let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+    let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+        &mut overlay,
+        &mut crate::state::ColdStore::complete(),
+        &event,
+    );
     assert_eq!(direct_result, overlay_result);
     assert_eq!(overlay.materialize(), *overlay.base());
 }
@@ -365,11 +587,20 @@ fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
             decode_errors += 1;
             let mut direct = base.clone();
             let mut overlay = OverlayState::new(&base, ReadSet::all());
-            let direct_result = apply_event::<State>(&mut direct, &event);
-            let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+            let direct_result = apply_event::<State, crate::state::ColdStore>(
+                &mut direct,
+                &mut crate::state::ColdStore::complete(),
+                &event,
+            );
+            let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+                &mut overlay,
+                &mut crate::state::ColdStore::complete(),
+                &event,
+            );
             assert_eq!(direct_result, overlay_result);
             assert!(direct_result.is_err());
-            let wakeup = WakeupState::from_state(&base).unwrap();
+            let wakeup =
+                WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
             assert_eq!(
                 CommitPlan::build(&base, Seq::ZERO, vec![event.clone()], &wakeup, event.at,),
                 Err(CommitPlanError::Event {
@@ -889,8 +1120,10 @@ fn entities_created_and_deleted_in_one_batch_match_at_every_prefix() {
 fn additional_success_variants_match_between_state_and_overlay() {
     let (base, owner, bot, chat) = vault_state();
     let computer = base.bots[&bot].computer;
+    let base = ReplayState::from_snapshot(base, ColdSnapshot::new(Seq::from_i64(3).unwrap()));
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::complete();
     let mut seq = 4;
     let mut events = Vec::new();
     let mut push = |kind, author, data| {
@@ -1272,7 +1505,7 @@ fn additional_success_variants_match_between_state_and_overlay() {
     );
 
     for event in events {
-        apply_both_ok(&mut direct, &mut overlay, &event);
+        apply_both_cold_ok(&mut direct, &mut overlay, &mut cold, &event);
     }
 }
 
@@ -1328,8 +1561,16 @@ fn plugin_update_errors_match_for_state_and_overlay_without_panicking() {
         let mut direct = base.clone();
         let mut overlay = OverlayState::new(&base, ReadSet::all());
         let overlay_before = overlay.materialize();
-        let direct_result = apply_event::<State>(&mut direct, &event);
-        let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+        let direct_result = apply_event::<State, crate::state::ColdStore>(
+            &mut direct,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        );
+        let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        );
         assert_eq!(direct_result, Err(expected.to_owned()));
         assert_eq!(overlay_result, Err(expected.to_owned()));
         assert_eq!(direct, base);
@@ -1383,14 +1624,33 @@ fn selective_read_set_rejects_unloaded_history_through_the_reducer() {
     );
 
     let mut direct = base.clone();
-    assert!(apply_event::<State>(&mut direct, &event).is_ok());
+    assert!(
+        apply_event::<State, crate::state::ColdStore>(
+            &mut direct,
+            &mut crate::state::ColdStore::complete(),
+            &event
+        )
+        .is_ok()
+    );
     let mut unloaded = OverlayState::new(&base, ReadSet::default());
-    let error = apply_event::<OverlayState<'_>>(&mut unloaded, &event).unwrap_err();
+    let error = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+        &mut unloaded,
+        &mut crate::state::ColdStore::complete(),
+        &event,
+    )
+    .unwrap_err();
     assert!(error.contains("reducer read set omitted Pages"), "{error}");
     assert_eq!(unloaded.materialize(), base);
 
     let mut loaded = OverlayState::new(&base, ReadSet::default().with_page(page));
-    assert!(apply_event::<OverlayState<'_>>(&mut loaded, &event).is_ok());
+    assert!(
+        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut loaded,
+            &mut crate::state::ColdStore::complete(),
+            &event
+        )
+        .is_ok()
+    );
     assert_eq!(&direct, &loaded.materialize());
 }
 
@@ -1421,8 +1681,16 @@ fn a_rejected_event_preserves_earlier_overlay_deltas() {
         serde_json::json!({"run": Id::new(), "status": "succeeded"}),
         5,
     );
-    let direct_result = apply_event::<State>(&mut direct, &rejected);
-    let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &rejected);
+    let direct_result = apply_event::<State, crate::state::ColdStore>(
+        &mut direct,
+        &mut crate::state::ColdStore::complete(),
+        &rejected,
+    );
+    let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+        &mut overlay,
+        &mut crate::state::ColdStore::complete(),
+        &rejected,
+    );
     assert_eq!(direct_result, overlay_result);
     assert!(overlay_result.is_err());
     assert_eq!(overlay.materialize(), prior);
@@ -1727,8 +1995,16 @@ fn approval_requested_rejection_order_matches_for_state_and_overlay() {
         );
         let mut direct = case_base.clone();
         let mut overlay = OverlayState::new(&case_base, ReadSet::all());
-        let direct_result = apply_event::<State>(&mut direct, &event);
-        let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+        let direct_result = apply_event::<State, crate::state::ColdStore>(
+            &mut direct,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        );
+        let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        );
         assert_eq!(direct_result, Err(expected.to_owned()));
         assert_eq!(overlay_result, Err(expected.to_owned()));
         assert_eq!(direct, case_base);
@@ -1785,8 +2061,16 @@ fn approval_decided_preserves_legacy_partial_mutation_order() {
         }
         let mut direct = case_base.clone();
         let mut overlay = OverlayState::new(&case_base, ReadSet::all());
-        let direct_result = apply_event::<State>(&mut direct, &event);
-        let overlay_result = apply_event::<OverlayState<'_>>(&mut overlay, &event);
+        let direct_result = apply_event::<State, crate::state::ColdStore>(
+            &mut direct,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        );
+        let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        );
         assert_eq!(direct_result, overlay_result);
         assert_eq!(
             direct

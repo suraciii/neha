@@ -11,7 +11,6 @@ use neha::seq::Seq;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::RunScope;
-use super::VaultRequestView;
 use super::chats::ChatRuns;
 use super::container::{ContainerKind, HasGrants};
 use super::standing::{StandingWorkFireView, StandingWorkView};
@@ -1610,10 +1609,6 @@ define_state_access! {
         get run; mut run_mut; iter runs; entries runs_entries;
         insert insert_run; remove remove_run; remove_known remove_run_known; retain retain_runs;
     } |key: &Id| ReadEntity::Run(*key);
-    hmap vault_requests : VaultRequests, Id => VaultRequestView {
-        get vault_request; mut vault_request_mut; iter vault_requests; entries vault_request_entries;
-        insert insert_vault_request; retain retain_vault_requests;
-    } |key: &Id| ReadEntity::VaultRequest(*key);
     hmap questions : Questions, Id => super::QuestionView {
         get question; mut question_mut; iter questions; entries question_entries;
         insert insert_question; retain retain_questions; update_where update_questions_where;
@@ -1624,10 +1619,6 @@ define_state_access! {
     hmap compactions : Compactions, (Id, Option<Id>, Id) => CompactionView {
         get compaction; insert insert_compaction; retain retain_compactions;
     } |key: &(Id, Option<Id>, Id)| ReadEntity::Compaction(*key);
-    hmap memories : Memories, Id => super::MemoryView {
-        get memory; mut memory_mut; iter memories; entries memory_entries;
-        insert insert_memory; remove remove_memory; retain retain_memories;
-    } |key: &Id| ReadEntity::Memory(*key);
     btree tasks : Tasks, Id => super::TaskView {
         get task; mut task_mut; iter tasks; entries task_entries; insert insert_task;
         retain retain_tasks;
@@ -1703,7 +1694,6 @@ define_state_access! {
     set attended_runs : AttendedRuns, Id { contains attended_run_contains; insert insert_attended_run; remove remove_attended_run; };
     set handed_off_runs : HandedOffRuns, Id { contains handed_off_run_contains; insert insert_handed_off_run; remove remove_handed_off_run; };
     set addressed_by_steer_runs : AddressedBySteerRuns, Id { contains addressed_by_steer_run_contains; insert insert_addressed_by_steer_run; remove remove_addressed_by_steer_run; };
-    set vault_uses : VaultUses, (Id, Id) { insert insert_vault_use; };
     set vault_run_grants : VaultRunGrants, (Id, Id) {
         contains vault_run_grant; insert insert_vault_run_grant;
         retain retain_vault_run_grants;
@@ -1785,19 +1775,6 @@ impl<'a> OverlayState<'a> {
     /// Makes preloaded Approvals readable and iterable alongside Hot base state.
     pub fn use_preloaded_approvals(&mut self, approvals: &'a HashMap<Id, super::ApprovalView>) {
         self.approvals.use_preloaded(approvals);
-    }
-
-    /// Makes preloaded Memories readable alongside Hot base state.
-    pub fn use_preloaded_memories(&mut self, memories: &'a HashMap<Id, super::MemoryView>) {
-        self.memories.use_preloaded(memories);
-    }
-
-    /// Makes preloaded Vault requests readable and iterable alongside Hot base state.
-    pub fn use_preloaded_vault_requests(
-        &mut self,
-        vault_requests: &'a HashMap<Id, VaultRequestView>,
-    ) {
-        self.vault_requests.use_preloaded_iterable(vault_requests);
     }
 
     /// Makes preloaded terminal Runs readable alongside Hot active Runs.

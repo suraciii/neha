@@ -3138,12 +3138,9 @@ fn resumable_can_start(
     links: &dyn BotLinksPort,
     run: &RunView,
 ) -> bool {
-    let vault_requests: Vec<neha_record::state::VaultRequestView> = state
-        .vault_requests
-        .values()
-        .filter(|request| request.run == run.id)
-        .cloned()
-        .collect();
+    // Hot State keeps no Vault requests; production passes SQL-loaded rows to
+    // `resumable_can_start_with`.
+    let vault_requests: Vec<neha_record::state::VaultRequestView> = Vec::new();
     resumable_can_start_with(
         state,
         links,

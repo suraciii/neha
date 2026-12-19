@@ -4,7 +4,6 @@
 use super::super::*;
 use super::test_support::*;
 use crate::state::{RunStatus, TaskView};
-use crate::store::Projection as _;
 
 /// One Group Thread that holds a Board Task and the Bot that works it.
 struct ClaimSpace {

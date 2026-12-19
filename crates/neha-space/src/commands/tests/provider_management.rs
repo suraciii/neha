@@ -22,7 +22,6 @@ use crate::commands::responses::ProviderRefreshResult;
 use crate::identity::Account;
 use crate::server::{ApiError, DeploymentModelCatalog};
 use crate::state::{ModelView, ProviderView, State};
-use crate::store::Projection as _;
 
 /// Seeds the Admin and one Member the command authority checks read.
 async fn seed_accounts(space: &TestSpace) -> (Account, Account) {

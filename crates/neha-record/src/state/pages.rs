@@ -976,8 +976,18 @@ mod acl_tests {
         direct.apply(&change).unwrap();
         direct.apply(&archive).unwrap();
         let mut overlay = OverlayState::new(&base, ReadSet::all());
-        apply_event(&mut overlay, &change).unwrap();
-        apply_event(&mut overlay, &archive).unwrap();
+        apply_event(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &change,
+        )
+        .unwrap();
+        apply_event(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &archive,
+        )
+        .unwrap();
         let delta = overlay.into_delta();
         let mut patched = base.clone();
         delta.apply_to(&mut patched);
@@ -1054,7 +1064,12 @@ mod acl_tests {
         let mut partial = complete.clone();
         partial.pages.retain(|page, _| *page == archived);
         let mut overlay = OverlayState::new(&partial, ReadSet::all());
-        apply_event(&mut overlay, &deletion).unwrap();
+        apply_event(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &deletion,
+        )
+        .unwrap();
         let delta = overlay.into_delta();
         let mut patched = complete.clone();
         delta.apply_to(&mut patched);
@@ -1121,7 +1136,12 @@ mod acl_tests {
         let mut partial = complete.clone();
         partial.pages.retain(|page, _| *page == shared);
         let mut overlay = OverlayState::new(&partial, ReadSet::all());
-        apply_event(&mut overlay, &removal).unwrap();
+        apply_event(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &removal,
+        )
+        .unwrap();
         let delta = overlay.into_delta();
         let mut patched = complete.clone();
         delta.apply_to(&mut patched);
@@ -1179,7 +1199,14 @@ mod acl_tests {
         let mut partial = complete.clone();
         partial.pages.clear();
         let mut overlay = OverlayState::new(&partial, ReadSet::all());
-        assert!(apply_event(&mut overlay, &removal).is_err());
+        assert!(
+            apply_event(
+                &mut overlay,
+                &mut crate::state::ColdStore::complete(),
+                &removal
+            )
+            .is_err()
+        );
         let delta = overlay.into_delta();
         assert!(delta.pages.changes.is_empty());
         assert!(delta.page_acls.changes.is_empty());

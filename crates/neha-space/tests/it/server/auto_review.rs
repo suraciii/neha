@@ -1544,7 +1544,7 @@ async fn wait_for_subagent(running: &Running, chat: Id) -> Id {
                 return run.id;
             }
         }
-        let mut replayed = neha_space::State::default();
+        let mut replayed = neha_space::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -2015,7 +2015,7 @@ async fn a_waiting_delivery_reads_a_cold_child_from_the_record() {
             delivery,
         } = delivery_waiting_on_management(tainted_child).await;
         let store = running.test_fields().store;
-        let mut replayed = neha_space::State::default();
+        let mut replayed = neha_space::state::ReplayState::default();
         store.replay(&mut replayed).await.unwrap();
         let run = replayed
             .runs

@@ -1013,7 +1013,6 @@ mod tests {
         use serde_json::json;
 
         use neha_record::state::{RunStatus, State};
-        use neha_record::store::Projection as _;
 
         fn event(
             kind: EventKind,

@@ -6175,7 +6175,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
         );
     }
     {
-        let mut replayed = crate::State::default();
+        let mut replayed = crate::state::ReplayState::default();
         space.plane.store.replay(&mut replayed).await.unwrap();
         let recorded = replayed.message(user_msg, chat).unwrap();
         assert_eq!(recorded.text, "User question still goes through");
@@ -6314,7 +6314,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
         );
     }
     let group_msg: Id = serde_json::from_value(group_outcome.result["message"].clone()).unwrap();
-    let mut replayed = crate::State::default();
+    let mut replayed = crate::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     let group_recorded = replayed.message(group_msg, group_id).unwrap();
     assert_eq!(group_recorded.app_context.len(), 1);
@@ -6379,7 +6379,7 @@ async fn unreadable_deployment_plugins_drop_app_context_without_rejecting_send()
     .await
     .expect("an unreadable Deployment snapshot must not reject message_send");
     let message: Id = serde_json::from_value(outcome.result["message"].clone()).unwrap();
-    let mut replay = State::default();
+    let mut replay = crate::state::ReplayState::default();
     space.plane.store.replay(&mut replay).await.unwrap();
     let recorded = replay.message(message, chat).unwrap();
     assert!(
@@ -6792,7 +6792,7 @@ async fn removing_a_direct_mcp_server_removes_the_rules_that_name_it() {
         assert_eq!(state.rules.len(), 1);
         assert_eq!(state.rules[0].rule, other_rule);
     }
-    let mut replayed = State::default();
+    let mut replayed = crate::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     assert_eq!(
         replayed

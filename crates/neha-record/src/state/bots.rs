@@ -240,9 +240,15 @@ where
 }
 
 /// Deletes a Bot and the private state that belongs to it.
-pub(super) fn apply_deleted<S>(state: &mut S, event: &Event, data: BotDeleted) -> Result<(), String>
+pub(super) fn apply_deleted<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: BotDeleted,
+) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     let Author::User(author) = event.author else {
         return Err("a Bot is deleted by a User".to_owned());
@@ -376,7 +382,7 @@ where
         state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
     }
     state.retain_approvals(|approval| approval.bot != data.bot);
-    state.retain_vault_requests(|_, request| request.bot != data.bot);
+    cold.retain_vault_requests(|_, request| request.bot != data.bot);
     // A deleted Bot leaves no grant behind: an entry that named it in a chosen
     // list drops it, and an entry shared with nobody stays until its owner
     // grants another Bot.
@@ -388,7 +394,7 @@ where
             chosen.retain(|bot| *bot != data.bot);
         }
     }
-    state.retain_memories(|_, memory| memory.bot != data.bot);
+    cold.retain_memories(|_, memory| memory.bot != data.bot);
     state.retain_rules(|rule| rule.bot != data.bot);
     state.retain_computer_grants(|(_, bot)| *bot != data.bot);
     state.retain_first_use_allowed(|(bot, _, _)| *bot != data.bot);

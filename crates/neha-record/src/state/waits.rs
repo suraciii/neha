@@ -19,8 +19,8 @@ use neha::record::{
 use neha::time::Timestamp;
 
 use super::{
-    AFTER_CONTROL_NOTE, ApprovalView, RunView, RunWaitView, State, StateCollections,
-    TAKEOVER_DECLINED_NOTE, TaskChain, TaskView, VaultRequestView,
+    AFTER_CONTROL_NOTE, ApprovalView, ColdAccess, ColdStore, RunView, RunWaitView, State,
+    StateCollections, TAKEOVER_DECLINED_NOTE, TaskChain, TaskView, VaultRequestView,
 };
 
 /// The one active wait a Run is parked on, if any.
@@ -517,11 +517,31 @@ pub fn resumable_wait_with(
 /// Returns the latest settled request wait a `Running` Run can resume from, if any.
 #[must_use]
 fn resumable_wait(state: &State, run: &RunView) -> Option<ResumableWait> {
+    resumable_wait_with_cold(state, &ColdStore::complete(), run)
+}
+
+/// Returns the latest settled request wait a `Running` Run can resume from,
+/// consulting a cold snapshot for credential requests.
+#[must_use]
+pub fn resumable_wait_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    run: &RunView,
+) -> Option<ResumableWait> {
     if run.status != RunStatus::Running {
         return None;
     }
-    let vault = state
-        .resumable_vault_request(run.id)
+    let vault = cold
+        .vault_requests()
+        .filter(|request| {
+            request.run == run.id
+                && !request.answered
+                && (request.saved
+                    || request.expired
+                    || request.declined
+                    || request.granted_entry.is_some())
+        })
+        .max_by_key(|request| request.seq)
         .map(|request| (request.seq, ResumableWait::VaultRequest(request.request)));
     let question = state
         .resumable_question(run.id)
@@ -609,6 +629,24 @@ pub fn classify_resume(state: &State, run: &RunView) -> Option<ResumeKind> {
     if let Some(wait) = resumable_wait(state, run) {
         return Some(ResumeKind::Resumable(wait));
     }
+    classify_resume_tail(state, run)
+}
+
+/// Single authoritative classifier for how a Run continues on its Bot's pump,
+/// consulting a cold snapshot for credential requests.
+#[must_use]
+pub fn classify_resume_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    run: &RunView,
+) -> Option<ResumeKind> {
+    if let Some(wait) = resumable_wait_with_cold(state, cold, run) {
+        return Some(ResumeKind::Resumable(wait));
+    }
+    classify_resume_tail(state, run)
+}
+
+fn classify_resume_tail(state: &State, run: &RunView) -> Option<ResumeKind> {
     if is_recovering(state, run) {
         return Some(ResumeKind::Recovering);
     }
@@ -640,6 +678,16 @@ pub fn is_resumable(state: &State, run: &RunView) -> bool {
     matches!(classify_resume(state, run), Some(ResumeKind::Resumable(_)))
 }
 
+/// Returns whether `run` may resume from a settled request wait, consulting a
+/// cold snapshot for credential requests.
+#[must_use]
+pub fn is_resumable_with_cold<C: ColdAccess>(state: &State, cold: &C, run: &RunView) -> bool {
+    matches!(
+        classify_resume_with_cold(state, cold, run),
+        Some(ResumeKind::Resumable(_))
+    )
+}
+
 /// Returns whether `run` is ready to continue on its pump, using SQL-resolved
 /// latest Approval and Vault request rows.
 #[must_use]
@@ -661,6 +709,16 @@ pub fn ready_to_resume_with(
 pub fn ready_to_resume(state: &State, run: &RunView) -> bool {
     matches!(
         classify_resume(state, run),
+        Some(ResumeKind::Resumable(_) | ResumeKind::Recovering)
+    )
+}
+
+/// Returns whether `run` is ready to continue on its pump, consulting a cold
+/// snapshot for credential requests.
+#[must_use]
+pub fn ready_to_resume_with_cold<C: ColdAccess>(state: &State, cold: &C, run: &RunView) -> bool {
+    matches!(
+        classify_resume_with_cold(state, cold, run),
         Some(ResumeKind::Resumable(_) | ResumeKind::Recovering)
     )
 }
@@ -823,6 +881,17 @@ impl ExpirableWait {
     /// Looks up the recorded request metadata in `state`, regardless of status.
     #[must_use]
     pub fn lookup(self, state: &State) -> Option<ExpirableWaitMeta> {
+        self.lookup_with_cold(state, &ColdStore::complete())
+    }
+
+    /// Looks up the recorded request metadata in `state` and a cold snapshot,
+    /// regardless of status.
+    #[must_use]
+    pub fn lookup_with_cold<C: ColdAccess>(
+        self,
+        state: &State,
+        cold: &C,
+    ) -> Option<ExpirableWaitMeta> {
         match self {
             Self::Approval(id) => {
                 state
@@ -837,13 +906,16 @@ impl ExpirableWait {
                         expires_at: view.expires_at,
                     })
             }
-            Self::Credential(id) => state.vault_requests.get(&id).map(|view| ExpirableWaitMeta {
-                wait: self,
-                run: view.run,
-                bot: view.bot,
-                acting: view.acting,
-                expires_at: view.expires_at,
-            }),
+            Self::Credential(id) => match cold.vault_request(&id) {
+                super::Lookup::Loaded(view) => Some(ExpirableWaitMeta {
+                    wait: self,
+                    run: view.run,
+                    bot: view.bot,
+                    acting: view.acting,
+                    expires_at: view.expires_at,
+                }),
+                super::Lookup::Absent | super::Lookup::NotLoaded(_) => None,
+            },
             Self::Question(id) => state.questions.get(&id).map(|view| ExpirableWaitMeta {
                 wait: self,
                 run: view.run,
@@ -894,6 +966,17 @@ impl ExpirableWait {
     /// still actively waits on it, and it carries an expiry deadline.
     #[must_use]
     pub fn pending_deadline(self, state: &State) -> Option<(Timestamp, ExpirableWaitMeta)> {
+        self.pending_deadline_with_cold(state, &ColdStore::complete())
+    }
+
+    /// Returns `(expires_at, meta)` using a cold snapshot for credential
+    /// requests.
+    #[must_use]
+    pub fn pending_deadline_with_cold<C: ColdAccess>(
+        self,
+        state: &State,
+        cold: &C,
+    ) -> Option<(Timestamp, ExpirableWaitMeta)> {
         match self {
             Self::Approval(id) => {
                 let view = state.approvals.iter().find(|view| view.approval == id)?;
@@ -908,7 +991,9 @@ impl ExpirableWait {
                 )
             }
             Self::Credential(id) => {
-                let view = state.vault_requests.get(&id)?;
+                let super::Lookup::Loaded(view) = cold.vault_request(&id) else {
+                    return None;
+                };
                 pending_meta(
                     state,
                     self,
@@ -952,19 +1037,6 @@ impl ExpirableWait {
                 due.push(entry);
             }
         }
-        for request in state.vault_requests() {
-            if let Some(entry) = pending_meta(
-                state,
-                Self::Credential(request.request),
-                request.pending(),
-                request.run,
-                request.bot,
-                request.acting,
-                request.expires_at,
-            ) {
-                due.push(entry);
-            }
-        }
         for question in state.questions() {
             if let Some(entry) = pending_meta(
                 state,
@@ -974,6 +1046,30 @@ impl ExpirableWait {
                 question.bot,
                 question.acting,
                 question.expires_at,
+            ) {
+                due.push(entry);
+            }
+        }
+        due
+    }
+
+    /// Returns every still-waiting request with an expiry deadline, consulting
+    /// a cold snapshot for credential requests.
+    #[must_use]
+    pub fn all_pending_with_cold<S: StateCollections, C: ColdAccess>(
+        state: &S,
+        cold: &C,
+    ) -> Vec<(Timestamp, ExpirableWaitMeta)> {
+        let mut due = Self::all_pending(state);
+        for request in cold.vault_requests() {
+            if let Some(entry) = pending_meta(
+                state,
+                Self::Credential(request.request),
+                request.pending(),
+                request.run,
+                request.bot,
+                request.acting,
+                request.expires_at,
             ) {
                 due.push(entry);
             }
@@ -1012,6 +1108,18 @@ impl ExpirableWait {
 /// (`expires_at > now`) returns `false`.
 #[must_use]
 pub fn run_has_due_expiry(state: &State, run: &RunView, now: Timestamp) -> bool {
+    run_has_due_expiry_with_cold(state, &ColdStore::complete(), run, now)
+}
+
+/// Returns whether `run` has an active Approval, Credential, or Question wait
+/// at its due time, consulting a cold snapshot for credential requests.
+#[must_use]
+pub fn run_has_due_expiry_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    run: &RunView,
+    now: Timestamp,
+) -> bool {
     if run.status != RunStatus::Waiting {
         return false;
     }
@@ -1022,7 +1130,7 @@ pub fn run_has_due_expiry(state: &State, run: &RunView, now: Timestamp) -> bool 
         Some(ActiveWait::Screen(_)) | None => return false,
     };
     expirable
-        .pending_deadline(state)
+        .pending_deadline_with_cold(state, cold)
         .is_some_and(|(at, meta)| meta.run == run.id && at <= now)
 }
 
@@ -1224,7 +1332,6 @@ mod tests {
     use crate::state::{
         ApprovalView, MessageView, QuestionView, RunView, State, VaultRequestView, WakeupState,
     };
-    use crate::store::Projection as _;
 
     fn blank_run(status: RunStatus) -> RunView {
         RunView {
@@ -1383,7 +1490,7 @@ mod tests {
         let run = Id::new();
         let request = Id::new();
         let takeover = Id::new();
-        let mut state = State::default();
+        let mut state = super::super::ReplayState::default();
         let mut seq = 1_i64;
         let mut next = |kind: EventKind, author: Author, acting: Option<Id>, data| {
             let event = Event {
@@ -1441,7 +1548,8 @@ mod tests {
         for event in setup {
             state.apply(&event).unwrap();
         }
-        let mut wakeup = WakeupState::from_state(&state).unwrap();
+        let mut wakeup =
+            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
 
         let sequence = [
             next(
@@ -1506,8 +1614,10 @@ mod tests {
 
         for (step, event) in sequence.into_iter().enumerate() {
             state.apply(&event).unwrap();
-            wakeup.apply_event(&event, &state).unwrap();
-            let rebuilt = WakeupState::from_state(&state).unwrap();
+            wakeup
+                .apply_event(&event, state.hot(), state.cold())
+                .unwrap();
+            let rebuilt = WakeupState::from_state(&state, state.cold()).unwrap();
             assert_eq!(
                 wakeup, rebuilt,
                 "incremental WakeupState must match rebuilt State at step {step}"
@@ -1526,7 +1636,7 @@ mod tests {
 
     #[test]
     fn expirable_wait_covers_every_expiring_kind_exhaustively() {
-        let mut state = State::default();
+        let mut state = super::super::ReplayState::default();
         let deadline = Timestamp::from_microseconds(500_000_000).unwrap();
         let approval_id = Id::new();
         let vault_id = Id::new();
@@ -1582,7 +1692,8 @@ mod tests {
             handoff: false,
             seq: Seq::from_i64(2).unwrap(),
         });
-        state.vault_requests.insert(
+        use crate::state::ColdAccess as _;
+        state.cold_mut().insert_vault_request(
             vault_id,
             VaultRequestView {
                 request: vault_id,
@@ -1668,7 +1779,7 @@ mod tests {
             ),
         ];
 
-        let all = ExpirableWait::all_pending(&state);
+        let all = ExpirableWait::all_pending_with_cold(state.hot(), state.cold());
         assert_eq!(all.len(), 3);
 
         for (wait, req_kind, exp_kind, run_id, bot_id, acting_id) in cases {
@@ -1685,7 +1796,7 @@ mod tests {
             };
             assert_eq!(ExpirableWait::from_request_event(&event), Some(wait));
             let (at, meta) = wait
-                .pending_deadline(&state)
+                .pending_deadline_with_cold(state.hot(), state.cold())
                 .expect("pending wait must resolve");
             assert_eq!(at, deadline);
             assert_eq!(meta.run, run_id);
@@ -1712,7 +1823,7 @@ mod tests {
 
     #[test]
     fn wait_expiry_policy_covers_every_run_origin() {
-        let mut state = State::default();
+        let mut state = super::super::ReplayState::default();
         let user = Id::new();
         let bot = Id::new();
         let chat = Id::new();
@@ -2051,7 +2162,7 @@ mod tests {
             };
 
         // Answered Question (seq 2) followed by allowed Approval (seq 3).
-        let mut state = State::default();
+        let mut state = super::super::ReplayState::default();
         let run = blank_run(RunStatus::Running);
         let run_id = run.id;
         state.runs.insert(run_id, run.clone());
@@ -2076,11 +2187,14 @@ mod tests {
 
         // Saved VaultRequest (seq 4) after the Approval beats both.
         let vault_id = Id::new();
-        state
-            .vault_requests
-            .insert(vault_id, make_vault(&run, vault_id, 2, "c2", 4));
+        {
+            use crate::state::ColdAccess as _;
+            state
+                .cold_mut()
+                .insert_vault_request(vault_id, make_vault(&run, vault_id, 2, "c2", 4));
+        }
         assert_eq!(
-            classify_resume(&state, &state.runs[&run_id]),
+            classify_resume_with_cold(&state, state.cold(), &state.runs[&run_id]),
             Some(ResumeKind::Resumable(ResumableWait::VaultRequest(vault_id)))
         );
 
@@ -2096,7 +2210,7 @@ mod tests {
             5,
         ));
         assert_eq!(
-            classify_resume(&state, &state.runs[&run_id]),
+            classify_resume_with_cold(&state, state.cold(), &state.runs[&run_id]),
             Some(ResumeKind::Resumable(ResumableWait::Approval(
                 later_approval_id
             )))

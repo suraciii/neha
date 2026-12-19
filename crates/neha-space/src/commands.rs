@@ -174,6 +174,8 @@ pub(crate) use crate::commands::runs::prepare_recovery;
 #[cfg(test)]
 use crate::commands::runs::prepare_resume;
 #[cfg(test)]
+use crate::commands::runs::prepare_resume_replay;
+#[cfg(test)]
 pub(crate) use crate::commands::runs::reasoning_row;
 #[allow(unused_imports)]
 pub(crate) use crate::commands::runs::resume_run;
@@ -211,7 +213,7 @@ use crate::commands::runs::{
     fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace,
 };
 #[cfg(test)]
-use crate::commands::runs::{history_messages, memory_prompt, system_prompt};
+use crate::commands::runs::{history_messages, system_prompt, system_prompt_with_memories};
 #[cfg(test)]
 use crate::commands::runs::{lasting_rule_path_at, path_covers, persistable_grant};
 #[cfg(any(test, feature = "test-support"))]
@@ -3089,7 +3091,6 @@ mod prompt_tests {
     #[test]
     fn a_group_prompt_keeps_group_memory_without_private_memory() {
         use crate::state::{ChatStatus, MemoryView, State};
-        use crate::store::Projection;
         use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
         use neha::record::{Event, KIND_VERSION};
         use neha::seq::Seq;
@@ -3204,51 +3205,55 @@ mod prompt_tests {
             superseded: false,
             superseded_by: None,
         };
-        state.memories = [
-            memory(
-                Id::new(),
-                MemoryScope::Owner,
-                None,
-                MemoryKind::Rule,
-                "be careful",
-                5,
-            ),
-            memory(
-                Id::new(),
-                MemoryScope::User,
-                Some(group),
-                MemoryKind::Rule,
-                "private",
-                6,
-            ),
-            memory(
-                Id::new(),
-                MemoryScope::Owner,
-                None,
-                MemoryKind::Rule,
-                "extra owner rule",
-                7,
-            ),
-            memory(
-                Id::new(),
-                MemoryScope::Owner,
-                None,
-                MemoryKind::Note,
-                "owner note",
-                8,
-            ),
-            memory(
-                Id::new(),
-                MemoryScope::Group,
-                Some(group),
-                MemoryKind::Note,
-                "shared note",
-                9,
-            ),
-        ]
-        .into_iter()
-        .map(|entry| (entry.memory, entry))
-        .collect();
+        let cold = crate::state::ColdSnapshot {
+            memories: [
+                memory(
+                    Id::new(),
+                    MemoryScope::Owner,
+                    None,
+                    MemoryKind::Rule,
+                    "be careful",
+                    5,
+                ),
+                memory(
+                    Id::new(),
+                    MemoryScope::User,
+                    Some(group),
+                    MemoryKind::Rule,
+                    "private",
+                    6,
+                ),
+                memory(
+                    Id::new(),
+                    MemoryScope::Owner,
+                    None,
+                    MemoryKind::Rule,
+                    "extra owner rule",
+                    7,
+                ),
+                memory(
+                    Id::new(),
+                    MemoryScope::Owner,
+                    None,
+                    MemoryKind::Note,
+                    "owner note",
+                    8,
+                ),
+                memory(
+                    Id::new(),
+                    MemoryScope::Group,
+                    Some(group),
+                    MemoryKind::Note,
+                    "shared note",
+                    9,
+                ),
+            ]
+            .into_iter()
+            .map(|entry| (entry.memory, entry))
+            .collect(),
+            ..Default::default()
+        };
+        let state = crate::state::ReplayState::from_snapshot(state, cold);
         let listed: serde_json::Value = serde_json::from_str(
             &neha_bot::memory::list_memories_output(&state, bot, member, group, owner),
         )
@@ -3264,12 +3269,10 @@ mod prompt_tests {
         assert!(!texts.contains(&"private"));
         assert!(!texts.contains(&"extra owner rule"));
         assert!(!texts.contains(&"owner note"));
-        let prompt = neha_bot::run::memory_prompt_for(
-            &crate::state::SharedState::from_state(state),
-            bot,
-            group,
-            member,
-        );
+        let entries: Vec<MemoryView> = state.active_memories_of(bot).into_iter().cloned().collect();
+        let shared = crate::state::SharedState::from_state(state.hot().clone());
+        let prompt =
+            neha_bot::run::memory_prompt_for_entries(&shared, bot, group, member, &entries);
         assert!(prompt.notes.iter().any(|note| note.text == "shared note"));
         assert!(!prompt.rules.iter().any(|rule| rule.text == "be careful"));
         assert!(!prompt.rules.iter().any(|rule| rule.text == "private"));

@@ -529,7 +529,8 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
 
 #[test]
 fn pruning_finished_replay_state_keeps_active_runs_and_history() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (state, owner, bot, chat) = vault_state();
+    let mut state = ReplayState::from_snapshot(state, ColdSnapshot::default());
     let computer = state.bots[&bot].computer;
     let usage = neha::usage::Usage {
         uncached_input: 10,
@@ -681,11 +682,11 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
 
     assert_eq!(state.approvals.len(), 1);
     assert_eq!(state.questions.len(), 1);
-    assert_eq!(state.vault_requests.len(), 1);
+    assert_eq!(state.cold().vault_requests_iter().count(), 1);
     let runs_before = state.runs.clone();
     let approvals_before = state.approvals.clone();
     let questions_before = state.questions.clone();
-    let vault_requests_before = state.vault_requests.clone();
+    let vault_requests_before = state.cold_snapshot().vault_requests;
     state.prune_finished_replay_state();
 
     for (run, status) in runs {
@@ -724,7 +725,7 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
     assert_eq!(state.runs, runs_before, "pruning keeps every RunView");
     assert_eq!(state.approvals, approvals_before);
     assert_eq!(state.questions, questions_before);
-    assert_eq!(state.vault_requests, vault_requests_before);
+    assert_eq!(state.cold_snapshot().vault_requests, vault_requests_before);
 
     let once = state.clone();
     state.prune_finished_replay_state();

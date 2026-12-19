@@ -37,9 +37,9 @@ use neha::time::Timestamp;
 
 use crate::projection::{RunScope, manifest_version_compatible};
 use crate::state::{
-    ApprovalView, CompactionView, FileView, HistoryCollection, MemoryView, MessageView, PageAcl,
+    ApprovalView, ColdSnapshot, CompactionView, FileView, HistoryCollection, MessageView, PageAcl,
     PageRecord, QuestionView, ReadSet, RunView, StandingWorkFireView, State, StateAccess, TaskView,
-    ThreadView, VaultRequestView,
+    ThreadView,
 };
 
 use super::StoreError;
@@ -573,12 +573,7 @@ impl PreloadRequest {
                 EventData::VaultSaved(data) => {
                     if let Some(req) = data.request {
                         request.vault_request(base, &batch_vault_requests, req);
-                        if let Some(run) = base
-                            .vault_requests
-                            .get(&req)
-                            .map(|view| view.run)
-                            .or_else(|| batch_vault_requests.get(&req).copied())
-                        {
+                        if let Some(run) = batch_vault_requests.get(&req).copied() {
                             request.run(base, &batch_runs, run);
                             request.task_by_active_run(base, &batch_runs, &batch_groups, run);
                         }
@@ -586,16 +581,11 @@ impl PreloadRequest {
                 }
                 EventData::VaultAnswered(data) => {
                     request.run(base, &batch_runs, data.run);
-                    let in_base = base.vault_requests.values().any(|view| {
-                        view.run == data.run && view.step == data.step && view.call == data.call
-                    });
-                    if !in_base
-                        && !batch_vault_request_calls.contains(&(
-                            data.run,
-                            data.step,
-                            data.call.clone(),
-                        ))
-                    {
+                    if !batch_vault_request_calls.contains(&(
+                        data.run,
+                        data.step,
+                        data.call.clone(),
+                    )) {
                         request
                             .sql_vault_requests_by_call
                             .insert((data.run, data.step, data.call));
@@ -662,12 +652,6 @@ impl PreloadRequest {
             }
             for question in base.questions.keys() {
                 request.read_set.insert_question(*question);
-            }
-            for vault_request in base.vault_requests.keys() {
-                request.read_set.insert_vault_request(*vault_request);
-            }
-            for memory in base.memories.keys() {
-                request.read_set.insert_memory(*memory);
             }
         }
         request.file_scopes = file_scopes;
@@ -763,18 +747,21 @@ impl PreloadRequest {
         }
     }
 
-    fn memory(&mut self, base: &State, batch_memories: &HashSet<Id>, memory: Id) {
+    fn memory(&mut self, _base: &State, batch_memories: &HashSet<Id>, memory: Id) {
         self.read_set.insert_memory(memory);
-        if !base.memories.contains_key(&memory) && !batch_memories.contains(&memory) {
+        if !batch_memories.contains(&memory) {
             self.sql_memories.insert(memory);
         }
     }
 
-    fn vault_request(&mut self, base: &State, batch_vault_requests: &HashMap<Id, Id>, request: Id) {
+    fn vault_request(
+        &mut self,
+        _base: &State,
+        batch_vault_requests: &HashMap<Id, Id>,
+        request: Id,
+    ) {
         self.read_set.insert_vault_request(request);
-        if !base.vault_requests.contains_key(&request)
-            && !batch_vault_requests.contains_key(&request)
-        {
+        if !batch_vault_requests.contains_key(&request) {
             self.sql_vault_requests.insert(request);
         }
     }
@@ -822,10 +809,8 @@ pub struct PreloadBatch {
     pub tasks: BTreeMap<Id, TaskView>,
     /// The projected Approvals not resident in Hot `State::approvals`.
     pub approvals: HashMap<Id, ApprovalView>,
-    /// The projected Memories not resident in Hot `State::memories`.
-    pub memories: HashMap<Id, MemoryView>,
-    /// The projected Vault requests not resident in Hot `State::vault_requests`.
-    pub vault_requests: HashMap<Id, VaultRequestView>,
+    /// The projected cold collections loaded for this batch.
+    pub cold: ColdSnapshot,
     /// The projected terminal Runs not resident in Hot `State::runs`.
     pub runs: HashMap<Id, RunView>,
     /// The projected historical Questions not resident in Hot `State::questions`.
@@ -871,8 +856,7 @@ impl PreloadBatch {
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
             approvals: HashMap::new(),
-            memories: HashMap::new(),
-            vault_requests: HashMap::new(),
+            cold: ColdSnapshot::new(watermark),
             runs: HashMap::new(),
             questions: HashMap::new(),
             standing_firings: HashMap::new(),
@@ -913,8 +897,7 @@ impl PreloadBatch {
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
             approvals: HashMap::new(),
-            memories: HashMap::new(),
-            vault_requests: HashMap::new(),
+            cold: ColdSnapshot::new(watermark),
             runs: HashMap::new(),
             questions: HashMap::new(),
             standing_firings: HashMap::new(),
@@ -998,17 +981,10 @@ impl PreloadBatch {
         self
     }
 
-    /// Attaches preloaded Memories.
+    /// Attaches the projected cold snapshot.
     #[must_use]
-    pub fn with_memories(mut self, memories: HashMap<Id, MemoryView>) -> Self {
-        self.memories = memories;
-        self
-    }
-
-    /// Attaches preloaded Vault requests.
-    #[must_use]
-    pub fn with_vault_requests(mut self, vault_requests: HashMap<Id, VaultRequestView>) -> Self {
-        self.vault_requests = vault_requests;
+    pub fn with_cold(mut self, cold: ColdSnapshot) -> Self {
+        self.cold = cold;
         self
     }
 
@@ -1082,8 +1058,7 @@ impl PreloadBatch {
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
             approvals: HashMap::new(),
-            memories: HashMap::new(),
-            vault_requests: HashMap::new(),
+            cold: ColdSnapshot::new(watermark),
             runs: HashMap::new(),
             questions: HashMap::new(),
             standing_firings: HashMap::new(),

@@ -162,7 +162,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use neha_record::store::Projection as _;
 
     fn event(
         kind: EventKind,

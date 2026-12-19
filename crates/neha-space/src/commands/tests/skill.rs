@@ -1,6 +1,5 @@
 use super::super::*;
 use super::test_support::*;
-use crate::store::Projection as _;
 use neha::surface::SkillUpdate;
 
 async fn space_with_bot() -> (TestSpace, Account, Id, Id) {

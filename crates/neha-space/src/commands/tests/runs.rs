@@ -1,7 +1,6 @@
 use super::super::*;
 use super::test_support::*;
 use crate::state::{ModelView, RunStatus};
-use crate::store::Projection as _;
 
 fn empty_history_snapshot() -> crate::store::read::HistorySnapshot {
     crate::store::read::HistorySnapshot::from_state(
@@ -4094,25 +4093,28 @@ async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
     ];
     let compacted = recorder.compact(1, &messages, &[]).await.unwrap();
     assert!(compacted.is_some(), "compaction itself still succeeds");
-    let bodies = recorded.lock().unwrap();
-    assert_eq!(
-        bodies.len(),
-        1,
-        "a tainted Run must skip silent note flush and send only the summary call"
-    );
-    assert_eq!(
-        bodies[0]["messages"].as_array().map(Vec::len),
-        Some(2),
-        "the single model call must be the two-Message summary request, not flush: {}",
-        bodies[0]
-    );
+    {
+        let bodies = recorded.lock().unwrap();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "a tainted Run must skip silent note flush and send only the summary call"
+        );
+        assert_eq!(
+            bodies[0]["messages"].as_array().map(Vec::len),
+            Some(2),
+            "the single model call must be the two-Message summary request, not flush: {}",
+            bodies[0]
+        );
+    }
     assert!(
         space
             .plane
-            .state
-            .read()
+            .store
+            .reader()
+            .bot_memories(bot, true)
+            .await
             .unwrap()
-            .active_memories_of(bot)
             .is_empty(),
         "no silent flush note was written"
     );
@@ -4452,13 +4454,13 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
             snapshot,
             mcp: &McpCatalog::default(),
         };
-        let (messages, _history_cursors, resume, _usage) = neha_bot::run::plan_resume(
-            &state_guard,
-            &current,
-            input,
-            &std::collections::HashMap::new(),
-        )
-        .unwrap();
+        let replay = crate::state::ReplayState::from_snapshot(
+            (*state_guard).clone(),
+            crate::state::ColdSnapshot::default(),
+        );
+        let (messages, _history_cursors, resume, _usage) =
+            neha_bot::run::plan_resume(&replay, &current, input, &std::collections::HashMap::new())
+                .unwrap();
         assert_eq!(resume.from, 1);
         assert!(
             messages

@@ -34,7 +34,7 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
                 return child;
             }
         }
-        let mut replayed = neha_space::State::default();
+        let mut replayed = neha_space::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -48,7 +48,7 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
         {
             return run.id;
         }
-        let mut replayed = neha_space::State::default();
+        let mut replayed = neha_space::state::ReplayState::default();
         running
             .test_fields()
             .store

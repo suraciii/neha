@@ -73,7 +73,7 @@ use neha_space::blobs::test_s3;
 use neha_space::config::S3Storage;
 use neha_space::home::Home;
 use neha_space::secrets::Secrets;
-use neha_space::store::{AppendRequest, ContinuationWrite, Projection as _, Store};
+use neha_space::store::{AppendRequest, ContinuationWrite, Store};
 use neha_space::test_support::server::{CatchUpError, catch_up};
 use neha_space::{
     Running, ServerError, SpaceServer, start, start_with_ui, start_with_ui_public,

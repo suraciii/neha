@@ -12,7 +12,7 @@ use neha::record::{Event, EventDraft};
 use serde_json::Value;
 
 use neha_record::state::StateRef;
-use neha_record::store::{AppendRequest, AppendResult, ProjectedStore, Projection, StoreError};
+use neha_record::store::{AppendRequest, AppendResult, ProjectedStore, StoreError};
 
 /// The sentence every internal failure reads, whatever detail the failure had.
 ///
@@ -128,8 +128,10 @@ impl BotError {
     /// Applies the events of a committed append to the in-process projection.
     pub fn apply(state: StateRef<'_>, events: &[Event]) -> Result<(), Self> {
         let mut state = state.write().map_err(|_| Self::internal("state lock"))?;
+        let mut cold = neha_record::state::ColdStore::complete();
         for event in events {
-            state.apply(event).map_err(Self::internal)?;
+            neha_record::state::apply_event(&mut *state, &mut cold, event)
+                .map_err(Self::internal)?;
         }
 
         Ok(())

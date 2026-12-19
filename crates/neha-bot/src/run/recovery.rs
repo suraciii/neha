@@ -1011,7 +1011,7 @@ fn call_matches_action(
 /// have their results. A step whose actions do not line up with its calls, or
 /// an action that started and never finished, cannot be resumed.
 pub fn prepare_resume(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     run: &neha_record::state::RunView,
     input: RecoveryInput<'_>,
     pictures: &HashMap<String, Picture>,
@@ -1025,8 +1025,8 @@ pub fn prepare_resume(
     BotError,
 > {
     let vault_requests: Vec<neha_record::state::VaultRequestView> = state
-        .vault_requests
-        .values()
+        .cold()
+        .vault_requests_iter()
         .filter(|request| request.run == run.id)
         .cloned()
         .collect();
@@ -2412,7 +2412,10 @@ mod tests {
             call.server = server;
             call.arguments = call_arguments;
             let id = run.id;
-            let mut state = state_with(run.clone(), vec![reply(id, 1, vec![call])]);
+            let mut state = neha_record::state::ReplayState::from_snapshot(
+                state_with(run.clone(), vec![reply(id, 1, vec![call])]),
+                neha_record::state::ColdSnapshot::default(),
+            );
             let approval: neha_record::state::ApprovalView =
                 serde_json::from_value(serde_json::json!({
                     "approval": approval_id,

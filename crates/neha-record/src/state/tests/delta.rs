@@ -6,7 +6,7 @@ use neha::record::{Author, EventKind, RunStatus};
 use neha::seq::Seq;
 use sha2::{Digest, Sha256};
 
-use super::overlay::apply_both_ok;
+use super::overlay::{apply_both_cold_ok, apply_both_ok};
 use super::*;
 use crate::commit::CommitPlan;
 use crate::state::history::{HistoryChange, HistoryCollection, HistoryError};
@@ -215,7 +215,12 @@ fn vec_recreate_moves_to_the_end_as_one_append_and_repeated_moves_coalesce() {
     let mut overlay = OverlayState::new(&base, ReadSet::all());
     for event in &events {
         direct.apply(event).unwrap();
-        apply_event::<OverlayState<'_>>(&mut overlay, event).unwrap();
+        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            event,
+        )
+        .unwrap();
     }
     let expected = overlay.materialize();
     assert_state_eq_ignoring_ephemeral(&expected, &direct);
@@ -253,7 +258,12 @@ fn vec_removal_keeps_base_index_and_append_order() {
     let mut overlay = OverlayState::new(&base, ReadSet::all());
     for event in &events {
         direct.apply(event).unwrap();
-        apply_event::<OverlayState<'_>>(&mut overlay, event).unwrap();
+        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            event,
+        )
+        .unwrap();
     }
     let delta = overlay.into_delta();
     assert_eq!(delta.mcps.base.len(), 1);
@@ -286,7 +296,12 @@ fn duplicate_ids_in_the_final_vec_delta_are_preserved_and_diagnosed() {
         mcp_added(server, "second", 5),
     ] {
         direct.apply(&event).unwrap();
-        apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
+        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        )
+        .unwrap();
     }
     let expected = overlay.materialize();
     let delta = overlay.into_delta();
@@ -366,7 +381,12 @@ fn btree_vec_replacement_and_nested_threads_keep_their_last_touch_seq() {
             8,
         ),
     ] {
-        apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
+        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        )
+        .unwrap();
     }
     let delta = overlay.into_delta();
     assert_eq!(delta.mcps.base.len(), 1);
@@ -665,7 +685,12 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
         ),
     ] {
         direct.apply(&event).unwrap();
-        apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
+        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        )
+        .unwrap();
     }
     let delta = overlay.into_delta();
     assert!(delta.group_threads.threads.is_empty());
@@ -699,7 +724,12 @@ fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
             2,
         ),
     ] {
-        apply_event::<OverlayState<'_>>(&mut overlay, &event).unwrap();
+        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
+            &mut overlay,
+            &mut crate::state::ColdStore::complete(),
+            &event,
+        )
+        .unwrap();
     }
     let delta = overlay.into_delta();
     assert!(delta.group_threads.groups.is_empty());
@@ -839,7 +869,7 @@ fn a_seeded_two_hundred_event_batch_materializes_to_the_direct_state() {
         direct.apply(event).unwrap();
     }
     assert_state_eq_ignoring_ephemeral(&direct, &generator);
-    let wakeup = WakeupState::from_state(&base).unwrap();
+    let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
     let plan = CommitPlan::build(&base, seq(3), events, &wakeup, Timestamp::UNIX_EPOCH).unwrap();
     assert_state_eq_ignoring_ephemeral(&plan.state_delta().materialize(&base), &direct);
     let mut applied = base.clone();
@@ -1079,9 +1109,10 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
             16,
         ))
         .unwrap();
-    let base = direct;
+    let base = ReplayState::from_snapshot(direct, ColdSnapshot::new(Seq::from_i64(16).unwrap()));
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::complete();
     let mut next_seq = 17;
     let computer = base.bots[&bot].computer;
     let mut push = |kind, author, data| {
@@ -1095,7 +1126,7 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
             event(kind, author, data, next_seq)
         };
         next_seq += 1;
-        apply_both_ok(&mut direct, &mut overlay, &event);
+        apply_both_cold_ok(&mut direct, &mut overlay, &mut cold, &event);
     };
 
     push(
@@ -1575,6 +1606,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     let board = Id::new();
     apply_event(
         &mut base,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::BoardCreated,
             Author::User(owner),
@@ -1593,6 +1625,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     let file = Id::new();
     apply_event(
         &mut base,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::FileAdded,
             Author::User(owner),
@@ -1639,6 +1672,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     let mut neg = base.clone();
     apply_event(
         &mut neg,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::UserJoined,
             Author::User(removed_user),
@@ -1649,6 +1683,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     .unwrap();
     apply_event(
         &mut neg,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::UserJoined,
             Author::User(reader_user),
@@ -1659,6 +1694,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     .unwrap();
     apply_event(
         &mut neg,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::BoardGrantSet,
             Author::User(owner),
@@ -1670,6 +1706,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     let ex_file = Id::new();
     apply_event(
         &mut neg,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::FileAdded,
             Author::User(removed_user),
@@ -1683,6 +1720,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     .unwrap();
     apply_event(
         &mut neg,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::UserRemoved,
             Author::User(removed_user),
@@ -1695,6 +1733,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     assert!(
         apply_event(
             &mut neg,
+            &mut crate::state::ColdStore::complete(),
             &event(
                 EventKind::FileDeleted,
                 Author::User(removed_user),
@@ -1708,6 +1747,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     assert!(
         apply_event(
             &mut neg,
+            &mut crate::state::ColdStore::complete(),
             &event(
                 EventKind::FileDeleted,
                 Author::Bot(_bot),
@@ -1721,6 +1761,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     assert!(
         apply_event(
             &mut neg,
+            &mut crate::state::ColdStore::complete(),
             &event(
                 EventKind::FileDeleted,
                 Author::User(reader_user),
@@ -1734,6 +1775,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     let mut archived = neg.clone();
     apply_event(
         &mut archived,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::BoardArchived,
             Author::User(owner),
@@ -1745,6 +1787,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     assert!(
         apply_event(
             &mut archived,
+            &mut crate::state::ColdStore::complete(),
             &event(
                 EventKind::FileDeleted,
                 Author::User(owner),
@@ -1758,6 +1801,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     let legacy_board = Id::new();
     apply_event(
         &mut neg,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::GroupCreated,
             Author::User(owner),
@@ -1768,6 +1812,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     .unwrap();
     apply_event(
         &mut neg,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::BoardCreated,
             Author::User(owner),
@@ -1782,6 +1827,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     let legacy_file = Id::new();
     apply_event(
         &mut neg,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::FileAdded,
             Author::User(owner),
@@ -1796,6 +1842,7 @@ fn file_deleted_produces_a_files_removal_delta() {
     assert!(
         apply_event(
             &mut neg,
+            &mut crate::state::ColdStore::complete(),
             &event(
                 EventKind::FileDeleted,
                 Author::User(owner),
@@ -1862,6 +1909,16 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
         })
         .collect::<std::collections::BTreeSet<_>>();
     delta_fields.insert("group_threads");
+    for cold in ["memories", "vault_requests", "vault_uses"] {
+        assert!(
+            !state_fields.contains(cold),
+            "cold collection `{cold}` must stay out of State"
+        );
+        assert!(
+            !delta_fields.contains(cold),
+            "cold collection `{cold}` must stay out of StateDelta"
+        );
+    }
 
     assert!(
         delta_fields.is_subset(&state_fields),
@@ -1932,6 +1989,7 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
     probes::reset();
     apply_event(
         &mut overlay,
+        &mut crate::state::ColdStore::complete(),
         &event(
             EventKind::FileAdded,
             Author::User(owner),
@@ -2087,7 +2145,7 @@ fn full_file_replay_and_patch_have_the_same_canonical_checksum() {
             7,
         ),
     ];
-    let wakeup = WakeupState::from_state(&base).unwrap();
+    let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
     let plan =
         CommitPlan::build(&base, seq(4), patch.clone(), &wakeup, Timestamp::UNIX_EPOCH).unwrap();
     let mut patched = base.clone();

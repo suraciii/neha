@@ -2626,17 +2626,10 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         .map(|(id, q)| (*id, q.clone()))
         .collect();
     check_eq!("questions", hydrated.questions, retained_questions);
-    if !hydrated.vault_requests.is_empty() {
-        return Err("entities-hydrated Hot State must not retain vault_requests".to_owned());
-    }
-
     check_eq!("rules", hydrated.rules, replayed.rules);
     check_eq!("skills", hydrated.skills, replayed.skills);
     check_eq!("mcps", hydrated.mcps, replayed.mcps);
     check_eq!("plugins", hydrated.plugins, replayed.plugins);
-    if !hydrated.memories.is_empty() {
-        return Err("entities-hydrated Hot State must not retain memories".to_owned());
-    }
     check_eq!("vault", hydrated.vault, replayed.vault);
     check_eq!(
         "standing_work",
@@ -2854,7 +2847,12 @@ mod tests {
                 4,
             ),
         ] {
-            apply_event(&mut replayed, &event).expect("the replay event applies");
+            apply_event(
+                &mut replayed,
+                &mut crate::state::ColdStore::complete(),
+                &event,
+            )
+            .expect("the replay event applies");
         }
         let seq = |value| Seq::from_i64(value).unwrap();
         let hot = HotProjectionRows {

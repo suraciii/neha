@@ -18,18 +18,20 @@ use neha::vault::{
 
 use super::waits::{self, WaitTransition};
 use super::{
-    RunStatus, State, StateAccess, StateCollections, VaultRequestView, VaultView, optional,
-    present, required,
+    ColdAccess, RunStatus, State, StateAccess, StateCollections, VaultRequestView, VaultView,
+    optional, present, required,
 };
 
 /// Records a Bot's request and parks its Run until the User answers.
-pub(super) fn apply_requested<S>(
+pub(super) fn apply_requested<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: VaultRequested,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let run = required(
         state.run(&data.run),
@@ -47,7 +49,7 @@ where
     if event.acting != Some(run.acting) {
         return Err("a Vault request names the User the Bot acts for".to_owned());
     }
-    if present(state.vault_request(&data.request))? {
+    if present(cold.vault_request(&data.request))? {
         return Err("a Vault request is recorded once".to_owned());
     }
     // The name identifies an entry to its owner: a request either adds a new
@@ -78,7 +80,7 @@ where
         },
     )?;
     super::board::apply_run_waiting(state, data.run, true);
-    state.insert_vault_request(
+    cold.insert_vault_request(
         data.request,
         VaultRequestView {
             request: data.request,
@@ -113,9 +115,15 @@ where
 }
 
 /// Saves an entry's metadata and resumes the Run that asked for it.
-pub(super) fn apply_saved<S>(state: &mut S, event: &Event, data: VaultSaved) -> Result<(), String>
+pub(super) fn apply_saved<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: VaultSaved,
+) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     if state.user(&data.owner).is_none() {
         return Err("a Vault entry must belong to an existing User".to_owned());
@@ -126,7 +134,7 @@ where
     let request = match data.request {
         Some(request) => {
             let view = required(
-                state.vault_request(&request),
+                cold.vault_request(&request),
                 "a Vault save must answer a recorded request",
             )?;
             if view.saved || view.declined || view.expired || view.granted_entry.is_some() {
@@ -204,7 +212,7 @@ where
         seq: event.seq,
     });
     if let Some(request) = request {
-        if let Some(view) = optional(state.vault_request_mut(&request.request))? {
+        if let Some(view) = optional(cold.vault_request_mut(&request.request))? {
             view.saved = true;
         }
         if let Some(run) = optional(state.run_mut(&request.run))? {
@@ -221,16 +229,18 @@ where
 /// A persistent grant joins the Bot to the entry's `bots`; a one-off grant
 /// admits the entry only while the run works. Either way the request is
 /// fulfilled and the Run resumes like a save.
-pub(super) fn apply_request_granted<S>(
+pub(super) fn apply_request_granted<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: VaultRequestGranted,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let view = required(
-        state.vault_request(&data.request),
+        cold.vault_request(&data.request),
         "a Vault grant must answer a recorded request",
     )?
     .clone();
@@ -292,7 +302,7 @@ where
             .bots = bots;
     }
     let view = required(
-        state.vault_request_mut(&data.request),
+        cold.vault_request_mut(&data.request),
         "a Vault grant must answer a recorded request",
     )?;
     view.granted_entry = Some(data.entry);
@@ -306,13 +316,15 @@ where
 }
 
 /// Records the Bot's answer to a Vault tool call.
-pub(super) fn apply_answered<S>(
+pub(super) fn apply_answered<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: VaultAnswered,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let run = required(
         state.run(&data.run),
@@ -327,9 +339,7 @@ where
     }
     // A call the record asked a card for is answered only after the User
     // saved the entry; every other Vault call answers at once.
-    let waited = state
-        .vault_requests()
-        .find(|view| view.run == data.run && view.step == data.step && view.call == data.call);
+    let waited = cold.vault_request_by_call(data.run, data.step, &data.call);
     if let Some(view) = waited
         && !view.saved
         && !view.expired
@@ -348,7 +358,7 @@ where
         return Err("a Vault answer is recorded once".to_owned());
     }
     if let Some(request) = request {
-        if let Some(view) = optional(state.vault_request_mut(&request))? {
+        if let Some(view) = optional(cold.vault_request_mut(&request))? {
             view.answered = true;
         }
         if let Some(run) = optional(state.run_mut(&data.run))? {
@@ -366,16 +376,18 @@ where
 }
 
 /// Expires one unattended credential request without saving an entry.
-pub(super) fn apply_expired<S>(
+pub(super) fn apply_expired<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: CredentialExpired,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let view = required(
-        state.vault_request(&data.request),
+        cold.vault_request(&data.request),
         "an expired credential request must exist",
     )?
     .clone();
@@ -396,7 +408,7 @@ where
     )?;
     waits::transition(run, WaitTransition::ExpireCredential(data.request))?;
     required(
-        state.vault_request_mut(&data.request),
+        cold.vault_request_mut(&data.request),
         "an expired credential request must exist",
     )?
     .expired = true;
@@ -411,16 +423,18 @@ where
 /// answered when its Run next records `neha.vault.answered`. A record written
 /// before the graceful decline holds a `RunFinished(Failed)` after this event,
 /// which replays on top of the same transition.
-pub(super) fn apply_declined<S>(
+pub(super) fn apply_declined<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: VaultDeclined,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let view = required(
-        state.vault_request(&data.request),
+        cold.vault_request(&data.request),
         "a declined Vault request must exist",
     )?
     .clone();
@@ -440,7 +454,7 @@ where
         // A record whose Run already ended replays the decline idempotently.
         return Ok(());
     }
-    if let Some(view) = optional(state.vault_request_mut(&data.request))? {
+    if let Some(view) = optional(cold.vault_request_mut(&data.request))? {
         view.declined = true;
     }
     let waiting = optional(state.run(&data.run))?.is_some_and(|run| {
@@ -482,8 +496,9 @@ where
 }
 
 /// Records that a Computer may hold a Vault value.
-pub(super) fn apply_used<S: StateAccess>(
+pub(super) fn apply_used<S: StateAccess, C: ColdAccess>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: VaultUsed,
 ) -> Result<(), String> {
@@ -493,7 +508,7 @@ pub(super) fn apply_used<S: StateAccess>(
     if state.computer(&data.computer).is_none() {
         return Err("a Vault use must name an existing Computer".to_owned());
     }
-    state.insert_vault_use((data.entry, data.computer));
+    cold.insert_vault_use(data.entry, data.computer);
     // A use admitted after the entry was removed between the selection and
     // the audit is still audit for the Computer's exposure, but it must not
     // give a non-existent entry a last use. A later use of a live entry
@@ -583,56 +598,6 @@ impl State {
         StateCollections::vault_entry(self, &entry)
     }
 
-    /// Returns the credential requests the acting User still has to answer,
-    /// oldest first.
-    ///
-    /// A request ends when its run does: a stopped run's request stays in the
-    /// record but no longer waits, so no client can answer it.
-    #[must_use]
-    pub fn vault_requests_for(&self, acting: Id) -> Vec<&VaultRequestView> {
-        let mut requests: Vec<&VaultRequestView> = self
-            .vault_requests
-            .values()
-            .filter(|view| {
-                view.acting == acting
-                    && view.pending()
-                    && self
-                        .runs
-                        .get(&view.run)
-                        .is_some_and(|run| run.status == RunStatus::Waiting)
-            })
-            .collect();
-        requests.sort_by_key(|view| view.seq);
-
-        requests
-    }
-
-    /// Returns every credential request one Chat holds for one User, oldest
-    /// first.
-    ///
-    /// It includes the answered ones: a Chat keeps the Cards it showed, so a
-    /// client reads what became of each request after the answer.
-    #[must_use]
-    pub fn vault_requests_in(&self, acting: Id, chat: Id) -> Vec<&VaultRequestView> {
-        let mut requests: Vec<&VaultRequestView> = self
-            .vault_requests
-            .values()
-            .filter(|view| view.acting == acting && view.chat == chat)
-            // A request whose run ended shows only when it was answered: an
-            // unanswered one ends with its run and takes no answer.
-            .filter(|view| {
-                !view.pending()
-                    || self
-                        .runs
-                        .get(&view.run)
-                        .is_some_and(|run| run.status == RunStatus::Waiting)
-            })
-            .collect();
-        requests.sort_by_key(|view| view.seq);
-
-        requests
-    }
-
     /// Returns why one account may not answer a credential request.
     ///
     /// `vault_submit` and `vault_decline` map a refusal to the error they have
@@ -654,40 +619,6 @@ impl State {
             self.can_use_bot(request.bot, account).is_some()
         };
         (!allowed).then_some(CredentialRefusal::Unreachable)
-    }
-
-    /// Returns the credential request one run waits to resume from.
-    ///
-    /// The request is saved and its tool call not yet answered: the run is
-    /// running again, and a restart or the pump continues it from the record.
-    #[must_use]
-    pub fn vault_request_for(&self, run: Id) -> Option<&VaultRequestView> {
-        self.vault_requests
-            .values()
-            .filter(|view| view.run == run && view.saved && !view.answered && !view.declined)
-            .min_by_key(|view| view.seq)
-    }
-
-    /// Returns the saved, unanswered credential request one run waits on.
-    ///
-    /// The same request [`State::vault_request_for`] names; the resume path
-    /// reads it by this name because it continues the run, not a card.
-    #[must_use]
-    pub fn saved_vault_request(&self, run: Id) -> Option<&VaultRequestView> {
-        self.vault_request_for(run)
-    }
-
-    /// Returns the saved or expired credential request one run resumes from.
-    #[must_use]
-    pub fn resumable_vault_request(&self, run: Id) -> Option<&VaultRequestView> {
-        self.vault_requests
-            .values()
-            .filter(|view| {
-                view.run == run
-                    && !view.answered
-                    && (view.saved || view.expired || view.declined || view.granted_entry.is_some())
-            })
-            .min_by_key(|view| view.seq)
     }
 
     /// Returns the answer one Vault tool call recorded, when it has one.
@@ -731,17 +662,6 @@ impl State {
             .collect()
     }
 
-    /// Returns whether one Vault entry was delivered to one Computer before.
-    ///
-    /// The durable `neha.vault.used` events name every entry a Computer's
-    /// action carried. A value the Computer received then can appear in a later
-    /// action's output even after its entry becomes unreadable, so the runtime
-    /// asks this before deciding whether an output can be scrubbed.
-    #[must_use]
-    pub fn vault_use_seen(&self, entry: Id, computer: Id) -> bool {
-        self.vault_uses.contains(&(entry, computer))
-    }
-
     /// Returns the latest recorded use of one Vault entry.
     ///
     /// The projection keeps the `neha.vault.used` event's timestamp and the Bot
@@ -750,25 +670,6 @@ impl State {
     #[must_use]
     pub fn vault_last_use(&self, entry: Id) -> Option<(Timestamp, Id)> {
         self.vault_last_uses.get(&entry).copied()
-    }
-
-    /// Returns every Vault entry one Computer was delivered before, each once.
-    ///
-    /// A shared Computer keeps a value in its workspace after the Bot that
-    /// received it stops acting: another Bot that may not select the entry can
-    /// still read its bytes. The runtime asks for the whole Computer's uses
-    /// when it decides whether an output can be scrubbed.
-    #[must_use]
-    pub fn vault_uses_on(&self, computer: Id) -> Vec<Id> {
-        let mut entries: Vec<Id> = self
-            .vault_uses
-            .iter()
-            .filter(|(_, used_on)| *used_on == computer)
-            .map(|(entry, _)| *entry)
-            .collect();
-        entries.sort_unstable();
-
-        entries
     }
 
     /// Returns how many Vault entries one User holds.

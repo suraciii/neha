@@ -24,7 +24,7 @@ use sqlx::{Connection as _, Row as _, SqliteConnection};
 use crate::home::Home;
 use crate::identity::Identity;
 use crate::projection::{HydratedProjectionTrust, ProjectionMetadata, runtime_rebuild_refused};
-use crate::state::{GroupMemberView, State};
+use crate::state::{GroupMemberView, ReplayState, State};
 use crate::store::Store;
 
 pub use neha::space_backend::{DepartureImpact, OfflineDirectory, SpaceBackend, SpaceBackendError};
@@ -505,7 +505,7 @@ impl SpaceBackend for SqliteSpaceBackend {
             let store = Store::open_with_space(&home, Some(&space_id.to_string()))
                 .await
                 .map_err(crate::space_backend::store)?;
-            let mut state = State::default();
+            let mut state = ReplayState::default();
             store
                 .replay(&mut state)
                 .await
@@ -651,7 +651,7 @@ impl SpaceBackend for SqliteSpaceBackend {
                     // Local SQLite Spaces from before schema 56 still upgrade
                     // through the seq0 replay path; PostgreSQL uses
                     // PgSpaceBackend and never reaches this branch.
-                    let mut state = State::default();
+                    let mut state = ReplayState::default();
                     store
                         .replay(&mut state)
                         .await

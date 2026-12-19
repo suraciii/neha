@@ -20,11 +20,9 @@ use neha::time::Timestamp;
 
 use crate::projection::{ProjectionBase, ProjectionMutation, ProjectionPlanner};
 use crate::state::{
-    Change, CompactionView, OverlayState, ReadSet, RunView, State, StateDelta, ThreadView,
-    WakeupState, apply_event,
+    Change, ColdDelta, ColdSnapshot, ColdStore, CompactionView, OverlayState, ReadSet, RunView,
+    State, StateDelta, ThreadView, WakeupState, apply_event,
 };
-#[cfg(test)]
-use crate::store::Projection;
 use crate::store::preload::PreloadBatch;
 
 /// Compact routing facts for a Run whose terminal state may be evicted from
@@ -105,6 +103,7 @@ pub struct CommitPlan {
     expected_seq: Seq,
     events: Arc<[Event]>,
     state_delta: StateDelta,
+    cold_delta: ColdDelta,
     projection_mutations: Vec<ProjectionMutation>,
     wakeup: Option<WakeupState>,
     wakeup_affected: bool,
@@ -186,7 +185,29 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, false, None)
+        Self::build_inner(base, expected_seq, events, wakeup, now, false, None, None)
+    }
+
+    /// Validates a contiguous batch over a complete Hot State and an optional
+    /// cold snapshot instead of a projection preload batch.
+    pub fn build_with_snapshot(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+        snapshot: Option<ColdSnapshot>,
+    ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            false,
+            None,
+            snapshot,
+        )
     }
 
     /// Validates a replay batch after unknown presentation records were
@@ -200,7 +221,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, None)
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, None, None)
     }
 
     /// Validates a replay batch over a cold-evicted Hot `State`, using one
@@ -214,7 +235,29 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload)
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload, None)
+    }
+
+    /// Validates a replay batch over a complete Hot State and an optional cold
+    /// snapshot.
+    pub fn build_replay_with_snapshot(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+        snapshot: Option<ColdSnapshot>,
+    ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            true,
+            None,
+            snapshot,
+        )
     }
 
     /// Validates a contiguous batch over a State that may not carry every
@@ -233,7 +276,16 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, false, preload)
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            false,
+            preload,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -245,6 +297,7 @@ impl CommitPlan {
         now: Timestamp,
         replay: bool,
         preload: Option<PreloadBatch>,
+        snapshot: Option<ColdSnapshot>,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
@@ -297,6 +350,19 @@ impl CommitPlan {
             }
             None => (ReadSet::all(), None),
         };
+        let cold_snapshot = match preloaded.as_ref() {
+            Some(batch) => Some(batch.cold.clone()),
+            None => snapshot,
+        };
+        if preloaded.is_none()
+            && let Some(snapshot) = &cold_snapshot
+            && snapshot.watermark != expected_seq
+        {
+            return Err(CommitPlanError::StalePreload {
+                expected: expected_seq,
+                preloaded: snapshot.watermark,
+            });
+        }
         let mut overlay = OverlayState::new(base, read_set);
         if let Some(batch) = preloaded.as_ref() {
             overlay.use_preloaded_files(&batch.files);
@@ -307,8 +373,6 @@ impl CommitPlan {
             overlay.use_preloaded_page_acls(&batch.page_acls);
             overlay.use_preloaded_tasks(&batch.tasks);
             overlay.use_preloaded_approvals(&batch.approvals);
-            overlay.use_preloaded_memories(&batch.memories);
-            overlay.use_preloaded_vault_requests(&batch.vault_requests);
             overlay.use_preloaded_runs(&batch.runs);
             overlay.use_preloaded_questions(&batch.questions);
             overlay.use_preloaded_standing_firings(&batch.standing_firings);
@@ -317,6 +381,14 @@ impl CommitPlan {
             overlay.use_preloaded_run_ids(&batch.run_ids);
             overlay.use_preloaded_active_run_ids(&batch.active_run_ids);
         }
+        let read_set = preloaded
+            .as_ref()
+            .map(|batch| batch.read_set.clone())
+            .unwrap_or_else(ReadSet::all);
+        let mut cold = match cold_snapshot {
+            Some(snapshot) => ColdStore::from_snapshot(snapshot, read_set),
+            None => ColdStore::complete(),
+        };
         let mutates_wakeup = events
             .iter()
             .any(|event| WakeupState::affects_event(event.kind));
@@ -325,14 +397,16 @@ impl CommitPlan {
             .any(|event| crate::state::wakeup::event_affects_wakeup(event.kind));
         let mut next_wakeup = mutates_wakeup.then(|| wakeup.clone());
         for event in &events {
-            apply_event(&mut overlay, event).map_err(|message| CommitPlanError::Event {
-                kind: event.kind,
-                seq: event.seq,
-                message,
+            apply_event(&mut overlay, &mut cold, event).map_err(|message| {
+                CommitPlanError::Event {
+                    kind: event.kind,
+                    seq: event.seq,
+                    message,
+                }
             })?;
             if let Some(next_wakeup) = next_wakeup.as_mut() {
                 next_wakeup
-                    .apply_event(event, &overlay)
+                    .apply_event(event, &overlay, &cold)
                     .map_err(|message| CommitPlanError::Wakeup {
                         kind: event.kind,
                         seq: event.seq,
@@ -354,7 +428,16 @@ impl CommitPlan {
         let used_bot_workspace_dirs = persist_used_bot_workspace_dirs
             .then(|| crate::state::StateCollections::used_bot_workspace_dirs(&overlay));
         let state_delta = overlay.into_delta();
-        let routing_meta = capture_routing_meta(base, preloaded.as_ref(), &state_delta, &events);
+        let cold_base = cold.base_arc();
+        let cold_delta = cold.into_delta();
+        let routing_meta = capture_routing_meta(
+            base,
+            preloaded.as_ref(),
+            Some(&cold_base),
+            &state_delta,
+            &cold_delta,
+            &events,
+        );
         let run_scopes = crate::projection::run_scopes(&base.chats, &events).map_err(|error| {
             CommitPlanError::Projection {
                 message: error.to_string(),
@@ -364,11 +447,16 @@ impl CommitPlan {
             state: base,
             preload: preloaded.as_ref(),
         };
-        let mut projection_mutations =
-            ProjectionPlanner::mutations(&projection_base, &state_delta, &events, &run_scopes)
-                .map_err(|error| CommitPlanError::Projection {
-                    message: error.to_string(),
-                })?;
+        let mut projection_mutations = ProjectionPlanner::mutations(
+            &projection_base,
+            &state_delta,
+            &cold_delta,
+            &events,
+            &run_scopes,
+        )
+        .map_err(|error| CommitPlanError::Projection {
+            message: error.to_string(),
+        })?;
         if expected_seq == Seq::ZERO
             && !projection_mutations
                 .iter()
@@ -386,6 +474,7 @@ impl CommitPlan {
             expected_seq,
             events: events.into(),
             state_delta,
+            cold_delta,
             projection_mutations,
             wakeup: next_wakeup,
             wakeup_affected,
@@ -411,6 +500,11 @@ impl CommitPlan {
     #[cfg(any(test, feature = "test-support"))]
     pub const fn state_delta(&self) -> &StateDelta {
         &self.state_delta
+    }
+
+    /// Returns the coalesced cold writes computed during validation.
+    pub const fn cold_delta(&self) -> &ColdDelta {
+        &self.cold_delta
     }
 
     /// Returns the coalesced canonical SQL writes for this batch.
@@ -467,7 +561,9 @@ impl CommitPlan {
 fn capture_routing_meta(
     base: &State,
     preload: Option<&PreloadBatch>,
+    cold_base: Option<&ColdSnapshot>,
     delta: &StateDelta,
+    cold_delta: &ColdDelta,
     events: &[Event],
 ) -> Option<Arc<CommitRoutingMeta>> {
     let mut meta = CommitRoutingMeta::default();
@@ -568,7 +664,7 @@ fn capture_routing_meta(
             }
         }
     }
-    for (id, change) in &delta.vault_requests.changes {
+    for (id, change) in &cold_delta.vault_requests.changes {
         match change {
             Change::Upsert(touch) => {
                 meta.vault_requests.insert(
@@ -580,11 +676,7 @@ fn capture_routing_meta(
                 );
             }
             Change::Delete { .. } => {
-                if let Some(request) = base
-                    .vault_requests
-                    .get(id)
-                    .or_else(|| preload.and_then(|batch| batch.vault_requests.get(id)))
-                {
+                if let Some(request) = cold_base.and_then(|cold| cold.vault_requests.get(id)) {
                     meta.vault_requests.insert(
                         *id,
                         VaultRequestRoutingMeta {
@@ -726,10 +818,7 @@ fn capture_routing_meta(
             .and_then(serde_json::Value::as_str)
             .and_then(|value| value.parse::<Id>().ok())
             && !meta.vault_requests.contains_key(&request_id)
-            && let Some(request) = base
-                .vault_requests
-                .get(&request_id)
-                .or_else(|| preload.and_then(|batch| batch.vault_requests.get(&request_id)))
+            && let Some(request) = cold_base.and_then(|cold| cold.vault_requests.get(&request_id))
         {
             meta.vault_requests.insert(
                 request_id,
@@ -877,7 +966,7 @@ mod tests {
     #[test]
     fn empty_and_non_contiguous_batches_leave_the_inputs_unchanged() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         assert_eq!(
             CommitPlan::build(
                 &base,
@@ -917,13 +1006,16 @@ mod tests {
             })
         );
         assert_eq!(base, State::default());
-        assert_eq!(wakeup, WakeupState::from_state(&base).unwrap());
+        assert_eq!(
+            wakeup,
+            WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap()
+        );
     }
 
     #[test]
     fn a_rejected_prefix_discards_the_overlay_and_wakeup_clone() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
         let error = CommitPlan::build(
             &base,
@@ -942,13 +1034,16 @@ mod tests {
             }
         );
         assert_eq!(base, State::default());
-        assert_eq!(wakeup, WakeupState::from_state(&base).unwrap());
+        assert_eq!(
+            wakeup,
+            WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap()
+        );
     }
 
     #[test]
     fn apply_matches_direct_reduction_and_swaps_the_small_cache() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
         let invitation = event(
             EventKind::InvitationChanged,
@@ -971,13 +1066,16 @@ mod tests {
         plan.apply(Seq::ZERO, &mut applied, &mut applied_wakeup)
             .unwrap();
         assert_eq!(applied, direct);
-        assert_eq!(applied_wakeup, WakeupState::from_state(&direct).unwrap());
+        assert_eq!(
+            applied_wakeup,
+            WakeupState::from_state(&direct, &crate::state::ColdStore::complete()).unwrap()
+        );
     }
 
     #[test]
     fn apply_rejects_an_advanced_or_lagging_base_without_mutating_it() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
         for (current, expected) in [
             (Seq::from_i64(1).unwrap(), Seq::ZERO),
@@ -1008,7 +1106,7 @@ mod tests {
     #[test]
     fn build_rejects_duplicate_entity_ids_before_sql() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let author = Id::new();
         let server = Id::new();
         let events: Vec<_> = ["first", "second"]
@@ -1049,7 +1147,7 @@ mod tests {
     #[test]
     fn a_stale_snapshot_cannot_be_reused_after_the_base_catches_up() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
         // The reader observed cursor 6 while the request expected 5.
         let batch = PreloadBatch::stale(at(6), ReadSet::default());
@@ -1076,7 +1174,7 @@ mod tests {
     #[test]
     fn replay_build_allows_presentation_gaps_but_requires_increasing_sequences() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
         let other = Id::new();
         let plan = CommitPlan::build_replay(
@@ -1331,7 +1429,7 @@ mod tests {
     #[test]
     fn a_stale_preload_batch_is_refused_before_the_reducer_runs() {
         let base = State::default();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
         let batch = PreloadBatch::new(
             at(6),
@@ -1383,7 +1481,7 @@ mod tests {
             ],
         );
         let reply = message(owner, group, None, Some(root), 4);
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
 
         CommitPlan::build(
             &base,
@@ -1441,7 +1539,7 @@ mod tests {
             ],
         );
         let carried = message(owner, chat, Some(file), None, 5);
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let draft = EventDraft::new(
             EventKind::MessageAdded,
             Author::User(owner),
@@ -1523,7 +1621,7 @@ mod tests {
                 },
             );
         }
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let carried = message(Id::new(), chat_b, Some(file), None, 3);
         let draft = EventDraft::new(
             EventKind::MessageAdded,
@@ -1591,7 +1689,7 @@ mod tests {
                 file_added(member, file, chat, 6),
             ],
         );
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let removed = event(
             EventKind::UserRemoved,
             Author::User(member),
@@ -1694,7 +1792,7 @@ mod tests {
         );
 
         // The complete Hot path reaches the Runs through the resident history.
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let complete_plan = CommitPlan::build(
             &base,
             expected,
@@ -1726,7 +1824,8 @@ mod tests {
         )
         .with_run_ids([(scope.clone(), BTreeSet::from([removed_run]))])
         .with_active_run_ids([(scope, BTreeSet::new())]);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
             &partial,
             expected,
@@ -1809,7 +1908,7 @@ mod tests {
         let run_ids = [(scope.clone(), BTreeSet::from([removed_run]))];
         let active_run_ids: [(RunScope, BTreeSet<Id>); 0] = [];
 
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let complete_plan = CommitPlan::build(
             &base,
             expected,
@@ -1822,7 +1921,8 @@ mod tests {
         let mut partial = base.clone();
         partial.runs.retain(|run, _| *run != removed_run);
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
             &partial,
             expected,
@@ -1889,7 +1989,7 @@ mod tests {
         };
         let run_ids = [(scope.clone(), BTreeSet::from([run]))];
         let active_run_ids = [(scope, BTreeSet::from([run]))];
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let error = CommitPlan::build(
             &base,
             expected,
@@ -1909,7 +2009,8 @@ mod tests {
         let mut partial = base.clone();
         partial.runs.clear();
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let error = CommitPlan::build_with_preload(
             &partial,
             expected,
@@ -1970,7 +2071,8 @@ mod tests {
         let mut partial = base.clone();
         partial.runs.clear();
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let error = CommitPlan::build_with_preload(
             &partial,
             expected,
@@ -2044,7 +2146,8 @@ mod tests {
         let mut partial = base.clone();
         partial.runs.clear();
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let error = CommitPlan::build_with_preload(
             &partial,
             expected,
@@ -2087,7 +2190,7 @@ mod tests {
         );
         let draft = draft_of(&event);
         let batch = cascade_batch(&base, expected, &draft, &[], &[]);
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let error = CommitPlan::build_with_preload(
             &base,
             expected,
@@ -2161,7 +2264,7 @@ mod tests {
             bot: second_bot,
             chats: vec![second_chat],
         };
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let complete_plan = CommitPlan::build(
             &base,
             expected,
@@ -2195,7 +2298,8 @@ mod tests {
             (first_scope, BTreeSet::new()),
             (second_scope, BTreeSet::new()),
         ]);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
             &partial,
             expected,
@@ -2292,7 +2396,7 @@ mod tests {
             ),
         ];
         let drafts = events.iter().map(draft_of).collect::<Vec<_>>();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let complete_plan = CommitPlan::build(
             &base,
             expected,
@@ -2335,7 +2439,8 @@ mod tests {
             (first_scope, BTreeSet::new()),
             (second_scope, BTreeSet::new()),
         ]);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
             &partial,
             expected,
@@ -2427,7 +2532,7 @@ mod tests {
         let run_ids = [(scope.clone(), BTreeSet::from([foreign_run]))];
         let active_run_ids = [(scope, BTreeSet::new())];
 
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let complete_plan = CommitPlan::build(
             &base,
             expected,
@@ -2439,7 +2544,8 @@ mod tests {
         let mut partial = base.clone();
         partial.runs.retain(|run, _| *run != foreign_run);
         let batch = cascade_batch(&partial, expected, &draft, &run_ids, &active_run_ids);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
             &partial,
             expected,
@@ -2512,7 +2618,7 @@ mod tests {
             ),
         ];
         let drafts = events.iter().map(draft_of).collect::<Vec<_>>();
-        let wakeup = WakeupState::from_state(&base).unwrap();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let complete_plan = CommitPlan::build(
             &base,
             expected,
@@ -2550,7 +2656,8 @@ mod tests {
         ])
         // The projection named the Run as active when the batch began.
         .with_active_run_ids([(bot_scope, BTreeSet::from([run]))]);
-        let partial_wakeup = WakeupState::from_state(&partial).unwrap();
+        let partial_wakeup =
+            WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
             &partial,
             expected,

@@ -13,7 +13,6 @@ use neha_record::state::{BotView, ChatView, State, UserView};
 use serde_json::json;
 use tempfile::tempdir;
 
-use crate::store::Projection;
 use crate::store::*;
 use crate::store::{ContinuationWrite, Store, StoreError, VaultValueWrite};
 
@@ -1750,7 +1749,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
     assert_eq!(hydrated.run_activity.get(&active_run), Some(&t2));
     assert!(!hydrated.page_acls.contains_key(&page));
 
-    let mut replayed = State::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     record.replay(&mut replayed).await.unwrap();
     neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
 }
@@ -1962,7 +1961,7 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
     drop(projected);
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
-    let mut replayed = State::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     record.replay(&mut replayed).await.unwrap();
     neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
     assert_eq!(
@@ -2322,7 +2321,7 @@ async fn long_run_persists_run_actions_and_hydrates_active_screenshot_generation
     drop(projected);
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
-    let mut replayed = State::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     record.replay(&mut replayed).await.unwrap();
     neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
     assert_eq!(hydrated.runs[&run].actions.len(), 100);

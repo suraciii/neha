@@ -38,7 +38,7 @@ use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
 use neha_record::ownership::OwnershipGuard;
 #[cfg(test)]
 use neha_record::state::wakeup::event_affects_wakeup;
-use neha_record::state::{State, WakeupState};
+use neha_record::state::{ReplayState, State, WakeupState};
 use neha_record::store::PruneEventsReport;
 
 use super::archive::WorkspaceArchiveRow;
@@ -3845,7 +3845,7 @@ async fn initialize_metadata(
 /// Loads a leased Space projection with startup's strict physical-continuity
 /// proof by replaying committed events from sequence zero.
 #[cfg(any(test, feature = "test-support"))]
-pub async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(State, Seq), SqlError> {
+pub async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(ReplayState, Seq), SqlError> {
     let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
     let last = auxiliary::read_last_seq(&mut tx.exec()).await?;
     let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
@@ -3869,7 +3869,7 @@ pub async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(State, Seq)
         shape.try_get("min_seq")?,
         shape.try_get("max_seq")?,
     )?;
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let mut cursor = Seq::ZERO;
     while cursor < last {
         let page = reads::read_raw_events_from(&mut tx.exec(), cursor, PAGE_SIZE).await?;
@@ -3899,7 +3899,7 @@ pub async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(State, Seq)
 pub async fn read_projection_with_cursor(
     pool: &PgPool,
     space_id: Id,
-) -> Result<(State, Seq), SqlError> {
+) -> Result<(ReplayState, Seq), SqlError> {
     let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
     let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
     if floor_seq > Seq::ZERO {
@@ -3908,7 +3908,7 @@ pub async fn read_projection_with_cursor(
             floor_seq.as_i64()
         )));
     }
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let mut cursor = Seq::ZERO;
     loop {
         let page = reads::read_events_from(&mut tx.exec(), cursor, PAGE_SIZE).await?;
@@ -4043,7 +4043,7 @@ pub async fn verify_database(
 }
 
 /// Reads a cold Space projection without taking its writer lease.
-pub async fn read_projection(pool: &PgPool, space_id: Id) -> Result<State, SqlError> {
+pub async fn read_projection(pool: &PgPool, space_id: Id) -> Result<ReplayState, SqlError> {
     read_projection_with_cursor(pool, space_id)
         .await
         .map(|(state, _)| state)

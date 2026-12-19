@@ -1400,7 +1400,8 @@ pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, 
     writer::reset_projections(exec).await?;
     let last = auxiliary::read_last_seq_for_update(exec).await?;
     let mut state = State::default();
-    let mut wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
+    let mut wakeup = WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
+        .map_err(StoreError::Corrupt)?;
     let mut cursor = Seq::ZERO;
     let mut applied_seq = Seq::ZERO;
     while cursor < last {

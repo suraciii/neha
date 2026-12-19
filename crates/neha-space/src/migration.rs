@@ -40,7 +40,7 @@ use crate::schema::{
     V58_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use crate::secrets::{self, SecretsError};
-use crate::state::{State, WakeupState};
+use crate::state::{ColdSnapshot, ReplayState, State, WakeupState};
 use crate::store::{Projection, StoreError, postgres as postgres_store, sqlite};
 
 const SPACE_SOURCE_TABLES: [&str; 13] = [
@@ -204,7 +204,7 @@ pub struct SourceSpace {
     floor_seq: Seq,
     counts: BTreeMap<String, i64>,
     columns: BTreeMap<String, BTreeSet<String>>,
-    state: Option<State>,
+    state: Option<ReplayState>,
     rebuild_projections: bool,
 }
 
@@ -483,7 +483,7 @@ impl SourceSpace {
                     floor_seq.as_i64()
                 )));
             }
-            let mut state = State::default();
+            let mut state = ReplayState::default();
             let replayed = replay_sqlite(&mut connection, &mut state).await?;
             require(replayed == max_seq, || {
                 format!(
@@ -746,8 +746,9 @@ async fn projection_oracle(
     let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
     crate::schema::migrate(&mut oracle).await?;
     let mut state = State::default();
-    let mut wakeup =
-        WakeupState::from_state(&state).map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    let mut cold = ColdSnapshot::default();
+    let mut wakeup = WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     let mut cursor = Seq::ZERO;
     let mut applied_seq = Seq::ZERO;
     while cursor < last {
@@ -761,15 +762,25 @@ async fn projection_oracle(
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let plan = CommitPlan::build_replay_with_snapshot(
+            &state,
+            applied_seq,
+            events,
+            &wakeup,
+            Timestamp::now(),
+            Some(cold.clone()),
+        )
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut transaction = oracle.begin().await?;
         let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
         crate::projection::writer::write_projections(&mut exec, plan.projection_mutations())
             .await?;
         transaction.commit().await?;
+        let cold_delta = plan.cold_delta().clone();
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
+        cold_delta.apply_to(&mut cold);
+        cold.watermark = next;
         applied_seq = next;
     }
     if cursor != last {
@@ -2416,7 +2427,7 @@ async fn verify_space_in_transaction(
                 source.floor_seq.as_i64()
             )));
         }
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let replayed = replay_postgres(connection, source.id, &mut state).await?;
         require(replayed == source.max_seq, || {
             format!(
@@ -2431,7 +2442,7 @@ async fn verify_space_in_transaction(
             None => {
                 let mut source_conn =
                     open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
-                let mut replayed_source = State::default();
+                let mut replayed_source = ReplayState::default();
                 let source_seq = replay_sqlite(&mut source_conn, &mut replayed_source).await?;
                 require(source_seq == source.max_seq, || {
                     format!(
@@ -2466,7 +2477,11 @@ async fn verify_space_in_transaction(
             manifest.as_deref() == Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
             || "the rebuilt target has no supported hot-state manifest".to_owned(),
         )?;
-        crate::state::schedule::next_wakeup_at_including_overdue(&state, pg_now)
+        crate::state::schedule::next_wakeup_at_including_overdue_with_cold(
+            state.hot(),
+            state.cold(),
+            pg_now,
+        )
     } else if source.max_seq == Seq::ZERO {
         None
     } else {
@@ -3045,7 +3060,7 @@ mod tests {
             floor_seq: Seq::ZERO,
             counts: BTreeMap::new(),
             columns,
-            state: Some(State::default()),
+            state: Some(ReplayState::default()),
             rebuild_projections: false,
         }
     }

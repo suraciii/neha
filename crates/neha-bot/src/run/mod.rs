@@ -102,8 +102,8 @@ pub use prompt::{
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,
-    history_messages_for_run, memory_prompt, memory_prompt_for, model_message, prompt_for,
-    system_prompt,
+    history_messages_for_run, model_message, prompt_for, system_prompt,
+    system_prompt_with_memories,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use recovery::{

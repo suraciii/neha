@@ -2979,7 +2979,9 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
     let (mut state, mut wakeup, mut cursor, mut applied_seq) = match resume {
         Some(seq) if seq == Seq::ZERO => {
             let state = State::default();
-            let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+            let wakeup =
+                WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
+                    .map_err(SqlError::Corrupt)?;
             (state, wakeup, Seq::ZERO, Seq::ZERO)
         }
         Some(seq) if seq <= last => {
@@ -2996,14 +2998,18 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
             } else {
                 reset_projections_batched(connection).await?;
                 let state = State::default();
-                let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+                let wakeup =
+                    WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
+                        .map_err(SqlError::Corrupt)?;
                 (state, wakeup, Seq::ZERO, Seq::ZERO)
             }
         }
         _ => {
             reset_projections_batched(connection).await?;
             let state = State::default();
-            let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+            let wakeup =
+                WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
+                    .map_err(SqlError::Corrupt)?;
             (state, wakeup, Seq::ZERO, Seq::ZERO)
         }
     };

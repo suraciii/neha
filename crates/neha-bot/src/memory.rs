@@ -10,7 +10,7 @@ use neha::record::{Author, EventDraft, EventKind, MemoryAdded};
 use neha_loop::tools::MemoryCall;
 use serde_json::{Value, json};
 
-use neha_record::state::{ContainerKind, MemoryView, State, StateAccess};
+use neha_record::state::{ContainerKind, MemoryView, ReplayState, State, StateAccess};
 
 /// The bytes each kind of one Bot's memory uses, keyed by kind, computed over
 /// SQL-fetched memory rows instead of resident `State::memories`.
@@ -33,7 +33,12 @@ pub fn memory_used_json_for_entries(
 }
 
 /// The bytes each kind of one Bot's memory uses, keyed by kind.
-pub fn memory_used_json(state: &State, bot: Id, scope: MemoryScope, scope_id: Option<Id>) -> Value {
+pub fn memory_used_json(
+    state: &ReplayState,
+    bot: Id,
+    scope: MemoryScope,
+    scope_id: Option<Id>,
+) -> Value {
     let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
     memory_used_json_for_entries(state, &entries, bot, scope, scope_id)
 }
@@ -118,7 +123,7 @@ pub fn memory_remaining_json_for_entries(
 
 /// The bytes each kind of one Bot's memory has left.
 pub fn memory_remaining_json(
-    state: &State,
+    state: &ReplayState,
     bot: Id,
     scope: MemoryScope,
     scope_id: Option<Id>,
@@ -199,7 +204,7 @@ pub fn remember_output_with_entries(
 
 /// The JSON a `remember` answers with.
 pub fn remember_output(
-    state: &State,
+    state: &ReplayState,
     bot: Id,
     memory: Id,
     kind: MemoryKind,
@@ -322,7 +327,7 @@ pub fn plan_memory_with_entries(
 /// one transaction: a call that passes a limit or names an entry the acting
 /// User cannot remove changes nothing.
 pub fn plan_memory(
-    state: &State,
+    state: &ReplayState,
     bot: Id,
     acting: Id,
     chat: Id,
@@ -453,7 +458,7 @@ pub fn plan_remember_with_entries(
 /// Plans one `remember` call.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_remember(
-    state: &State,
+    state: &ReplayState,
     bot: Id,
     owner: Id,
     acting: Id,
@@ -510,7 +515,7 @@ pub fn plan_memory_save_with_entries(
 /// Plans one memory entry a client command asked to save.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_memory_save(
-    state: &State,
+    state: &ReplayState,
     bot: Id,
     owner: Id,
     acting: Id,
@@ -812,7 +817,13 @@ pub fn list_memories_output_with_entries(
 }
 
 /// The entries one request's memory tool reads.
-pub fn list_memories_output(state: &State, bot: Id, acting: Id, chat: Id, owner: Id) -> String {
+pub fn list_memories_output(
+    state: &ReplayState,
+    bot: Id,
+    acting: Id,
+    chat: Id,
+    owner: Id,
+) -> String {
     let entries: Vec<MemoryView> = state.memories_of(bot).into_iter().cloned().collect();
     list_memories_output_with_entries(state, &entries, bot, acting, chat, owner)
 }

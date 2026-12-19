@@ -2262,7 +2262,7 @@ async fn package_removal_serializes_with_rule_removal() {
             .count(),
         1
     );
-    let mut replayed = State::default();
+    let mut replayed = crate::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     assert!(replayed.rules.is_empty());
     assert!(replayed.plugins.is_empty());
@@ -2321,7 +2321,7 @@ async fn package_removal_serializes_with_rule_addition() {
             .iter()
             .all(|event| event.kind != EventKind::RuleAdded)
     );
-    let mut replayed = State::default();
+    let mut replayed = crate::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     assert!(replayed.rules.is_empty());
 }
@@ -2800,7 +2800,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
                 .collect::<Vec<_>>(),
         )
     };
-    let mut replayed = State::default();
+    let mut replayed = crate::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     assert_eq!(replayed.plugins, live_plugins);
     assert_eq!(replayed.mcps, live_mcps);

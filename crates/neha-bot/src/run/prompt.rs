@@ -135,21 +135,8 @@ impl MemoryPrompt {
     }
 }
 
-/// The memory sections that apply to one request.
-///
-/// The entries are listed in the record's order: the rules first, then the
-/// notes under a label that marks them as data. The same record and request
-/// give the same sections; an empty result means no entry applies.
-#[cfg(any(test, feature = "test-support"))]
-pub fn memory_prompt(
-    state: neha_record::state::StateRef<'_>,
-    pending: &PendingRun,
-) -> MemoryPrompt {
-    memory_prompt_for(state, pending.bot.id, pending.chat.id(), pending.acting)
-}
-
 /// The memory sections that apply to one Bot, Chat, and acting User,
-/// computed from SQL-loaded active memory rows instead of Hot `State::memories`.
+/// computed from SQL-loaded or cold-snapshot active memory rows.
 pub fn memory_prompt_for_entries(
     state: neha_record::state::StateRef<'_>,
     bot: Id,
@@ -198,22 +185,6 @@ pub fn memory_prompt_for_entries(
         rules: rules.iter().map(|entry| line(entry)).collect(),
         notes: notes.iter().map(|entry| line(entry)).collect(),
     }
-}
-
-/// The memory sections that apply to one Bot, Chat, and acting User.
-#[cfg(any(test, feature = "test-support"))]
-pub fn memory_prompt_for(
-    state: neha_record::state::StateRef<'_>,
-    bot: Id,
-    chat: Id,
-    acting: Id,
-) -> MemoryPrompt {
-    let entries: Vec<neha_record::state::MemoryView> = state
-        .read()
-        .ok()
-        .map(|state| state.active_memories_of(bot).into_iter().cloned().collect())
-        .unwrap_or_default();
-    memory_prompt_for_entries(state, bot, chat, acting, &entries)
 }
 
 /// The File and CLI skill the system prompt carries.
@@ -1005,6 +976,9 @@ pub fn prompt_for(
     )
 }
 
+/// The instruction one request's Model reads without preloaded memory rows;
+/// use [`prompt_for_with_previews_and_memories`] when entries are loaded from
+/// SQL or a cold snapshot.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn prompt_for_with_previews(
@@ -1019,11 +993,6 @@ pub fn prompt_for_with_previews(
     unavailable_mcps: &[UnavailableMcp],
     links: Option<&dyn BotLinksPort>,
 ) -> String {
-    let memories: Vec<neha_record::state::MemoryView> = state
-        .read()
-        .ok()
-        .map(|state| state.active_memories_of(bot).into_iter().cloned().collect())
-        .unwrap_or_default();
     prompt_for_with_previews_and_memories(
         state,
         bot_name,
@@ -1035,7 +1004,7 @@ pub fn prompt_for_with_previews(
         mcp_catalog,
         unavailable_mcps,
         links,
-        &memories,
+        &[],
     )
 }
 
@@ -1236,6 +1205,29 @@ pub fn prompt_for_with_previews_and_memories(
 #[cfg(any(test, feature = "test-support"))]
 pub fn system_prompt(state: neha_record::state::StateRef<'_>, pending: &PendingRun) -> String {
     system_prompt_with_skills(state, pending, "")
+}
+
+/// The instruction one request's Model reads, built from explicit active
+/// memory entries loaded from SQL or a cold replay snapshot.
+#[cfg(any(test, feature = "test-support"))]
+pub fn system_prompt_with_memories(
+    state: neha_record::state::StateRef<'_>,
+    pending: &PendingRun,
+    active_memories: &[neha_record::state::MemoryView],
+) -> String {
+    prompt_for_with_previews_and_memories(
+        state,
+        &pending.bot.name,
+        pending.bot.id,
+        pending.chat.id(),
+        pending.run,
+        pending.acting,
+        "",
+        "",
+        &[],
+        None,
+        active_memories,
+    )
 }
 
 fn handoff_prompt(state: neha_record::state::StateRef<'_>, chat: Id, source: Id) -> String {
@@ -3252,7 +3244,12 @@ mod tests {
             command: Some(Id::new()),
             data,
         };
-        neha_record::state::apply_event::<State>(state, &event).unwrap();
+        neha_record::state::apply_event::<State, neha_record::state::ColdStore>(
+            state,
+            &mut neha_record::state::ColdStore::complete(),
+            &event,
+        )
+        .unwrap();
     }
 
     /// A Space with one started Run in a Group or a Chat.

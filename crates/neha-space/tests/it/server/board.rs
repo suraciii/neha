@@ -606,7 +606,7 @@ async fn wait_for_subagents(running: &Running, chat: Id, count: usize) -> Vec<Id
                 return runs.into_iter().map(|run| run.id).collect();
             }
         }
-        let mut replayed = neha_space::State::default();
+        let mut replayed = neha_space::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -2505,7 +2505,7 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
                 return subagent;
             }
         }
-        let mut replayed = neha_space::State::default();
+        let mut replayed = neha_space::state::ReplayState::default();
         running
             .test_fields()
             .store

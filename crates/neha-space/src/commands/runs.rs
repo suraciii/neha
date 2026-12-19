@@ -40,7 +40,8 @@ pub(crate) use self::recovery::prepare_recovery_for_test as prepare_recovery;
 pub(crate) use self::recovery::resume_run;
 #[cfg(test)]
 pub(crate) use self::recovery::{
-    prepare_resume_for_test as prepare_resume, record_recovered_action,
+    prepare_resume_for_test as prepare_resume,
+    prepare_resume_replay_for_test as prepare_resume_replay, record_recovered_action,
 };
 #[cfg(feature = "test-support")]
 pub(crate) use self::runtime::pause_process_dispatch_for_test;
@@ -96,8 +97,8 @@ pub(crate) use neha_bot::run::run_access;
 pub(crate) use neha_bot::run::verify_recovered_action;
 #[cfg(test)]
 pub(crate) use neha_bot::run::{
-    browsers_offered_in, compaction_span, history_messages, memory_prompt, model_message,
-    recorded_pictures, screens_offered_in, system_prompt, unrecoverable_action_reply,
+    browsers_offered_in, compaction_span, history_messages, model_message, recorded_pictures,
+    screens_offered_in, system_prompt, system_prompt_with_memories, unrecoverable_action_reply,
 };
 
 use neha::id::Id;

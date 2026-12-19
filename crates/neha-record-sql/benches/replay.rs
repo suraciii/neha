@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use neha::event::EventClass;
 use neha::id::Id;
 use neha::record::{Author, EventKind, KIND_VERSION};
-use neha_record::state::State;
+use neha_record::state::ReplayState;
 use neha_record::store::{ProjectedStore, RecordBackend as _};
 use neha_record_sql::store::sqlite::SqliteStore;
 use serde::{Deserialize, Serialize};
@@ -699,7 +699,7 @@ async fn run_replay(events: usize) -> Result<ReplayReport, Box<dyn Error>> {
     std::fs::create_dir_all(&dir)?;
     let db_path = dir.join("neha.sqlite3");
     let store = SqliteStore::open(&db_path).await?;
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let rss_before = resident_kib();
     let started = Instant::now();
     store.replay(&mut state).await?;
@@ -720,7 +720,7 @@ async fn run_replay(events: usize) -> Result<ReplayReport, Box<dyn Error>> {
     // touched, so it shows the cost without database reads from disk. It does
     // not measure a cold start: the page cache is warm from seeding.
     drop(state);
-    let mut second = State::default();
+    let mut second = ReplayState::default();
     let started = Instant::now();
     store.replay(&mut second).await?;
     let second_millis = millis(started.elapsed());

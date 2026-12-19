@@ -213,7 +213,7 @@ pub fn plan_credential_request_with_pending(
 
 #[allow(clippy::too_many_arguments)]
 pub fn plan_credential_request(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     acting: Id,
     bot: Id,
     kind: VaultKind,

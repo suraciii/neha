@@ -15,9 +15,7 @@ use crate::store::{AppendRequest, AppendResult, ProjectedStore, SecretWrite, Vau
 #[cfg(test)]
 pub(crate) use neha_record::commit::ephemeral_vault_deletes;
 #[cfg(test)]
-pub(crate) use neha_record::commit::{
-    ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta, VaultRequestRoutingMeta,
-};
+pub(crate) use neha_record::commit::{ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta};
 #[allow(unused_imports)]
 pub(crate) use neha_record::commit::{CommitPlan, CommitPlanError, CommitRoutingMeta};
 

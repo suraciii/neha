@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use super::super::*;
 use super::test_support::*;
-use crate::store::Projection as _;
 use neha::surface::{SshAuthInput, VaultSet, VaultUpdate};
 use sqlx::Connection as _;
 
@@ -672,7 +671,6 @@ async fn a_vault_submit_saves_the_entry_for_the_request_and_resumes_the_run() {
         assert_eq!(view.bots, VaultBots::Chosen(vec![bot]));
         assert_eq!(state.runs[&run].status, crate::state::RunStatus::Running);
         assert_eq!(state.runs[&run].vault_request, Some(request));
-        assert!(state.vault_requests.is_empty());
     }
     {
         let request_view = space
@@ -1669,7 +1667,7 @@ async fn a_vault_last_use_survives_a_replay() {
 
     // A replay derives the same state from the record: the use is not a
     // record event of its own, the projection rebuilds it.
-    let mut replayed = State::default();
+    let mut replayed = crate::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
 
     assert_eq!(replayed.vault_last_use(entry), Some(expected));
@@ -2767,7 +2765,7 @@ fn vault_resume_state(
     requested_call: &str,
     requested_index: u32,
     saved: bool,
-) -> (State, crate::state::RunView, Id) {
+) -> (crate::state::ReplayState, crate::state::RunView, Id) {
     let owner = Id::new();
     let bot = Id::new();
     let computer = Id::new();
@@ -2912,7 +2910,7 @@ fn vault_resume_state(
             10,
         ));
     }
-    let mut state = State::default();
+    let mut state = crate::state::ReplayState::default();
     for event in &events {
         state.apply(event).expect("the fabricated record applies");
     }
@@ -2924,8 +2922,8 @@ fn vault_resume_state(
 #[test]
 fn a_resume_after_a_saved_credential_request_starts_at_the_vault_call() {
     let (state, run, _request) = vault_resume_state("call-2", 1, true);
-    let (messages, _history_cursors, resume, usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
+    let (messages, _history_cursors, resume, usage) = prepare_resume_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2954,8 +2952,8 @@ fn a_credential_request_that_names_another_call_cannot_resume() {
     // name the request tool: either mismatch refuses the resume.
     for (call, index) in [("call-2", 0), ("call-1", 1)] {
         let (state, run, _request) = vault_resume_state(call, index, true);
-        let error = prepare_resume(
-            &crate::state::SharedState::from_state(state),
+        let error = prepare_resume_replay(
+            &state,
             &run,
             &McpCatalog::default(),
             &std::collections::HashMap::new(),
@@ -3084,7 +3082,7 @@ fn an_old_refused_vault_call_replays_its_failed_action() {
 #[test]
 fn a_credential_request_is_checked_against_the_vault() {
     let owner = Id::new();
-    let mut state = State::default();
+    let mut state = crate::state::ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -3099,7 +3097,7 @@ fn a_credential_request_is_checked_against_the_vault() {
 
     let bot = Id::new();
     fn request(
-        state: &State,
+        state: &crate::state::ReplayState,
         owner: Id,
         bot: Id,
         kind: VaultKind,

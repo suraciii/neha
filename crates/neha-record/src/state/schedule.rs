@@ -7,8 +7,8 @@
 use neha::record::{RunOrigin, RunStatus, StandingSchedule, StandingTrigger, parse_standing_time};
 use neha::time::{Timestamp, time_zone};
 
-use crate::state::State;
 use crate::state::waits::ExpirableWait;
+use crate::state::{ColdAccess, State};
 use crate::state::{RunView, StandingWorkView};
 
 /// A queued Standing Work Run older than 24 hours is treated as stale.
@@ -268,6 +268,28 @@ pub fn queued_stale_deadline(run: &RunView) -> Option<Timestamp> {
 
 /// Returns the earliest durable wakeup represented by one projection.
 pub fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
+    next_wakeup_at_with_pending(state, now, ExpirableWait::all_pending(state))
+}
+
+/// Returns the earliest durable wakeup represented by one projection plus a
+/// cold snapshot's pending waits.
+pub fn next_wakeup_at_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    now: Timestamp,
+) -> Option<Timestamp> {
+    next_wakeup_at_with_pending(
+        state,
+        now,
+        ExpirableWait::all_pending_with_cold(state, cold),
+    )
+}
+
+fn next_wakeup_at_with_pending(
+    state: &State,
+    now: Timestamp,
+    pending: impl IntoIterator<Item = (Timestamp, crate::state::waits::ExpirableWaitMeta)>,
+) -> Option<Timestamp> {
     let mut next = state
         .standing_work
         .values()
@@ -281,7 +303,7 @@ pub fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
             next = Some(next.map_or(stale, |current| current.min(stale)));
         }
     }
-    for (at, _) in ExpirableWait::all_pending(state) {
+    for (at, _) in pending {
         next = Some(next.map_or(at, |current| current.min(at)));
     }
     next
@@ -293,7 +315,28 @@ pub fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
 /// migration has no live scanner, so an already-stale queued Standing Run must
 /// become due immediately instead of disappearing from the wakeup table.
 pub fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
-    let mut next = next_wakeup_at(state, now);
+    next_wakeup_at_including_overdue_with_pending(state, now, next_wakeup_at(state, now))
+}
+
+/// Returns the cold-migration wakeup, including stale queued Standing Runs,
+/// consulting a cold snapshot for pending waits.
+pub fn next_wakeup_at_including_overdue_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    now: Timestamp,
+) -> Option<Timestamp> {
+    next_wakeup_at_including_overdue_with_pending(
+        state,
+        now,
+        next_wakeup_at_with_cold(state, cold, now),
+    )
+}
+
+fn next_wakeup_at_including_overdue_with_pending(
+    state: &State,
+    now: Timestamp,
+    mut next: Option<Timestamp>,
+) -> Option<Timestamp> {
     let mut overdue = false;
     for run in state.runs.values() {
         if let Some(stale) = queued_stale_deadline(run) {

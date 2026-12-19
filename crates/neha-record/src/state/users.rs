@@ -46,13 +46,15 @@ where
 /// contract survives them. The event is written only after the trusted leave
 /// orchestration has deleted the User's Bots, Vault entries, personal MCP
 /// servers, and Standing Work and revoked or deleted their Computers.
-pub(super) fn apply_removed<S>(
+pub(super) fn apply_removed<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: UserRemoved,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     let Author::User(user) = event.author else {
         return Err("a removed User must author the event".to_owned());
@@ -172,7 +174,7 @@ where
             state.remove_group_threads(board);
             state.remove_chat_runs(&board);
             state.retain_tasks(|_, task| task.group != board);
-            state.retain_vault_requests(|_, request| request.chat != board);
+            cold.retain_vault_requests(|_, request| request.chat != board);
             state.retain_notification_mutes(|(_, scope), _| {
                 *scope != (neha::record::NotificationScope::Board { board })
             });

@@ -562,13 +562,15 @@ pub(super) fn apply_board_canvas_saved<S: StateAccess>(
 }
 
 /// Applies one `neha.board.deleted` event.
-pub(super) fn apply_board_deleted<S>(
+pub(super) fn apply_board_deleted<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: BoardDeleted,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     // Legacy deletion also clears references to an already absent Board.
     if let Some(board) = state.board(&data.board).filter(|board| board.standalone) {
@@ -599,7 +601,7 @@ where
         state.retain_tasks(|_, task| task.group != data.board);
         state.retain_approvals(|approval| approval.chat != data.board);
         state.retain_questions(|_, question| question.chat != data.board);
-        state.retain_vault_requests(|_, request| request.chat != data.board);
+        cold.retain_vault_requests(|_, request| request.chat != data.board);
         state.retain_compactions(|(chat, _, _), _| *chat != data.board);
     }
     state.retain_notification_mutes(|(_, scope), _| {
@@ -722,7 +724,6 @@ fn settle_historical_run_finished<S: StateAccess>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Projection as _;
     use crate::state::tests::{a_bot, a_user, event};
     use neha::record::{EventKind, RunStatus};
     use serde_json::json;

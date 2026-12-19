@@ -2,9 +2,20 @@
 
 use super::*;
 
+/// A ReplayState over the Hot fixture, with a complete cold projection.
+fn replay_vault_state() -> (ReplayState, Id, Id, Id) {
+    let (state, owner, bot, chat) = vault_state();
+    (
+        ReplayState::from_snapshot(state, ColdSnapshot::default()),
+        owner,
+        bot,
+        chat,
+    )
+}
+
 #[test]
 fn a_vault_request_waits_and_its_save_resumes_the_run() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (mut state, owner, bot, chat) = replay_vault_state();
     let run = Id::new();
     let request = Id::new();
     queue_run(&mut state, owner, bot, chat, run, 4);
@@ -19,8 +30,8 @@ fn a_vault_request_waits_and_its_save_resumes_the_run() {
         .unwrap();
 
     let view = state
-        .vault_requests
-        .get(&request)
+        .cold()
+        .vault_request_value(&request)
         .expect("a recorded request");
     assert_eq!(view.run, run);
     assert_eq!(view.kind, VaultKind::Secret);
@@ -57,16 +68,22 @@ fn a_vault_request_waits_and_its_save_resumes_the_run() {
     let entry = state.vault_entry(request).expect("the saved entry");
     assert_eq!(entry.owner, owner);
     assert_eq!(entry.bots, VaultBots::Chosen(vec![bot]));
-    assert!(state.vault_requests[&request].saved);
+    assert!(
+        state
+            .cold()
+            .vault_request_value(&request)
+            .expect("the recorded request")
+            .saved
+    );
     assert_eq!(state.runs[&run].status, RunStatus::Running);
     assert_eq!(state.runs[&run].vault_request, Some(request));
     assert_eq!(
         state.saved_vault_request(run),
-        state.vault_requests.get(&request)
+        state.cold().vault_request_value(&request)
     );
     assert_eq!(
         state.vault_request_for(run),
-        state.vault_requests.get(&request)
+        state.cold().vault_request_value(&request)
     );
     assert_eq!(
         state.vault_requests_for(owner).len(),
@@ -98,7 +115,13 @@ fn a_vault_request_waits_and_its_save_resumes_the_run() {
         Some("Saved the Vault entry \"site-api-key\".")
     );
     assert_eq!(state.vault_answer(run, 2, "call-1"), None);
-    assert!(state.vault_requests[&request].answered);
+    assert!(
+        state
+            .cold()
+            .vault_request_value(&request)
+            .expect("the recorded request")
+            .answered
+    );
     assert_eq!(state.runs[&run].vault_request, None);
     assert_eq!(state.saved_vault_request(run), None);
     assert!(!state.is_resumable(&state.runs[&run]));
@@ -107,7 +130,7 @@ fn a_vault_request_waits_and_its_save_resumes_the_run() {
 
 #[test]
 fn a_vault_request_names_its_run_and_what_it_replaces() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (mut state, owner, bot, chat) = replay_vault_state();
     let run = Id::new();
     let other_run = Id::new();
     let request = Id::new();
@@ -139,8 +162,8 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
     );
     state.apply(&applied).unwrap();
     let view = state
-        .vault_requests
-        .get(&request)
+        .cold()
+        .vault_request_value(&request)
         .expect("the recorded request");
     assert_eq!(view.replace, None);
     assert!(view.pending());
@@ -180,7 +203,11 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
         ))
         .unwrap();
     assert_eq!(
-        state.vault_requests[&explicit].replace,
+        state
+            .cold()
+            .vault_request_value(&explicit)
+            .expect("the recorded request")
+            .replace,
         Some(existing),
         "an explicit replace names the entry"
     );
@@ -227,7 +254,7 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
             .is_err(),
         "the request names the User the run acts for"
     );
-    assert_eq!(state.vault_requests.len(), 2);
+    assert_eq!(state.cold().vault_requests_iter().count(), 2);
     assert_eq!(state.runs[&run_three].status, RunStatus::Queued);
 
     // Saving a persistent entry over the taken name without the replacement is
@@ -308,7 +335,7 @@ fn a_vault_request_names_its_run_and_what_it_replaces() {
 
 #[test]
 fn a_vault_use_is_only_recorded_for_a_known_bot_and_computer() {
-    let (mut state, owner, bot, _chat) = vault_state();
+    let (mut state, owner, bot, _chat) = replay_vault_state();
     let computer = state.bots[&bot].computer;
     let entry = Id::new();
     state
@@ -337,7 +364,7 @@ fn a_vault_use_is_only_recorded_for_a_known_bot_and_computer() {
 
 #[test]
 fn a_vault_use_keeps_the_latest_use_of_an_entry() {
-    let (mut state, owner, bot, _chat) = vault_state();
+    let (mut state, owner, bot, _chat) = replay_vault_state();
     let computer = state.bots[&bot].computer;
     let entry = Id::new();
     state
@@ -380,7 +407,7 @@ fn a_vault_use_keeps_the_latest_use_of_an_entry() {
 
 #[test]
 fn removing_a_vault_entry_clears_its_last_use() {
-    let (mut state, owner, bot, _chat) = vault_state();
+    let (mut state, owner, bot, _chat) = replay_vault_state();
     let computer = state.bots[&bot].computer;
     let entry = Id::new();
     state
@@ -420,7 +447,7 @@ fn removing_a_vault_entry_clears_its_last_use() {
 
 #[test]
 fn a_replacement_save_clears_the_replaced_entrys_last_use() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (mut state, owner, bot, chat) = replay_vault_state();
     let computer = state.bots[&bot].computer;
     let old = Id::new();
     let new = Id::new();
@@ -501,7 +528,7 @@ fn a_replacement_save_clears_the_replaced_entrys_last_use() {
 
 #[test]
 fn a_use_of_a_removed_entry_leaves_no_last_use() {
-    let (mut state, owner, bot, _chat) = vault_state();
+    let (mut state, owner, bot, _chat) = replay_vault_state();
     let computer = state.bots[&bot].computer;
     let entry = Id::new();
     state
@@ -544,7 +571,7 @@ fn a_use_of_a_removed_entry_leaves_no_last_use() {
 
 #[test]
 fn a_vault_entry_is_removed_by_its_owner_alone() {
-    let (mut state, owner, bot, _chat) = vault_state();
+    let (mut state, owner, bot, _chat) = replay_vault_state();
     let entry = Id::new();
     state
         .apply(&event(
@@ -595,7 +622,7 @@ fn a_vault_entry_is_removed_by_its_owner_alone() {
 
 #[test]
 fn a_declined_vault_request_clears_the_wait_and_answers_nothing() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (mut state, owner, bot, chat) = replay_vault_state();
     let run = Id::new();
     let request = Id::new();
     queue_run(&mut state, owner, bot, chat, run, 4);
@@ -622,8 +649,20 @@ fn a_declined_vault_request_clears_the_wait_and_answers_nothing() {
     let stranger = Id::new();
     assert!(state.apply(&declined(stranger, 6)).is_err());
     state.apply(&declined(owner, 7)).unwrap();
-    assert!(state.vault_requests[&request].declined);
-    assert!(!state.vault_requests[&request].pending());
+    assert!(
+        state
+            .cold()
+            .vault_request_value(&request)
+            .expect("the recorded request")
+            .declined
+    );
+    assert!(
+        !state
+            .cold()
+            .vault_request_value(&request)
+            .expect("the recorded request")
+            .pending()
+    );
     assert_eq!(state.vault_requests_for(owner).len(), 0);
     assert_eq!(state.runs[&run].vault_request, None);
     // A repeated decline is idempotent: a record that already ended the Run
@@ -660,7 +699,7 @@ fn a_declined_vault_request_clears_the_wait_and_answers_nothing() {
 
 #[test]
 fn a_vault_answer_needs_the_runs_bot_and_a_saved_request() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (mut state, owner, bot, chat) = replay_vault_state();
     let run = Id::new();
     let request = Id::new();
     queue_run(&mut state, owner, bot, chat, run, 4);
@@ -716,13 +755,19 @@ fn a_vault_answer_needs_the_runs_bot_and_a_saved_request() {
         .unwrap();
     state.apply(&answer(Author::Bot(bot), owner, 10)).unwrap();
     assert_eq!(state.vault_answer(run, 1, "call-1"), Some("waiting"));
-    assert!(state.vault_requests[&request].answered);
+    assert!(
+        state
+            .cold()
+            .vault_request_value(&request)
+            .expect("the recorded request")
+            .answered
+    );
     assert_eq!(state.runs[&run].vault_request, None);
 }
 
 #[test]
 fn a_vault_call_without_a_card_still_records_its_answer() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (mut state, owner, bot, chat) = replay_vault_state();
     let run = Id::new();
     queue_run(&mut state, owner, bot, chat, run, 4);
     // `list_credentials` and `delete_credential` answer without asking a card,
@@ -750,7 +795,7 @@ fn a_vault_call_without_a_card_still_records_its_answer() {
 
 #[test]
 fn a_vault_update_is_authored_by_its_owner() {
-    let (mut state, owner, _bot, _chat) = vault_state();
+    let (mut state, owner, _bot, _chat) = replay_vault_state();
     let entry = Id::new();
     state
         .apply(&event(
@@ -806,7 +851,7 @@ fn a_vault_update_is_authored_by_its_owner() {
 
 #[test]
 fn a_vault_update_changes_what_the_user_reads_and_who_may_use_it() {
-    let (mut state, owner, bot, _chat) = vault_state();
+    let (mut state, owner, bot, _chat) = replay_vault_state();
     let entry = Id::new();
     state
         .apply(&event(
