@@ -14,8 +14,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::server::SpaceServer;
-use crate::state::{RunStatus, StandingWorkView};
 use neha_bot::automation::{StandingOps, fire_command, latest_due_with};
+use neha_record::state::{RunStatus, StandingWorkView};
 
 /// A gate the hosting open provides: true once the deployment stopped opening.
 pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;

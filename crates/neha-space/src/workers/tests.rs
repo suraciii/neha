@@ -22,7 +22,7 @@ use crate::computer_link::ComputerLinks;
 use crate::screens::Screens;
 use crate::space::workers::{computer_active, snapshot, workspace_path};
 use crate::state::SharedRuntime;
-use crate::state::State;
+use neha_record::state::State;
 use neha_supervisor_client::{CreateOutcome, ResetTracking, WorkerConfig, build_http_client};
 #[test]
 fn a_drain_change_notifies_viewers_and_subscribed_clients() {
@@ -64,7 +64,7 @@ fn a_drain_change_notifies_viewers_and_subscribed_clients() {
 
 #[test]
 fn a_manager_drain_reason_never_carries_owner_amounts() {
-    let refusal = crate::billing::ComputeRefusal::OwnerLimitExceeded {
+    let refusal = neha_record::billing::ComputeRefusal::OwnerLimitExceeded {
         spent_micro_usd: 12_345_678,
         limit_micro_usd: 12_000_000,
         resets_at: neha::time::Timestamp::now(),
@@ -84,7 +84,7 @@ fn a_manager_drain_reason_never_carries_owner_amounts() {
 /// Each Hosted Compute refusal names the code a viewer reports.
 #[test]
 fn a_drain_code_names_the_hosted_compute_refusal() {
-    use crate::billing::ComputeRefusal;
+    use neha_record::billing::ComputeRefusal;
 
     let resets_at = neha::time::Timestamp::now();
     for (refusal, code) in [

@@ -75,8 +75,8 @@ pub(super) async fn trace_request(request: Request, next: Next) -> Response {
                 })
         })
         .map(str::to_owned)
-        .unwrap_or_else(crate::diagnostics::request_id);
-    let parent = crate::diagnostics::inbound_parent(request.headers());
+        .unwrap_or_else(neha_telemetry::diagnostics::request_id);
+    let parent = neha_telemetry::diagnostics::inbound_parent(request.headers());
     let span = tracing::info_span!(
         target: "neha::http",
         "http.request",
@@ -85,7 +85,7 @@ pub(super) async fn trace_request(request: Request, next: Next) -> Response {
         route = tracing::field::Empty,
         otel.kind = "server",
     );
-    crate::diagnostics::set_parent(&span, parent.clone());
+    neha_telemetry::diagnostics::set_parent(&span, parent.clone());
 
     let started = Instant::now();
     let response = next.run(request).instrument(span.clone()).await;
@@ -135,7 +135,7 @@ pub(super) async fn trace_request(request: Request, next: Next) -> Response {
             .headers_mut()
             .insert(HeaderName::from_static("x-request-id"), value);
     }
-    let traceparent = crate::diagnostics::response_traceparent(&span, &parent);
+    let traceparent = neha_telemetry::diagnostics::response_traceparent(&span, &parent);
     if let Ok(value) = HeaderValue::from_str(&traceparent) {
         response
             .headers_mut()
@@ -181,7 +181,7 @@ pub(super) async fn guard(
         .headers()
         .get(ORIGIN)
         .and_then(|value| value.to_str().ok());
-    let bearer = match crate::credentials::request_credential(request.headers()) {
+    let bearer = match neha_net::credentials::request_credential(request.headers()) {
         Ok(credential) => credential.is_some(),
         Err(_) => {
             return ApiError::new(

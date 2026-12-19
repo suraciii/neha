@@ -30,9 +30,9 @@ use super::{AcceptedSocket, Authed, SpaceServer, request_origin};
 mod subscription;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::audience::Visibility;
+pub(crate) use neha_record::audience::Visibility;
 #[cfg(test)]
-pub(crate) use crate::audience::project_event;
+pub(crate) use neha_record::audience::project_event;
 use subscription::{ForwarderEnd, HEARTBEAT, SubscriptionRequest, send_heartbeat, spawn_forwarder};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use subscription::{StreamError, catch_up};
@@ -68,7 +68,7 @@ pub(super) async fn socket(
 ) -> Response {
     use tracing::Instrument as _;
 
-    let connection_id = crate::diagnostics::request_id();
+    let connection_id = neha_telemetry::diagnostics::request_id();
     let span = tracing::info_span!(
         target: "neha::ws",
         "ws.connection",
@@ -809,7 +809,7 @@ async fn handle_socket(
                             degrade_process_event_origins(&mut result);
                         }
                         if gummy_bot_picture_projection {
-                            crate::audience::degrade_gummy_bot_pictures(&mut result);
+                            neha_record::audience::degrade_gummy_bot_pictures(&mut result);
                         }
                         if let Some(projection) = standing_work_workdays_projection {
                             project_standing_work_workdays_response(projection, &mut result);
@@ -949,7 +949,7 @@ enum StandingWorkWorkdaysProjection {
 /// capability refusal, learning another User's task type. The command handler
 /// still answers the ordinary ownership refusal for an unrelated caller.
 fn standing_work_update_replaces_workdays(
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     account: neha::id::Id,
     update: &neha::record::StandingWorkUpdate,
 ) -> bool {
@@ -1024,13 +1024,13 @@ fn project_standing_work_workdays_response(
         StandingWorkWorkdaysProjection::List => {
             if let Some(works) = result.as_array_mut() {
                 for work in works {
-                    crate::audience::degrade_standing_work_view(work);
+                    neha_record::audience::degrade_standing_work_view(work);
                 }
             }
         }
         StandingWorkWorkdaysProjection::Update => {
             if let Some(work) = result.get_mut("work") {
-                crate::audience::degrade_standing_work_view(work);
+                neha_record::audience::degrade_standing_work_view(work);
             }
         }
     }
@@ -1052,7 +1052,7 @@ fn project_vault_secure_forms_response(
             {
                 for entry in entries {
                     if let Some(schema) = entry.get_mut("schema") {
-                        crate::audience::degrade_vault_secure_forms_schema(schema);
+                        neha_record::audience::degrade_vault_secure_forms_schema(schema);
                     }
                 }
             }
@@ -1064,7 +1064,7 @@ fn project_vault_secure_forms_response(
                     if let Some(object) = request.as_object_mut() {
                         object.remove("ephemeral_only");
                         if let Some(schema) = object.get_mut("schema") {
-                            crate::audience::degrade_vault_secure_forms_schema(schema);
+                            neha_record::audience::degrade_vault_secure_forms_schema(schema);
                         }
                     }
                 }
@@ -1082,7 +1082,7 @@ fn project_vault_secure_forms_response(
                     {
                         request.remove("ephemeral_only");
                         if let Some(schema) = request.get_mut("schema") {
-                            crate::audience::degrade_vault_secure_forms_schema(schema);
+                            neha_record::audience::degrade_vault_secure_forms_schema(schema);
                         }
                     }
                 }
@@ -1129,7 +1129,7 @@ fn degrade_process_event_origins(value: &mut serde_json::Value) {
 /// something changed. A machine-wide change (`acting` is `None`, such as a
 /// reset or a drain) still reaches every User of a Bot on that Computer.
 fn background_change_is_readable(
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     account: neha::id::Id,
     computer: neha::id::Id,
     acting: Option<neha::id::Id>,
@@ -1267,7 +1267,7 @@ mod tests {
             "bot": {"picture": {"engine": "gummy", "material": "sea_salt"}},
             "chats": [{"bot_picture": {"engine": "gummy", "material": "amber"}}],
         });
-        crate::audience::degrade_gummy_bot_pictures(&mut result);
+        neha_record::audience::degrade_gummy_bot_pictures(&mut result);
         assert_eq!(
             result["bot"]["picture"],
             json!({"engine": "dice", "colour": "blue", "value": 1})

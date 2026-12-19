@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::authority::{owns_space, require_still_administers};
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
-use crate::state::{State, UserView};
+use neha_record::state::{State, UserView};
 
 use super::{CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned};
 
@@ -318,7 +318,7 @@ pub(super) async fn space_update(
     let appended = context
         .store
         .append(
-            crate::store::AppendRequest::new(command_id, fingerprint, vec![draft])
+            neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])
                 .with_result(result.clone())
                 .with_at(context.expiry.clock().now()),
         )

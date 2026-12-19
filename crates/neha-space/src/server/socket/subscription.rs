@@ -1,7 +1,7 @@
 //! Client event subscriptions, heartbeat frames, and cursor catch-up.
 //!
 //! Audience resolution and the per-viewer projection live in
-//! [`crate::audience`]; this module owns the record page, the cursor,
+//! [`neha_record::audience`]; this module owns the record page, the cursor,
 //! and the two-phase routing read that feeds them.
 
 use std::collections::HashSet;
@@ -16,11 +16,11 @@ use rand::RngExt as _;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::audience::{
+use neha_record::audience::{
     self, AudienceContext, HotPresence, RoutingAuthority, Visibility, project_for_viewer,
 };
-use crate::state::SharedState;
-use crate::store::StoreReader;
+use neha_record::state::SharedState;
+use neha_record_sql::store::StoreReader;
 
 use super::super::fanout::{LiveEvent, SubscriptionQueue};
 use super::{SpaceServer, send};
@@ -528,7 +528,7 @@ fn recovery(
 }
 
 async fn record_last_seq(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
 ) -> Result<neha::seq::Seq, StreamError> {
     store.last_seq().await.map_err(|error| {
         crate::metrics::install().store_error("subscription_read");
@@ -738,7 +738,7 @@ async fn recover_at(
 }
 
 async fn start_subscription(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     context: &CatchUp<'_>,
     revocations: &mut broadcast::Receiver<Id>,
     cursor: Option<neha::seq::Seq>,
@@ -777,7 +777,7 @@ async fn start_subscription(
 }
 
 async fn recover_subscription(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     context: &CatchUp<'_>,
     revocations: &mut broadcast::Receiver<Id>,
     cursor: neha::seq::Seq,
@@ -919,7 +919,7 @@ async fn catch_up_checked(
                     .events_from(cursor, page_size)
                     .await
                     .map_err(|error| match error {
-                        crate::store::StoreError::CursorExpired { floor_seq, .. } => {
+                        neha_record_sql::store::StoreError::CursorExpired { floor_seq, .. } => {
                             StreamError::CursorExpired(floor_seq)
                         }
                         error => {
@@ -1145,15 +1145,15 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::audience::{AudienceContext, Visibility, project_for_viewer};
     use crate::commit::CommitRoutingMeta;
     use crate::server::fanout::{ConnectionId, FanoutRouter, LiveEvent, publish_with_routing};
-    use crate::state::{
+    use neha_record::audience::{AudienceContext, Visibility, project_for_viewer};
+    use neha_record::state::{
         ApprovalView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot, FatalHandlers,
         GroupView, Lookup, PageAcl, PageRecord, QuestionView, ReplayState, RunView, SharedState,
         State, TaskView, UserView,
     };
-    use crate::store::{
+    use neha_record_sql::store::{
         ApprovalRouting, EventPage, PageRouting, Routing, RoutingIds, RunRouting, StoreError,
         TaskRouting,
     };
@@ -1173,7 +1173,7 @@ mod tests {
     }
 
     fn full_view(
-        state: &dyn crate::audience::AudienceState,
+        state: &dyn neha_record::audience::AudienceState,
         account: Id,
         event: &Event,
     ) -> Visibility {
@@ -1185,7 +1185,7 @@ mod tests {
     }
 
     fn full_projection(
-        state: &dyn crate::audience::AudienceState,
+        state: &dyn neha_record::audience::AudienceState,
         account: Id,
         event: Event,
         capabilities: &HashSet<String>,
@@ -1427,7 +1427,7 @@ mod tests {
                 .filter(|board| {
                     board.standalone
                         && !board.archived
-                        && crate::state::HasGrants::grants(*board).can_post(account)
+                        && neha_record::state::HasGrants::grants(*board).can_post(account)
                 })
                 .map(|board| board.board)
                 .collect(),
@@ -1949,7 +1949,7 @@ mod tests {
         after_routing: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
-    impl crate::store::ReadBackend for FakeBackend {
+    impl neha_record_sql::store::ReadBackend for FakeBackend {
         fn events_from(
             &self,
             cursor: Seq,
@@ -2040,7 +2040,7 @@ mod tests {
 
     #[tokio::test]
     async fn catch_up_page_visibility_matches_the_full_oracle_for_every_kind() {
-        use crate::state::{ColdAccess as _, MessageView};
+        use neha_record::state::{ColdAccess as _, MessageView};
 
         assert_eq!(every_event_kind(), EventKind::ALL);
 
@@ -2077,7 +2077,7 @@ mod tests {
             app_context: Vec::new(),
         });
         let routing = fixture_routing(&fixture);
-        let state = crate::state::SharedState::from_state(fixture.state.hot().clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         let accounts = [
             fixture.owner,
             fixture.admin,
@@ -2783,7 +2783,7 @@ mod tests {
 
     #[test]
     fn a_queued_page_event_is_rechecked_against_the_hot_acl_at_dequeue() {
-        use crate::audience::AudienceContext;
+        use neha_record::audience::AudienceContext;
         let mut fixture = fixture();
         let saved = event(
             EventKind::PageSaved,
@@ -2831,7 +2831,7 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn recovery_rechecks_session_before_any_snapshot() {
-        use crate::store::AppendRequest;
+        use neha_record_sql::store::AppendRequest;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
@@ -2907,8 +2907,8 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn overflow_recovery_drains_stale_items_before_one_record_recovery() {
-        use crate::store::AppendRequest;
         use neha::record::EventDraft;
+        use neha_record_sql::store::AppendRequest;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
@@ -3064,7 +3064,7 @@ mod tests {
         use tokio_tungstenite::tungstenite::Message;
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-        use crate::store::AppendRequest;
+        use neha_record_sql::store::AppendRequest;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
@@ -3197,8 +3197,8 @@ mod tests {
     #[tokio::test]
     async fn private_events_for_other_user_trigger_zero_recoveries_and_deliver_later_visible_event()
     {
-        use crate::store::AppendRequest;
         use neha::record::EventDraft;
+        use neha_record_sql::store::AppendRequest;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
@@ -3320,8 +3320,8 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn catchup_work_bounds_concurrent_reads_and_releases_permit_before_send_checked() {
-        use crate::store::AppendRequest;
         use neha::record::EventDraft;
+        use neha_record_sql::store::AppendRequest;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
@@ -3423,9 +3423,9 @@ mod tests {
 
     #[tokio::test]
     async fn pruned_cursor_emits_cursor_expired_or_tail_snapshot() {
-        use crate::store::AppendRequest;
         use neha::record::{Author, EventDraft, EventKind};
         use neha::seq::Seq;
+        use neha_record_sql::store::AppendRequest;
         use serde_json::json;
 
         let directory = tempfile::tempdir().unwrap();
@@ -3584,8 +3584,8 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[tokio::test]
     async fn live_dequeue_rechecks_sql_page_acl_after_revocation_or_deletion() {
-        use crate::store::AppendRequest;
         use neha::record::{Author, EventDraft, EventKind, PageAccess};
+        use neha_record_sql::store::AppendRequest;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
@@ -3712,7 +3712,7 @@ mod tests {
         {
             let state = running.server.state.read().unwrap();
             let view = Visibility::for_events(
-                &crate::audience::AudienceContext::Live {
+                &neha_record::audience::AudienceContext::Live {
                     state: &state,
                     routing: before_revoke.as_ref(),
                 },
@@ -3753,7 +3753,7 @@ mod tests {
         {
             let state = running.server.state.read().unwrap();
             let view = Visibility::for_events(
-                &crate::audience::AudienceContext::Live {
+                &neha_record::audience::AudienceContext::Live {
                     state: &state,
                     routing: after_revoke.as_ref(),
                 },
@@ -3797,7 +3797,7 @@ mod tests {
         {
             let state = running.server.state.read().unwrap();
             let view = Visibility::for_events(
-                &crate::audience::AudienceContext::Live {
+                &neha_record::audience::AudienceContext::Live {
                     state: &state,
                     routing: after_delete.as_ref(),
                 },

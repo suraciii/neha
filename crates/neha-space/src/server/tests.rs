@@ -12,7 +12,7 @@ async fn a_demotion_between_catch_up_pages_hides_later_invitation_changes() {
 
     let directory = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(directory.path()).unwrap();
-    let store = crate::store::Store::open(&home).await.unwrap();
+    let store = neha_record_sql::store::Store::open(&home).await.unwrap();
     let user = Id::new();
     let other = Id::new();
     let invitation = || {
@@ -23,7 +23,7 @@ async fn a_demotion_between_catch_up_pages_hides_later_invitation_changes() {
         )
     };
     store
-        .append(crate::store::AppendRequest::new(
+        .append(neha_record_sql::store::AppendRequest::new(
             Id::new(),
             "seed",
             vec![
@@ -522,12 +522,12 @@ async fn a_baseline_vault_reader_never_sees_the_generation_reference() {
 
     let directory = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(directory.path()).unwrap();
-    let store = crate::store::Store::open(&home).await.unwrap();
+    let store = neha_record_sql::store::Store::open(&home).await.unwrap();
     let user = Id::new();
     let entry = Id::new();
     let generation = Id::new();
     store
-        .append(crate::store::AppendRequest::new(
+        .append(neha_record_sql::store::AppendRequest::new(
             Id::new(),
             "seed",
             vec![
@@ -1025,7 +1025,7 @@ async fn request_origin_follows_each_served_origin_and_falls_back_to_browser_ori
     let open = |root: &std::path::Path,
                 public_url: Option<&str>,
                 external_origin: Option<&str>,
-                proxy: crate::proxy::ProxyConfig| {
+                proxy: neha_net::proxy::ProxyConfig| {
         let home = crate::home::Home::open(root).unwrap();
         let mut options = super::SpaceOptions::from_env(home).expect("test options");
         options.public_url = public_url.map(str::to_owned);
@@ -1043,7 +1043,7 @@ async fn request_origin_follows_each_served_origin_and_falls_back_to_browser_ori
         local_dir.path(),
         None,
         Some("https://remote.neha.test"),
-        crate::proxy::ProxyConfig::local_for_test(),
+        neha_net::proxy::ProxyConfig::local_for_test(),
     ))
     .await
     .unwrap();
@@ -1087,7 +1087,7 @@ async fn request_origin_follows_each_served_origin_and_falls_back_to_browser_ori
         hosted_dir.path(),
         Some("https://hosted.example.com"),
         None,
-        crate::proxy::ProxyConfig::standalone_for_test(),
+        neha_net::proxy::ProxyConfig::standalone_for_test(),
     ))
     .await
     .unwrap();
@@ -1111,7 +1111,7 @@ async fn the_client_metadata_route_serves_a_stateless_document_on_a_public_https
         .expect("test options");
     options.public_url = None;
     options.external_origin = Some("https://remote.neha.test".to_owned());
-    options.proxy = crate::proxy::ProxyConfig::local_for_test();
+    options.proxy = neha_net::proxy::ProxyConfig::local_for_test();
     options.workers = crate::config::WorkerPlan::LocalOnly;
     options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
     options.delegated = None;

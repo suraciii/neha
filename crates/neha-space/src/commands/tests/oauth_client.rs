@@ -217,7 +217,7 @@ async fn an_admin_configures_a_space_servers_client_with_its_secret_atomically()
         assert!(view.send_resource);
         assert_eq!(
             view.source,
-            crate::state::McpOAuthClientSource::Space,
+            neha_record::state::McpOAuthClientSource::Space,
             "only the Space's own configuration is projected"
         );
     }

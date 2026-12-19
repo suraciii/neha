@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use crate::remote::RemoteRuntime;
-use crate::ssh::{SshPool, SshRuntime, SshTarget};
 use neha::id::Id;
 use neha_computer::{Action, ActionResult, ByteError, ComputerRuntime, LocalRuntime};
+use neha_ssh::{SshPool, SshRuntime, SshTarget};
 
 /// Returns the Local Computer working directory a Run pins when it starts.
 ///
@@ -98,14 +98,14 @@ pub(crate) enum RunRuntime {
 /// host this process cannot identify.
 ///
 /// The settings and the generation come from one
-/// [`SshPool::consistent`](crate::ssh::SshPool::consistent) snapshot: taking
+/// [`SshPool::consistent`](neha_ssh::SshPool::consistent) snapshot: taking
 /// them in two steps would let a settings change land between them and leave a
 /// runtime that believes the old settings are current. The returned generation
 /// is the one the runtime holds, for a caller that caches the runtime by
 /// generation.
 pub(crate) async fn ssh_runtime(
     pool: Arc<SshPool>,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     computer: Id,
     cwd: Option<&str>,
     timeout: std::time::Duration,
@@ -171,7 +171,7 @@ impl RunRuntime {
         match self {
             Self::Ssh(runtime) => runtime
                 .is_stale()
-                .then(|| crate::ssh::CHANGED_AFTER_START.to_owned()),
+                .then(|| neha_ssh::CHANGED_AFTER_START.to_owned()),
             Self::Managed(_) | Self::Remote(_) => None,
         }
     }

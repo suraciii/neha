@@ -38,6 +38,7 @@ mod projection_recovery;
 pub mod read;
 pub mod reads;
 pub mod rows;
+mod shared;
 pub mod sql_error;
 pub mod sqlite;
 #[cfg(test)]

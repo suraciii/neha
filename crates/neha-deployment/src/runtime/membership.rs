@@ -1832,7 +1832,7 @@ mod tests {
             2
         );
         drop(hosting);
-        neha_space::postgres::drop_test_schema(&url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }

@@ -24,7 +24,7 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-use crate::schema::SCHEMA_VERSION;
+use neha_record_sql::schema::SCHEMA_VERSION;
 
 /// The archive format identifier written into and required from the manifest.
 pub const EXPORT_FORMAT: &str = "neha-space-export/1";
@@ -623,10 +623,10 @@ pub fn validate_manifest(manifest: &ExportManifest) -> Result<(), TransferError>
         .map_err(|_| {
             TransferError::archive("manifest max_authority_kind_version is not a number")
         })?;
-    if authority > crate::projection::MAX_AUTHORITY_KIND_VERSION {
+    if authority > neha_record::projection::MAX_AUTHORITY_KIND_VERSION {
         return Err(TransferError::archive(format!(
             "manifest max_authority_kind_version {authority} is newer than this build's {}",
-            crate::projection::MAX_AUTHORITY_KIND_VERSION
+            neha_record::projection::MAX_AUTHORITY_KIND_VERSION
         )));
     }
     for directory in &manifest.meta.used_bot_workspace_dirs {
@@ -1546,9 +1546,9 @@ mod tests {
                 last_seq: 10,
                 floor_seq: 0,
                 projection_seq: 10,
-                hot_state_manifest_version: crate::projection::HOT_STATE_MANIFEST_VERSION
+                hot_state_manifest_version: neha_record::projection::HOT_STATE_MANIFEST_VERSION
                     .to_owned(),
-                max_authority_kind_version: crate::projection::MAX_AUTHORITY_KIND_VERSION
+                max_authority_kind_version: neha_record::projection::MAX_AUTHORITY_KIND_VERSION
                     .to_string(),
                 used_bot_workspace_dirs: vec!["old-bot-folder".to_owned()],
             },

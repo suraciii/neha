@@ -9,7 +9,7 @@ use super::super::fixtures::TestSpace;
 use super::test_support::{seed_board, seed_group};
 use crate::commands::landing::{apply_invitation_landing, validate_landing_target};
 use crate::seam::DELEGATED_ISSUER;
-use crate::state::HasGrants;
+use neha_record::state::HasGrants;
 
 async fn delegated_people(space: &TestSpace) -> (Id, Id, Id) {
     let inviter = space

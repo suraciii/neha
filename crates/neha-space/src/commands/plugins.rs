@@ -23,7 +23,6 @@ use neha::record::{
 use serde_json::{Value, json};
 
 use super::authority::{require_still_administers, still_administers};
-use crate::blobs::{Blobs, BlobsError};
 use crate::error::ApiError;
 use crate::home::Home;
 use crate::identity::Account;
@@ -37,7 +36,8 @@ use crate::plugins::{
     read_authorized_directory, read_installed_package, repository_subdir_source_identity,
     synthesize_mcp_plugin, url_source_identity, validate,
 };
-use crate::state::State;
+use neha_blob::blobs::{Blobs, BlobsError};
+use neha_record::state::State;
 
 use super::mcp::recorded_working_directory;
 use super::{
@@ -175,7 +175,7 @@ async fn import_legacy_package(
 /// metadata alone. A normal restart therefore downloads no Package bodies.
 pub(crate) async fn migrate_installed_packages(
     home: &Home,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     blobs: &Blobs,
 ) {
     let packages: Vec<_> = state
@@ -897,7 +897,7 @@ struct PackagePlan {
 fn plan_package(
     state: &State,
     package: &Package,
-    replaced: Option<&crate::state::PluginView>,
+    replaced: Option<&neha_record::state::PluginView>,
     published_root: &Path,
     published_data: &Path,
     mut skipped: Vec<String>,
@@ -1036,10 +1036,11 @@ fn plan_package(
             .filter(|view| view.plugin == Some(old.plugin))
             .count()
     });
-    if state.mcps.len().saturating_sub(freed) + servers.len() > crate::state::MAX_MCP_SERVERS {
+    if state.mcps.len().saturating_sub(freed) + servers.len() > neha_record::state::MAX_MCP_SERVERS
+    {
         return Err(ApiError::invalid_argument(format!(
             "a Space connects at most {} MCP servers; this package cannot be installed now",
-            crate::state::MAX_MCP_SERVERS
+            neha_record::state::MAX_MCP_SERVERS
         )));
     }
 
@@ -1850,7 +1851,10 @@ fn server_transport(server: &crate::plugins::PackageServer) -> McpTransport {
 ///
 /// A different HTTP URL or stdio launch configuration is a different server:
 /// its credential and Approval Rules must not follow the new destination.
-fn server_matches(old: &crate::state::McpServerView, new: &crate::plugins::PackageServer) -> bool {
+fn server_matches(
+    old: &neha_record::state::McpServerView,
+    new: &crate::plugins::PackageServer,
+) -> bool {
     if old.name != new.name || old.transport() != server_transport(new) {
         return false;
     }
@@ -2259,13 +2263,13 @@ struct InstallPlan {
     /// Whether the new package comes from the source the installed one did.
     align_components: bool,
     /// The package the Space holds under this name, when it holds one.
-    replaced: Option<crate::state::PluginView>,
+    replaced: Option<neha_record::state::PluginView>,
     servers: Vec<crate::plugins::PackageServer>,
     skills: Vec<crate::plugins::PackageSkill>,
     /// Collisions the install leaves alone, bounded for the record.
     skipped: Vec<String>,
-    old_servers: Vec<crate::state::McpServerView>,
-    old_skills: Vec<crate::state::SkillView>,
+    old_servers: Vec<neha_record::state::McpServerView>,
+    old_skills: Vec<neha_record::state::SkillView>,
 }
 
 /// Plans the install against the library as the projection holds it now.

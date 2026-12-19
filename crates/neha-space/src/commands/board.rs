@@ -15,7 +15,7 @@ use std::collections::HashSet;
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{BoardView, CanvasView, HasGrants, State, StateAccess, TaskView};
+use neha_record::state::{BoardView, CanvasView, HasGrants, State, StateAccess, TaskView};
 
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, json_error, read, recorded_outcome,
@@ -27,19 +27,19 @@ use super::{
 /// The Board owns the claim and its cascade; this is the command-plane entry
 /// the Bot layer calls, so no Bot module depends on the Board module directly.
 pub(crate) fn claim_cascade_drafts(
-    state: &crate::state::State,
-    chain: &crate::state::TaskChain,
-    pending_approvals: &std::collections::HashMap<Id, crate::state::ApprovalView>,
+    state: &neha_record::state::State,
+    chain: &neha_record::state::TaskChain,
+    pending_approvals: &std::collections::HashMap<Id, neha_record::state::ApprovalView>,
 ) -> Vec<EventDraft> {
     crate::board::cascade_drafts(state, chain, pending_approvals)
 }
 
 /// Builds the cascade drafts while leaving `skip` Runs running.
 pub(crate) fn claim_cascade_drafts_except(
-    state: &crate::state::State,
-    chain: &crate::state::TaskChain,
+    state: &neha_record::state::State,
+    chain: &neha_record::state::TaskChain,
     skip: &std::collections::HashSet<Id>,
-    pending_approvals: &std::collections::HashMap<Id, crate::state::ApprovalView>,
+    pending_approvals: &std::collections::HashMap<Id, neha_record::state::ApprovalView>,
 ) -> Vec<EventDraft> {
     crate::board::cascade_drafts_except(state, chain, skip, pending_approvals)
 }
@@ -56,11 +56,11 @@ pub(crate) fn claim_unreadable() -> ApiError {
 
 /// Resolves one Task's claim, or refuses the write that needs it.
 pub(crate) async fn resolve_claim(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     task: &TaskView,
-) -> Result<crate::state::TaskChain, ApiError> {
-    let chain = crate::state::task_chain::resolve(&store.reader(), state, task)
+) -> Result<neha_record::state::TaskChain, ApiError> {
+    let chain = neha_record::state::task_chain::resolve(&store.reader(), state, task)
         .await
         .map_err(store_error)?;
     if !chain.is_complete() {
@@ -102,7 +102,7 @@ pub(crate) enum DeliveryDecision {
     Settled { chat: Id },
 }
 
-fn group_read(state: &crate::state::State, group: Id, account: Id) -> Result<(), ApiError> {
+fn group_read(state: &neha_record::state::State, group: Id, account: Id) -> Result<(), ApiError> {
     if state.is_threaded_container(group) && state.reads_container(group, account) {
         Ok(())
     } else {
@@ -110,7 +110,7 @@ fn group_read(state: &crate::state::State, group: Id, account: Id) -> Result<(),
     }
 }
 
-fn group_post(state: &crate::state::State, group: Id, account: Id) -> Result<(), ApiError> {
+fn group_post(state: &neha_record::state::State, group: Id, account: Id) -> Result<(), ApiError> {
     group_read(state, group, account)?;
     if state.container_archived(group) {
         return Err(ApiError::conflict("the Board is archived"));
@@ -125,7 +125,7 @@ fn group_post(state: &crate::state::State, group: Id, account: Id) -> Result<(),
 }
 
 fn group_assignee(
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     group: Id,
     account: Id,
     assignee: Id,
@@ -141,9 +141,9 @@ fn group_assignee(
 }
 
 async fn load_task(
-    store: &crate::store::ProjectedStore,
+    store: &neha_record_sql::store::ProjectedStore,
     task: Id,
-) -> Result<crate::state::TaskView, ApiError> {
+) -> Result<neha_record::state::TaskView, ApiError> {
     store
         .reader()
         .task_by_id(task)
@@ -152,7 +152,11 @@ async fn load_task(
         .ok_or_else(|| ApiError::not_found("no such Task"))
 }
 
-fn can_manage(state: &crate::state::State, task: &crate::state::TaskView, account: Id) -> bool {
+fn can_manage(
+    state: &neha_record::state::State,
+    task: &neha_record::state::TaskView,
+    account: Id,
+) -> bool {
     task.owner == account
         || state
             .container_role(task.group, account)
@@ -164,8 +168,8 @@ fn can_manage(state: &crate::state::State, task: &crate::state::TaskView, accoun
 /// The lookup runs first so a missing Task reads as "no such Task" even for an
 /// Account that could not manage it.
 async fn load_managed_task(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     task_id: Id,
     account: &Account,
 ) -> Result<TaskView, ApiError> {
@@ -182,13 +186,13 @@ async fn load_managed_task(
     Ok(view)
 }
 
-fn task_result(task: &crate::state::TaskView) -> serde_json::Value {
+fn task_result(task: &neha_record::state::TaskView) -> serde_json::Value {
     json!(task)
 }
 
 async fn tasks_for_groups_page(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     groups: Vec<Id>,
     account: Id,
     after_task: Option<Id>,
@@ -217,8 +221,8 @@ async fn tasks_for_groups_page(
 }
 
 async fn tasks_for_groups(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     groups: Vec<Id>,
     account: Id,
 ) -> Result<Vec<TaskView>, ApiError> {
@@ -229,11 +233,11 @@ async fn tasks_for_groups(
 
 /// Lists the Tasks one Group's Board shows, after checking read access.
 async fn tasks_for_group(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     group: Id,
     account: Id,
-) -> Result<Vec<crate::state::TaskView>, ApiError> {
+) -> Result<Vec<neha_record::state::TaskView>, ApiError> {
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         group_read(&state, group, account)?;
@@ -243,8 +247,8 @@ async fn tasks_for_group(
 
 /// The capabilities a bot-side Board write needs from the Run it works.
 pub(crate) struct BoardWrite<'a> {
-    pub(crate) store: &'a crate::store::ProjectedStore,
-    pub(crate) state: crate::state::StateRef<'a>,
+    pub(crate) store: &'a neha_record_sql::store::ProjectedStore,
+    pub(crate) state: neha_record::state::StateRef<'a>,
     pub(crate) groups: &'a crate::commands::GroupLocks,
     pub(crate) runs: &'a neha_bot::run::RunQueue,
     /// Admits the write before it reads the revision it changes.
@@ -655,7 +659,7 @@ pub(super) async fn task_update(
                 .filter(|task| task.group == group)
                 .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
         }
-        if crate::state::board::forms_cycle_in_map(&group_tasks, task_id, needs) {
+        if neha_record::state::board::forms_cycle_in_map(&group_tasks, task_id, needs) {
             return Err(ApiError::invalid_argument(
                 "a Task's dependencies cannot form a cycle",
             ));
@@ -694,7 +698,7 @@ pub(super) async fn task_update(
                 .filter(|task| task.group == view.group)
                 .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
         }
-        if crate::state::board::forms_cycle_in_map(&tasks, task_id, needs) {
+        if neha_record::state::board::forms_cycle_in_map(&tasks, task_id, needs) {
             return Err(ApiError::invalid_argument(
                 "a Task's dependencies cannot form a cycle",
             ));
@@ -807,7 +811,7 @@ pub(super) async fn task_list(
     let effective_limit = limit
         .unwrap_or(neha::surface::DEFAULT_TASK_LIST_LIMIT)
         .min(neha::surface::MAX_TASK_LIST_LIMIT);
-    let scoped: Result<(Vec<Id>, Option<crate::state::BoardView>), ApiError> = {
+    let scoped: Result<(Vec<Id>, Option<neha_record::state::BoardView>), ApiError> = {
         let state = context
             .state
             .read()
@@ -1242,7 +1246,7 @@ async fn append_board_change(
         fingerprint,
     } = command;
     result["user"] = json!(account.id);
-    let mut request = crate::store::AppendRequest::new(command_id, fingerprint, drafts)
+    let mut request = neha_record_sql::store::AppendRequest::new(command_id, fingerprint, drafts)
         .with_result(result.clone());
     if let Some(at) = at {
         request = request.with_at(at);
@@ -1592,7 +1596,7 @@ async fn stop_board_and_append(
     let subagent_bots = context
         .store
         .reader()
-        .subagent_runs(crate::store::read::SubagentQuery {
+        .subagent_runs(neha_record_sql::store::read::SubagentQuery {
             chat: Some(board),
             ..Default::default()
         })
@@ -2196,8 +2200,8 @@ async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<I
 /// A Thread belongs to either a Group or a standalone Board. Both serialize
 /// claims, membership changes and sends under the same container lock.
 pub(crate) async fn schedule_container(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     groups: &crate::commands::GroupLocks,
     runs: &neha_bot::run::RunQueue,
     group: Id,
@@ -2237,8 +2241,8 @@ fn take_schedule_failure(board: Id) -> bool {
 
 /// Claims ready Tasks while the caller already holds the container lock.
 async fn schedule_container_locked(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     runs: &neha_bot::run::RunQueue,
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
@@ -2261,14 +2265,14 @@ async fn schedule_container_locked(
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
             // A Board's own Tasks never borrow an attached Group's Grants.
             let (board, standalone) = match state.container_kind(group) {
-                Some(crate::state::ContainerKind::Group) => (
+                Some(neha_record::state::ContainerKind::Group) => (
                     state.groups[&group]
                         .board_id
                         .and_then(|id| state.boards.get(&id)),
                     false,
                 ),
-                Some(crate::state::ContainerKind::Board) => (state.boards.get(&group), true),
-                Some(crate::state::ContainerKind::Chat) | None => break,
+                Some(neha_record::state::ContainerKind::Board) => (state.boards.get(&group), true),
+                Some(neha_record::state::ContainerKind::Chat) | None => break,
             };
             if board.is_some_and(|view| view.archived) {
                 break;
@@ -2542,8 +2546,8 @@ pub(crate) async fn create_from_bot(
 
 /// Returns the Tasks a Group Bot may read.
 pub(crate) async fn list_from_bot(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     group: Id,
     acting: Id,
 ) -> Result<serde_json::Value, ApiError> {
@@ -2660,8 +2664,8 @@ pub(crate) async fn settle_from_bot(
 /// projection row when Hot no longer holds it.
 async fn child_parent(
     plane: &crate::commands::plane::CommandPlane,
-    child: &crate::state::RunView,
-) -> Result<Option<crate::state::RunView>, ApiError> {
+    child: &neha_record::state::RunView,
+) -> Result<Option<neha_record::state::RunView>, ApiError> {
     let Some(parent) = child.subagent_parent else {
         return Ok(None);
     };
@@ -2692,14 +2696,14 @@ async fn child_parent(
 pub(crate) async fn delivery_decision_locked(
     plane: &crate::commands::plane::CommandPlane,
     bot: Id,
-    child: &crate::state::RunView,
+    child: &neha_record::state::RunView,
 ) -> Result<DeliveryDecision, ApiError> {
     let thread = {
         let state = plane
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if crate::state::StateAccess::container_kind(&*state, child.chat).is_none()
+        if neha_record::state::StateAccess::container_kind(&*state, child.chat).is_none()
             || state.container_archived(child.chat)
         {
             return Ok(DeliveryDecision::Wait);
@@ -2722,10 +2726,12 @@ pub(crate) async fn delivery_decision_locked(
     if !crate::board::is_bound(task.state) {
         let parent = child_parent(plane, child).await?;
         return Ok(delivery_for_orphan(
-            parent.as_ref().map(crate::state::task_chain::is_claim_run),
+            parent
+                .as_ref()
+                .map(neha_record::state::task_chain::is_claim_run),
         ));
     }
-    let chain = crate::state::task_chain::resolve(&plane.store.reader(), &plane.state, &task)
+    let chain = neha_record::state::task_chain::resolve(&plane.store.reader(), &plane.state, &task)
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
     // A delivery continues a claim the record can walk to its start: on a
@@ -2749,7 +2755,9 @@ pub(crate) async fn delivery_decision_locked(
         // its own delivery wakes it without touching the Task's binding.
         let parent = child_parent(plane, child).await?;
         return Ok(delivery_for_orphan(
-            parent.as_ref().map(crate::state::task_chain::is_claim_run),
+            parent
+                .as_ref()
+                .map(neha_record::state::task_chain::is_claim_run),
         ));
     }
     // The claim's own child must work this Task: its Thread and the User the
@@ -2810,7 +2818,7 @@ pub(crate) async fn delivery_decision_locked(
         let context = plane
             .store
             .reader()
-            .delivery_context(crate::store::read::DeliveryContextQuery {
+            .delivery_context(neha_record_sql::store::read::DeliveryContextQuery {
                 bot,
                 chat: child.chat,
                 acting: child.acting,
@@ -2866,7 +2874,7 @@ pub(crate) async fn delivery_decision_locked(
         }
         plane
             .store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 format!("board.task.budget:{}", child.id),
                 drafts,

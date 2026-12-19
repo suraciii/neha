@@ -59,7 +59,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
             .unwrap();
     }
     let run = space.queue_run_for_test(bot, chat, owner);
-    let token = crate::state::BotToken {
+    let token = neha_record::state::BotToken {
         subagent: None,
         bot,
         chat,
@@ -363,7 +363,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
         )
         .await;
     let run = space.queue_run_for_test(bot, chat, page_owner);
-    let token = crate::state::BotToken {
+    let token = neha_record::state::BotToken {
         subagent: None,
         bot,
         chat,
@@ -391,7 +391,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
         Err(error) => error,
     };
     assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
-    let mut replay = crate::state::ReplayState::default();
+    let mut replay = neha_record::state::ReplayState::default();
     for committed in space
         .plane
         .store
@@ -427,7 +427,7 @@ struct PublicPageFixture {
     owner: Id,
     member: Id,
     page: Id,
-    token: crate::state::BotToken,
+    token: neha_record::state::BotToken,
 }
 
 async fn public_page_fixture(space: &TestSpace) -> PublicPageFixture {
@@ -496,7 +496,7 @@ async fn public_page_fixture(space: &TestSpace) -> PublicPageFixture {
             .unwrap();
     }
     let run = space.queue_run_for_test(bot, chat, owner);
-    let token = crate::state::BotToken {
+    let token = neha_record::state::BotToken {
         subagent: None,
         bot,
         chat,
@@ -882,7 +882,7 @@ struct PinFixture {
     board_file: Id,
 }
 
-async fn save_page(space: &TestSpace, token: &crate::state::BotToken, title: &str) -> Id {
+async fn save_page(space: &TestSpace, token: &neha_record::state::BotToken, title: &str) -> Id {
     let saved = super::super::bot_page_save(
         space.plane.store.as_ref(),
         &space.plane.state,
@@ -901,7 +901,7 @@ async fn save_page(space: &TestSpace, token: &crate::state::BotToken, title: &st
     saved.result["page"].as_str().unwrap().parse().unwrap()
 }
 
-async fn deliver_file(space: &TestSpace, token: &crate::state::BotToken, chat: Id) -> Id {
+async fn deliver_file(space: &TestSpace, token: &neha_record::state::BotToken, chat: Id) -> Id {
     let prepared = super::super::prepare_file(
         &space.plane.state,
         &space.plane.blobs,
@@ -1038,7 +1038,7 @@ async fn pin_fixture(space: &TestSpace) -> PinFixture {
         )
         .await;
     let run = space.queue_run_for_test(bot, chat, owner);
-    let token = crate::state::BotToken {
+    let token = neha_record::state::BotToken {
         subagent: None,
         bot,
         chat,
@@ -1085,7 +1085,7 @@ async fn pin_fixture(space: &TestSpace) -> PinFixture {
     .await
     .unwrap();
     let run = space.queue_run_for_test(bot, board, owner);
-    let board_token = crate::state::BotToken {
+    let board_token = neha_record::state::BotToken {
         chat: board,
         run,
         ..token
@@ -1139,7 +1139,7 @@ async fn group_pin_fixture(space: &TestSpace) -> GroupPinFixture {
     )
     .unwrap();
     let run = space.queue_run_for_test(pins.bot, group, pins.owner);
-    let token = crate::state::BotToken {
+    let token = neha_record::state::BotToken {
         subagent: None,
         bot: pins.bot,
         chat: group,
@@ -1728,7 +1728,7 @@ async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
             .secrets
             .seal_named_secret(&secret_name, winner_token.as_bytes())
             .unwrap();
-        let secret = crate::store::SecretWrite::Upsert {
+        let secret = neha_record_sql::store::SecretWrite::Upsert {
             name: secret_name,
             ciphertext,
         };
@@ -2697,7 +2697,7 @@ async fn board_library_pages_past_a_full_batch_of_unreadable_pages() {
         .plane
         .store
         .append(
-            crate::store::AppendRequest::new(
+            neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "library-starvation:old".to_owned(),
                 vec![
@@ -2751,7 +2751,7 @@ async fn board_library_pages_past_a_full_batch_of_unreadable_pages() {
         .plane
         .store
         .append(
-            crate::store::AppendRequest::new(
+            neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "library-starvation:unreadable".to_owned(),
                 drafts,

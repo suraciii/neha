@@ -3,8 +3,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::record::{BotAccess, PageAccess, PagePublicLinkRevoked, PageTransferred};
 use neha::surface::BotSharing;
+use neha_net::proxy::ProxyConfig;
 use neha_space::config::{DatabasePlan, WorkerPlan};
-use neha_space::proxy::ProxyConfig;
 use neha_space::server::SpaceOptions;
 
 /// Starts a Space whose deployment serves public Page links.
@@ -83,7 +83,7 @@ async fn shared_bot_page_fixture() -> SharedBotPageFixture {
     let run = running
         .record_active_run_for_test(bot, page_chat, member_a_id)
         .await;
-    let bot_token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
         subagent: None,
         bot,
         chat: page_chat,
@@ -137,7 +137,7 @@ async fn shared_bot_page_fixture() -> SharedBotPageFixture {
     let url = shown["public_link"]["url"].as_str().unwrap();
     let token = url.rsplit('/').next().unwrap();
     let raw = URL_SAFE_NO_PAD.decode(token).unwrap();
-    let token_hash = neha_space::blobs::digest(&raw);
+    let token_hash = neha::blob::digest(&raw);
     assert!(
         running
             .test_fields()
@@ -238,7 +238,7 @@ async fn a_departing_members_shared_page_loses_its_public_link_before_transfer()
     let run = running
         .record_active_run_for_test(bot, chat, member_id)
         .await;
-    let bot_token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
         subagent: None,
         bot,
         chat,
@@ -291,7 +291,7 @@ async fn a_departing_members_shared_page_loses_its_public_link_before_transfer()
         .next()
         .unwrap();
     let raw = URL_SAFE_NO_PAD.decode(token).unwrap();
-    let hash = neha_space::blobs::digest(&raw);
+    let hash = neha::blob::digest(&raw);
     assert!(
         running
             .test_fields()

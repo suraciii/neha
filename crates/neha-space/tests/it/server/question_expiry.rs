@@ -711,7 +711,7 @@ async fn two_devices_answering_one_question_record_one_decision_and_replay() {
             .count(),
         1
     );
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     fixture
         .running
         .test_fields()
@@ -1172,7 +1172,7 @@ async fn an_unattended_approval_expires_without_executing_and_the_run_continues(
             .count(),
         1
     );
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     fixture
         .running
         .test_fields()
@@ -1211,7 +1211,7 @@ async fn an_unattended_question_expires_and_returns_expired_to_the_loop() {
         &fixture.recorded.lock().unwrap(),
         "expired"
     ));
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     fixture
         .running
         .test_fields()
@@ -1307,7 +1307,7 @@ async fn a_restart_before_the_deadline_still_writes_one_expiry() {
             .count(),
         1
     );
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     restarted
         .test_fields()
         .store
@@ -1768,7 +1768,7 @@ async fn a_file_answer_uses_the_same_rendering_on_first_resume_and_replay() {
         &expected
     ));
     {
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         fixture
             .running
             .test_fields()

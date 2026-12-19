@@ -3,8 +3,8 @@
 use std::fmt;
 
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
-use neha_space::postgres::PostgresError;
-use neha_space::postgres::schema::{
+use neha_record_sql::postgres::PostgresError;
+use neha_record_sql::postgres::schema::{
     CONCURRENT_INDEX_SESSION_LOCK_KEY, EVENT_DELETE_GUARD_SIGNATURES,
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, acquire_schema_session_lock,
     backfill_run_finished_at, clean_space_indexes_valid, column_exists, configured_runtime_role,
@@ -13,7 +13,7 @@ use neha_space::postgres::schema::{
     release_schema_session_lock, space_tables_present, table_exists, v56_schema_present,
     v57_schema_present, v58_schema_present,
 };
-use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
+use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPoolOptions};
 use uuid::Uuid;
@@ -545,11 +545,11 @@ async fn read_version(
 mod tests {
     use std::process::Command;
 
-    use neha_space::postgres::schema::{
+    use neha_record_sql::postgres::schema::{
         OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, SPACE_TABLES,
     };
-    use neha_space::postgres::{PostgresError, drop_test_schema};
-    use neha_space::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V56_TABLES, V58_TABLES};
+    use neha_record_sql::postgres::{PostgresError, drop_test_schema};
+    use neha_record_sql::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V56_TABLES, V58_TABLES};
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
 
@@ -799,10 +799,10 @@ mod tests {
     #[test]
     fn expand_deadlock_classifier_detects_schema_deadlocks() {
         assert!(is_pg_deadlock(&PostgresError::Schema(
-            neha_space::schema::SchemaError::Deadlock("deadlock detected".to_owned()),
+            neha_record_sql::schema::SchemaError::Deadlock("deadlock detected".to_owned()),
         )));
         assert!(!is_pg_deadlock(&PostgresError::Schema(
-            neha_space::schema::SchemaError::Database("syntax error".to_owned()),
+            neha_record_sql::schema::SchemaError::Database("syntax error".to_owned()),
         )));
         assert!(!is_pg_deadlock(&PostgresError::Config(
             "missing config".to_owned(),
@@ -1122,7 +1122,7 @@ mod tests {
             "expand kept the stale assignment function"
         );
         transaction.commit().await.unwrap();
-        neha_space::postgres::schema::ensure_concurrent_space_indexes(&mut connection)
+        neha_record_sql::postgres::schema::ensure_concurrent_space_indexes(&mut connection)
             .await
             .unwrap();
 
@@ -1899,7 +1899,7 @@ mod tests {
         // written by an N-1 v56 writer (no `finished_at`).
         let space = neha::id::Id::new();
         {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
                 .await
                 .unwrap();
             sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 10)")
@@ -1996,7 +1996,7 @@ mod tests {
         // window (leaving `finished_at = NULL`) so `--contract` delta backfill
         // catches it before advancing to 58/58.
         {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -2480,7 +2480,7 @@ mod tests {
         .await
         .unwrap();
         {
-            let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&admin, space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -2541,7 +2541,7 @@ mod tests {
             "contract must drop retired space_entities"
         );
         {
-            let mut tx = neha_space::db::ScopedPgTx::begin_read(&admin, space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
                 .await
                 .unwrap();
             let display_name: String = sqlx::query_scalar(

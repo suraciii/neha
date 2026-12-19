@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::oauth::{OAuthClient, OAuthClientChoice, OAuthTokenResponse, SignInPlan};
 use crate::secrets::{OAuthCredential, Secrets, StoredMcpCredential};
-use crate::store::{ProjectedStore, SecretWrite};
+use neha_record_sql::store::{ProjectedStore, SecretWrite};
 
 use super::{
     Account, ApiError, CommandContext, Outcome, mcp_reader_reachable, replay_owned, store_error,
@@ -356,7 +356,7 @@ pub(crate) struct SignInWrites<'a> {
     /// The record.
     pub store: &'a ProjectedStore,
     /// The in-process projection.
-    pub state: crate::state::StateRef<'a>,
+    pub state: neha_record::state::StateRef<'a>,
     /// The Vault.
     pub secrets: &'a Secrets,
     /// The command-plane locks the finished sign-in writes under.
@@ -471,10 +471,10 @@ pub(crate) async fn complete_sign_in(
                 if state.mcp_named(name).is_some() {
                     return Err("the Space already holds an MCP server under this name".to_owned());
                 }
-                if state.mcps.len() >= crate::state::MAX_MCP_SERVERS {
+                if state.mcps.len() >= neha_record::state::MAX_MCP_SERVERS {
                     return Err(format!(
                         "a Space connects at most {} MCP servers",
-                        crate::state::MAX_MCP_SERVERS
+                        neha_record::state::MAX_MCP_SERVERS
                     ));
                 }
             }
@@ -491,7 +491,7 @@ pub(crate) async fn complete_sign_in(
     // refreshed only after it is refused.
     let expires_at = response
         .expires_in
-        .map(|seconds| (crate::auth_state::unix_micros_now() / 1_000_000).saturating_add(seconds));
+        .map(|seconds| (neha::auth_state::unix_micros_now() / 1_000_000).saturating_add(seconds));
     let credential = StoredMcpCredential::OAuth(OAuthCredential {
         v: 1,
         authorization: Id::new(),
@@ -732,10 +732,10 @@ pub(super) async fn mcp_sign_in_start(
                         "the Space already holds an MCP server under this name",
                     ));
                 }
-                if state.mcps.len() >= crate::state::MAX_MCP_SERVERS {
+                if state.mcps.len() >= neha_record::state::MAX_MCP_SERVERS {
                     return Err(ApiError::invalid_argument(format!(
                         "a Space connects at most {} MCP servers",
-                        crate::state::MAX_MCP_SERVERS
+                        neha_record::state::MAX_MCP_SERVERS
                     )));
                 }
             }
@@ -991,7 +991,7 @@ pub(super) async fn sign_in_client(
     context: &CommandContext<'_>,
     server: Option<Id>,
     url: &str,
-    space: Option<&crate::state::McpOAuthClientView>,
+    space: Option<&neha_record::state::McpOAuthClientView>,
 ) -> Result<OAuthClientChoice, ApiError> {
     let deployment = context.deployment_plugins().await?;
     sign_in_client_with(
@@ -1011,7 +1011,7 @@ async fn sign_in_client_with(
     oauth_clients: &[crate::config::OAuthClientConfig],
     server: Option<Id>,
     url: &str,
-    space: Option<&crate::state::McpOAuthClientView>,
+    space: Option<&neha_record::state::McpOAuthClientView>,
     client_metadata_origin: Option<String>,
 ) -> Result<OAuthClientChoice, ApiError> {
     if let Some(space) = space {

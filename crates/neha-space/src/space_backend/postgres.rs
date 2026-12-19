@@ -18,14 +18,14 @@ use super::{
     DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow,
     DepartureStandingWorkRow,
 };
-use crate::db::{ScopedPgTx, set_space_config};
 use crate::identity::Identity;
-use crate::postgres::cluster::ClusterNode;
-use crate::postgres::existing_tables;
-use crate::projection::ProjectionMetadata;
-use crate::store::postgres::{purge, read_projection, read_raw_events_from};
-use crate::store::{ProjectedStore, ProjectedStorePostgresExt as _, Store};
 use neha::record::{EventDraft, EventKind};
+use neha_record::projection::ProjectionMetadata;
+use neha_record_sql::postgres::cluster::ClusterNode;
+use neha_record_sql::postgres::existing_tables;
+use neha_record_sql::store::postgres::{purge, read_projection, read_raw_events_from};
+use neha_record_sql::store::{ProjectedStore, ProjectedStorePostgresExt as _, Store};
+use neha_sql::db::{ScopedPgTx, set_space_config};
 
 use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError, offline_marker_seq};
 
@@ -374,12 +374,12 @@ impl PgSpaceBackend {
                 board: Id,
                 owner: Id,
                 standalone: bool,
-                members: Vec<crate::state::GroupMemberView>,
+                members: Vec<neha_record::state::GroupMemberView>,
                 everyone: Option<GroupRole>,
             }
             let mut bots: Vec<(Id, Id, BotAccess)> = Vec::new();
             let mut standing_works: Vec<(Id, Id)> = Vec::new();
-            let mut groups: Vec<(Id, Vec<crate::state::GroupMemberView>)> = Vec::new();
+            let mut groups: Vec<(Id, Vec<neha_record::state::GroupMemberView>)> = Vec::new();
             let mut boards: Vec<OwnedBoardRow> = Vec::new();
 
             {
@@ -448,7 +448,7 @@ impl PgSpaceBackend {
                         .await
                         .map_err(crate::space_backend::database)?;
                 let mut group_owners: HashMap<Id, Id> = HashMap::with_capacity(group_rows.len());
-                let mut group_members: HashMap<Id, Vec<crate::state::GroupMemberView>> =
+                let mut group_members: HashMap<Id, Vec<neha_record::state::GroupMemberView>> =
                     HashMap::with_capacity(group_rows.len());
                 for row in group_rows {
                     let Ok(group_id) = row
@@ -531,7 +531,7 @@ impl PgSpaceBackend {
                         },
                         None => None,
                     };
-                    members.push(crate::state::GroupMemberView {
+                    members.push(neha_record::state::GroupMemberView {
                         member,
                         role,
                         added_by,
@@ -553,7 +553,7 @@ impl PgSpaceBackend {
                 .map_err(crate::space_backend::database)?;
                 let mut board_meta: HashMap<Id, (Id, bool, Option<GroupRole>)> =
                     HashMap::with_capacity(board_rows.len());
-                let mut board_grants: HashMap<Id, Vec<crate::state::GroupMemberView>> =
+                let mut board_grants: HashMap<Id, Vec<neha_record::state::GroupMemberView>> =
                     HashMap::with_capacity(board_rows.len());
                 for row in board_rows {
                     let Ok(board_id) = row
@@ -656,7 +656,7 @@ impl PgSpaceBackend {
                         },
                         None => None,
                     };
-                    members.push(crate::state::GroupMemberView {
+                    members.push(neha_record::state::GroupMemberView {
                         member,
                         role,
                         added_by,
@@ -805,7 +805,7 @@ impl PgSpaceBackend {
     ) -> Result<(), SpaceBackendError> {
         if !crate::config::valid_compute_pool(compute_pool) {
             return Err(SpaceBackendError::Store(
-                crate::store::StoreError::Corrupt(format!(
+                neha_record_sql::store::StoreError::Corrupt(format!(
                     "invalid compute pool name {compute_pool:?}"
                 ))
                 .to_string(),
@@ -852,7 +852,7 @@ impl PgSpaceBackend {
             }
             if directory.roles.iter().any(|(_, role)| role.owns()) {
                 return Err(crate::space_backend::store(
-                    crate::store::StoreError::Corrupt(
+                    neha_record_sql::store::StoreError::Corrupt(
                         "the cold Space already has a different Owner".to_owned(),
                     ),
                 ));
@@ -883,7 +883,7 @@ impl PgSpaceBackend {
                 }),
             );
             opened
-                .append(crate::store::AppendRequest::new(
+                .append(neha_record_sql::store::AppendRequest::new(
                     Id::new(),
                     format!("join:{}", account.id),
                     vec![joined],
@@ -901,7 +901,7 @@ impl PgSpaceBackend {
             .bind(node.pod_id())
             .execute(&self.pool)
             .await
-            .map_err(|error| crate::store::StoreError::Database(error.to_string()));
+            .map_err(|error| neha_record_sql::store::StoreError::Database(error.to_string()));
         result
     }
 }
@@ -915,7 +915,7 @@ impl SpaceBackend for PgSpaceBackend {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&pool, space_id)
                 .await
-                .map_err(|error| crate::store::StoreError::Database(error.to_string()))
+                .map_err(|error| neha_record_sql::store::StoreError::Database(error.to_string()))
                 .map_err(crate::space_backend::store)?;
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM space_cursors WHERE space_id = $1)",
@@ -923,11 +923,11 @@ impl SpaceBackend for PgSpaceBackend {
             .bind(*space_id.as_uuid())
             .fetch_one(tx.conn_mut())
             .await
-            .map_err(|error| crate::store::StoreError::Database(error.to_string()))
+            .map_err(|error| neha_record_sql::store::StoreError::Database(error.to_string()))
             .map_err(crate::space_backend::store)?;
             tx.commit()
                 .await
-                .map_err(|error| crate::store::StoreError::Database(error.to_string()))
+                .map_err(|error| neha_record_sql::store::StoreError::Database(error.to_string()))
                 .map_err(crate::space_backend::store)?;
             Ok(exists)
         })
@@ -1074,7 +1074,7 @@ impl SpaceBackend for PgSpaceBackend {
                     .map_err(crate::space_backend::database)?;
                 if live {
                     return Err(crate::space_backend::store(
-                        crate::store::StoreError::AlreadyOwned,
+                        neha_record_sql::store::StoreError::AlreadyOwned,
                     ));
                 }
                 sqlx::query_scalar(
@@ -1098,7 +1098,7 @@ impl SpaceBackend for PgSpaceBackend {
                 .await
                 .map_err(crate::space_backend::database)?
             };
-            crate::postgres::cluster::record_worker_cleanup_in(
+            neha_record_sql::postgres::cluster::record_worker_cleanup_in(
                 tx.conn_mut(),
                 space_id,
                 u64::try_from(epoch).unwrap_or(0),
@@ -1106,7 +1106,7 @@ impl SpaceBackend for PgSpaceBackend {
             )
             .await
             .map_err(crate::space_backend::sql)?;
-            crate::store::auxiliary::invalidate_restored_credentials_in(&mut tx.exec())
+            neha_record_sql::store::auxiliary::invalidate_restored_credentials_in(&mut tx.exec())
                 .await
                 .map_err(crate::space_backend::sql)?;
             tx.commit().await.map_err(crate::space_backend::database)?;
@@ -1186,8 +1186,8 @@ mod cold_provision_pause {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projection::{HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION};
-    use crate::store::AppendRequest;
+    use neha_record::projection::{HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION};
+    use neha_record_sql::store::AppendRequest;
     use serde_json::json;
 
     struct ScopedTestQuery {
@@ -1284,7 +1284,7 @@ mod tests {
             self.admin.close().await;
             self.pool.close().await;
             if let Some((url, schema)) = self.isolated_schema {
-                crate::postgres::drop_test_schema(&url, &schema)
+                neha_record_sql::postgres::drop_test_schema(&url, &schema)
                     .await
                     .unwrap();
             }
@@ -1300,17 +1300,21 @@ mod tests {
     }
 
     async fn fixture_with_isolation(isolated: bool) -> Option<Fixture> {
-        let url = crate::postgres::test_database_url()?;
+        let url = neha_record_sql::postgres::test_database_url()?;
         let (pool, schema) = if isolated {
-            crate::postgres::test_pool(&url).await.unwrap()
+            neha_record_sql::postgres::test_pool(&url).await.unwrap()
         } else {
-            crate::postgres::test_pool_shared_space(&url).await.unwrap()
+            neha_record_sql::postgres::test_pool_shared_space(&url)
+                .await
+                .unwrap()
         };
         let isolated_schema = isolated.then(|| (url.clone(), schema.clone()));
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
+        let admin = neha_record_sql::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
-        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let control_pool = neha_record_sql::postgres::control_pool_from(&pool)
+            .await
+            .unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
         let projected = ProjectedStore::open(record.clone()).await.unwrap();
@@ -2679,15 +2683,19 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_cold_provision_uses_the_space_compute_pool() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL cold provision test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
+        let (pool, schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
             .await
             .unwrap();
-        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let admin = neha_record_sql::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let control_pool = neha_record_sql::postgres::control_pool_from(&pool)
+            .await
+            .unwrap();
         let backend = PgSpaceBackend::new((*pool).clone(), control_pool);
         let space = Id::new();
         let compute_pool = format!("pool-{}", &space.to_string()[..8]);
@@ -2745,14 +2753,16 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_cold_provision_refuses_an_invalid_compute_pool() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL invalid cold pool test: NEHA_TEST_DATABASE_URL is not set"
             );
             return;
         };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
+        let control_pool = neha_record_sql::postgres::control_pool_from(&pool)
+            .await
+            .unwrap();
         let backend = PgSpaceBackend::new((*pool).clone(), control_pool);
         for invalid in ["", "Pool_B", "-a", "a_b", &"a".repeat(33)] {
             let error = backend
@@ -2773,7 +2783,7 @@ mod tests {
             "an invalid compute pool is refused before any node is registered"
         );
         pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }

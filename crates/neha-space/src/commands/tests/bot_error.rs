@@ -59,38 +59,41 @@ fn every_bot_error_maps_to_the_command_code_and_sentence() {
 #[test]
 fn a_store_failure_keeps_the_command_surface_mapping() {
     let command = neha::id::Id::new();
-    let errors: Vec<(crate::store::StoreError, crate::store::StoreError)> = vec![
+    let errors: Vec<(
+        neha_record_sql::store::StoreError,
+        neha_record_sql::store::StoreError,
+    )> = vec![
         (
-            crate::store::StoreError::IdempotencyConflict(command),
-            crate::store::StoreError::IdempotencyConflict(command),
+            neha_record_sql::store::StoreError::IdempotencyConflict(command),
+            neha_record_sql::store::StoreError::IdempotencyConflict(command),
         ),
         (
-            crate::store::StoreError::UpgradeRequired {
+            neha_record_sql::store::StoreError::UpgradeRequired {
                 kind: "future.event".to_owned(),
             },
-            crate::store::StoreError::UpgradeRequired {
+            neha_record_sql::store::StoreError::UpgradeRequired {
                 kind: "future.event".to_owned(),
             },
         ),
         (
-            crate::store::StoreError::AlreadyOwned,
-            crate::store::StoreError::AlreadyOwned,
+            neha_record_sql::store::StoreError::AlreadyOwned,
+            neha_record_sql::store::StoreError::AlreadyOwned,
         ),
         (
-            crate::store::StoreError::FatalProjection("broken".to_owned()),
-            crate::store::StoreError::FatalProjection("broken".to_owned()),
+            neha_record_sql::store::StoreError::FatalProjection("broken".to_owned()),
+            neha_record_sql::store::StoreError::FatalProjection("broken".to_owned()),
         ),
         (
-            crate::store::StoreError::CommitUnknown("lost".to_owned()),
-            crate::store::StoreError::CommitUnknown("lost".to_owned()),
+            neha_record_sql::store::StoreError::CommitUnknown("lost".to_owned()),
+            neha_record_sql::store::StoreError::CommitUnknown("lost".to_owned()),
         ),
         (
-            crate::store::StoreError::Closed,
-            crate::store::StoreError::Closed,
+            neha_record_sql::store::StoreError::Closed,
+            neha_record_sql::store::StoreError::Closed,
         ),
         (
-            crate::store::StoreError::Database("down".to_owned()),
-            crate::store::StoreError::Database("down".to_owned()),
+            neha_record_sql::store::StoreError::Database("down".to_owned()),
+            neha_record_sql::store::StoreError::Database("down".to_owned()),
         ),
     ];
     for (expected_error, actual_error) in errors {

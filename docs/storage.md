@@ -372,7 +372,7 @@ Set `NEHA_TEST_DATABASE_URL` to a PostgreSQL 17 database. Without it, the Postgr
 
 ```bash
 export NEHA_TEST_DATABASE_URL=postgres://postgres:neha@127.0.0.1:54322/postgres
-cargo test --locked -p neha-space --all-features store::contract::postgres
+cargo test --locked -p neha-space --all-features store_contract::postgres
 ```
 
 For a transaction-pooling PgBouncer endpoint, also set `NEHA_TEST_DATABASE_SHARED_SCHEMA=1` and run with `--test-threads=1`. Shared-schema clients send `search_path=neha_contract,public` as a startup option and keep Hosting rows separate. Point PgBouncer at a test database with the same default `search_path`, and restart the pooler after that setting changes.

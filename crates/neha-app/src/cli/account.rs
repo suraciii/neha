@@ -9,9 +9,9 @@ use neha::deployment::DeploymentMode;
 use neha::id::Id;
 use neha::surface::CommandCall;
 use neha_host::{AuthenticatorSetup, DeploymentConfig, DeviceApprovalResponse, SessionView};
+use neha_record::state::UserView;
 use neha_space::commands::responses::UserRoleResult;
 use neha_space::server::{SpaceDirectoryInvitation, SpaceDirectoryMember};
-use neha_space::state::UserView;
 
 use crate::client::{self, Credential};
 use crate::computer as computer_runtime;

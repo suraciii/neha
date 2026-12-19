@@ -21,7 +21,7 @@ use crate::identity::{
     PairingState,
 };
 use crate::secrets::{Secrets, SecretsError};
-use crate::store::{AppendRequest, ReasoningWrite, Store};
+use neha_record_sql::store::{AppendRequest, ReasoningWrite, Store};
 
 #[cfg(feature = "postgres")]
 mod postgres_fixture;

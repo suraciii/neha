@@ -69,11 +69,11 @@ use sqlx::Connection as _;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use neha_space::blobs::test_s3;
+use neha_blob::blobs::test_s3;
+use neha_record_sql::store::{AppendRequest, ContinuationWrite, Store};
 use neha_space::config::S3Storage;
 use neha_space::home::Home;
 use neha_space::secrets::Secrets;
-use neha_space::store::{AppendRequest, ContinuationWrite, Store};
 use neha_space::test_support::server::{CatchUpError, catch_up};
 use neha_space::{
     Running, ServerError, SpaceServer, start, start_with_ui, start_with_ui_public,
@@ -3647,7 +3647,7 @@ async fn wait_offline(socket: &mut Socket, computer: Id) {
 }
 
 fn local_ticket_file(dir: &std::path::Path) -> std::path::PathBuf {
-    neha_space::ticket::path(&test_home(dir)).expect("a test configuration directory")
+    neha_space::identity::ticket::path(&test_home(dir)).expect("a test configuration directory")
 }
 
 /// A Bot on a paired local Computer whose daemon is connected.

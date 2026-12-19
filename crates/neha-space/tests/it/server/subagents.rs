@@ -17,7 +17,7 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
                 return run.id;
             }
         }
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -202,7 +202,7 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
             return subagent;
         }
     }
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     running
         .test_fields()
         .store
@@ -304,7 +304,7 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
 
     // The live flag is gone after a restart; the recorded reply and answer
     // must rebuild the taint on their own.
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     running
         .test_fields()
         .store
@@ -472,7 +472,7 @@ async fn a_restart_before_a_subagent_detail_answer_keeps_the_parent_tainted() {
         }),
         "recovery records the detail answer"
     );
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     restarted
         .test_fields()
         .store
@@ -568,7 +568,7 @@ async fn wait_for_next_turn(running: &Running, chat: Id, subagent: Id, first: Id
                 return run.id;
             }
         }
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -686,7 +686,7 @@ async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
     running.shutdown().await;
     provider_task.abort();
     let restarted = crate::start(test_home(&root), 0).await.unwrap();
-    let mut after = neha_space::state::ReplayState::default();
+    let mut after = neha_record::state::ReplayState::default();
     restarted
         .test_fields()
         .store
@@ -835,7 +835,7 @@ async fn a_waiting_continuation_reads_a_cold_prior_turn_from_the_record() {
             continuation,
         } = continuation_waiting_on_mcp(tainted_prior).await;
         let store = running.test_fields().store;
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         store.replay(&mut replayed).await.unwrap();
         let run = replayed
             .run_record(continuation)
@@ -900,7 +900,7 @@ async fn wait_for_children(running: &Running, chat: Id, count: usize) -> Vec<Id>
                 return runs.into_iter().map(|run| run.id).collect();
             }
         }
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         running
             .test_fields()
             .store

@@ -1,8 +1,8 @@
 use super::super::*;
 use super::test_support::*;
-use crate::state::{MemoryView, ReplayState};
 use neha_bot::memory::{MemorySaveWrite, plan_memory_save};
 use neha_loop::tools::MemoryCall;
+use neha_record::state::{MemoryView, ReplayState};
 
 /// Adds another User's Chat with the Bot, so a non-owner writes there.
 fn chat_for(state: &mut ReplayState, owner: Id, bot: Id, seq: i64) -> Id {
@@ -1565,7 +1565,7 @@ fn the_memory_prompt_separates_the_rules_from_the_notes() {
         6,
     );
     let entries = active_entries(&state, bot);
-    let shared = crate::state::SharedState::from_state(state.hot().clone());
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
     let prompt = neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries);
 
     assert_eq!(
@@ -1641,7 +1641,7 @@ fn the_memory_prompt_applies_owner_and_user_entries_by_request() {
     let _other_request = pending(&state, bot, other_chat, other);
     let _owner_request = pending(&state, bot, chat, owner);
     let entries = active_entries(&state, bot);
-    let state = crate::state::SharedState::from_state(state.hot().clone());
+    let state = neha_record::state::SharedState::from_state(state.hot().clone());
 
     // The owner's Chat sees the owner entry, not another User's note.
     let text = neha_bot::run::memory_prompt_for_entries(&state, bot, chat, owner, &entries).text();
@@ -1678,7 +1678,7 @@ fn the_bot_instructions_reach_every_conversation_and_owner_rules_stay_private() 
     let group = group_for(&mut state, owner, bot, 7);
     let run = Id::new();
     let entries = active_entries(&state, bot);
-    let state = crate::state::SharedState::from_state(state.hot().clone());
+    let state = neha_record::state::SharedState::from_state(state.hot().clone());
 
     let prompt = |chat, acting| {
         neha_bot::run::prompt_for_with_previews_and_memories(
@@ -1822,7 +1822,7 @@ fn the_memory_prompt_escapes_multiline_text_on_one_line() {
         6,
     );
     let entries = active_entries(&state, bot);
-    let shared = crate::state::SharedState::from_state(state.hot().clone());
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
     let text = neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries).text();
 
     assert!(
@@ -1879,7 +1879,7 @@ fn the_memory_prompt_skips_superseded_entries() {
         5,
     );
     let entries = active_entries(&state, bot);
-    let shared = crate::state::SharedState::from_state(state.hot().clone());
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
     let text = neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries).text();
 
     assert!(!text.contains("old rule"), "{text}");
@@ -1890,7 +1890,7 @@ fn the_memory_prompt_skips_superseded_entries() {
 fn the_memory_prompt_is_empty_without_an_applying_entry() {
     let (state, owner, bot, chat) = memory_space();
     let entries = active_entries(&state, bot);
-    let shared = crate::state::SharedState::from_state(state.hot().clone());
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
     assert!(
         neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries).is_empty()
     );
@@ -1940,7 +1940,7 @@ fn the_system_prompt_puts_memory_after_the_static_tool_instructions() {
     );
     let pending = pending(&state, bot, chat, owner);
     let entries = active_entries(&state, bot);
-    let shared = crate::state::SharedState::from_state(state.hot().clone());
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
     let prompt = system_prompt_with_memories(&shared, &pending, &entries);
 
     let identity = prompt
@@ -2009,7 +2009,7 @@ fn the_system_prompt_states_the_current_plan_last() {
     pending.run = run;
 
     let prompt = system_prompt(
-        &crate::state::SharedState::from_state(state.hot().clone()),
+        &neha_record::state::SharedState::from_state(state.hot().clone()),
         &pending,
     );
 
@@ -2040,7 +2040,7 @@ fn a_run_without_a_plan_states_no_plan_section() {
     let mut request = pending(&state, bot, chat, owner);
     request.run = run;
     let prompt = system_prompt(
-        &crate::state::SharedState::from_state(state.hot().clone()),
+        &neha_record::state::SharedState::from_state(state.hot().clone()),
         &request,
     );
     assert!(!prompt.contains("Your plan"), "{prompt}");
@@ -2063,7 +2063,7 @@ fn a_run_without_a_plan_states_no_plan_section() {
     );
     push_plan(&mut state, bot, run, owner, 2, "call-2", json!([]), 10);
     let prompt = system_prompt(
-        &crate::state::SharedState::from_state(state.hot().clone()),
+        &neha_record::state::SharedState::from_state(state.hot().clone()),
         &request,
     );
     assert!(!prompt.contains("Your plan"), "{prompt}");
@@ -2087,7 +2087,7 @@ fn a_plan_title_cannot_forge_a_prompt_line() {
     pending.run = run;
 
     let prompt = system_prompt(
-        &crate::state::SharedState::from_state(state.hot().clone()),
+        &neha_record::state::SharedState::from_state(state.hot().clone()),
         &pending,
     );
 
@@ -2111,7 +2111,7 @@ fn the_system_prompt_without_memory_still_states_the_memory_tool() {
     let pending = pending(&state, bot, chat, owner);
 
     let prompt = system_prompt(
-        &crate::state::SharedState::from_state(state.hot().clone()),
+        &neha_record::state::SharedState::from_state(state.hot().clone()),
         &pending,
     );
     assert!(
@@ -2131,7 +2131,7 @@ fn the_memory_tool_guidance_names_the_conversation() {
     let other_chat = chat_for(&mut state, other, bot, 4);
     joined(&mut state, owner, 5);
     let group = group_for(&mut state, owner, bot, 6);
-    let state = crate::state::SharedState::from_state(state.hot().clone());
+    let state = neha_record::state::SharedState::from_state(state.hot().clone());
 
     let prompt =
         |chat, acting| neha_bot::run::prompt_for(&state, "Scout", bot, chat, Id::new(), acting, "");
@@ -2756,7 +2756,7 @@ fn memory_prompt_warns_only_when_scope_is_nearly_full() {
         4,
     );
     let entries = active_entries(&state, bot);
-    let shared = crate::state::SharedState::from_state(state.hot().clone());
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
     let small_text =
         neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries).text();
     assert!(
@@ -2779,7 +2779,7 @@ fn memory_prompt_warns_only_when_scope_is_nearly_full() {
     );
     let _pending_full = pending(&state, bot, chat, owner);
     let entries = active_entries(&state, bot);
-    let shared = crate::state::SharedState::from_state(state.hot().clone());
+    let shared = neha_record::state::SharedState::from_state(state.hot().clone());
     let prompt_full = neha_bot::run::memory_prompt_for_entries(&shared, bot, chat, owner, &entries);
     let full_text = prompt_full.text();
     assert!(

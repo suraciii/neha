@@ -431,7 +431,7 @@ async fn a_restart_answers_an_interrupted_run() {
             .await
             .unwrap();
 
-        assert_eq!(recovered.status, neha_space::state::RunStatus::Failed);
+        assert_eq!(recovered.status, neha_record::state::RunStatus::Failed);
         assert_eq!(recovered.usage.unwrap().budgeted(), 7);
         assert_eq!(recovered.reply, Some(messages.last().unwrap().id));
         assert_eq!(

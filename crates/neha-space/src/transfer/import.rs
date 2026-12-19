@@ -18,7 +18,7 @@
 //!   blob uploads, and commits the finalized identity/record markers in one
 //!   short final transaction. Any failure aborts the sentinel heartbeat and
 //!   calls `cleanup_postgres_space_rows` before returning the error. Blob
-//!   objects already uploaded to the supplied [`Blobs`](crate::blobs::Blobs)
+//!   objects already uploaded to the supplied [`Blobs`](neha_blob::blobs::Blobs)
 //!   store are left for the deployment to purge from the new Space's blob
 //!   prefix.
 
@@ -45,7 +45,7 @@ use super::format::{
 };
 
 /// The manifest marker this build writes for an imported Space.
-const HOT_STATE_MANIFEST_VERSION: &str = crate::projection::HOT_STATE_MANIFEST_VERSION;
+const HOT_STATE_MANIFEST_VERSION: &str = neha_record::projection::HOT_STATE_MANIFEST_VERSION;
 
 /// Maximum rows flushed in one PostgreSQL import batch transaction.
 #[cfg(feature = "postgres")]
@@ -292,10 +292,10 @@ async fn sqlite_schemas(conn: &mut SqliteConnection) -> Result<Vec<TableSchema>,
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *conn)
         .await?;
-    if version != crate::schema::SCHEMA_VERSION {
+    if version != neha_record_sql::schema::SCHEMA_VERSION {
         return Err(database_error(format!(
             "target SQLite schema version {version} is not this build's {}",
-            crate::schema::SCHEMA_VERSION
+            neha_record_sql::schema::SCHEMA_VERSION
         )));
     }
     let mut schemas = Vec::with_capacity(EXPORT_TABLES.len());
@@ -356,10 +356,10 @@ async fn postgres_schemas(
         sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
             .fetch_all(&mut *conn)
             .await?;
-    if versions.len() != 1 || versions[0].0 != crate::schema::SCHEMA_VERSION {
+    if versions.len() != 1 || versions[0].0 != neha_record_sql::schema::SCHEMA_VERSION {
         return Err(database_error(format!(
             "target PostgreSQL schema version is not this build's {}",
-            crate::schema::SCHEMA_VERSION
+            neha_record_sql::schema::SCHEMA_VERSION
         )));
     }
     let rows = sqlx::query(
@@ -595,7 +595,7 @@ enum BlobWriter<'a> {
     },
     #[cfg(feature = "postgres")]
     Postgres {
-        blobs: &'a crate::blobs::Blobs,
+        blobs: &'a neha_blob::blobs::Blobs,
     },
 }
 
@@ -687,7 +687,7 @@ impl BlobWriter<'_> {
 
 #[cfg(feature = "postgres")]
 async fn postgres_put_content_blob<R: AsyncRead + Unpin>(
-    blobs: &crate::blobs::Blobs,
+    blobs: &neha_blob::blobs::Blobs,
     reader: &mut ArchiveReader<R>,
     relative: &str,
     max_bytes: u64,
@@ -955,13 +955,13 @@ fn manifest_markers(
         .max_authority_kind_version
         .parse::<i64>()
         .map_err(|_| archive_error("manifest max_authority_kind_version is not a number"))?;
-    if !(0..=crate::schema::SCHEMA_VERSION).contains(&authority) {
+    if !(0..=neha_record_sql::schema::SCHEMA_VERSION).contains(&authority) {
         return Err(archive_error(format!(
             "manifest max_authority_kind_version {authority} is outside 0..={}",
-            crate::schema::SCHEMA_VERSION
+            neha_record_sql::schema::SCHEMA_VERSION
         )));
     }
-    if !crate::projection::manifest_version_compatible(Some(
+    if !neha_record::projection::manifest_version_compatible(Some(
         manifest.meta.hot_state_manifest_version.as_str(),
     )) {
         return Err(archive_error(
@@ -2204,7 +2204,7 @@ fn check_verify_report(
     if report.last_seq != last_seq
         || report.floor_seq != last_seq
         || report.projection_seq != Some(last_seq)
-        || !crate::projection::manifest_version_compatible(report.manifest_version.as_deref())
+        || !neha_record::projection::manifest_version_compatible(report.manifest_version.as_deref())
         || report.status != "ok"
     {
         return Err(database_error(format!(
@@ -2220,7 +2220,7 @@ async fn verify_sqlite_record(
     last_seq: i64,
 ) -> Result<(), TransferError> {
     let report = {
-        let mut exec = crate::db::DbExec::Sqlite(conn);
+        let mut exec = neha_sql::db::DbExec::Sqlite(conn);
         neha_record_sql::store::projection_metadata::verify_space_record(&mut exec)
             .await
             .map_err(|error| database_error(error.to_string()))?
@@ -2235,7 +2235,7 @@ async fn verify_postgres_record(
     last_seq: i64,
 ) -> Result<(), TransferError> {
     let report = {
-        let mut exec = crate::db::DbExec::Postgres {
+        let mut exec = neha_sql::db::DbExec::Postgres {
             conn,
             space_id: Some(*space_id.as_uuid()),
         };
@@ -2255,7 +2255,7 @@ async fn write_postgres_next_wakeup(
     let seq = Seq::from_i64(last_seq)
         .ok_or_else(|| archive_error("manifest last_seq is not a valid cursor"))?;
     let next = {
-        let mut exec = crate::db::DbExec::Postgres {
+        let mut exec = neha_sql::db::DbExec::Postgres {
             conn,
             space_id: Some(*space_id.as_uuid()),
         };
@@ -2351,7 +2351,7 @@ pub async fn import_sqlite_archive(
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(5));
         let mut conn = SqliteConnection::connect_with(&options).await?;
-        crate::schema::migrate(&mut conn)
+        neha_record_sql::schema::migrate(&mut conn)
             .await
             .map_err(|error| database_error(error.to_string()))?;
         let blobs_dir = home.blobs_dir();
@@ -2609,7 +2609,7 @@ async fn release_import_lease(
 #[cfg(feature = "postgres")]
 pub async fn import_postgres_archive(
     pool: &sqlx::PgPool,
-    blobs: &crate::blobs::Blobs,
+    blobs: &neha_blob::blobs::Blobs,
     archive: impl AsyncRead + Unpin,
     new_space_id: Id,
     owner_subject: &str,
@@ -2788,7 +2788,7 @@ pub fn cleanup_sqlite_space_dir(space_home_dir: &Path) {
 mod tests {
     #[test]
     fn marker_versions_match_the_export_contract() {
-        assert_eq!(crate::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(crate::schema::SCHEMA_VERSION, 58);
+        assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
+        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 58);
     }
 }

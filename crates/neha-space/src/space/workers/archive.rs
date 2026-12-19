@@ -27,16 +27,16 @@ use neha::diagnostics::scrub_error;
 use neha::id::Id;
 use neha::time::Timestamp;
 
-use crate::blobs::{
-    WORKSPACE_ARCHIVE_PRESIGN_TTL, worker_archive_key_generation, workspace_archive_key,
-};
 use crate::server::SpaceServer;
-use crate::store::ProjectedStore;
-use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::workers::{
     RestoreStart, TransferPostOutcome, TransferState, TransferStatusOutcome, WorkerPhase,
     WorkerRuntime,
 };
+use neha_blob::blobs::{
+    WORKSPACE_ARCHIVE_PRESIGN_TTL, worker_archive_key_generation, workspace_archive_key,
+};
+use neha_record_sql::store::ProjectedStore;
+use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
 use super::{ComputerTick, ComputerTickOutcome, compute_admission};
 use super::{demanded, refuse_compute_start, refused_outcome, supervised, token_for};

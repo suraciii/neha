@@ -17,11 +17,11 @@ use neha::record::{
 };
 use neha::role::Role;
 use neha::time::Timestamp;
+use neha_record_sql::postgres::test_pool_shared_space;
+use neha_record_sql::store::{MemberQuotaWrite, QuotaPolicyWrite, SecretWrite, VaultValueWrite};
 use neha_space::computer_link::AccessCapabilities;
 use neha_space::home::Home;
-use neha_space::postgres::test_pool_shared_space;
 use neha_space::server::test_support as server_test;
-use neha_space::store::{MemberQuotaWrite, QuotaPolicyWrite, SecretWrite, VaultValueWrite};
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::postgres as pg_test;
 use neha_space::workers::{WorkerConfig, WorkerRuntime};
@@ -352,7 +352,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
     assert!(matches!(
         server_test::store(first)
             .set_member_quota_with_command(
-                MemberQuotaWrite::Upsert(neha_space::billing::StoredMemberQuota {
+                MemberQuotaWrite::Upsert(neha_record::billing::StoredMemberQuota {
                     user_id: owner.id,
                     mode: neha::surface::MemberQuotaMode::Unlimited,
                     monthly_limit_micro_usd: None,

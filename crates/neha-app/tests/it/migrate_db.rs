@@ -728,7 +728,7 @@ async fn migrating_pruned_spaces_verifies_events_checksum_and_preserves_overdue_
             .await
             .unwrap(),
     );
-    let projected = neha_space::store::ProjectedStore::open(store.clone())
+    let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
         .await
         .unwrap();
     let owner = Id::new();

@@ -40,7 +40,7 @@ use crate::commands::responses::ChatSuggestionsResult;
 use crate::commands::{CommandContext, Outcome, json_error};
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{BoardView, BotView, State, StateAccess, TaskView};
+use neha_record::state::{BoardView, BotView, State, StateAccess, TaskView};
 
 /// The most approximate tokens one context input may spend.
 ///

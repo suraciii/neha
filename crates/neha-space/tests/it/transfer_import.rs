@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::role::Role;
+use neha_record_sql::store::{ProjectedStore, Store};
 use neha_space::plugins;
-use neha_space::store::{ProjectedStore, Store};
 use neha_space::transfer::format::{
     ArchiveWriter, BlobKind, EXPORT_FORMAT, EXPORT_TABLES, ExportBlob, ExportManifest, ExportMeta,
     ExportSource, ExportTable, MAX_IMPORT_ACCOUNTS, MAX_IMPORT_SPACE_USERS, blob_archive_path,
@@ -84,7 +84,7 @@ async fn test_schema() -> TestSchema {
     )
     .await
     .unwrap();
-    neha_space::schema::migrate(&mut conn).await.unwrap();
+    neha_record_sql::schema::migrate(&mut conn).await.unwrap();
     let mut columns = HashMap::new();
     for table in EXPORT_TABLES {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -863,12 +863,12 @@ fn render_manifest(
             space_id: fixture.ids.source_space,
             name: "Source Space".to_owned(),
             address: "source".to_owned(),
-            schema_version: neha_space::schema::SCHEMA_VERSION,
+            schema_version: neha_record_sql::schema::SCHEMA_VERSION,
             host_schema_version: 17,
         },
         meta: ExportMeta {
-            schema_version: neha_space::schema::SCHEMA_VERSION,
-            min_reader_version: neha_space::schema::SCHEMA_VERSION,
+            schema_version: neha_record_sql::schema::SCHEMA_VERSION,
+            min_reader_version: neha_record_sql::schema::SCHEMA_VERSION,
             last_seq: 20,
             floor_seq: 5,
             projection_seq: 20,
@@ -2111,9 +2111,9 @@ async fn import_sqlite_archive_rejects_unreferenced_blobs() {
 #[cfg(feature = "postgres")]
 mod postgres {
     use super::*;
-    use neha_space::blobs::Blobs;
+    use neha_blob::blobs::Blobs;
+    use neha_record_sql::postgres::test_pool_shared_space;
     use neha_space::config::Storage;
-    use neha_space::postgres::test_pool_shared_space;
     use neha_space::test_support::postgres::test_database_url;
     use neha_space::transfer::{cleanup_postgres_space_rows, import_postgres_archive};
 

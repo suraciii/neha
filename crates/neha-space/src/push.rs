@@ -33,11 +33,13 @@ use tokio::task::JoinHandle;
 
 use crate::presence::NoticeKind;
 use crate::secrets::{Secrets, SecretsError};
-use crate::state::{ContainerKind, HasGrants, SharedState, State, StateAccess};
-use crate::store::ProjectedStore;
+use neha_record::state::{ContainerKind, HasGrants, SharedState, State, StateAccess};
+use neha_record_sql::store::ProjectedStore;
 #[cfg(test)]
-use crate::store::Store as DatabaseStore;
-use crate::store::read::{PushMessage, PushNotificationRequest, PushNotifications, PushRun};
+use neha_record_sql::store::Store as DatabaseStore;
+use neha_record_sql::store::read::{
+    PushMessage, PushNotificationRequest, PushNotifications, PushRun,
+};
 
 /// Session-liveness and presence queries the Web Push worker uses without
 /// holding `SpaceServer`.
@@ -267,7 +269,7 @@ impl reqwest::dns::Resolve for PublicResolver {
 
 /// The Space's push devices and signing key.
 pub(crate) struct Push {
-    database: Arc<dyn crate::store::RecordBackend>,
+    database: Arc<dyn neha_record_sql::store::RecordBackend>,
     secrets: Arc<Secrets>,
     store: tokio::sync::Mutex<Store>,
     /// Serializes on-demand loads after a startup read failed.
@@ -309,7 +311,7 @@ impl Push {
     /// Push is optional: a broken key or database row disables notifications
     /// instead of refusing to open the Space.
     pub(crate) async fn open(
-        database: Arc<dyn crate::store::RecordBackend>,
+        database: Arc<dyn neha_record_sql::store::RecordBackend>,
         secrets: Arc<Secrets>,
         contact: String,
     ) -> Arc<Self> {
@@ -319,7 +321,7 @@ impl Push {
     /// Loads this Space's push state around an existing connection pool.
     #[cfg(test)]
     pub(crate) async fn with_http(
-        database: Arc<dyn crate::store::RecordBackend>,
+        database: Arc<dyn neha_record_sql::store::RecordBackend>,
         secrets: Arc<Secrets>,
         contact: String,
         client: Arc<reqwest::Client>,
@@ -331,7 +333,7 @@ impl Push {
 
     /// Loads this Space's push state around a lazily initialized shared pool.
     pub(crate) async fn with_lazy_http(
-        database: Arc<dyn crate::store::RecordBackend>,
+        database: Arc<dyn neha_record_sql::store::RecordBackend>,
         secrets: Arc<Secrets>,
         contact: String,
         client: Arc<OnceLock<Arc<reqwest::Client>>>,
@@ -340,7 +342,7 @@ impl Push {
     }
 
     async fn open_with(
-        database: Arc<dyn crate::store::RecordBackend>,
+        database: Arc<dyn neha_record_sql::store::RecordBackend>,
         secrets: Arc<Secrets>,
         contact: String,
         client: Arc<OnceLock<Arc<reqwest::Client>>>,
@@ -491,7 +493,7 @@ impl Push {
                     p256dh: row.p256dh,
                     auth: row.auth,
                     account: row.account_id.parse().map_err(|_| {
-                        crate::store::StoreError::Corrupt(
+                        neha_record_sql::store::StoreError::Corrupt(
                             "a push Account identifier is invalid".to_owned(),
                         )
                     })?,
@@ -499,7 +501,7 @@ impl Push {
                         .session_id
                         .map(|session| {
                             session.parse().map_err(|_| {
-                                crate::store::StoreError::Corrupt(
+                                neha_record_sql::store::StoreError::Corrupt(
                                     "a push Session identifier is invalid".to_owned(),
                                 )
                             })
@@ -507,7 +509,7 @@ impl Push {
                         .transpose()?,
                 })
             })
-            .collect::<Result<Vec<_>, crate::store::StoreError>>()
+            .collect::<Result<Vec<_>, neha_record_sql::store::StoreError>>()
             .map_err(|_| "subscriptions_unreadable")?;
         Ok(Store { subscriptions })
     }
@@ -765,13 +767,17 @@ impl Push {
     /// Builds the same notices from a Hot fixture for classification unit tests.
     /// Production always reads `notices_batch` from the SQL projection snapshot.
     #[cfg(test)]
-    fn notices(&self, event: &Event, state: &crate::state::ReplayState) -> Vec<Notice> {
+    fn notices(&self, event: &Event, state: &neha_record::state::ReplayState) -> Vec<Notice> {
         self.notices_for(std::slice::from_ref(event), state)
     }
 
     /// Builds the notices one batch would emit from a Hot fixture.
     #[cfg(test)]
-    fn notices_for(&self, events: &[Event], state: &crate::state::ReplayState) -> Vec<Notice> {
+    fn notices_for(
+        &self,
+        events: &[Event],
+        state: &neha_record::state::ReplayState,
+    ) -> Vec<Notice> {
         let projections = projections_from_state(state);
         let hot = state.hot();
         let mut notices = events
@@ -1030,19 +1036,21 @@ impl Push {
         }
     }
 
-    async fn save(&self, store: &Store) -> Result<(), crate::store::StoreError> {
+    async fn save(&self, store: &Store) -> Result<(), neha_record_sql::store::StoreError> {
         let now = neha::time::Timestamp::now().as_microseconds();
         let subscriptions = store
             .subscriptions
             .iter()
-            .map(|subscription| crate::store::StoredPushSubscription {
-                endpoint: subscription.endpoint.clone(),
-                account_id: subscription.account.to_string(),
-                session_id: subscription.session.map(|session| session.to_string()),
-                p256dh: subscription.p256dh.clone(),
-                auth: subscription.auth.clone(),
-                created_at: now,
-            })
+            .map(
+                |subscription| neha_record_sql::store::StoredPushSubscription {
+                    endpoint: subscription.endpoint.clone(),
+                    account_id: subscription.account.to_string(),
+                    session_id: subscription.session.map(|session| session.to_string()),
+                    p256dh: subscription.p256dh.clone(),
+                    auth: subscription.auth.clone(),
+                    created_at: now,
+                },
+            )
             .collect();
         self.database.save_push_subscriptions(subscriptions).await
     }
@@ -1337,7 +1345,7 @@ async fn catch_up(context: &PushContext, cursor: &mut Seq) {
         let before = *cursor;
         let page = match reader.events_from(before, 256).await {
             Ok(page) => page,
-            Err(crate::store::StoreError::CursorExpired { floor_seq, .. }) => {
+            Err(neha_record_sql::store::StoreError::CursorExpired { floor_seq, .. }) => {
                 if floor_seq <= before {
                     return;
                 }
@@ -1444,7 +1452,7 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
 }
 
 #[cfg(test)]
-fn projections_from_state(state: &crate::state::ReplayState) -> PushNotifications {
+fn projections_from_state(state: &neha_record::state::ReplayState) -> PushNotifications {
     let mut projections = PushNotifications::default();
     for message in state.cold().message_values() {
         projections.messages.insert(

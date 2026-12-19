@@ -11,10 +11,10 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{BotView, State};
 use neha_bot::memory::{
     MemorySaveRefusal, MemorySaveWrite, memory_used_json_for_entries, plan_memory_save_with_entries,
 };
+use neha_record::state::{BotView, State};
 
 use crate::commands::{
     CommandContext, Outcome, append, memory_entry_json, memory_limits_json, recorded_outcome,
@@ -27,7 +27,7 @@ pub(crate) fn memory_list_with(
     state: &State,
     bot: &BotView,
     viewer: Id,
-    active_entries: &[crate::state::MemoryView],
+    active_entries: &[neha_record::state::MemoryView],
 ) -> Result<Value, ApiError> {
     let entries: Vec<Value> = active_entries
         .iter()

@@ -16,7 +16,7 @@ use neha::diagnostics::scrub_error;
 use neha::id::Id;
 
 use crate::server::SpaceServer;
-use crate::state::RunStatus;
+use neha_record::state::RunStatus;
 
 use crate::workers::{
     CreateOutcome, DrainCode, ERROR_BACKOFF_MAX, START_RETRY_BACKOFF, StartError,
@@ -841,14 +841,14 @@ async fn compute_admission(
     server: &SpaceServer,
     runtime: &WorkerRuntime,
     computer: Id,
-) -> Option<crate::billing::ComputeRefusal> {
+) -> Option<neha_record::billing::ComputeRefusal> {
     let meter = server.compute_meter()?;
     let (owner, acting) = compute_identities(server, runtime, computer)?;
     meter
         .check_allowed(owner, acting)
         .await
         .err()
-        .map(crate::billing::ComputeRefusal::privacy_safe)
+        .map(neha_record::billing::ComputeRefusal::privacy_safe)
 }
 
 /// The privacy-safe reason one manager-initiated drain records and relays.
@@ -856,7 +856,7 @@ async fn compute_admission(
 /// A drain reason is not answered to the acting User: it reaches Computer
 /// tool refusals and `ComputerView`s that any Member sharing the Bot can
 /// read, so an owner's exact monthly amounts must never travel with it.
-pub(crate) fn compute_drain_reason(refusal: &crate::billing::ComputeRefusal) -> String {
+pub(crate) fn compute_drain_reason(refusal: &neha_record::billing::ComputeRefusal) -> String {
     refusal.clone().privacy_safe().message()
 }
 
@@ -868,7 +868,7 @@ pub(crate) fn compute_drain_reason(refusal: &crate::billing::ComputeRefusal) -> 
 fn refuse_compute_start(
     runtime: &WorkerRuntime,
     computer: Id,
-    refusal: crate::billing::ComputeRefusal,
+    refusal: neha_record::billing::ComputeRefusal,
 ) {
     let code = DrainCode::for_refusal(&refusal);
     let reason = compute_drain_reason(&refusal);

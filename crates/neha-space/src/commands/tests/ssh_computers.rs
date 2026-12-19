@@ -20,8 +20,8 @@ use crate::commands::computers::{
 };
 use crate::commands::responses::SshProbeResult;
 use crate::secrets::SshSecret;
-use crate::ssh::SshStatus;
-use crate::ssh::mock::test_support::{MockHooks, MockSshServer, StallGate};
+use neha_ssh::SshStatus;
+use neha_ssh::mock::test_support::{MockHooks, MockSshServer, StallGate};
 
 /// A fingerprint the mock server cannot present.
 const WRONG_FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -298,9 +298,9 @@ async fn creating_an_ssh_computer_refuses_a_proxy_delegated_deployment() {
         config.policy.security.allow_private_endpoints = false;
         config.policy.security.outbound_proxy = Some("http://proxy.tenant.test:3128".into());
     });
-    let pool = crate::ssh::SshPool::new(
+    let pool = neha_ssh::SshPool::new(
         fixture.space.plane.secrets.clone(),
-        crate::ssh::SshEgress {
+        neha_ssh::SshEgress {
             allow_private: false,
             allowlist: std::sync::Arc::from([]),
             proxy_delegated: true,
@@ -1431,9 +1431,9 @@ async fn a_confirmed_host_key_that_matches_keeps_the_original_reason() {
         .await,
     )
     .await;
-    let pool = crate::ssh::SshPool::with_timeouts_for_test(
+    let pool = neha_ssh::SshPool::with_timeouts_for_test(
         fixture.space.plane.secrets.clone(),
-        crate::ssh::SshEgress::private_for_test(),
+        neha_ssh::SshEgress::private_for_test(),
         Duration::from_secs(5),
         Duration::from_millis(300),
     );

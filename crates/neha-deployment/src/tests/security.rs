@@ -448,7 +448,7 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
 async fn hosted_login_honors_a_host_ten_email_rate_entry() {
     let fixture = Fixture::start().await;
     fixture.set_up().await;
-    let now = neha_space::auth_state::unix_micros_now();
+    let now = neha::auth_state::unix_micros_now();
     for _ in 0..5 {
         let permit = fixture
             ._running

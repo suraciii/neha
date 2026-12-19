@@ -28,8 +28,8 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 
 use crate::board::{Snapshot, Step, continuation_steps, stays_blocked};
-use crate::state::task_chain;
-use crate::state::{State, TaskView};
+use neha_record::state::task_chain;
+use neha_record::state::{State, TaskView};
 
 // ---------------------------------------------------------------------------
 // Model 1: Cluster Lease + Fencing Token + Watchdog + Supervisor Epoch / Purge

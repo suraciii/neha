@@ -7,7 +7,7 @@
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha_computer::ComputerRuntime as _;
-use neha_space::store::ContinuationWrite;
+use neha_record_sql::store::ContinuationWrite;
 use neha_space::test_support::commands::{
     RedactingRuntime, RunRuntime, load_resume_continuation, verify_recovered_action,
 };
@@ -134,7 +134,7 @@ async fn a_recovered_write_is_checked_from_its_effect() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("note.txt"), "asked").unwrap();
     let runtime = RunRuntime::managed(neha_computer::LocalRuntime::new(directory.path()).unwrap());
-    let action = neha_space::state::ActionView {
+    let action = neha_record::state::ActionView {
         id: Id::new(),
         step: 1,
         tool: "write_file".to_owned(),
@@ -164,7 +164,7 @@ async fn a_recovered_write_is_checked_from_its_effect() {
         .expect_err("different content is unknown, not success");
     assert!(error.contains("does not hold"), "{error}");
 
-    let shell = neha_space::state::ActionView {
+    let shell = neha_record::state::ActionView {
         tool: "shell".to_owned(),
         arguments: json!({"command": "true"}),
         ..action

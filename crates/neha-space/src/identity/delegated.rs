@@ -6,7 +6,7 @@ use neha::id::Id;
 use neha::role::Role;
 use neha::time::Timestamp;
 
-use crate::db::{LockKey, is_unique_violation};
+use neha_sql::db::{LockKey, is_unique_violation};
 
 use super::account::{account_from_row, validate_display_name};
 use super::{Account, Identity, IdentityError};

@@ -23,8 +23,8 @@ use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::screens::{Closed, Inner, ScreenEvent, ScreenHost, Screens};
-use crate::state::{AFTER_CONTROL_NOTE, StateCollections as _};
-use crate::store::{AppendRequest, ProjectedStore, StoreError};
+use neha_record::state::{AFTER_CONTROL_NOTE, StateCollections as _};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, StoreError};
 
 /// How long control survives its viewer's disconnect: two minutes.
 ///
@@ -622,14 +622,14 @@ impl Screens {
     ///
     /// # Errors
     ///
-    /// Returns [`crate::state::StatePoisoned`] when the Hot state cannot be
+    /// Returns [`neha_record::state::StatePoisoned`] when the Hot state cannot be
     /// read. The Space is already closing then: no key is fabricated and no
     /// caller may act on ownership the projection can no longer vouch for.
     pub async fn lock_control(
         &self,
         computer: Id,
         bot: Id,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, crate::state::StatePoisoned> {
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, neha_record::state::StatePoisoned> {
         // The read guard ends with this statement, before the async lock: the
         // key is read from the projection, never guessed.
         let key = self.state.read()?.screen_key(computer, bot);
@@ -670,12 +670,12 @@ impl Screens {
     ///
     /// # Errors
     ///
-    /// Returns [`crate::state::StatePoisoned`] when the Hot state cannot be
+    /// Returns [`neha_record::state::StatePoisoned`] when the Hot state cannot be
     /// read; the guards taken before the failure are dropped.
     pub(crate) async fn lock_screen_pairs(
         &self,
         pairs: &[(Id, Id)],
-    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, crate::state::StatePoisoned> {
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, neha_record::state::StatePoisoned> {
         let mut keys = Vec::with_capacity(pairs.len());
         for &(computer, bot) in pairs {
             keys.push(self.state.read()?.screen_key(computer, bot));
@@ -696,12 +696,12 @@ impl Screens {
     ///
     /// # Errors
     ///
-    /// Returns [`crate::state::StatePoisoned`] when the Hot state cannot be
+    /// Returns [`neha_record::state::StatePoisoned`] when the Hot state cannot be
     /// read; the guards taken before the failure are dropped.
     pub async fn lock_controls_for_bot(
         &self,
         bot: Id,
-    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, crate::state::StatePoisoned> {
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, neha_record::state::StatePoisoned> {
         let pairs = self.pairs_of_bot(bot);
         let mut guards = Vec::with_capacity(pairs.len());
         for (computer, held_bot) in pairs {
@@ -1088,7 +1088,7 @@ async fn pause_move(bot: Id) {
 
 /// The record event that ends one run's wait and lets it continue.
 pub(crate) fn run_resumed_draft(
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     reason: RunResumeReason,
     instruction: &str,
 ) -> EventDraft {
@@ -1106,7 +1106,7 @@ pub(crate) fn run_resumed_draft(
 /// A wait a takeover acceptance turned into a wait for control ends as the
 /// accepted takeover, which names the sentence it reads; any other wait for
 /// control ends as the screen's User finishing with it.
-fn control_resume_draft(run: &crate::state::RunView) -> Option<EventDraft> {
+fn control_resume_draft(run: &neha_record::state::RunView) -> Option<EventDraft> {
     let wait = run.waiting.as_ref()?;
     if wait.reason != RunWaitReason::Control {
         return None;
@@ -1125,7 +1125,7 @@ fn control_resume_draft(run: &crate::state::RunView) -> Option<EventDraft> {
 /// keeps its request. Any bound Board Task transition is derived atomically at
 /// commit time by the Board commit policy reactor.
 pub(crate) fn control_resume_drafts(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     computer: Id,
     bot: Id,
 ) -> Result<Vec<EventDraft>, StoreError> {
@@ -1148,7 +1148,7 @@ pub(crate) fn control_resume_drafts(
 /// The drafts that turn the takeover requests one User accepted on a screen
 /// into waits for that screen, when their claim took it.
 pub(crate) fn claim_takeover_drafts(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     computer: Id,
     bot: Id,
     user: Id,
@@ -1196,7 +1196,7 @@ pub(crate) fn resumed_bots(drafts: &[EventDraft]) -> Vec<Id> {
 /// the record and event stream its resume goes through. A release reaches
 /// the same wait through its own command context.
 pub(crate) struct ControlResume<'a> {
-    pub(crate) state: crate::state::StateRef<'a>,
+    pub(crate) state: neha_record::state::StateRef<'a>,
     pub(crate) screens: &'a Screens,
     pub(crate) store: &'a ProjectedStore,
 }
@@ -1527,7 +1527,7 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
 /// learn the change too.
 pub(crate) fn notify_control_change(
     links: &crate::computer_link::ComputerLinks,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     change: &crate::screens::ControlChange,
 ) {
     let Some(link) = links.link(change.computer()) else {
@@ -1550,7 +1550,7 @@ pub(crate) fn notify_control_change(
 /// Tells one Computer that a connected session holds its screen.
 pub(crate) fn notify_control_held(
     links: &crate::computer_link::ComputerLinks,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     computer: Id,
     session: &str,
     bot: Id,
@@ -1563,7 +1563,11 @@ pub(crate) fn notify_control_held(
 }
 
 /// Returns one screen's handoff generation as the record holds it.
-pub(crate) fn screen_generation(state: crate::state::StateRef<'_>, computer: Id, bot: Id) -> u64 {
+pub(crate) fn screen_generation(
+    state: neha_record::state::StateRef<'_>,
+    computer: Id,
+    bot: Id,
+) -> u64 {
     state
         .read()
         .map(|state| state.screen_generation(computer, bot))
@@ -1579,7 +1583,7 @@ pub(crate) fn screen_generation(state: crate::state::StateRef<'_>, computer: Id,
 /// still observes a strictly monotonic release frame.
 pub(crate) fn notify_control_moved(
     links: &crate::computer_link::ComputerLinks,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     control: &crate::screens::EndedControl,
     bot: Id,
     floor_generation: Option<u64>,
@@ -1600,7 +1604,7 @@ pub(crate) fn notify_control_moved(
 /// stay paused until the release or the end of the grace.
 pub(crate) fn notify_control_grace(
     links: &crate::computer_link::ComputerLinks,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     computer: Id,
     session: &str,
     bot: Id,
@@ -1626,7 +1630,7 @@ pub(crate) fn notify_control_grace(
 pub(crate) async fn notify_screen_generation(
     screens: &crate::screens::Screens,
     links: &crate::computer_link::ComputerLinks,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     computer: Id,
 ) {
     let Some(link) = links.link(computer) else {
@@ -2413,7 +2417,7 @@ mod tests {
     use crate::home::Home;
     use crate::screens::{POINTER_INTERVAL, ScreenEvent, Viewer};
     use crate::server::SpaceServer;
-    use crate::store::AppendRequest;
+    use neha_record_sql::store::AppendRequest;
 
     fn screens() -> Screens {
         Screens::default()
@@ -3027,7 +3031,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_poisoned_state_refuses_the_control_guards_and_stops_teardown() {
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let poisoner = state.clone();
         std::thread::spawn(move || {
             let _guard = poisoner.write().expect("an unpoisoned state");
@@ -3081,10 +3087,10 @@ mod operation_tests {
         ClaimOutcome, ControlRefusal, InheritOutcome, ReleaseOutcome, claim_control_with_pause,
         inherit_control_with_pause, release_control,
     };
-    use crate::clock::ManualClock;
     use crate::home::Home;
     use crate::screens::ScreenEvent;
     use crate::server::{start_with_clock, test_support::server_for_test};
+    use neha_record::clock::ManualClock;
 
     #[tokio::test]
     async fn viewer_control_operations_settle_the_lease_and_return_domain_outcomes() {

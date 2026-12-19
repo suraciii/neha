@@ -143,7 +143,7 @@ fn desktop_ticket_path(fixture: &SingleFixture, space_id: Id) -> PathBuf {
         .split(':')
         .next()
         .expect("a browser host");
-    neha_space::ticket::desktop_session_path(&home, host).expect("a desktop ticket path")
+    neha_space::identity::ticket::desktop_session_path(&home, host).expect("a desktop ticket path")
 }
 
 /// Removes the per-Space configuration folder a test wrote under the real
@@ -852,7 +852,7 @@ async fn a_local_desktop_session_ticket_is_private_one_use_and_one_use_only() {
             DESKTOP_SESSION_TICKET_KIND,
             key,
             state.value.clone(),
-            neha_space::auth_state::unix_micros_now() - 1,
+            neha::auth_state::unix_micros_now() - 1,
         )
         .await
         .expect("the expired ticket");
@@ -1331,7 +1331,7 @@ async fn a_browser_handoff_signs_in_once_with_60_seconds_and_browser_kind() {
             BROWSER_HANDOFF_KIND,
             key,
             state.value.clone(),
-            neha_space::auth_state::unix_micros_now() - 1,
+            neha::auth_state::unix_micros_now() - 1,
         )
         .await
         .expect("the expired handoff");

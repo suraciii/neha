@@ -2,7 +2,7 @@
 
 use neha::id::Id;
 use neha_deployment::test_support::postgres as pg_test;
-use neha_space::postgres::drop_test_schema;
+use neha_record_sql::postgres::drop_test_schema;
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 

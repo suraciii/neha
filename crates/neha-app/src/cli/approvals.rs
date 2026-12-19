@@ -8,11 +8,11 @@ use neha::id::Id;
 use neha::record::{QuestionDecision, RuleEffect};
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
+use neha_record::state::{ApprovalAudienceView, ConversationView, QuestionView};
 use neha_space::commands::responses::{
     ApprovalCard as CommandApprovalCard, ApprovalCardFull, ApprovalDecisionResult, BotListEntry,
     QuestionDecideResult, Rule, RuleAddResult, RuleRemoveResult,
 };
-use neha_space::state::{ApprovalAudienceView, ConversationView, QuestionView};
 
 use super::escape_text;
 use crate::client::{self, Credential};

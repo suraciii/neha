@@ -1,5 +1,6 @@
 //! The Space's integration tests, one binary.
 
+mod billing;
 mod browser_client;
 mod commands;
 mod identity;

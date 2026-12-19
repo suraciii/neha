@@ -170,7 +170,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
         let mut state = running.test_fields().state.write().unwrap();
         state.bots.insert(
             bot,
-            neha_space::state::BotView {
+            neha_record::state::BotView {
                 workspace_dir: None,
                 description: None,
                 id: bot,
@@ -200,11 +200,11 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
         );
         state.chats.insert(
             chat,
-            neha_space::state::ChatView {
+            neha_record::state::ChatView {
                 id: chat,
                 owner: account,
                 bot,
-                status: neha_space::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_run: None,
                 plan: None,
                 waiting: None,
@@ -214,7 +214,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
         );
         state.runs.insert(
             run,
-            neha_space::state::RunView {
+            neha_record::state::RunView {
                 cwd_configured: false,
                 result: None,
                 delivered: false,
@@ -448,7 +448,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
         let mut state = running.test_fields().state.write().unwrap();
         state.bots.insert(
             bot,
-            neha_space::state::BotView {
+            neha_record::state::BotView {
                 workspace_dir: None,
                 description: None,
                 id: bot,
@@ -478,11 +478,11 @@ async fn a_finished_run_reaches_its_subscribed_device() {
         );
         state.chats.insert(
             chat,
-            neha_space::state::ChatView {
+            neha_record::state::ChatView {
                 id: chat,
                 owner: account,
                 bot,
-                status: neha_space::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_run: None,
                 plan: None,
                 waiting: None,
@@ -492,7 +492,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
         );
         state.runs.insert(
             run,
-            neha_space::state::RunView {
+            neha_record::state::RunView {
                 cwd_configured: false,
                 result: None,
                 delivered: false,

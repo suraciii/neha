@@ -18,13 +18,15 @@ mod standing_work {
 
     use crate::config::LimitsConfig;
     use crate::home::Home;
-    use crate::state::{ColdSnapshot, ColdStore, ReadSet, RunStatus, StandingWorkFireView, State};
-    use crate::store::read::StandingBaselineRequest;
-    use crate::store::{AppendRequest, AppendResult, Store, StoreError};
     use neha_bot::automation::{
         Admission, FireResult, StandingAppend, StandingControl, StandingOps,
     };
     use neha_bot::expiry::Expiry;
+    use neha_record::state::{
+        ColdSnapshot, ColdStore, ReadSet, RunStatus, StandingWorkFireView, State,
+    };
+    use neha_record_sql::store::read::StandingBaselineRequest;
+    use neha_record_sql::store::{AppendRequest, AppendResult, Store, StoreError};
 
     /// The record seam exactly as the Space's bare SQLite test store exposed
     /// before the Bot domain moved out: appends are not applied to Hot state by
@@ -512,7 +514,7 @@ mod standing_work {
             .await
             .unwrap();
         neha_bot::error::BotError::apply(&state, &appended.events).unwrap();
-        let mut replayed = crate::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         store.replay(&mut replayed).await.unwrap();
         let replayed = replayed.standing_work.get(&work.work).unwrap();
         assert!(replayed.done);
@@ -788,8 +790,10 @@ mod standing_work {
                 .await
                 .unwrap()
                 .events;
-            let mut replayed =
-                crate::state::ReplayState::from_snapshot(initial_state, ColdSnapshot::default());
+            let mut replayed = neha_record::state::ReplayState::from_snapshot(
+                initial_state,
+                ColdSnapshot::default(),
+            );
             for event in &appended {
                 replayed.apply(event).unwrap();
             }
@@ -5079,9 +5083,9 @@ mod compaction {
 
     use crate::commands::bot_ports::BareModelClient;
     use crate::config::SecurityPolicy;
-    use crate::model::ModelClient;
     use neha_bot::ports::BotModelPort;
     use neha_bot::run::journal::{Compactor, FlushedNote};
+    use neha_model_client::ModelClient;
 
     /// A private-call test server that records every request body.
     async fn recording_server(
@@ -5181,17 +5185,17 @@ mod compaction {
     /// 400 instead of exposing its field names.
     struct DeploymentMeter;
 
-    impl crate::billing::UsageMeter for DeploymentMeter {
+    impl neha_record::billing::UsageMeter for DeploymentMeter {
         fn scope(&self) -> neha::usage::ProviderScope {
             neha::usage::ProviderScope::Deployment
         }
 
         fn begin_attempt(
             &self,
-            _estimate: crate::billing::CallEstimate,
-        ) -> crate::billing::BoxMeterFuture<
+            _estimate: neha_record::billing::CallEstimate,
+        ) -> neha_record::billing::BoxMeterFuture<
             '_,
-            Result<Option<crate::billing::ReservationGuard>, String>,
+            Result<Option<neha_record::billing::ReservationGuard>, String>,
         > {
             Box::pin(async { Ok(None) })
         }
@@ -5201,7 +5205,7 @@ mod compaction {
             _attempt: u32,
             _usage: neha::usage::Usage,
             _reported_cost_micro_usd: Option<u64>,
-        ) -> crate::billing::BoxMeterFuture<'_, ()> {
+        ) -> neha_record::billing::BoxMeterFuture<'_, ()> {
             Box::pin(async {})
         }
     }

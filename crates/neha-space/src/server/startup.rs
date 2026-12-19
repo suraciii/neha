@@ -21,7 +21,6 @@ use neha::id::Id;
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
 
-use crate::blobs::Blobs;
 use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
 use crate::commands::plane::CommandPlane;
@@ -31,17 +30,18 @@ use crate::config::{
     Config, DatabasePlan, DeploymentMode, DeploymentPlan, DeploymentPolicy, SecurityPolicy,
     Storage, WorkerPlan,
 };
-use crate::conversation::drafts::MessageDraft;
+use crate::identity::ticket::{self, PairLimiter};
 use crate::local::LocalSandboxRoot;
-use crate::model::ModelClient;
-use crate::proxy::ProxyConfig;
 use crate::secrets::Secrets;
 use crate::state::SharedRuntime;
-#[cfg(feature = "postgres")]
-use crate::store::ProjectedStorePostgresExt as _;
-use crate::store::{AppendRequest, ProjectedStore, Store, StoreError};
-use crate::ticket::{self, PairLimiter};
+use neha_blob::blobs::Blobs;
 use neha_bot::run::{RecoveryPlan, RunDeps, RunQueue, known_usage};
+use neha_model_client::ModelClient;
+use neha_net::proxy::ProxyConfig;
+use neha_record::conversation::drafts::MessageDraft;
+#[cfg(feature = "postgres")]
+use neha_record_sql::store::ProjectedStorePostgresExt as _;
+use neha_record_sql::store::{AppendRequest, ProjectedStore, Store, StoreError};
 
 /// Outbound Worker Computer channel routes that must always use the direct TCP
 /// peer and never trust `X-Forwarded-For` or internal Gateway control signatures.
@@ -52,11 +52,11 @@ use super::sessions::logout_space;
 use super::*;
 
 #[cfg(feature = "postgres")]
-type ClusterNodeHandle = Arc<crate::postgres::cluster::ClusterNode>;
+type ClusterNodeHandle = Arc<neha_record_sql::postgres::cluster::ClusterNode>;
 #[cfg(not(feature = "postgres"))]
 type ClusterNodeHandle = ();
 #[cfg(feature = "postgres")]
-type DatabaseSelection = Option<crate::postgres::Database>;
+type DatabaseSelection = Option<neha_record_sql::postgres::Database>;
 #[cfg(not(feature = "postgres"))]
 type DatabaseSelection = Option<()>;
 
@@ -287,7 +287,7 @@ async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
             .into_iter()
             .filter(|task| {
                 crate::board::is_bound(task.state)
-                    && crate::state::StateAccess::is_threaded_container(&*state, task.group)
+                    && neha_record::state::StateAccess::is_threaded_container(&*state, task.group)
             })
             .collect::<Vec<_>>()
     };
@@ -401,7 +401,7 @@ async fn open_services(
     shared: Option<&crate::transport::SharedTransport>,
     security: SecurityPolicy,
     deployment: DeploymentMode,
-    kek: Option<Arc<dyn crate::kek::KekProvider>>,
+    kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
 ) -> Result<(Arc<Secrets>, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
     let record = store.record();
     let secrets = Arc::new(
@@ -468,13 +468,13 @@ pub struct SpaceOptions {
     /// The trusted-proxy policy of this deployment.
     pub proxy: ProxyConfig,
     /// The preloaded deployment KEK, when envelope encryption is active.
-    pub kek: Option<Arc<dyn crate::kek::KekProvider>>,
+    pub kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
     /// Whether this process runs inside the Space container image.
     pub containerized: bool,
     /// Pre-parsed database plan for standalone opens, avoiding env re-reads.
     pub database_plan: Option<DatabasePlan>,
     /// The clock unattended waits and expiry read.
-    pub clock: Arc<dyn crate::clock::Clock>,
+    pub clock: Arc<dyn neha_record::clock::Clock>,
     /// The clock presence and screen leases read.
     pub presence_clock: Box<dyn crate::presence::Clock>,
     /// Credential directories outside the home that the `stdio` sandbox denies.
@@ -499,7 +499,7 @@ impl SpaceOptions {
             kek: plan.kek.clone(),
             containerized: plan.containerized,
             database_plan: Some(plan.database.clone()),
-            clock: Arc::new(crate::clock::SystemClock),
+            clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
             private_roots: crate::config::PrivateRoots::default(),
             delegated: None,
@@ -508,7 +508,7 @@ impl SpaceOptions {
 
     /// Sets the preloaded deployment KEK for this Space open.
     #[must_use]
-    pub fn with_kek(mut self, kek: Option<Arc<dyn crate::kek::KekProvider>>) -> Self {
+    pub fn with_kek(mut self, kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>) -> Self {
         self.kek = kek;
         self
     }
@@ -531,7 +531,7 @@ impl SpaceOptions {
         let kek = if deployment == DeploymentMode::Local {
             None
         } else {
-            crate::kek::from_env().map_err(crate::secrets::SecretsError::from)?
+            neha_crypto::kek::from_env().map_err(crate::secrets::SecretsError::from)?
         };
         let containerized = crate::config::containerized_space();
         Ok(Self {
@@ -545,7 +545,7 @@ impl SpaceOptions {
             kek,
             containerized,
             database_plan: None,
-            clock: Arc::new(crate::clock::SystemClock),
+            clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
             private_roots: crate::config::PrivateRoots::default(),
             delegated: None,
@@ -593,7 +593,7 @@ pub struct DelegatedSpaceOptions {
 /// Installs the Workspace archive policy on one Store before projection
 /// replay can compute any wakeup deadline.
 fn apply_workspace_archive_policy(
-    store: &crate::store::Store,
+    store: &neha_record_sql::store::Store,
     policy: crate::config::WorkspaceArchivePolicy,
     always_on: bool,
 ) {
@@ -857,9 +857,9 @@ impl SpaceServer {
         let database = if let Some(database) = _database_override {
             database
         } else if sqlite_cluster_for_test {
-            crate::postgres::Database::Sqlite
+            neha_record_sql::postgres::Database::Sqlite
         } else if let Some(plan) = database_plan.as_ref() {
-            crate::postgres::startup_database_from_plan(plan)
+            neha_record_sql::postgres::startup_database_from_plan(plan)
                 .await
                 .map_err(|error| ServerError::Postgres(error.to_string()))?
         } else {
@@ -899,16 +899,16 @@ impl SpaceServer {
         });
         #[cfg(feature = "postgres")]
         let pg_pool = match &database {
-            crate::postgres::Database::Postgres(pools) => Some((*pools.business).clone()),
-            crate::postgres::Database::Sqlite => None,
+            neha_record_sql::postgres::Database::Postgres(pools) => Some((*pools.business).clone()),
+            neha_record_sql::postgres::Database::Sqlite => None,
         };
         #[cfg(feature = "postgres")]
         let (store, identity, ownership): (
             Arc<ProjectedStore>,
             Identity,
-            Arc<dyn crate::ownership::OwnershipGuard>,
+            Arc<dyn neha_record::ownership::OwnershipGuard>,
         ) = match database {
-            crate::postgres::Database::Postgres(pools) => {
+            neha_record_sql::postgres::Database::Postgres(pools) => {
                 let space_id = if let Some(space_id) = _space_id_override {
                     space_id
                 } else {
@@ -949,7 +949,7 @@ impl SpaceServer {
                 .await?;
                 (store, identity, ownership)
             }
-            crate::postgres::Database::Sqlite => {
+            neha_record_sql::postgres::Database::Sqlite => {
                 let record = Arc::new(Store::open_with_space(&home, space_id.as_deref()).await?);
                 apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
                 let store = ProjectedStore::open(record).await?;
@@ -957,7 +957,7 @@ impl SpaceServer {
                 (
                     store,
                     identity,
-                    home_lock.clone() as Arc<dyn crate::ownership::OwnershipGuard>,
+                    home_lock.clone() as Arc<dyn neha_record::ownership::OwnershipGuard>,
                 )
             }
         };
@@ -965,7 +965,7 @@ impl SpaceServer {
         let (store, identity, ownership): (
             Arc<ProjectedStore>,
             Identity,
-            Arc<dyn crate::ownership::OwnershipGuard>,
+            Arc<dyn neha_record::ownership::OwnershipGuard>,
         ) = {
             let record = Arc::new(Store::open_with_space(&home, space_id.as_deref()).await?);
             apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
@@ -974,7 +974,7 @@ impl SpaceServer {
             (
                 store,
                 identity,
-                home_lock.clone() as Arc<dyn crate::ownership::OwnershipGuard>,
+                home_lock.clone() as Arc<dyn neha_record::ownership::OwnershipGuard>,
             )
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
@@ -1118,7 +1118,7 @@ impl SpaceServer {
                 if marker.as_deref() == Some(home.root()) {
                     *marker = None;
                     return Err(ServerError::Store(
-                        crate::store_error::StoreError::WriterGone,
+                        neha_record::store_error::StoreError::WriterGone,
                     ));
                 }
             }
@@ -1168,7 +1168,7 @@ impl SpaceServer {
         // One pool serves every SSH Computer this process reaches. The
         // deployment's outbound policy decides which addresses it may dial.
         let ssh =
-            crate::ssh::SshPool::new(secrets.clone(), crate::ssh::SshEgress::of(&policy.security));
+            neha_ssh::SshPool::new(secrets.clone(), neha_ssh::SshEgress::of(&policy.security));
         let server = Self {
             _home_lock: home_lock,
             ownership,
@@ -1230,7 +1230,7 @@ impl SpaceServer {
                 space_id: space_id.clone(),
                 models,
                 deployment_plugins,
-                quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
+                quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
                 browser_host,
                 public_url,
                 external_origin: external_origin.clone(),
@@ -1380,7 +1380,9 @@ impl SpaceServer {
 
     /// Returns the shared Pod membership for PostgreSQL Spaces.
     #[cfg(feature = "postgres")]
-    pub(crate) fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
+    pub(crate) fn cluster_node(
+        &self,
+    ) -> Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>> {
         self.store.cluster_node()
     }
 
@@ -1528,7 +1530,7 @@ impl SpaceServer {
             kek: None,
             containerized: false,
             database_plan: None,
-            clock: Arc::new(crate::clock::SystemClock),
+            clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
             private_roots: crate::config::PrivateRoots::default(),
             delegated: Some(DelegatedSpaceOptions {
@@ -1562,7 +1564,7 @@ impl SpaceServer {
             pool,
             control_pool,
             space_id,
-            Arc::new(crate::clock::SystemClock),
+            Arc::new(neha_record::clock::SystemClock),
         )
         .await
     }
@@ -1574,13 +1576,13 @@ impl SpaceServer {
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
         space_id: Id,
-        clock: Arc<dyn crate::clock::Clock>,
+        clock: Arc<dyn neha_record::clock::Clock>,
     ) -> Result<Self, ServerError> {
         let proxy = ProxyConfig::local_for_test();
-        let heartbeat = crate::postgres::heartbeat_pool_from(&pool)
+        let heartbeat = neha_record_sql::postgres::heartbeat_pool_from(&pool)
             .await
             .map_err(|error| ServerError::Postgres(error.to_string()))?;
-        let pools = Arc::new(crate::postgres::PgPools {
+        let pools = Arc::new(neha_record_sql::postgres::PgPools {
             business: Arc::new(pool),
             control: Arc::new(control_pool),
             heartbeat: Arc::new(heartbeat),
@@ -1605,7 +1607,7 @@ impl SpaceServer {
                 space_id: Some(space_id.to_string()),
                 policy: Self::local_test_policy(proxy.deployment()),
                 cluster_node: None,
-                database: Some(crate::postgres::Database::Postgres(pools)),
+                database: Some(neha_record_sql::postgres::Database::Postgres(pools)),
                 space_id_override: Some(space_id),
                 storage: None,
                 shared: None,
@@ -1646,7 +1648,9 @@ impl SpaceServer {
     }
 
     /// Recovers Runs interrupted before this start.
-    pub(crate) async fn recover_interrupted_runs(&self) -> Result<(), crate::store::StoreError> {
+    pub(crate) async fn recover_interrupted_runs(
+        &self,
+    ) -> Result<(), neha_record_sql::store::StoreError> {
         recover_interrupted(&self.plane).await
     }
 
@@ -2015,7 +2019,7 @@ pub async fn start_with_options_for_test(
 pub async fn start_with_clock(
     home: Home,
     port: u16,
-    clock: Arc<dyn crate::clock::Clock>,
+    clock: Arc<dyn neha_record::clock::Clock>,
 ) -> Result<Running, ServerError> {
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = None;
@@ -2065,7 +2069,7 @@ pub(super) async fn prepare_start_with(
     let kek = if deployment == DeploymentMode::Local {
         None
     } else {
-        crate::kek::from_env().map_err(crate::secrets::SecretsError::from)?
+        neha_crypto::kek::from_env().map_err(crate::secrets::SecretsError::from)?
     };
     let containerized = crate::config::containerized_space();
     let database_plan = crate::config::DatabasePlan::from_env(deployment)?;
@@ -2156,7 +2160,7 @@ pub async fn start_with_ui_prepared(
         kek,
         containerized,
         database_plan: Some(database_plan),
-        clock: Arc::new(crate::clock::SystemClock),
+        clock: Arc::new(neha_record::clock::SystemClock),
         presence_clock: Box::new(crate::presence::SystemClock),
         private_roots,
         delegated: None,
@@ -2186,7 +2190,7 @@ async fn start_bound(
         private_roots,
         ..
     } = options;
-    crate::diagnostics::install_propagator();
+    neha_telemetry::diagnostics::install_propagator();
     let _ = crate::metrics::install();
     if let Some(reason) = crate::metrics::token_problem() {
         tracing::warn!(
@@ -2295,7 +2299,7 @@ async fn start_bound(
         target: "neha::space",
         event = "space.start",
         version = env!("CARGO_PKG_VERSION"),
-        schema_version = crate::schema::build_schema_version(),
+        schema_version = neha_record_sql::schema::build_schema_version(),
         protocol_version = neha::surface::PROTOCOL_VERSION,
         addr = %addr,
         public_origin = running.server.public_url.as_deref().unwrap_or(""),
@@ -2451,7 +2455,7 @@ async fn metrics(
         )
             .into_response();
     }
-    let supplied = crate::credentials::request_credential(&headers)
+    let supplied = neha_net::credentials::request_credential(&headers)
         .ok()
         .flatten()
         .unwrap_or("");
@@ -2627,10 +2631,10 @@ async fn diagnostics(
         // this process last reached it, a Local or worker-backed Hosted one
         // while its channel is up, and a process-local Hosted one whenever the
         // Space is.
-        let online = |computer: &crate::state::ComputerView| match computer.kind.as_str() {
+        let online = |computer: &neha_record::state::ComputerView| match computer.kind.as_str() {
             "ssh" => matches!(
                 server.plane.ssh.status(computer.id),
-                crate::ssh::SshStatus::Connected | crate::ssh::SshStatus::Ready
+                neha_ssh::SshStatus::Connected | neha_ssh::SshStatus::Ready
             ),
             "local" => server.links.online(computer.id),
             "hosted" => !server.links.hosted_workers() || server.links.online(computer.id),
@@ -2688,7 +2692,7 @@ async fn diagnostics(
         "notice": "This report comes from this machine and contains no message content; review it before sharing.",
         "build": {
             "version": env!("CARGO_PKG_VERSION"),
-            "schema_version": crate::schema::build_schema_version(),
+            "schema_version": neha_record_sql::schema::build_schema_version(),
             "protocol_version": neha::surface::PROTOCOL_VERSION,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
@@ -2835,11 +2839,11 @@ async fn reconcile_pairings(server: &Arc<SpaceServer>) -> Result<(), ServerError
 /// the answer; recording it lets the normal plan replay the step.
 async fn record_recovered_management(
     plane: &CommandPlane,
-    run: crate::state::RunView,
-) -> Result<crate::state::RunView, StoreError> {
+    run: neha_record::state::RunView,
+) -> Result<neha_record::state::RunView, StoreError> {
     let store = plane.store.as_ref();
     let state = &plane.state;
-    let actions: Vec<crate::state::ActionView> = run
+    let actions: Vec<neha_record::state::ActionView> = run
         .actions
         .iter()
         .filter(|action| {
@@ -2945,8 +2949,8 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             .runs
             .values()
             .filter(|run| {
-                run.status == crate::state::RunStatus::Running
-                    || crate::state::waits::startup_screen_resume(run).is_some()
+                run.status == neha_record::state::RunStatus::Running
+                    || neha_record::state::waits::startup_screen_resume(run).is_some()
             })
             .map(|run| run.id)
             .collect()
@@ -2955,7 +2959,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
         .reader()
         .latest_approvals_for_runs(&candidate_ids)
         .await?;
-    let mut vault_requests_by_run: HashMap<Id, Vec<crate::state::VaultRequestView>> =
+    let mut vault_requests_by_run: HashMap<Id, Vec<neha_record::state::VaultRequestView>> =
         HashMap::new();
     for request in store
         .reader()
@@ -2967,7 +2971,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             .or_default()
             .push(request);
     }
-    let interrupted: Vec<crate::state::RunView> = {
+    let interrupted: Vec<neha_record::state::RunView> = {
         let state = state
             .read()
             .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
@@ -2978,7 +2982,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
                 let vault_reqs = vault_requests_by_run
                     .get(&run.id)
                     .map_or(&[][..], Vec::as_slice);
-                crate::state::waits::needs_startup_recovery_with(
+                neha_record::state::waits::needs_startup_recovery_with(
                     &state,
                     run,
                     latest_approvals.get(&run.id),
@@ -3003,7 +3007,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
                 .read()
                 .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
             if state.runs.get(&run.id).is_none_or(|current| {
-                !crate::state::waits::needs_startup_recovery_with(
+                !neha_record::state::waits::needs_startup_recovery_with(
                     &state,
                     current,
                     latest_approval.as_ref(),
@@ -3030,7 +3034,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
         // waited for: control is live state and the previous Space process is
         // gone. Its first request reads the sentence the wait implies, and the
         // resume is recorded so a later restart reads the run as working.
-        let resume = crate::state::waits::startup_screen_resume(&run);
+        let resume = neha_record::state::waits::startup_screen_resume(&run);
         #[cfg(test)]
         let plan = neha_bot::run::prepare_recovery_snapshot(
             store,
@@ -3078,7 +3082,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
 /// whether the record took them.
 async fn record_startup_events(
     store: &ProjectedStore,
-    _state: crate::state::StateRef<'_>,
+    _state: neha_record::state::StateRef<'_>,
     key: String,
     drafts: Vec<EventDraft>,
 ) -> Result<bool, StoreError> {
@@ -3094,8 +3098,8 @@ async fn record_startup_events(
 /// Records an interrupted run the record cannot replay as failed.
 async fn fail_interrupted(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
-    run: &crate::state::RunView,
+    state: neha_record::state::StateRef<'_>,
+    run: &neha_record::state::RunView,
     reason: &str,
 ) -> Result<(), StoreError> {
     let message = Id::new();
@@ -3133,7 +3137,7 @@ async fn fail_interrupted(
         run.bot,
         run.acting,
         run.id,
-        crate::state::RunStatus::Failed,
+        neha_record::state::RunStatus::Failed,
         Some(message),
         usage,
         Some(error.clone()),
@@ -3282,11 +3286,13 @@ mod projected_store_tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn postgres_the_command_plane_and_projected_store_share_one_state() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
+        let control = neha_record_sql::postgres::control_pool_from(&pool)
+            .await
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();
         let server = Arc::new(
@@ -3306,7 +3312,7 @@ mod projected_store_tests {
         server.store.checkpoint().await.unwrap();
         drop(server);
         pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }
@@ -3845,9 +3851,9 @@ mod workspace_archive_start_tests {
         ));
         let now = neha::time::Timestamp::now().as_microseconds();
         let computer = neha::id::Id::new();
-        runtime.set_workspace_archive_row(crate::store::archive::WorkspaceArchiveRow {
+        runtime.set_workspace_archive_row(neha_record_sql::store::archive::WorkspaceArchiveRow {
             computer_id: computer,
-            state: crate::store::archive::WorkspaceArchiveState::Archiving,
+            state: neha_record_sql::store::archive::WorkspaceArchiveState::Archiving,
             last_awake_at: now,
             unassigned_since: None,
             archive_generation: 1,
@@ -3876,16 +3882,16 @@ mod workspace_archive_start_tests {
 
     #[tokio::test]
     async fn passivation_due_allows_attended_waiting_run_and_blocks_due_expiry() {
-        use crate::clock::Clock as _;
+        use neha_record::clock::Clock as _;
 
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let clock = Arc::new(crate::clock::ManualClock::default());
+        let clock = Arc::new(neha_record::clock::ManualClock::default());
         clock.pause();
         let running = crate::server::start_with_clock(
             home,
             0,
-            Arc::clone(&clock) as Arc<dyn crate::clock::Clock>,
+            Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>,
         )
         .await
         .unwrap();
@@ -4097,12 +4103,14 @@ mod cluster_fencing_ready_tests {
 
     #[tokio::test]
     async fn ready_reports_503_while_the_cluster_node_is_fenced() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL ready fencing test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
+        let control = neha_record_sql::postgres::control_pool_from(&pool)
+            .await
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();
         let home = crate::home::Home::open(directory.path().join("space")).unwrap();
@@ -4125,7 +4133,7 @@ mod cluster_fencing_ready_tests {
         );
         drop(server);
         pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }

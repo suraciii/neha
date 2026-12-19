@@ -1249,8 +1249,8 @@ async fn assert_space_session_revoked(socket: &mut SpaceSocket) {
     .expect("the leave closes the Member's socket");
 }
 
-fn running_run(bot: Id, run_id: Id) -> neha_space::state::RunView {
-    neha_space::state::RunView {
+fn running_run(bot: Id, run_id: Id) -> neha_record::state::RunView {
+    neha_record::state::RunView {
         cwd_configured: false,
         result: None,
         delivered: false,
@@ -1284,7 +1284,7 @@ fn running_run(bot: Id, run_id: Id) -> neha_space::state::RunView {
         started: Some(Seq::from_i64(2).expect("a start cursor")),
         started_at: Some(neha::time::Timestamp::now()),
         finished_at: None,
-        status: neha_space::state::RunStatus::Running,
+        status: neha_record::state::RunStatus::Running,
         reply: None,
         usage: None,
         usage_seq: Seq::ZERO,
@@ -2350,7 +2350,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         .await;
         let bot_token = neha_space::server::test_support::issue_bot_token_for_server(
             server,
-            neha_space::state::BotToken {
+            neha_record::state::BotToken {
                 subagent: None,
                 bot: bot_id,
                 chat: chat_id,

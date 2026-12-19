@@ -20,10 +20,10 @@ use neha::seq::Seq;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::blobs::{BlobStream, Blobs};
 use crate::commands::{self, hot_is_newer};
-use crate::state::{BotToken, RunView, StateAccess};
-use crate::store::read::HistoryWindowRequest;
+use neha_blob::blobs::{BlobStream, Blobs};
+use neha_record::state::{BotToken, RunView, StateAccess};
+use neha_record_sql::store::read::HistoryWindowRequest;
 
 use super::{ApiError, Authed, SpaceServer, bearer};
 
@@ -337,7 +337,7 @@ fn picture_for_action(run: &RunView, action: Id) -> Option<String> {
 async fn bot_bearer(
     server: &Arc<SpaceServer>,
     headers: &HeaderMap,
-) -> Result<(crate::state::BotToken, String), ApiError> {
+) -> Result<(neha_record::state::BotToken, String), ApiError> {
     let raw = bearer(headers).ok_or_else(|| {
         ApiError::new(
             StatusCode::UNAUTHORIZED,
@@ -383,7 +383,7 @@ type VaultScrubRef = (Id, Id, Option<Id>, bool, Option<neha::vault::VaultSchema>
 /// a Vault entry already delivered to this Bot's Computer cannot be opened.
 async fn bot_write_scrubber(
     server: &SpaceServer,
-    token: &crate::state::BotToken,
+    token: &neha_record::state::BotToken,
     raw_token: &str,
 ) -> Result<crate::vault::SecretSet, ApiError> {
     let mut builder = crate::vault::SecretSet::builder();
@@ -510,7 +510,7 @@ fn scrub_bot_write_text(
 /// A Subagent answers its parent, not the User. Its token therefore reads the
 /// Conversation's Files and does nothing else: no Message, File upload, or
 /// Page can reach the Chat behind the parent's back.
-fn refuse_subagent_write(token: &crate::state::BotToken) -> Result<(), ApiError> {
+fn refuse_subagent_write(token: &neha_record::state::BotToken) -> Result<(), ApiError> {
     if token.subagent.is_some() {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -671,7 +671,10 @@ pub(super) async fn bot_file_upload(
 /// Group and Board items follow the container's live Grants, not global Bot
 /// Access, so an OwnerOnly Bot on a shared container can serve a non-owner
 /// acting User while revoking the User's Grant refuses access.
-fn bot_reads_conversation(state: &crate::state::State, token: &crate::state::BotToken) -> bool {
+fn bot_reads_conversation(
+    state: &neha_record::state::State,
+    token: &neha_record::state::BotToken,
+) -> bool {
     if state.is_threaded_container(token.chat) {
         state.reads_container(token.chat, token.acting)
             && state
@@ -742,7 +745,7 @@ async fn bot_library_items(
             .into_iter()
             .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, token.acting))
             .take(neha::surface::MAX_LIBRARY_ITEMS)
-            .map(|page| crate::store::read::page_summary(page, token.acting))
+            .map(|page| neha_record_sql::store::read::page_summary(page, token.acting))
             .collect::<Vec<_>>()
     };
     // Pins are a User's own marks, kept per Library scope; a Bot's run token
@@ -766,8 +769,8 @@ const BOT_THREAD_TAIL_MAX: usize = 100;
 /// A one-to-one Chat is refused here, so every pull endpoint answers the same
 /// `not_found` for a Chat as for a Container that does not exist.
 enum BotContainer {
-    Board(crate::state::BoardView),
-    Group(crate::state::GroupView),
+    Board(neha_record::state::BoardView),
+    Group(neha_record::state::GroupView),
 }
 
 impl BotContainer {
@@ -812,7 +815,7 @@ impl BotContainer {
     }
 
     /// Its Canvas, when it has one.
-    fn canvas(&self) -> Option<&crate::state::CanvasView> {
+    fn canvas(&self) -> Option<&neha_record::state::CanvasView> {
         match self {
             Self::Board(board) => board.canvas.as_ref(),
             Self::Group(group) => group.canvas.as_ref(),
@@ -831,7 +834,7 @@ impl BotContainer {
 /// must still be a member. A Board is read through its own Grant; a Group
 /// through the Group's. Neither needs the write role, because a pull only
 /// reads.
-fn bot_container(state: &crate::state::State, token: &BotToken) -> Option<BotContainer> {
+fn bot_container(state: &neha_record::state::State, token: &BotToken) -> Option<BotContainer> {
     if let Some(board) = state.reads_board(token.chat, token.acting) {
         return state
             .bot_container_role(token.chat, token.bot)
@@ -1050,7 +1053,7 @@ async fn bot_thread_tail(
     thread: Id,
     tail: usize,
     before_seq: Option<Seq>,
-) -> Result<(Vec<crate::state::MessageView>, bool), ApiError> {
+) -> Result<(Vec<neha_record::state::MessageView>, bool), ApiError> {
     let live = server
         .store
         .last_seq()
@@ -1089,8 +1092,8 @@ async fn bot_thread_tail(
 /// would. A single newest Message larger than the whole bound keeps its
 /// opening instead of returning nothing.
 fn cap_bot_messages(
-    mut messages: Vec<crate::state::MessageView>,
-) -> (Vec<crate::state::MessageView>, bool) {
+    mut messages: Vec<neha_record::state::MessageView>,
+) -> (Vec<neha_record::state::MessageView>, bool) {
     let budget = neha_bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
     let mut kept = Vec::new();
     let mut bytes = 0usize;
@@ -1167,7 +1170,7 @@ async fn bot_tasks(
 }
 
 /// Returns the Tasks one pull shows: open work first, then the latest results.
-fn select_bot_tasks(tasks: Vec<crate::state::TaskView>) -> Vec<crate::state::TaskView> {
+fn select_bot_tasks(tasks: Vec<neha_record::state::TaskView>) -> Vec<neha_record::state::TaskView> {
     let (mut selected, mut closed): (Vec<_>, Vec<_>) = tasks
         .into_iter()
         .partition(|task| !is_terminal_task(task.state));
@@ -1191,7 +1194,7 @@ fn is_terminal_task(state: neha::record::TaskState) -> bool {
 }
 
 /// Narrows one projected Task to the fields a Bot pull carries.
-fn bot_task_view(task: crate::state::TaskView) -> commands::responses::BotTaskView {
+fn bot_task_view(task: neha_record::state::TaskView) -> commands::responses::BotTaskView {
     commands::responses::BotTaskView {
         task: task.task,
         group: task.group,
@@ -1899,8 +1902,8 @@ mod tests {
     use super::*;
     use neha::time::Timestamp;
 
-    fn message(text: String) -> crate::state::MessageView {
-        crate::state::MessageView {
+    fn message(text: String) -> neha_record::state::MessageView {
+        neha_record::state::MessageView {
             id: Id::new(),
             chat: Id::new(),
             author: Author::User(Id::new()),

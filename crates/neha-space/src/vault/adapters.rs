@@ -33,6 +33,6 @@ pub(crate) struct VaultSshKeyValidator;
 
 impl neha_vault::SshKeyValidator for VaultSshKeyValidator {
     fn validate(&self, auth: &SshAuthInput) -> Result<(), String> {
-        crate::ssh::secret_from_input(auth).map(|_| ())
+        neha_ssh::secret_from_input(auth).map(|_| ())
     }
 }

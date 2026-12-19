@@ -1,0 +1,1648 @@
+//! Billing rules and SQLite-backed ledger integration tests.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use neha::id::Id;
+use neha::role::Role;
+use neha::surface::{MemberQuotaMode, SpaceCreditSummary, UsagePeriod, UsageQueryScope};
+use neha::time::Timestamp;
+use neha::usage::{
+    ComputePolicy, ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKind,
+    UsageKindFilter,
+};
+use neha_record::billing::*;
+use neha_record::state::State;
+use neha_space::home::Home;
+use neha_space::seam::DelegatedModels;
+use neha_space::test_support::workers::{billing_notifier_weak, take_billing_recheck};
+use neha_space::workers::{WorkerConfig, WorkerRuntime};
+
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deployment_scope_ignores_upstream_reported_cost() {
+        let pricing = ModelPricing {
+            input: 2_000_000,
+            output: 4_000_000,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+        };
+        let usage = Usage {
+            uncached_input: 500_000,
+            output: 250_000,
+            ..Usage::default()
+        };
+        let (cost, _, status) =
+            calculate_call_billing(ProviderScope::Deployment, Some(&pricing), usage, Some(999));
+        assert_eq!(cost, 2_000_000);
+        assert_eq!(status, PricingStatus::Priced);
+
+        let (space_cost, _, space_status) =
+            calculate_call_billing(ProviderScope::Space, Some(&pricing), usage, Some(999));
+        assert_eq!(space_cost, 999);
+        assert_eq!(space_status, PricingStatus::Reported);
+    }
+
+    #[test]
+    fn quota_status_detects_low_and_exhausted_boundaries() {
+        let now = Timestamp::now();
+        let policy = StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: Some(20_000_000),
+            ..StoredQuotaPolicy::default()
+        };
+        let ok = resolve_member_quota_status(now, &policy, None, 15_000_000);
+        assert!(!ok.low_quota);
+        assert!(!ok.exhausted);
+
+        let low = resolve_member_quota_status(now, &policy, None, 16_500_000);
+        assert!(low.low_quota);
+        assert!(!low.exhausted);
+
+        let full = resolve_member_quota_status(now, &policy, None, 20_000_000);
+        assert!(!full.low_quota);
+        assert!(full.exhausted);
+
+        let unlimited = StoredMemberQuota {
+            user_id: Id::new(),
+            mode: MemberQuotaMode::Unlimited,
+            monthly_limit_micro_usd: None,
+            updated_at: 0,
+            updated_by: Id::new(),
+        };
+        let exempt = resolve_member_quota_status(now, &policy, Some(&unlimited), 500_000_000);
+        assert!(exempt.limit_micro_usd.is_none());
+        assert!(!exempt.exhausted);
+    }
+
+    #[test]
+    fn deployment_error_sanitizer_is_fail_closed() {
+        assert_eq!(
+            sanitize_deployment_model_error("invalid_argument", "Insufficient Balance"),
+            DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE
+        );
+        assert_eq!(
+            sanitize_deployment_model_error("invalid_argument", "invalid x-api-key: sk-123"),
+            DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE
+        );
+        assert_eq!(
+            sanitize_deployment_model_error("unavailable", "organization org-abc suspended"),
+            DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE
+        );
+        assert_eq!(
+            sanitize_deployment_model_error("context_too_large", "prompt exceeds context window"),
+            "prompt exceeds context window"
+        );
+    }
+
+    #[tokio::test]
+    async fn resumed_run_and_repeated_compaction_meters_never_collide() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let user_id = Id::new();
+        let bot_id = Id::new();
+        let run_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+        let pricing = ModelPricing {
+            input: 10_000_000, // $10/1M
+            output: 20_000_000,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+        };
+        let call_usage = Usage {
+            uncached_input: 1_000, // $0.01 = 10_000 micro-USD
+            ..Usage::default()
+        };
+
+        let meter_before_pause = RunUsageMeter::new(
+            store.clone(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            bot_id,
+            "Bot".to_owned(),
+            run_id,
+            UsageCallKind::Chat,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "gpt-test".to_owned(),
+            Some(pricing.clone()),
+        );
+        meter_before_pause.record_attempt(0, call_usage, None).await;
+        // Pre-run and mid-run compaction meters derived from the same Run must not collide.
+        let compact_a = meter_before_pause.for_compaction();
+        let compact_b = meter_before_pause.for_compaction();
+        compact_a.record_attempt(0, call_usage, None).await;
+        compact_b.record_attempt(0, call_usage, None).await;
+
+        // Fresh meter created on Run resume (after Approval/Question/recovery) for the same run_id.
+        let meter_after_resume = RunUsageMeter::new(
+            store.clone(),
+            clock,
+            None,
+            None,
+            user_id,
+            bot_id,
+            "Bot".to_owned(),
+            run_id,
+            UsageCallKind::Chat,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "gpt-test".to_owned(),
+            Some(pricing),
+        );
+        meter_after_resume.record_attempt(0, call_usage, None).await;
+
+        let rows = store
+            .usage_records(Some(user_id), None, false)
+            .await
+            .expect("read usage_records");
+        assert_eq!(
+            rows.len(),
+            4,
+            "all 4 calls must persist without key collision"
+        );
+        let unique_keys: HashSet<&str> = rows.iter().map(|r| r.idempotency_key.as_str()).collect();
+        assert_eq!(unique_keys.len(), 4);
+        let month = Timestamp::now().utc_month_key();
+        let spent = store
+            .member_month_space_spend(user_id, &month)
+            .await
+            .expect("month spend");
+        assert_eq!(spent, 40_000, "all 4 calls ($0.01 each) must accumulate");
+    }
+
+    #[tokio::test]
+    async fn a_group_mid_run_limit_refusal_hides_the_members_amounts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let user_id = Id::new();
+        let now = Timestamp::now();
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(10_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .expect("the quota policy");
+        store
+            .record_usage(&summary_model_row(user_id, &now.date(), 10_000))
+            .await
+            .expect("the month already spent its limit");
+        let pricing = ModelPricing {
+            input: 1_000_000,
+            output: 2_000_000,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+        };
+        let meter = |call_kind| {
+            RunUsageMeter::new(
+                store.clone(),
+                Arc::clone(&clock),
+                None,
+                None,
+                user_id,
+                Id::new(),
+                "Bot".to_owned(),
+                Id::new(),
+                call_kind,
+                ProviderScope::Space,
+                Id::new(),
+                "Space Provider".to_owned(),
+                Id::new(),
+                "priced-model".to_owned(),
+                Some(pricing.clone()),
+            )
+        };
+
+        let chat = meter(UsageCallKind::Chat);
+        let private = chat
+            .begin_attempt(CallEstimate::default())
+            .await
+            .expect_err("the monthly limit is exhausted");
+        assert!(
+            private.contains("$0.01"),
+            "a private Chat may show the Member's amounts: {private}"
+        );
+
+        let group = meter(UsageCallKind::Group);
+        let hidden = group
+            .begin_attempt(CallEstimate::default())
+            .await
+            .expect_err("the monthly limit is exhausted");
+        assert!(
+            !hidden.contains('$'),
+            "a Group refusal must not carry the Member's amounts: {hidden}"
+        );
+        assert!(hidden.contains("limit was reached"), "{hidden}");
+    }
+
+    #[test]
+    fn unsynced_deployment_tracking_is_scoped_per_space() {
+        let space_a = Id::new();
+        let space_b = Id::new();
+        mark_space_unsynced(space_a);
+        mark_space_unsynced(space_b);
+        assert!(has_space_unsynced(space_a));
+        assert!(has_space_unsynced(space_b));
+
+        clear_space_unsynced(space_b);
+        assert!(
+            has_space_unsynced(space_a),
+            "reconciling Space B must not clear Space A's deferred debit flag"
+        );
+        assert!(!has_space_unsynced(space_b));
+
+        clear_space_unsynced(space_a);
+        assert!(!has_space_unsynced(space_a));
+    }
+
+    struct StubDelegatedModels {
+        credit: Mutex<Result<Option<SpaceCreditSummary>, String>>,
+        /// The credit this seam reports after one Hosted Compute debit lands.
+        credit_after_compute_debit: Mutex<Option<SpaceCreditSummary>>,
+        compute_policy: Mutex<ComputePolicy>,
+        debit_ok: Mutex<bool>,
+        catalog: Mutex<neha_space::seam::DeploymentModelCatalog>,
+        recorded_debits: Mutex<Vec<neha_space::seam::DeploymentUsageDebit>>,
+        recorded_compute_debits: Mutex<Vec<neha_space::seam::ComputeUsageDebit>>,
+    }
+
+    impl DelegatedModels for StubDelegatedModels {
+        fn catalog(
+            &self,
+            _space_id: Id,
+        ) -> neha_space::seam::BoxFuture<'_, Result<neha_space::seam::DeploymentModelCatalog, String>>
+        {
+            let catalog = self.catalog.lock().unwrap().clone();
+            Box::pin(async move { Ok(catalog) })
+        }
+
+        fn resolve_runtime(
+            &self,
+            _space_id: Id,
+            _model_id: Id,
+        ) -> neha_space::seam::BoxFuture<
+            '_,
+            Result<Option<neha_space::seam::DeploymentModelRuntime>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn space_credit(
+            &self,
+            _space_id: Id,
+        ) -> neha_space::seam::BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+            let result = self.credit.lock().unwrap().clone();
+            Box::pin(async move { result })
+        }
+
+        fn record_debit(
+            &self,
+            debit: neha_space::seam::DeploymentUsageDebit,
+        ) -> neha_space::seam::BoxFuture<'_, Result<(), String>> {
+            let ok = *self.debit_ok.lock().unwrap();
+            if ok {
+                self.recorded_debits.lock().unwrap().push(debit);
+                Box::pin(async { Ok(()) })
+            } else {
+                Box::pin(async { Err("host db unreachable".to_owned()) })
+            }
+        }
+
+        fn compute_policy(
+            &self,
+            _space_id: Id,
+        ) -> neha_space::seam::BoxFuture<'_, Result<ComputePolicy, String>> {
+            let policy = *self.compute_policy.lock().unwrap();
+            Box::pin(async move { Ok(policy) })
+        }
+
+        fn record_compute_debit(
+            &self,
+            debit: neha_space::seam::ComputeUsageDebit,
+        ) -> neha_space::seam::BoxFuture<'_, Result<SpaceCreditSummary, String>> {
+            self.recorded_compute_debits.lock().unwrap().push(debit);
+            let updated = self.credit_after_compute_debit.lock().unwrap().clone();
+            match updated {
+                Some(summary) => {
+                    *self.credit.lock().unwrap() = Ok(Some(summary.clone()));
+                    Box::pin(async move { Ok(summary) })
+                }
+                None => Box::pin(async { Err("host db unreachable".to_owned()) }),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unsynced_deployment_spend_deducted_reconciles_model_id_and_separates_store_unavailable()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let space_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+        let user_id = Id::new();
+        let now = Timestamp::now();
+
+        let catalog = neha_space::seam::DeploymentModelCatalog {
+            providers: Vec::new(),
+            models: vec![neha_record::state::ModelView {
+                id: model_id,
+                provider: provider_id,
+                name: "hosted-pro".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+                source: None,
+                overrides: None,
+                display_name: None,
+                status: None,
+                release_date: None,
+                metadata_unavailable: None,
+                field_sources: None,
+                pricing: Some(ModelPricing::free()),
+                scope: ProviderScope::Deployment,
+                is_default: true,
+            }],
+            default_model_id: Some(model_id),
+            funded: true,
+            ever_funded: true,
+        };
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(build_credit_summary(1_000_000, 0, false, false)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(false),
+            catalog: Mutex::new(catalog),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+
+        // Persist an unsynced $1.00 Deployment row locally (simulating a deferred Host debit).
+        let row_id = Id::new();
+        store
+            .record_usage(&UsageRecordRow {
+                id: row_id,
+                idempotency_key: format!("run:chat:1:a0:{row_id}"),
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+                acting_user_id: user_id,
+                bot_id: None,
+                bot_name: None,
+                run_id: None,
+                call_kind: UsageCallKind::Chat,
+                provider_scope: ProviderScope::Deployment,
+                provider_id,
+                provider_name: "Hosted".to_owned(),
+                model_name: "hosted-pro".to_owned(),
+                usage: Usage {
+                    uncached_input: 500_000,
+                    ..Usage::default()
+                },
+                cost_micro_usd: 1_000_000,
+                cache_savings_micro_usd: 0,
+                pricing_status: PricingStatus::Priced,
+                deployment_synced: false,
+            })
+            .await
+            .unwrap();
+
+        // Even though Host DB still reports $1.00 remaining, check_quota_allowed subtracts
+        // the unsynced local $1.00 spend and refuses with SpaceCreditExhausted.
+        let refusal = check_quota_allowed(QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: user_id,
+            now,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refusal,
+            QuotaRefusal::SpaceCreditExhausted {
+                granted_micro_usd: 1_000_000,
+                spent_micro_usd: 1_000_000,
+            }
+        );
+
+        // Transient Control Plane credit read error maps to StoreUnavailable, NOT DeploymentPaused.
+        *stub.credit.lock().unwrap() = Err("postgres connection reset".to_owned());
+        let transient = check_quota_allowed(QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: user_id,
+            now,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(transient, QuotaRefusal::StoreUnavailable);
+
+        // Once Host DB recovers, reconciliation replays the debit with model_id resolved
+        // from the catalog and clears unsynced local spend to zero.
+        *stub.debit_ok.lock().unwrap() = true;
+        reconcile_unsynced_deployment_usage(store.as_ref(), &delegated, space_id, None).await;
+        assert_eq!(
+            store.unsynced_deployment_spend_micro_usd().await.unwrap(),
+            0
+        );
+        let debits = stub.recorded_debits.lock().unwrap();
+        assert_eq!(debits.len(), 1);
+        assert_eq!(debits[0].model_id, Some(model_id));
+    }
+
+    fn app_credit(granted_micro_usd: u64, spent_micro_usd: u64) -> SpaceCreditSummary {
+        build_credit_summary(granted_micro_usd, spent_micro_usd, false, false)
+    }
+
+    #[tokio::test]
+    async fn compute_admission_reconciles_both_ledgers_and_rereads_credit() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let space_id = Id::new();
+        let owner = Id::new();
+        let now = Timestamp::now();
+        let unsynced_compute = || ComputeUsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!("compute:{space_id}:{}", Id::new()),
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+            owner_user_id: owner,
+            computer_id: Id::new(),
+            computer_name: "Computer".to_owned(),
+            is_default: true,
+            session_id: "session".to_owned(),
+            slice_index: 0,
+            duration_seconds: 60,
+            billing_scope: ComputeBillingScope::Deployment,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd: 60_000,
+            deployment_synced: false,
+        };
+        store
+            .record_compute_usage(unsynced_compute())
+            .await
+            .unwrap();
+        assert!(store.unsynced_deployment_pending().await.unwrap());
+
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(app_credit(1_000_000, 0)))),
+            // The replay itself exhausts the balance: a stale pre-reconcile
+            // snapshot would still admit the Computer owner.
+            credit_after_compute_debit: Mutex::new(Some(app_credit(1_000_000, 1_000_000))),
+            compute_policy: Mutex::new(ComputePolicy {
+                rate_micro_usd_per_hour: 60_000,
+                paused: false,
+            }),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(neha_space::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let compute_ctx = || ComputeCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            owner,
+            acting_user: owner,
+            now,
+            fixed_policy: ComputePolicy::free(),
+            pricing: None,
+            worker_runtime: None,
+        };
+        let refusal = check_compute_allowed(compute_ctx()).await.unwrap_err();
+        assert_eq!(
+            refusal,
+            ComputeRefusal::SpaceCreditExhausted {
+                granted_micro_usd: 1_000_000,
+                spent_micro_usd: 1_000_000,
+            },
+            "admission must read the credit after the replayed debit lands"
+        );
+        assert_eq!(stub.recorded_compute_debits.lock().unwrap().len(), 1);
+        assert!(
+            store.unsynced_compute_usage().await.unwrap().is_empty(),
+            "reconciled Compute rows are marked synced"
+        );
+
+        // The reverse direction: a Model quota check replays a deferred Compute
+        // row it did not write itself.
+        *stub.credit.lock().unwrap() = Ok(Some(app_credit(2_000_000, 0)));
+        *stub.credit_after_compute_debit.lock().unwrap() = Some(app_credit(2_000_000, 60_000));
+        store
+            .record_compute_usage(unsynced_compute())
+            .await
+            .unwrap();
+        check_quota_allowed(QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: owner,
+            now,
+        })
+        .await
+        .expect("a funded Space admits the Model call");
+        assert!(
+            store.unsynced_compute_usage().await.unwrap().is_empty(),
+            "evaluate_quota must replay deferred Compute slices"
+        );
+
+        // And the Compute admission seam replays a deferred Model row.
+        store
+            .record_usage(&UsageRecordRow {
+                id: Id::new(),
+                idempotency_key: format!("{space_id}:run:chat:0"),
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+                acting_user_id: owner,
+                bot_id: None,
+                bot_name: None,
+                run_id: None,
+                call_kind: UsageCallKind::Chat,
+                provider_scope: ProviderScope::Deployment,
+                provider_id: Id::new(),
+                provider_name: "Hosted".to_owned(),
+                model_name: "hosted-pro".to_owned(),
+                usage: Usage::default(),
+                cost_micro_usd: 1_000,
+                cache_savings_micro_usd: 0,
+                pricing_status: PricingStatus::Priced,
+                deployment_synced: false,
+            })
+            .await
+            .unwrap();
+        *stub.credit.lock().unwrap() = Ok(Some(app_credit(2_000_000, 0)));
+        check_compute_allowed(compute_ctx())
+            .await
+            .expect("the funded Space admits the Computer");
+        assert_eq!(stub.recorded_debits.lock().unwrap().len(), 1);
+        assert_eq!(
+            store.unsynced_deployment_spend_micro_usd().await.unwrap(),
+            0,
+            "check_compute_allowed must replay deferred Model rows"
+        );
+    }
+
+    #[test]
+    fn model_only_period_spend_does_not_double_count_compute() {
+        let user = Id::new();
+        // The quota authority counts Model + Hosted Compute together.
+        let month_spend = HashMap::from([(user, 400_000)]);
+        let compute = HashMap::from([(
+            user,
+            MemberComputeTotals {
+                cost_micro_usd: 100_000,
+                seconds: 3_600,
+                sessions: 1,
+            },
+        )]);
+        let period = model_period_spend_by_member(&month_spend, &compute);
+        assert_eq!(period[&user].0, 300_000);
+
+        let mut state = State::default();
+        state.users.insert(
+            user,
+            neha_record::state::UserView {
+                id: user,
+                display_name: "Member".to_owned(),
+                role: Role::Member,
+                authenticator: false,
+            },
+        );
+        let rows = build_member_usage_rows(
+            &state,
+            &StoredQuotaPolicy::default(),
+            &[],
+            &month_spend,
+            &compute,
+            &period,
+            Timestamp::now(),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].period_spent_micro_usd, rows[0].month_spent_micro_usd,
+            "reported period spend must equal the quota month spend"
+        );
+        assert_eq!(rows[0].period_spent_micro_usd, 400_000);
+        assert_eq!(rows[0].compute_cost_micro_usd, 100_000);
+    }
+
+    #[tokio::test]
+    async fn concurrent_quota_reservations_admit_one_block_second_and_release_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let reservations = Arc::new(QuotaReservations::default());
+        let user_id = Id::new();
+        let now = Timestamp::now();
+
+        // Member has $0.15 remaining; a single call estimates $0.20.
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(150_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+
+        let make_ctx = || QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: None,
+            space_id: None,
+            reservations: Some(&reservations),
+            worker_runtime: None,
+            scope: ProviderScope::Space,
+            model_name: "priced-model",
+            model_priced: true,
+            acting_user: user_id,
+            now,
+        };
+
+        // Call 1: remaining > 0 and active == 0 -> admitted!
+        let guard1 = check_and_reserve_quota(make_ctx(), 200_000)
+            .await
+            .expect("first in-flight call must be admitted")
+            .expect("guard acquired");
+        assert_eq!(reservations.member_snapshot(user_id), (200_000, 1));
+
+        // Call 2 concurrently: reservation covers remaining -> refused!
+        let blocked = check_and_reserve_quota(make_ctx(), 200_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(blocked, QuotaRefusal::MemberLimitExceeded { .. }));
+        // Preflight check also sees active reservation.
+        assert!(matches!(
+            check_quota_allowed(make_ctx()).await.unwrap_err(),
+            QuotaRefusal::MemberLimitExceeded { .. }
+        ));
+
+        // Drop guard1 -> reservation releases immediately and Call 3 is admitted!
+        drop(guard1);
+        assert_eq!(reservations.member_snapshot(user_id), (0, 0));
+        let guard3 = check_and_reserve_quota(make_ctx(), 200_000)
+            .await
+            .expect("admitted again after guard dropped");
+        drop(guard3);
+
+        // Same invariant holds for Deployment credit balance across concurrent Members.
+        let space_id = Id::new();
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(build_credit_summary(150_000, 0, false, false)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(neha_space::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub;
+        store
+            .set_quota_policy(&StoredQuotaPolicy::default())
+            .await
+            .unwrap();
+        let dep_ctx = |uid| QuotaCheckContext {
+            store: store.as_ref(),
+            delegated_models: Some(&delegated),
+            space_id: Some(space_id),
+            reservations: Some(&reservations),
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: uid,
+            now,
+        };
+        let dep_guard1 = check_and_reserve_quota(dep_ctx(Id::new()), 200_000)
+            .await
+            .expect("first Deployment call admitted")
+            .expect("deployment guard");
+        assert_eq!(reservations.deployment_snapshot(), (200_000, 1));
+        let dep_blocked = check_and_reserve_quota(dep_ctx(Id::new()), 200_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            dep_blocked,
+            QuotaRefusal::SpaceCreditExhausted { .. }
+        ));
+        drop(dep_guard1);
+        assert_eq!(reservations.deployment_snapshot(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn unpriced_space_model_rule_and_runnable_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let user_id = Id::new();
+        let now = Timestamp::now();
+
+        let check = |model_priced| {
+            check_quota_allowed(QuotaCheckContext {
+                store: store.as_ref(),
+                delegated_models: None,
+                space_id: None,
+                reservations: None,
+                worker_runtime: None,
+                scope: ProviderScope::Space,
+                model_name: "custom-llm",
+                model_priced,
+                acting_user: user_id,
+                now,
+            })
+        };
+
+        // No limit (unlimited) -> unpriced Space Model is allowed.
+        assert!(check(false).await.is_ok());
+
+        // Finite limit ($20) -> unpriced Space Model is refused with UnpricedModelBlocked.
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(20_000_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+        let refusal = check(false).await.unwrap_err();
+        assert_eq!(
+            refusal,
+            QuotaRefusal::UnpricedModelBlocked {
+                model_name: "custom-llm".to_owned()
+            }
+        );
+        assert!(refusal.message().contains("custom-llm"));
+        assert!(refusal.message().contains("Free ($0)"));
+
+        // Explicitly priced (including $0 Free) -> allowed under finite limit.
+        assert!(check(true).await.is_ok());
+
+        // Member explicitly marked Unlimited -> unpriced Space Model allowed again.
+        store
+            .set_member_quota(&StoredMemberQuota {
+                user_id,
+                mode: MemberQuotaMode::Unlimited,
+                monthly_limit_micro_usd: None,
+                updated_at: now.as_microseconds(),
+                updated_by: user_id,
+            })
+            .await
+            .unwrap();
+        assert!(check(false).await.is_ok());
+
+        // unpriced_space_models excludes non-tool (`tools == false`) and Personal models.
+        let mut state = State::default();
+        let space_provider = Id::new();
+        let personal_provider = Id::new();
+        state.providers.insert(
+            space_provider,
+            neha_record::state::ProviderView {
+                id: space_provider,
+                protocol: "chat_completions".to_owned(),
+                base_url: "https://api.example.com/v1".to_owned(),
+                vendor: Some("custom".to_owned()),
+                metadata_vendor: None,
+                discovery_mode: None,
+                owner: None,
+                scope: ProviderScope::Space,
+                name: None,
+                enabled: None,
+            },
+        );
+        state.providers.insert(
+            personal_provider,
+            neha_record::state::ProviderView {
+                id: personal_provider,
+                protocol: "chat_completions".to_owned(),
+                base_url: "https://personal.example.com/v1".to_owned(),
+                vendor: Some("personal".to_owned()),
+                metadata_vendor: None,
+                discovery_mode: None,
+                owner: Some(user_id),
+                scope: ProviderScope::Personal,
+                name: None,
+                enabled: None,
+            },
+        );
+        let mk_model = |id: Id, provider: Id, name: &str, tools: bool, scope: ProviderScope| {
+            neha_record::state::ModelView {
+                id,
+                provider,
+                name: name.to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools,
+                thinking: None,
+                thinking_levels: Vec::new(),
+                source: None,
+                overrides: None,
+                display_name: None,
+                status: None,
+                release_date: None,
+                metadata_unavailable: None,
+                field_sources: None,
+                pricing: None,
+                scope,
+                is_default: false,
+            }
+        };
+        let runnable = Id::new();
+        let text_only = Id::new();
+        let personal = Id::new();
+        state.models.insert(
+            runnable,
+            mk_model(
+                runnable,
+                space_provider,
+                "runnable-unpriced",
+                true,
+                ProviderScope::Space,
+            ),
+        );
+        state.models.insert(
+            text_only,
+            mk_model(
+                text_only,
+                space_provider,
+                "embed-no-tools",
+                false,
+                ProviderScope::Space,
+            ),
+        );
+        state.models.insert(
+            personal,
+            mk_model(
+                personal,
+                personal_provider,
+                "personal-unpriced",
+                true,
+                ProviderScope::Personal,
+            ),
+        );
+        let hints = unpriced_space_models(&state);
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].model_id, runnable);
+    }
+
+    fn summary_model_row(user: Id, day: &str, cost_micro_usd: u64) -> UsageRecordRow {
+        UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!("run:chat:1:a0:{}", Id::new()),
+            created_at: Timestamp::now().as_microseconds(),
+            month_key: day[..7].to_owned(),
+            day_key: day.to_owned(),
+            acting_user_id: user,
+            bot_id: None,
+            bot_name: None,
+            run_id: None,
+            call_kind: UsageCallKind::Chat,
+            provider_scope: ProviderScope::Space,
+            provider_id: Id::new(),
+            provider_name: "Space".to_owned(),
+            model_name: "model".to_owned(),
+            usage: Usage {
+                uncached_input: 1_000,
+                output: 500,
+                ..Usage::default()
+            },
+            cost_micro_usd,
+            cache_savings_micro_usd: 0,
+            pricing_status: PricingStatus::Priced,
+            deployment_synced: true,
+        }
+    }
+
+    fn summary_compute_row(
+        owner: Id,
+        computer: Id,
+        day: &str,
+        session: &str,
+        seconds: u64,
+        cost_micro_usd: u64,
+    ) -> ComputeUsageRecordRow {
+        ComputeUsageRecordRow {
+            id: Id::new(),
+            idempotency_key: format!("compute:space:{session}:0"),
+            created_at: Timestamp::now().as_microseconds(),
+            month_key: day[..7].to_owned(),
+            day_key: day.to_owned(),
+            owner_user_id: owner,
+            computer_id: computer,
+            computer_name: "Default Computer".to_owned(),
+            is_default: true,
+            session_id: session.to_owned(),
+            slice_index: 0,
+            duration_seconds: seconds,
+            billing_scope: ComputeBillingScope::Space,
+            rate_micro_usd_per_hour: 60_000,
+            cost_micro_usd,
+            deployment_synced: true,
+        }
+    }
+
+    fn provider_fixture(id: Id, name: &str, owner: Option<Id>) -> neha_record::state::ProviderView {
+        neha_record::state::ProviderView {
+            id,
+            protocol: "chat_completions".to_owned(),
+            base_url: "https://example.invalid/v1".to_owned(),
+            vendor: None,
+            metadata_vendor: None,
+            discovery_mode: None,
+            owner,
+            scope: if owner.is_some() {
+                ProviderScope::Personal
+            } else {
+                ProviderScope::Space
+            },
+            name: Some(name.to_owned()),
+            enabled: None,
+        }
+    }
+
+    fn model_row(
+        user: Id,
+        day: &str,
+        provider_scope: ProviderScope,
+        provider_id: Id,
+        provider_name: &str,
+        cost_micro_usd: u64,
+    ) -> UsageRecordRow {
+        let mut row = summary_model_row(user, day, cost_micro_usd);
+        row.provider_scope = provider_scope;
+        row.provider_id = provider_id;
+        row.provider_name = provider_name.to_owned();
+        row.model_name = "shared-model".to_owned();
+        row
+    }
+
+    fn space_row(user: Id, day: &str, provider: Id, name: &str, cost: u64) -> UsageRecordRow {
+        model_row(user, day, ProviderScope::Space, provider, name, cost)
+    }
+
+    #[test]
+    fn usage_summary_splits_sources_and_withholds_hidden_ids() {
+        let now = Timestamp::now();
+        let day = now.date();
+        let [
+            user,
+            other_user,
+            renamed,
+            twin,
+            deleted,
+            deployment,
+            personal,
+            other_personal,
+        ] = std::array::from_fn(|_| Id::new());
+        let mut state = State::default();
+        state
+            .providers
+            .insert(renamed, provider_fixture(renamed, "Twin", None));
+        state
+            .providers
+            .insert(twin, provider_fixture(twin, "Twin", None));
+        state
+            .providers
+            .insert(personal, provider_fixture(personal, "Mine", Some(user)));
+        state.providers.insert(
+            other_personal,
+            provider_fixture(other_personal, "Theirs", Some(other_user)),
+        );
+        // One Provider was renamed from "Twin (old)" while another now carries
+        // that name; their equal costs tie the sort. The deleted row keeps a
+        // snapshot written before labels were credential-free.
+        let rows = vec![
+            space_row(user, &day, renamed, "Twin (old)", 50),
+            space_row(user, &day, twin, "Twin", 700),
+            space_row(user, &day, renamed, "Twin", 700),
+            space_row(
+                user,
+                &day,
+                deleted,
+                "https://user:s3cret@deleted.invalid/v1?token=abc",
+                200,
+            ),
+            model_row(
+                user,
+                &day,
+                ProviderScope::Deployment,
+                deployment,
+                "deployment.invalid",
+                300,
+            ),
+            model_row(user, &day, ProviderScope::Personal, personal, "Mine", 400),
+            model_row(
+                user,
+                &day,
+                ProviderScope::Personal,
+                other_personal,
+                "Theirs",
+                600,
+            ),
+        ];
+
+        let me = aggregate_usage_summary(
+            UsageQueryScope::Me,
+            UsagePeriod::Month,
+            UsageKindFilter::All,
+            user,
+            &rows,
+            &[],
+            &state,
+            &[provider_fixture(deployment, "Hosted", None)],
+            &StoredQuotaPolicy::default(),
+            &[],
+            &HashMap::new(),
+            None,
+            None,
+            ComputePolicy::free(),
+            now,
+        );
+        assert_eq!((me.call_count, me.total_cost_micro_usd), (7, 2_950));
+        assert_eq!(me.by_model.len(), 7);
+        let tied: Vec<_> = me
+            .by_model
+            .iter()
+            .take(2)
+            .map(|row| row.provider_id)
+            .collect();
+        assert!(tied[0] < tied[1], "a tie orders by the real Provider id");
+        let renamed_rows: Vec<_> = me
+            .by_model
+            .iter()
+            .filter(|row| row.provider_id == Some(renamed))
+            .collect();
+        assert_eq!(renamed_rows.len(), 2);
+        assert!(
+            renamed_rows
+                .iter()
+                .any(|row| row.provider_name == "Twin (old)" && row.cost_micro_usd == 50)
+        );
+        assert!(
+            renamed_rows
+                .iter()
+                .any(|row| row.provider_name == "Twin" && row.cost_micro_usd == 700)
+        );
+        assert_eq!(
+            me.by_model
+                .iter()
+                .find(|row| row.provider_id == Some(twin))
+                .map(|row| row.cost_micro_usd),
+            Some(700),
+            "the other Twin keeps only its own amount, never the old label's"
+        );
+        let row = |name: &str| {
+            me.by_model
+                .iter()
+                .find(|row| row.provider_name == name)
+                .expect("a by_model row for the snapshot label")
+        };
+        for (name, id) in [
+            ("deployment.invalid", Some(deployment)),
+            ("Mine", Some(personal)),
+            ("deleted.invalid", None),
+            ("Theirs", None),
+        ] {
+            assert_eq!(row(name).provider_id, id, "{name}");
+        }
+        assert_eq!(row("deleted.invalid").cost_micro_usd, 200);
+        let hosted = rows
+            .iter()
+            .find(|r| r.provider_scope == ProviderScope::Deployment)
+            .unwrap();
+        assert_eq!(visible_provider_id(hosted, user, &state, &[]), None);
+        assert_eq!(
+            [
+                safe_provider_label("https://user:s3cret@api.example.invalid/v1?token=abc"),
+                safe_provider_label("gateway:8080/v1?api_key=SECRET"),
+                safe_provider_label("[::1]:8080/v1?key=SECRET"),
+                safe_provider_label("//internal_api/v1?key=SECRET"),
+                safe_provider_label("gateway?token=SECRET"),
+                safe_provider_label("https://bad address/?key=SECRET"),
+            ],
+            [
+                "api.example.invalid",
+                "gateway:8080",
+                "[::1]:8080",
+                "internal_api",
+                "gateway",
+                "Provider"
+            ]
+        );
+        for name in ["AC/DC", "North / South", "What? Models"] {
+            assert_eq!(safe_provider_label(name), name);
+        }
+        assert_eq!(safe_provider_label("gateway/token-secret"), "gateway");
+        let mut unnamed = provider_fixture(Id::new(), "unused", None);
+        unnamed.name = None;
+        unnamed.base_url = "https://user:s3cret@api.example.invalid/v1?token=abc".to_owned();
+        assert_eq!(provider_label(&unnamed), "api.example.invalid");
+    }
+
+    #[test]
+    fn usage_summary_splits_compute_and_applies_the_kind_filter() {
+        let now = Timestamp::now();
+        let day = now.date();
+        let user = Id::new();
+        let computer = Id::new();
+        let model_rows = vec![summary_model_row(user, &day, 1_000)];
+        let compute_rows = vec![
+            summary_compute_row(user, computer, &day, "session-a", 30, 500),
+            summary_compute_row(user, computer, &day, "session-a", 60, 250),
+            summary_compute_row(user, computer, &day, "session-b", 10, 0),
+        ];
+        let policy = StoredQuotaPolicy::default();
+        let month = HashMap::from([(user, 1_750)]);
+        let compute_policy = ComputePolicy {
+            rate_micro_usd_per_hour: 60_000,
+            paused: false,
+        };
+        let aggregate = |kind: UsageKindFilter, scope: UsageQueryScope| {
+            aggregate_usage_summary(
+                scope,
+                UsagePeriod::Month,
+                kind,
+                user,
+                &model_rows,
+                &compute_rows,
+                &State::default(),
+                &[],
+                &policy,
+                &[],
+                &month,
+                None,
+                None,
+                compute_policy,
+                now,
+            )
+        };
+
+        let all = aggregate(UsageKindFilter::All, UsageQueryScope::Me);
+        assert_eq!(all.model_cost_micro_usd, 1_000);
+        assert_eq!(all.compute_cost_micro_usd, 750);
+        assert_eq!(all.compute_seconds, 100);
+        assert_eq!(all.compute_sessions, 2);
+        assert_eq!(all.total_cost_micro_usd, 1_750);
+        assert_eq!(all.model_cost_micro_usd + all.compute_cost_micro_usd, 1_750);
+        assert_eq!(all.compute_rate_micro_usd_per_hour, 60_000);
+        assert!(!all.hosted_compute_paused);
+        assert_eq!(all.by_computer.len(), 1);
+        assert!(all.by_computer[0].deleted);
+        assert_eq!(all.by_computer[0].computer_id, None);
+        assert_eq!(all.by_computer[0].computer_name, "Default Computer");
+        assert_eq!(all.by_computer[0].sessions, 2);
+        assert_eq!(all.by_computer[0].seconds, 100);
+        assert_eq!(all.by_computer[0].cost_micro_usd, 750);
+        assert_eq!(all.daily.len(), 1);
+        assert_eq!(all.daily[0].cost_micro_usd, 1_750);
+        assert_eq!(all.daily[0].compute_cost_micro_usd, 750);
+        assert_eq!(all.daily[0].compute_seconds, 100);
+
+        let model_only = aggregate(UsageKindFilter::Model, UsageQueryScope::Me);
+        assert_eq!(model_only.total_cost_micro_usd, 1_000);
+        assert_eq!(model_only.compute_cost_micro_usd, 0);
+        assert_eq!(model_only.compute_seconds, 0);
+        assert_eq!(model_only.compute_sessions, 0);
+        assert!(model_only.by_computer.is_empty());
+        assert_eq!(model_only.daily[0].compute_cost_micro_usd, 0);
+        // The rate and pause state are always reported.
+        assert_eq!(model_only.compute_rate_micro_usd_per_hour, 60_000);
+
+        let compute_only = aggregate(UsageKindFilter::Compute, UsageQueryScope::Me);
+        assert_eq!(compute_only.total_cost_micro_usd, 750);
+        assert_eq!(compute_only.model_cost_micro_usd, 0);
+        assert_eq!(compute_only.usage, Usage::default());
+        assert_eq!(compute_only.call_count, 0);
+        assert_eq!(compute_only.run_count, 0);
+        assert!(compute_only.by_model.is_empty());
+        assert!(compute_only.by_bot.is_empty());
+        assert!(compute_only.by_origin.is_empty());
+        assert_eq!(compute_only.by_computer.len(), 1);
+    }
+
+    #[test]
+    fn space_usage_member_rows_report_compute_by_owner() {
+        let now = Timestamp::now();
+        let day = now.date();
+        let user = Id::new();
+        let computer = Id::new();
+        let mut state = State::default();
+        state.users.insert(
+            user,
+            neha_record::state::UserView {
+                id: user,
+                display_name: "Ada".to_owned(),
+                role: Role::Owner,
+                authenticator: false,
+            },
+        );
+        let model_rows = vec![summary_model_row(user, &day, 400)];
+        let compute_rows = vec![
+            summary_compute_row(user, computer, &day, "session-a", 20, 100),
+            summary_compute_row(user, computer, &day, "session-b", 40, 200),
+        ];
+        let month = HashMap::from([(user, 700)]);
+        let summary = aggregate_usage_summary(
+            UsageQueryScope::Space,
+            UsagePeriod::Month,
+            UsageKindFilter::All,
+            user,
+            &model_rows,
+            &compute_rows,
+            &state,
+            &[],
+            &StoredQuotaPolicy::default(),
+            &[],
+            &month,
+            None,
+            None,
+            ComputePolicy::free(),
+            now,
+        );
+        assert_eq!(summary.by_member.len(), 1);
+        let member = &summary.by_member[0];
+        assert_eq!(member.month_spent_micro_usd, 700);
+        assert_eq!(member.compute_cost_micro_usd, 300);
+        assert_eq!(member.compute_seconds, 60);
+        assert_eq!(member.compute_sessions, 2);
+        assert_eq!(member.period_spent_micro_usd, 700);
+    }
+
+    #[tokio::test]
+    async fn usage_meter_and_reconciliation_wake_worker_runtime_directly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let worker = WorkerRuntime::new(WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(60),
+        ))
+        .expect("worker runtime");
+        let space_id = Id::new();
+        let user_id = Id::new();
+        let pricing = ModelPricing {
+            input: 1_000_000,
+            output: 1_000_000,
+            ..ModelPricing::free()
+        };
+        let call_usage = Usage {
+            uncached_input: 1_000,
+            ..Usage::default()
+        };
+
+        // Space-scoped Model calls wake only the acting owner on the attached WorkerRuntime.
+        let space_meter = RunUsageMeter::new(
+            store.clone(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            Id::new(),
+            "Bot".to_owned(),
+            Id::new(),
+            UsageCallKind::Chat,
+            ProviderScope::Space,
+            Id::new(),
+            "Space Provider".to_owned(),
+            Id::new(),
+            "space-model".to_owned(),
+            Some(pricing.clone()),
+        )
+        .with_billing_notifier(billing_notifier_weak(&worker));
+        space_meter.record_attempt(0, call_usage, None).await;
+        let recheck = take_billing_recheck(&worker);
+        assert!(!recheck.all);
+        assert_eq!(recheck.owners, HashSet::from([user_id]));
+
+        // Compaction and review meters inherit the weak WorkerRuntime handle.
+        space_meter
+            .for_compaction()
+            .record_attempt(0, call_usage, None)
+            .await;
+        assert_eq!(
+            take_billing_recheck(&worker).owners,
+            HashSet::from([user_id])
+        );
+        space_meter
+            .for_review(
+                ProviderScope::Space,
+                Id::new(),
+                "Review Provider".to_owned(),
+                Id::new(),
+                "review-model".to_owned(),
+                Some(pricing.clone()),
+            )
+            .record_attempt(0, call_usage, None)
+            .await;
+        assert_eq!(
+            take_billing_recheck(&worker).owners,
+            HashSet::from([user_id])
+        );
+
+        // Deployment-scoped calls and deferred debit replays wake every running Computer.
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(app_credit(1_000_000, 0)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(neha_space::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let deployment_meter = RunUsageMeter::new(
+            store.clone(),
+            clock,
+            Some(Arc::clone(&delegated)),
+            Some(space_id),
+            user_id,
+            Id::new(),
+            "Bot".to_owned(),
+            Id::new(),
+            UsageCallKind::Chat,
+            ProviderScope::Deployment,
+            Id::new(),
+            "Hosted".to_owned(),
+            Id::new(),
+            "hosted-model".to_owned(),
+            Some(pricing),
+        )
+        .with_billing_notifier(billing_notifier_weak(&worker));
+        deployment_meter.record_attempt(0, call_usage, None).await;
+        assert!(take_billing_recheck(&worker).all);
+
+        // Deferred debits still wake on local persistence, and replay wakes again on sync.
+        *stub.debit_ok.lock().unwrap() = false;
+        deployment_meter.record_attempt(1, call_usage, None).await;
+        assert!(take_billing_recheck(&worker).all);
+
+        *stub.debit_ok.lock().unwrap() = true;
+        {
+            let notifier: Arc<dyn neha_record::billing::BillingNotifier> = worker.clone();
+            reconcile_unsynced_deployment_usage(
+                store.as_ref(),
+                &delegated,
+                space_id,
+                Some(notifier.as_ref()),
+            )
+            .await;
+        }
+        assert!(take_billing_recheck(&worker).all);
+
+        // Dropping the WorkerRuntime leaves the weak handle inert.
+        drop(worker);
+        deployment_meter.record_attempt(2, call_usage, None).await;
+    }
+
+    #[tokio::test]
+    async fn check_compute_allowed_enforces_precedence_across_all_policy_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let space_id = Id::new();
+        let owner = Id::new();
+        let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let day = now.date();
+        // Record $0.05 spent for `owner`, then toggle default monthly limit between
+        // $0.05 (exhausted) and $1.00 (within limit).
+        store
+            .record_usage(&summary_model_row(owner, &day, 50_000))
+            .await
+            .unwrap();
+
+        for paused in [false, true] {
+            for suspended in [false, true] {
+                for free_rate in [false, true] {
+                    for owner_exhausted in [false, true] {
+                        for credit_exhausted in [false, true] {
+                            let limit = if owner_exhausted { 50_000 } else { 1_000_000 };
+                            store
+                                .set_quota_policy(&StoredQuotaPolicy {
+                                    default_monthly_limit_micro_usd: Some(limit),
+                                    ..StoredQuotaPolicy::default()
+                                })
+                                .await
+                                .unwrap();
+                            let rate = if free_rate { 0 } else { 60_000 };
+                            let credit = build_credit_summary(
+                                100_000,
+                                if credit_exhausted { 100_000 } else { 10_000 },
+                                suspended,
+                                false,
+                            );
+                            let stub: Arc<dyn DelegatedModels> = Arc::new(StubDelegatedModels {
+                                credit: Mutex::new(Ok(Some(credit))),
+                                credit_after_compute_debit: Mutex::new(None),
+                                compute_policy: Mutex::new(ComputePolicy {
+                                    rate_micro_usd_per_hour: rate,
+                                    paused,
+                                }),
+                                debit_ok: Mutex::new(true),
+                                catalog: Mutex::new(
+                                    neha_space::seam::DeploymentModelCatalog::default(),
+                                ),
+                                recorded_debits: Mutex::new(Vec::new()),
+                                recorded_compute_debits: Mutex::new(Vec::new()),
+                            });
+                            let res = check_compute_allowed(ComputeCheckContext {
+                                store: store.as_ref(),
+                                delegated_models: Some(&stub),
+                                space_id: Some(space_id),
+                                owner,
+                                acting_user: owner,
+                                now,
+                                fixed_policy: ComputePolicy::free(),
+                                pricing: None,
+                                worker_runtime: None,
+                            })
+                            .await;
+                            let case = format!(
+                                "paused={paused} suspended={suspended} free={free_rate} owner_exhausted={owner_exhausted} credit_exhausted={credit_exhausted}"
+                            );
+                            if paused {
+                                assert_eq!(res, Err(ComputeRefusal::Paused), "{case}");
+                            } else if free_rate {
+                                if suspended {
+                                    assert_eq!(res, Err(ComputeRefusal::SpaceSuspended), "{case}");
+                                } else {
+                                    assert_eq!(res, Ok(()), "{case}");
+                                }
+                            } else if owner_exhausted {
+                                assert!(
+                                    matches!(res, Err(ComputeRefusal::OwnerLimitExceeded { .. })),
+                                    "{case}: {res:?}"
+                                );
+                            } else if suspended {
+                                assert_eq!(res, Err(ComputeRefusal::SpaceSuspended), "{case}");
+                            } else if credit_exhausted {
+                                assert!(
+                                    matches!(res, Err(ComputeRefusal::SpaceCreditExhausted { .. })),
+                                    "{case}: {res:?}"
+                                );
+                            } else {
+                                assert_eq!(res, Ok(()), "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+mod proptests {
+    use neha::id::Id;
+    use neha::time::Timestamp;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::{
+        MemberQuotaMode, StoredMemberQuota, StoredQuotaPolicy, resolve_member_quota_status,
+    };
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_003c),
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn resolve_member_quota_status_obeys_mode_and_threshold_invariants(
+            default_limit in prop::option::of(0_u64..=50_000_000),
+            override_kind in 0_u8..=3,
+            custom_limit in prop::option::of(0_u64..=50_000_000),
+            spent in 0_u64..=60_000_000,
+        ) {
+            let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+            let policy = StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: default_limit,
+                ..StoredQuotaPolicy::default()
+            };
+            let override_row = match override_kind {
+                0 => None,
+                1 => Some(StoredMemberQuota {
+                    user_id: Id::new(),
+                    mode: MemberQuotaMode::Unlimited,
+                    monthly_limit_micro_usd: custom_limit,
+                    updated_at: 0,
+                    updated_by: Id::new(),
+                }),
+                2 => Some(StoredMemberQuota {
+                    user_id: Id::new(),
+                    mode: MemberQuotaMode::Custom,
+                    monthly_limit_micro_usd: custom_limit,
+                    updated_at: 0,
+                    updated_by: Id::new(),
+                }),
+                _ => Some(StoredMemberQuota {
+                    user_id: Id::new(),
+                    mode: MemberQuotaMode::Default,
+                    monthly_limit_micro_usd: custom_limit,
+                    updated_at: 0,
+                    updated_by: Id::new(),
+                }),
+            };
+            let status = resolve_member_quota_status(now, &policy, override_row.as_ref(), spent);
+
+            // Exhausted and low_quota are strictly disjoint.
+            prop_assert!(!(status.exhausted && status.low_quota));
+
+            match override_kind {
+                1 => {
+                    prop_assert_eq!(status.mode, MemberQuotaMode::Unlimited);
+                    prop_assert_eq!(status.limit_micro_usd, None);
+                    prop_assert!(!status.exhausted);
+                    prop_assert!(!status.low_quota);
+                }
+                2 => {
+                    let lim = custom_limit.unwrap_or(0);
+                    prop_assert_eq!(status.mode, MemberQuotaMode::Custom);
+                    prop_assert_eq!(status.limit_micro_usd, Some(lim));
+                    prop_assert_eq!(status.exhausted, spent >= lim);
+                }
+                _ => {
+                    prop_assert_eq!(status.mode, MemberQuotaMode::Default);
+                    prop_assert_eq!(status.limit_micro_usd, default_limit);
+                    prop_assert_eq!(status.exhausted, default_limit.is_some_and(|l| spent >= l));
+                }
+            }
+
+            if let Some(lim) = status.limit_micro_usd {
+                if !status.exhausted && lim > 0 {
+                    let remaining = lim - spent;
+                    prop_assert_eq!(
+                        status.low_quota,
+                        u128::from(remaining) * 5 < u128::from(lim)
+                    );
+                } else {
+                    prop_assert!(!status.low_quota);
+                }
+            }
+        }
+    }
+}

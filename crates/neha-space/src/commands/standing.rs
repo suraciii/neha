@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::State;
 use neha_bot::automation::StandingOps;
+use neha_record::state::State;
 
 use crate::commands::{CommandContext, Outcome, json_error, read, replay_owned, store_error};
 use neha_bot::run::RunLog;
@@ -229,7 +229,7 @@ pub(crate) async fn history(
 /// A skipped occurrence's detail can carry the creator's Model spend or the
 /// Computer owner's monthly amounts. Only the creator and the Bot's owner may
 /// read them, so another reader keeps the outcome and loses the detail.
-fn conceal_quota_detail(firing: &mut crate::state::StandingWorkFireView) {
+fn conceal_quota_detail(firing: &mut neha_record::state::StandingWorkFireView) {
     if let neha::record::StandingOutcome::Skipped {
         reason: neha::record::StandingSkipReason::QuotaExceeded,
         detail,
@@ -431,7 +431,7 @@ mod tests {
     use neha::time::Timestamp;
 
     use super::conceal_quota_detail;
-    use crate::state::StandingWorkFireView;
+    use neha_record::state::StandingWorkFireView;
 
     fn firing(outcome: StandingOutcome) -> StandingWorkFireView {
         StandingWorkFireView {

@@ -5,7 +5,7 @@
 //! memory so inbound routing and outbound delivery never open the database on
 //! the Message path.
 #[cfg(test)]
-use crate::store::Store;
+use neha_record_sql::store::Store;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,7 @@ use super::{
 };
 use crate::error::ApiError;
 use crate::secrets::{Secrets, SecretsError};
-use crate::store::StoredChannelConnection;
+use neha_record_sql::store::StoredChannelConnection;
 
 /// How a connection delivers proactive work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,7 +204,7 @@ impl ChannelConnection {
 
     /// The Bot this connection currently posts to: the explicit override when
     /// usable, else the User's Primary Bot when usable, else None.
-    pub fn target_bot(&self, state: &crate::state::State) -> Option<Id> {
+    pub fn target_bot(&self, state: &neha_record::state::State) -> Option<Id> {
         self.target_bot_id
             .filter(|bot| bot_usable(state, self.user_id, *bot))
             .or_else(|| {
@@ -284,7 +284,7 @@ pub(crate) struct PolledAuth {
 
 /// The Space's channel state.
 pub struct Channels {
-    store: Arc<dyn crate::store::RecordBackend>,
+    store: Arc<dyn neha_record_sql::store::RecordBackend>,
     secrets: Arc<Secrets>,
     security: crate::config::SecurityPolicy,
     /// Built on first channel request so Spaces without external channels do
@@ -319,7 +319,7 @@ impl Channels {
     /// but cannot deliver from this process; the row keeps its generation so a
     /// re-scan repairs it.
     pub(crate) async fn open(
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         secrets: Arc<Secrets>,
         security: &crate::config::SecurityPolicy,
     ) -> Arc<Self> {
@@ -328,7 +328,7 @@ impl Channels {
 
     /// Opens the channel state with an explicit operator switch.
     pub(crate) async fn open_with_enabled(
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         secrets: Arc<Secrets>,
         security: &crate::config::SecurityPolicy,
         enabled: bool,
@@ -972,7 +972,10 @@ impl Channels {
     /// The lifecycle lock serializes this with a concurrent PATCH, and the
     /// database row and the cached connection change together, so the memory
     /// target never points at a deleted Bot.
-    pub async fn clear_deleted_target(&self, bot: Id) -> Result<(), crate::store::StoreError> {
+    pub async fn clear_deleted_target(
+        &self,
+        bot: Id,
+    ) -> Result<(), neha_record_sql::store::StoreError> {
         let _lifecycle = self.lifecycle.lock().await;
         for row in self.store.channel_connections().await? {
             if row.target_bot_id != Some(bot) {
@@ -1383,12 +1386,12 @@ pub fn set_test_api_base(base: Option<String>) {
 }
 
 /// Returns the display name of a Bot, when it still exists.
-pub(crate) fn bot_name(state: &crate::state::State, bot: Id) -> Option<String> {
+pub(crate) fn bot_name(state: &neha_record::state::State, bot: Id) -> Option<String> {
     state.bots.get(&bot).map(|view| view.name.clone())
 }
 
 /// Returns whether a User may target a Bot with their channel.
-pub(crate) fn bot_usable(state: &crate::state::State, user: Id, bot: Id) -> bool {
+pub(crate) fn bot_usable(state: &neha_record::state::State, user: Id, bot: Id) -> bool {
     state.can_use_bot(bot, user).is_some()
 }
 
@@ -1406,9 +1409,9 @@ pub(crate) fn bot_usable(state: &crate::state::State, user: Id, bot: Id) -> bool
 /// path already normalize a target equal to the Primary Bot to following, so a
 /// later explicit choice of the current Primary Bot is not cleared again.
 pub(crate) async fn clear_legacy_pinned_targets(
-    store: &Arc<dyn crate::store::RecordBackend>,
-    state: &crate::state::SharedState,
-) -> Result<usize, crate::store::StoreError> {
+    store: &Arc<dyn neha_record_sql::store::RecordBackend>,
+    state: &neha_record::state::SharedState,
+) -> Result<usize, neha_record_sql::store::StoreError> {
     let rows = store.channel_connections().await?;
     let pinned: Vec<Id> = {
         let Ok(state) = state.read() else {
@@ -1434,7 +1437,7 @@ pub(crate) async fn clear_legacy_pinned_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::StoredChannelConnection;
+    use neha_record_sql::store::StoredChannelConnection;
 
     fn connection(status: &str, context: &str, inbound: Option<i64>) -> ChannelConnection {
         ChannelConnection::from_stored(StoredChannelConnection {
@@ -1467,7 +1470,7 @@ mod tests {
         connection
     }
 
-    fn bot(state: &mut crate::state::State, owner: Id, name: &str) -> Id {
+    fn bot(state: &mut neha_record::state::State, owner: Id, name: &str) -> Id {
         let mut view = crate::commands::fixtures::bot_view();
         let id = Id::new();
         view.id = id;
@@ -1506,7 +1509,7 @@ mod tests {
     fn a_connection_targets_its_explicit_bot_or_falls_back_to_the_primary_bot() {
         let owner = Id::new();
         let stranger = Id::new();
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         let primary = bot(&mut state, owner, "Primary");
         let other = bot(&mut state, owner, "Other");
         state.primary_bots.insert(owner, primary);
@@ -1582,7 +1585,7 @@ mod tests {
 
     async fn test_store() -> (
         tempfile::TempDir,
-        Arc<dyn crate::store::RecordBackend>,
+        Arc<dyn neha_record_sql::store::RecordBackend>,
         Arc<Secrets>,
     ) {
         let directory = tempfile::tempdir().unwrap();
@@ -1850,13 +1853,13 @@ mod tests {
         let (_directory, store, _secrets) = test_store().await;
         let owner = Id::new();
         let other_owner = Id::new();
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         let primary = bot(&mut state, owner, "Primary");
         state.primary_bots.insert(owner, primary);
         let other_primary = bot(&mut state, other_owner, "Other Primary");
         let other = bot(&mut state, other_owner, "Other");
         state.primary_bots.insert(other_owner, other_primary);
-        let shared = crate::state::SharedState::from_state(state);
+        let shared = neha_record::state::SharedState::from_state(state);
         let mut pinned = stored_row(owner, "active", 1);
         pinned.target_bot_id = Some(primary);
         let mut explicit = stored_row(other_owner, "active", 2);

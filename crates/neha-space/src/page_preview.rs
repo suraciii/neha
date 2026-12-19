@@ -25,9 +25,9 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::blobs::{Blobs, DerivedKind};
 use crate::error::ApiError;
 use crate::server::{Authed, SpaceServer};
+use neha_blob::blobs::{Blobs, DerivedKind};
 
 /// The largest PNG preview the Desktop shell may return.
 pub(crate) const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;

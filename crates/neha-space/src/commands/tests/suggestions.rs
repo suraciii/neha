@@ -27,7 +27,7 @@ use crate::seam::{
     BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
     DeploymentUsageDebit,
 };
-use crate::state::{ChatView, ModelView, ProviderView, State, UserView, VaultView};
+use neha_record::state::{ChatView, ModelView, ProviderView, State, UserView, VaultView};
 
 const ZH_REPLY: &str =
     r#"["帮我整理发布前的检查清单","用这台电脑把文件归档并命名","把本周的整理安排成定时提醒"]"#;
@@ -426,7 +426,7 @@ async fn rich_space(screen: bool, reads_images: bool) -> (TestSpace, Account, Id
             "i".repeat(600)
         ));
         let (skill, server) = (Id::new(), Id::new());
-        state.skills.push(crate::state::SkillView {
+        state.skills.push(neha_record::state::SkillView {
             id: skill,
             library: neha::record::SkillLibrary::Space,
             bot: None,
@@ -1152,7 +1152,7 @@ impl DelegatedModels for HostedVisionModels {
         _space_id: Id,
     ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
         Box::pin(async {
-            Ok(Some(crate::billing::build_credit_summary(
+            Ok(Some(neha_record::billing::build_credit_summary(
                 1_000_000, 0, false, false,
             )))
         })
@@ -1238,7 +1238,7 @@ async fn a_shared_bot_never_leaks_another_users_private_mcp_or_disabled_plugin()
         };
         let allowed_skill = Id::new();
         let allowed_server = Id::new();
-        state.skills.push(crate::state::SkillView {
+        state.skills.push(neha_record::state::SkillView {
             id: allowed_skill,
             library: neha::record::SkillLibrary::Space,
             bot: None,
@@ -1296,7 +1296,7 @@ async fn a_shared_bot_never_leaks_another_users_private_mcp_or_disabled_plugin()
         );
         let disabled_skill = Id::new();
         let disabled_server = Id::new();
-        state.skills.push(crate::state::SkillView {
+        state.skills.push(neha_record::state::SkillView {
             id: disabled_skill,
             library: neha::record::SkillLibrary::Space,
             bot: None,

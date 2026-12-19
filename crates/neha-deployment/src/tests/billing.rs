@@ -355,19 +355,20 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     assert_eq!(paused.status(), StatusCode::OK);
     let record = server.store.record();
     let delegated_ref: Arc<dyn DelegatedModels> = Arc::clone(&hosting) as Arc<dyn DelegatedModels>;
-    let check = neha_space::billing::check_quota_allowed(neha_space::billing::QuotaCheckContext {
-        store: record.as_ref(),
-        delegated_models: Some(&delegated_ref),
-        space_id: Some(space_b_id),
-        reservations: None,
-        worker_runtime: None,
-        scope: ProviderScope::Deployment,
-        model_name: "hosted-pro",
-        model_priced: true,
-        acting_user: owner_local.id,
-        now: neha::time::Timestamp::now(),
-    })
-    .await;
+    let check =
+        neha_record::billing::check_quota_allowed(neha_record::billing::QuotaCheckContext {
+            store: record.as_ref(),
+            delegated_models: Some(&delegated_ref),
+            space_id: Some(space_b_id),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: owner_local.id,
+            now: neha::time::Timestamp::now(),
+        })
+        .await;
     assert!(check.is_err(), "global pause must block Deployment calls");
 
     // Unpause, then suspend Space B specifically -> still refused.
@@ -388,19 +389,20 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         )
         .await;
     assert_eq!(suspended.status(), StatusCode::OK);
-    let check = neha_space::billing::check_quota_allowed(neha_space::billing::QuotaCheckContext {
-        store: record.as_ref(),
-        delegated_models: Some(&delegated_ref),
-        space_id: Some(space_b_id),
-        reservations: None,
-        worker_runtime: None,
-        scope: ProviderScope::Deployment,
-        model_name: "hosted-pro",
-        model_priced: true,
-        acting_user: owner_local.id,
-        now: neha::time::Timestamp::now(),
-    })
-    .await;
+    let check =
+        neha_record::billing::check_quota_allowed(neha_record::billing::QuotaCheckContext {
+            store: record.as_ref(),
+            delegated_models: Some(&delegated_ref),
+            space_id: Some(space_b_id),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: owner_local.id,
+            now: neha::time::Timestamp::now(),
+        })
+        .await;
     assert!(check.is_err(), "Space suspend must block Deployment calls");
 
     // Resume Space B -> allowed again!
@@ -412,19 +414,20 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             json!({ "suspended": false }),
         )
         .await;
-    let check = neha_space::billing::check_quota_allowed(neha_space::billing::QuotaCheckContext {
-        store: record.as_ref(),
-        delegated_models: Some(&delegated_ref),
-        space_id: Some(space_b_id),
-        reservations: None,
-        worker_runtime: None,
-        scope: ProviderScope::Deployment,
-        model_name: "hosted-pro",
-        model_priced: true,
-        acting_user: owner_local.id,
-        now: neha::time::Timestamp::now(),
-    })
-    .await;
+    let check =
+        neha_record::billing::check_quota_allowed(neha_record::billing::QuotaCheckContext {
+            store: record.as_ref(),
+            delegated_models: Some(&delegated_ref),
+            space_id: Some(space_b_id),
+            reservations: None,
+            worker_runtime: None,
+            scope: ProviderScope::Deployment,
+            model_name: "hosted-pro",
+            model_priced: true,
+            acting_user: owner_local.id,
+            now: neha::time::Timestamp::now(),
+        })
+        .await;
     assert!(check.is_ok(), "resumed funded Space must be allowed");
 
     // 11. Unfunded Space (`$0` credit) catalog reports `funded = false, ever_funded = false`,

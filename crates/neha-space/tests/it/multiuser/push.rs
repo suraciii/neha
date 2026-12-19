@@ -1056,7 +1056,7 @@ async fn delivery_mute_replay_does_not_require_current_group_membership() {
         .await
         .unwrap();
     assert_eq!(appended.events.len(), 1);
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     fixture
         .running
         .test_fields()

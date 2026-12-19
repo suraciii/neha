@@ -158,7 +158,7 @@ async fn the_removed_paused_policy_is_refused_without_changing_state() {
 async fn a_replayed_result_folds_the_removed_paused_policy() {
     let (space, _owner, laptop, _hosted) = setup().await;
     let context = space.context();
-    let record = crate::store::CommandRecord {
+    let record = neha_record_sql::store::CommandRecord {
         fingerprint: "old-policy".to_owned(),
         last_seq: neha::seq::Seq::ZERO,
         result: Some(json!({
@@ -191,7 +191,7 @@ async fn a_member_cannot_change_another_owners_policy() {
         let mut state = space.plane.state.write().unwrap();
         state.users.insert(
             member.id,
-            crate::state::UserView {
+            neha_record::state::UserView {
                 id: member.id,
                 display_name: "Bob".to_owned(),
                 role: neha::role::Role::Member,
@@ -254,7 +254,7 @@ async fn permission_guidance_is_owner_only_online_and_local() {
         let mut state = space.plane.state.write().unwrap();
         state.users.insert(
             member.id,
-            crate::state::UserView {
+            neha_record::state::UserView {
                 id: member.id,
                 display_name: "Bob".to_owned(),
                 role: neha::role::Role::Member,
@@ -460,7 +460,7 @@ async fn a_non_owner_cannot_rename_a_local_space_computer() {
         let mut state = space.plane.state.write().unwrap();
         state.users.insert(
             member.id,
-            crate::state::UserView {
+            neha_record::state::UserView {
                 id: member.id,
                 display_name: "Bob".to_owned(),
                 role: neha::role::Role::Member,

@@ -807,9 +807,9 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
                             run.bot == bot
                                 && matches!(
                                     run.status,
-                                    neha_space::state::RunStatus::Queued
-                                        | neha_space::state::RunStatus::Running
-                                        | neha_space::state::RunStatus::Waiting
+                                    neha_record::state::RunStatus::Queued
+                                        | neha_record::state::RunStatus::Running
+                                        | neha_record::state::RunStatus::Waiting
                                 )
                         }))
                     .then_some(work.work)
@@ -1822,9 +1822,9 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
                     run.bot == bot
                         && matches!(
                             run.status,
-                            neha_space::state::RunStatus::Queued
-                                | neha_space::state::RunStatus::Running
-                                | neha_space::state::RunStatus::Waiting
+                            neha_record::state::RunStatus::Queued
+                                | neha_record::state::RunStatus::Running
+                                | neha_record::state::RunStatus::Waiting
                         )
                 })
             };
@@ -1864,9 +1864,9 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
                         run.bot == bot
                             && matches!(
                                 run.status,
-                                neha_space::state::RunStatus::Queued
-                                    | neha_space::state::RunStatus::Running
-                                    | neha_space::state::RunStatus::Waiting
+                                neha_record::state::RunStatus::Queued
+                                    | neha_record::state::RunStatus::Running
+                                    | neha_record::state::RunStatus::Waiting
                             )
                     })
             };

@@ -17,13 +17,13 @@ use neha::seq::Seq;
 use neha::surface::{
     CommandCall, DispatchTarget, GroupCreate, GroupUpdate, MessageSend, MessageSendResult,
 };
+use neha_record::state::{ChatListEntry, GroupView, MessageView, ThreadSummary, UserView};
 use neha_space::commands::responses::BotListEntry;
 use neha_space::commands::responses::{
     ChatOpenResult, GroupBotSubscribeResult, GroupCanvasSaveResult, GroupCreateResult,
     GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult,
     GroupMemberResult, GroupUpdateResult, MessagePage, RunShowResult,
 };
-use neha_space::state::{ChatListEntry, GroupView, MessageView, ThreadSummary, UserView};
 
 use super::{Follow, escape_text, follow_run, waiting_advice, waiting_question_advice};
 use crate::client::{self, Credential};
@@ -166,7 +166,7 @@ async fn thread_container(credential: &Credential, explicit: Option<Id>, thread:
     if let Some(container) = explicit {
         return Ok(container);
     }
-    let conversations: Vec<neha_space::state::ConversationView> =
+    let conversations: Vec<neha_record::state::ConversationView> =
         client::command_typed(credential, CommandCall::ConversationList).await?;
     for view in conversations.iter().filter(|view| view.is_threaded()) {
         let group = view.id();

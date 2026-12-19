@@ -1,12 +1,12 @@
 use neha::id::Id;
 use neha::record::{ApprovalReason, Caution};
 use neha::time::Timestamp;
+use neha_record::state::{ChatListEntry, MessageView, QuestionView, ThreadSummary};
 use neha_space::commands::responses::{
     ApprovalCard as CommandApprovalCard, ApprovalCardFull, ApprovalDecisionResult,
     ApprovalDecisionStatus, ApprovalScopeDisplay, BotListEntry, QuestionDecideResult,
     QuestionDecideStatus, Rule, RuleAddResult, RunShowResult, VaultSubmitResult,
 };
-use neha_space::state::{ChatListEntry, MessageView, QuestionView, ThreadSummary};
 use neha_space_api::channel::ChannelSummary;
 use serde_json::{Value, json};
 

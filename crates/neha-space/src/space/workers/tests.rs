@@ -17,14 +17,14 @@ use serde_json::json;
 use super::test_support::{
     close_space, manager_space, recorded_operations, recording_supervisor, run_manager_tick,
 };
-use crate::state::RunStatus;
 use crate::workers::{DemandKind, START_RETRY_BACKOFF, WorkerPhase};
+use neha_record::state::RunStatus;
 
 use super::{ManagerSpawn, ManagerState, ManagerTask, is_worker_idle, live_interactive_demand};
 
 /// A projected Run with the fields the manager's demand check reads.
-fn run_view(id: Id, status: crate::state::RunStatus) -> crate::state::RunView {
-    crate::state::RunView {
+fn run_view(id: Id, status: neha_record::state::RunStatus) -> neha_record::state::RunView {
+    neha_record::state::RunView {
         cwd_configured: false,
         id,
         chat: Id::new(),
@@ -399,7 +399,7 @@ async fn a_live_run_demand_provisions_and_starts_the_worker() {
         .write()
         .unwrap()
         .runs
-        .insert(run, run_view(run, crate::state::RunStatus::Running));
+        .insert(run, run_view(run, neha_record::state::RunStatus::Running));
     let _guard = runtime.acquire_run_demand(computer, run, Id::new());
 
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
@@ -432,7 +432,7 @@ async fn a_cancelled_runs_stale_guard_does_not_restart_a_stopped_worker() {
         .write()
         .unwrap()
         .runs
-        .insert(live, run_view(live, crate::state::RunStatus::Running));
+        .insert(live, run_view(live, neha_record::state::RunStatus::Running));
     let _live_guard = runtime.acquire_run_demand(computer, live, Id::new());
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(recorded_operations(&calls, "create", computer), 1);
@@ -450,7 +450,7 @@ async fn a_cancelled_runs_stale_guard_does_not_restart_a_stopped_worker() {
         .runs
         .get_mut(&live)
         .expect("the Run was projected")
-        .status = crate::state::RunStatus::Cancelled;
+        .status = neha_record::state::RunStatus::Cancelled;
     let _stale_guard = runtime.acquire_run_demand(computer, Id::new(), Id::new());
     state
         .last_work_active
@@ -1708,7 +1708,7 @@ async fn error_backoff_is_per_computer_and_not_bypassed_by_demand_release() {
         .write()
         .unwrap()
         .runs
-        .insert(run, run_view(run, crate::state::RunStatus::Running));
+        .insert(run, run_view(run, neha_record::state::RunStatus::Running));
     let guard = runtime.acquire_run_demand(broken, run, Id::new());
     let (all, resets) = runtime.take_backoff_resets();
     assert!(!all && resets.contains(&broken));
@@ -1865,8 +1865,8 @@ mod archive_tests {
         FakeStore, FakeSupervisor, archive_space, close_space, fake_s3, fake_supervisor,
         recorded_operations, run_manager_tick, test_archive_timings,
     };
-    use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
     use crate::workers::{WorkerConfig, WorkerPhase, WorkerRuntime, WorkspaceArchiveTimings};
+    use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
     use super::super::{ComputerTick, ComputerTickOutcome, ManagerSpawn, ManagerState};
 
@@ -2021,7 +2021,7 @@ mod archive_tests {
         }
 
         fn object_key(&self, generation: u64) -> String {
-            crate::blobs::workspace_archive_key(self.computer, generation, "000000000001")
+            neha_blob::blobs::workspace_archive_key(self.computer, generation, "000000000001")
         }
 
         fn object_in_store(&self, generation: u64, bytes: &[u8]) {
@@ -2121,7 +2121,7 @@ mod archive_tests {
         );
         assert_eq!(
             row.sha256.as_deref(),
-            Some(crate::blobs::digest(b"archive-payload-0123456789abcdef").as_str())
+            Some(neha::blob::digest(b"archive-payload-0123456789abcdef").as_str())
         );
         assert_eq!(row.bytes, Some(32));
         assert_eq!(
@@ -2167,7 +2167,7 @@ mod archive_tests {
         );
         assert_eq!(
             restore.sha256,
-            crate::blobs::digest(b"archive-payload-0123456789abcdef")
+            neha::blob::digest(b"archive-payload-0123456789abcdef")
         );
         assert!(restore.download_url.contains("gen-1-000000000001.tar.gz"));
         assert!(
@@ -2411,7 +2411,7 @@ mod archive_tests {
     async fn an_older_supervisor_restore_404_keeps_the_workspace_archived() {
         let fixture = Fixture::open(timings()).await;
         let bytes = b"precious-workspace";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         fixture.object_in_store(1, bytes);
         fixture
             .seed_row(
@@ -2469,7 +2469,7 @@ mod archive_tests {
         // release from the verified object.
         let fixture = Fixture::open(timings()).await;
         let bytes = b"recovered-archive-0123456789abcdef";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         let key = fixture.object_key(1);
         fixture.object_in_store(1, bytes);
         fixture.supervisor.seed_archive_complete(
@@ -2552,7 +2552,7 @@ mod archive_tests {
     async fn archived_with_residual_pvc_deletes_it_before_restoring() {
         let fixture = Fixture::open(timings()).await;
         let bytes = b"residual-pvc-workspace";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         fixture.object_in_store(1, bytes);
         fixture
             .seed_row(
@@ -2603,7 +2603,7 @@ mod archive_tests {
         // Completed while the Space was down.
         let fixture = Fixture::open(timings()).await;
         let bytes = b"restored-after-crash";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         fixture
             .seed_row(
                 WorkspaceArchiveState::Restoring,
@@ -2628,7 +2628,7 @@ mod archive_tests {
         // the next restore generation.
         let fixture = Fixture::open(timings()).await;
         let bytes = b"failed-after-crash";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         fixture.object_in_store(1, bytes);
         fixture
             .seed_row(
@@ -2667,7 +2667,7 @@ mod archive_tests {
     async fn restore_failures_retry_with_the_next_generation_then_back_off() {
         let fixture = Fixture::open(timings()).await;
         let bytes = b"retry-restore";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         fixture.object_in_store(1, bytes);
         fixture
             .seed_row(
@@ -2734,7 +2734,7 @@ mod archive_tests {
     async fn a_timed_out_restore_waits_for_an_active_job_then_retries() {
         let fixture = Fixture::open(timings()).await;
         let bytes = b"slow-restore";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         fixture.object_in_store(1, bytes);
         let old = Timestamp::now().as_microseconds() - 10 * 60 * 1_000_000;
         fixture
@@ -2794,7 +2794,7 @@ mod archive_tests {
             unassigned_since: Some(now - 1),
             archive_generation: 1,
             object_key: Some(fixture.object_key(1)),
-            sha256: Some(crate::blobs::digest(b"stale-restore")),
+            sha256: Some(neha::blob::digest(b"stale-restore")),
             bytes: Some(14),
             updated_at: now,
         };
@@ -2863,7 +2863,7 @@ mod archive_tests {
             unassigned_since: Some(now - 1),
             archive_generation: 1,
             object_key: Some(fixture.object_key(1)),
-            sha256: Some(crate::blobs::digest(b"stale-restore")),
+            sha256: Some(neha::blob::digest(b"stale-restore")),
             bytes: Some(14),
             updated_at: now,
         };
@@ -3000,7 +3000,7 @@ mod archive_tests {
     async fn a_timed_out_restore_retries_cleanup_until_the_job_is_released() {
         let fixture = Fixture::open(timings()).await;
         let bytes = b"slow-restore";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         fixture.object_in_store(1, bytes);
         let old = Timestamp::now().as_microseconds() - 10 * 60 * 1_000_000;
         let restoring = WorkspaceArchiveRow {
@@ -3074,7 +3074,7 @@ mod archive_tests {
         slow_poll.poll = Duration::from_secs(60);
         let fixture = Fixture::open(slow_poll).await;
         let bytes = b"slow-restore";
-        let sha = crate::blobs::digest(bytes);
+        let sha = neha::blob::digest(bytes);
         fixture.object_in_store(1, bytes);
         let now = Timestamp::now().as_microseconds();
         let old = now - 10 * 60 * 1_000_000;
@@ -3138,7 +3138,7 @@ mod archive_tests {
             last_awake_at: now - 10 * DAY_MICROS,
             unassigned_since: None,
             archive_generation: generation,
-            sha256: key.as_ref().map(|_| crate::blobs::digest(payload)),
+            sha256: key.as_ref().map(|_| neha::blob::digest(payload)),
             bytes: key.as_ref().map(|_| payload.len() as i64),
             object_key: key,
             updated_at: now,
@@ -3921,7 +3921,7 @@ mod archive_tests {
         let fixture = Fixture::open(timings()).await;
         let payload = archive_payload();
         let gone = Id::new();
-        let gone_key = crate::blobs::workspace_archive_key(gone, 1, "0000000000aa");
+        let gone_key = neha_blob::blobs::workspace_archive_key(gone, 1, "0000000000aa");
         fixture
             .objects
             .objects
@@ -4010,7 +4010,7 @@ mod archive_tests {
     async fn a_closed_or_non_owner_space_never_deletes_archive_objects() {
         let fixture = Fixture::open(timings()).await;
         let payload = archive_payload();
-        let key = crate::blobs::workspace_archive_key(Id::new(), 1, "0000000000bb");
+        let key = neha_blob::blobs::workspace_archive_key(Id::new(), 1, "0000000000bb");
         fixture
             .objects
             .objects
@@ -4230,8 +4230,8 @@ mod archive_tests {
         let payload = archive_payload();
         let old_id = Id::new();
         let new_id = Id::new();
-        let old_key = crate::blobs::workspace_archive_key(old_id, 1, "0000000000c1");
-        let new_key = crate::blobs::workspace_archive_key(new_id, 1, "0000000000c2");
+        let old_key = neha_blob::blobs::workspace_archive_key(old_id, 1, "0000000000c1");
+        let new_key = neha_blob::blobs::workspace_archive_key(new_id, 1, "0000000000c2");
         let referenced_key = fixture.object_key(1);
         {
             let mut objects = fixture.objects.objects.lock().unwrap();
@@ -4284,8 +4284,8 @@ mod archive_tests {
     async fn orphan_sweep_fails_closed_when_an_object_has_no_last_modified() {
         let fixture = Fixture::open(timings()).await;
         let payload = archive_payload();
-        let old_key = crate::blobs::workspace_archive_key(Id::new(), 1, "0000000000c4");
-        let missing_key = crate::blobs::workspace_archive_key(Id::new(), 1, "0000000000c5");
+        let old_key = neha_blob::blobs::workspace_archive_key(Id::new(), 1, "0000000000c4");
+        let missing_key = neha_blob::blobs::workspace_archive_key(Id::new(), 1, "0000000000c5");
         {
             let mut objects = fixture.objects.objects.lock().unwrap();
             for key in [&old_key, &missing_key] {
@@ -4324,8 +4324,8 @@ mod archive_endpoint_tests {
         FakeSupervisor, archive_space, close_space, fake_s3, fake_supervisor, recorded_operations,
         run_manager_tick, test_archive_timings,
     };
-    use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
     use crate::workers::{WorkerConfig, WorkerRuntime};
+    use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
     use super::super::{ManagerSpawn, ManagerState};
 

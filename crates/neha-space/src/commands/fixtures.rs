@@ -9,7 +9,6 @@ use neha::seq::Seq;
 use serde_json::{Value, json};
 
 use super::{CommandContext, Locks, LoopCall, McpToolsCache};
-use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::{
@@ -18,14 +17,16 @@ use crate::config::{
 use crate::home::{Home, HomeLock};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
-use crate::model::ModelClient;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
-use crate::state::{AccessView, BotView, RuleView, SharedRuntime, State};
-use crate::store::{AppendRequest, ProjectedStore, Store};
+use crate::state::SharedRuntime;
+use neha_blob::blobs::Blobs;
 use neha_bot::automation::StandingControl;
 use neha_bot::expiry::Expiry;
 use neha_bot::run::{RunDeps, RunQueue};
+use neha_model_client::ModelClient;
+use neha_record::state::{AccessView, BotView, RuleView, State};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 /// A Space's connections, opened in one temporary home.
 ///
@@ -37,7 +38,7 @@ pub(crate) struct TestSpace {
     /// The same command authority the server and every Run pump hold.
     pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
     /// The plane's Hot state, for tests that inspect projections directly.
-    pub(crate) state: crate::state::SharedState,
+    pub(crate) state: neha_record::state::SharedState,
     /// The narrow handles a Run pump holds; they share the plane above.
     deps: Option<RunDeps>,
     /// The configuration a command sees. The plane's copy stays the default so
@@ -181,9 +182,9 @@ impl TestSpace {
         crate::metrics::install_mcp_telemetry();
         let config = SpaceConfig::default();
         let model = Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap());
-        let ssh = crate::ssh::SshPool::new(
+        let ssh = neha_ssh::SshPool::new(
             secrets.clone(),
-            crate::ssh::SshEgress::of(&config.policy.security),
+            neha_ssh::SshEgress::of(&config.policy.security),
         );
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,
@@ -223,7 +224,7 @@ impl TestSpace {
             mcp_tools: McpToolsCache::default(),
             runs: Arc::new(RunQueue::new()),
             expiry: Expiry::with_clock(
-                Arc::new(crate::clock::SystemClock),
+                Arc::new(neha_record::clock::SystemClock),
                 std::time::Duration::from_secs(30 * 60),
             ),
             standing: Arc::new(StandingControl::new(LimitsConfig::default())),
@@ -240,7 +241,7 @@ impl TestSpace {
             models: delegated_models,
             deployment_plugins: None,
             hosted_compute: None,
-            quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
+            quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),
             external_origin: None,
@@ -379,9 +380,9 @@ impl TestSpace {
                 "settles_command": false,
             }),
         };
-        crate::state::apply_event::<State, crate::state::ColdStore>(
+        neha_record::state::apply_event::<State, neha_record::state::ColdStore>(
             &mut self.plane.state.write().unwrap(),
-            &mut crate::state::ColdStore::complete(),
+            &mut neha_record::state::ColdStore::complete(),
             &event,
         )
         .expect("the test Run is valid");
@@ -389,7 +390,7 @@ impl TestSpace {
     }
 
     /// Issues one process-local Bot token for a command test.
-    pub(crate) fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
+    pub(crate) fn issue_bot_token_for_test(&self, binding: neha_record::state::BotToken) -> String {
         self.plane
             .bot_runtime
             .lock()
@@ -465,7 +466,7 @@ impl TestSpace {
         fingerprint: &str,
         drafts: Vec<EventDraft>,
         result: serde_json::Value,
-        vault_writes: Vec<crate::store::VaultValueWrite>,
+        vault_writes: Vec<neha_record_sql::store::VaultValueWrite>,
     ) {
         let appended = self
             .plane
@@ -839,8 +840,8 @@ pub(crate) fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
     }
 }
 
-pub(crate) fn access(full_access: bool, grants: &[&str]) -> crate::state::AccessView {
-    crate::state::AccessView {
+pub(crate) fn access(full_access: bool, grants: &[&str]) -> neha_record::state::AccessView {
+    neha_record::state::AccessView {
         full_access,
         grants: grants.iter().map(|grant| (*grant).to_owned()).collect(),
         read_grants: Vec::new(),
@@ -850,7 +851,7 @@ pub(crate) fn access(full_access: bool, grants: &[&str]) -> crate::state::Access
 }
 
 /// A private Chat must exist explicitly for a Run to use granted Computers.
-pub(crate) fn private_chat(bot: &BotView) -> crate::state::ChatView {
+pub(crate) fn private_chat(bot: &BotView) -> neha_record::state::ChatView {
     serde_json::from_value(serde_json::json!({
         "id": bot.chat, "owner": bot.owner, "bot": bot.id,
     }))
@@ -886,8 +887,8 @@ pub(crate) fn bot_view() -> BotView {
     }
 }
 
-pub(crate) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
-    crate::state::RunView {
+pub(crate) fn run_view(access: Option<AccessView>) -> neha_record::state::RunView {
+    neha_record::state::RunView {
         cwd_configured: false,
         result: None,
         delivered: false,
@@ -920,7 +921,7 @@ pub(crate) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
         started: Some(Seq::from_i64(2).unwrap()),
         started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
         finished_at: None,
-        status: crate::state::RunStatus::Running,
+        status: neha_record::state::RunStatus::Running,
         reply: None,
         usage: None,
         usage_seq: Seq::ZERO,

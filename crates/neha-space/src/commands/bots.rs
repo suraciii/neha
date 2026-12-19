@@ -18,10 +18,10 @@ use crate::computer_link::AccessCapabilities;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::seam::DeploymentModelCatalog;
-use crate::state::{
+use neha_bot::run::check_thinking_capability;
+use neha_record::state::{
     BotUsage, BotView, ModelView, State, primary_bot_offer_command, primary_bot_restore_command,
 };
-use neha_bot::run::check_thinking_capability;
 
 use crate::commands::{
     CommandContext, Outcome, append, append_confirming, checked_grant, computer_users,
@@ -64,7 +64,7 @@ async fn note_bot_assigned(
     if hosted
         && let Some(worker) = context.worker
         && worker.workspace_archive_state(computer)
-            == crate::store::archive::WorkspaceArchiveState::Archived
+            == neha_record_sql::store::archive::WorkspaceArchiveState::Archived
     {
         worker.clear_workspace_restore_backoff(computer);
         if worker.wake(computer).await.is_ok() {
@@ -103,9 +103,9 @@ async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
             None => {
                 memory.rows.insert(
                     computer,
-                    crate::store::archive::WorkspaceArchiveRow {
+                    neha_record_sql::store::archive::WorkspaceArchiveRow {
                         computer_id: computer,
-                        state: crate::store::archive::WorkspaceArchiveState::Active,
+                        state: neha_record_sql::store::archive::WorkspaceArchiveState::Active,
                         last_awake_at: now,
                         unassigned_since: Some(now),
                         archive_generation: 0,
@@ -134,8 +134,14 @@ async fn bot_usage_for_caller(
         .await
         .map_err(store_error)?;
     let mut map = std::collections::HashMap::from([(bot, usage)]);
-    crate::billing::fill_bot_usage_costs(context.store, acting_user, Some(bot), now, &mut map)
-        .await;
+    neha_record::billing::fill_bot_usage_costs(
+        context.store,
+        acting_user,
+        Some(bot),
+        now,
+        &mut map,
+    )
+    .await;
     Ok(map.remove(&bot).unwrap_or_default())
 }
 
@@ -229,7 +235,7 @@ fn lookup_model_view<'a>(
 /// can only replay the same create to that owner. Another account is refused
 /// either way.
 async fn replay_owned_bot_create(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
@@ -614,7 +620,7 @@ pub(crate) async fn bot_create(
             "model": arguments.model,
             "picture": picture,
             "response_mode": "mentions",
-            "usage": crate::state::BotUsage::default(),
+            "usage": neha_record::state::BotUsage::default(),
     });
     if visible_workspace_dir {
         created["workspace_dir"] = json!(workspace_dir);
@@ -790,7 +796,7 @@ pub async fn ensure_primary_bot(
             "thinking": null,
             "model": null,
             "picture": picture,
-            "usage": crate::state::BotUsage::default(),
+            "usage": neha_record::state::BotUsage::default(),
         },
         "computer": viewed_computer(
                 &computer,
@@ -901,7 +907,7 @@ pub async fn ensure_primary_bot(
 fn local_workspace_rollback(
     context: &CommandContext<'_>,
     computer_created: bool,
-    computer: &crate::state::ComputerView,
+    computer: &neha_record::state::ComputerView,
 ) -> Option<std::path::PathBuf> {
     (computer_created && computer.kind == "hosted" && !context.hosted.is_worker())
         .then(|| std::path::PathBuf::from(&computer.workspace))
@@ -1380,7 +1386,7 @@ pub(crate) async fn bot_delete_inner(
         affected.sort_unstable();
         affected.dedup();
         affected.retain(|container| {
-            crate::state::StateAccess::is_threaded_container(&*state, *container)
+            neha_record::state::StateAccess::is_threaded_container(&*state, *container)
         });
         (member_groups, affected)
     };
@@ -1821,7 +1827,7 @@ fn deleted_bot_boards(result: &serde_json::Value) -> std::collections::BTreeSet<
 async fn clear_deleted_channel_target(
     context: &CommandContext<'_>,
     bot: Id,
-) -> Result<(), crate::store::StoreError> {
+) -> Result<(), neha_record_sql::store::StoreError> {
     if let Some(channels) = context.channels {
         return channels.clear_deleted_target(bot).await;
     }
@@ -2436,7 +2442,7 @@ fn plan_update(
     context: &CommandContext<'_>,
     state: &State,
     deployment: Option<&DeploymentModelCatalog>,
-    policy: &crate::billing::StoredQuotaPolicy,
+    policy: &neha_record::billing::StoredQuotaPolicy,
     account: Id,
     update: &BotUpdate,
     checked: &CheckedUpdate,
@@ -2785,7 +2791,7 @@ fn plan_update(
     if target != home {
         bot.computer_access.insert(
             target,
-            crate::state::ComputerAccess {
+            neha_record::state::ComputerAccess {
                 full_access: bot.full_access,
                 grants: bot.grants.clone(),
                 read_grants: bot.read_grants.clone(),
@@ -2826,7 +2832,8 @@ pub(crate) async fn bot_list(
         .bot_usages(now)
         .await
         .map_err(store_error)?;
-    crate::billing::fill_bot_usage_costs(context.store, account.id, None, now, &mut usages).await;
+    neha_record::billing::fill_bot_usage_costs(context.store, account.id, None, now, &mut usages)
+        .await;
     read(context.state, |state| {
         let primary = state.primary_bot(account.id);
         let bots: Vec<Value> = state
@@ -3864,7 +3871,7 @@ mod tests {
         space
             .plane
             .store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "join-owner".to_owned(),
                 vec![EventDraft::new(
@@ -3934,7 +3941,7 @@ mod tests {
         space
             .plane
             .store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "join-owner".to_owned(),
                 vec![EventDraft::new(
@@ -3959,7 +3966,7 @@ mod tests {
         space
             .plane
             .store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "pair-local".to_owned(),
                 vec![EventDraft::new(
@@ -3996,7 +4003,7 @@ mod tests {
         space
             .plane
             .store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 "join-member".to_owned(),
                 vec![EventDraft::new(
@@ -4463,7 +4470,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_non_default_hosted_computer_tracks_assignment_for_archive() {
-        use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+        use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
         let space = TestSpace::open().await;
         let owner = Id::new();
@@ -4962,7 +4969,7 @@ mod tests {
             .plane
             .store
             .record()
-            .save_channel_connection(crate::store::StoredChannelConnection {
+            .save_channel_connection(neha_record_sql::store::StoredChannelConnection {
                 id: connection,
                 user_id: owner,
                 channel_kind: "weixin".to_owned(),

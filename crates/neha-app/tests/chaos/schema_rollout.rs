@@ -3,7 +3,7 @@ use neha::id::Id;
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
 };
-use neha_space::schema::{SCHEMA_VERSION, V54_TABLE_RENAMES};
+use neha_record_sql::schema::{SCHEMA_VERSION, V54_TABLE_RENAMES};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -346,28 +346,36 @@ impl Rollout {
 
     async fn v54_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::space_tables_present(&mut conn).await?
-            && neha_space::postgres::clean_space_indexes_valid(&mut conn).await?)
+        Ok(
+            neha_record_sql::postgres::space_tables_present(&mut conn).await?
+                && neha_record_sql::postgres::clean_space_indexes_valid(&mut conn).await?,
+        )
     }
 
     async fn v56_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::space_tables_present(&mut conn).await?
-            && neha_space::postgres::v56_schema_present(&mut conn).await?)
+        Ok(
+            neha_record_sql::postgres::space_tables_present(&mut conn).await?
+                && neha_record_sql::postgres::v56_schema_present(&mut conn).await?,
+        )
     }
 
     async fn v57_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::space_tables_present(&mut conn).await?
-            && neha_space::postgres::v56_schema_present(&mut conn).await?
-            && neha_space::postgres::v57_schema_present(&mut conn).await?
-            && neha_space::postgres::clean_space_indexes_valid(&mut conn).await?)
+        Ok(
+            neha_record_sql::postgres::space_tables_present(&mut conn).await?
+                && neha_record_sql::postgres::v56_schema_present(&mut conn).await?
+                && neha_record_sql::postgres::v57_schema_present(&mut conn).await?
+                && neha_record_sql::postgres::clean_space_indexes_valid(&mut conn).await?,
+        )
     }
 
     async fn v58_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::v57_schema_present(&mut conn).await?
-            && neha_space::postgres::v58_schema_present(&mut conn).await?)
+        Ok(
+            neha_record_sql::postgres::v57_schema_present(&mut conn).await?
+                && neha_record_sql::postgres::v58_schema_present(&mut conn).await?,
+        )
     }
 
     async fn cleanup(self) -> Result<()> {

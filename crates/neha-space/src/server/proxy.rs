@@ -9,8 +9,8 @@ use axum::http::header::HOST;
 use neha_net::proxy::has_forwarding_marker;
 use sha2::{Digest, Sha256};
 
-pub use crate::authority::loopback_host;
-use crate::authority::{canonical_authority, split_authority};
+pub use neha_net::authority::loopback_host;
+use neha_net::authority::{canonical_authority, split_authority};
 
 use super::{ApiError, ServerError, SpaceServer};
 
@@ -185,7 +185,7 @@ mod origin_proptests {
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
 
-    use crate::authority::same_authority;
+    use neha_net::authority::same_authority;
 
     use super::{browser_host, loopback_host, normalize_public_url};
 

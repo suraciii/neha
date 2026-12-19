@@ -218,7 +218,7 @@ async fn space_list_members_is_bounded_sorted_and_never_names_private_fields() {
             let id = Id::new();
             state.users.insert(
                 id,
-                crate::state::UserView {
+                neha_record::state::UserView {
                     id,
                     display_name: format!("Member {:03}", 204 - index),
                     role: if index % 2 == 0 {
@@ -233,7 +233,7 @@ async fn space_list_members_is_bounded_sorted_and_never_names_private_fields() {
         let tie = Id::new();
         state.users.insert(
             tie,
-            crate::state::UserView {
+            neha_record::state::UserView {
                 id: tie,
                 display_name: "Member 000".to_owned(),
                 role: Role::Owner,

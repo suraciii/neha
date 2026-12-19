@@ -124,7 +124,7 @@ async fn a_silent_display_allows_the_computer_to_connect_without_a_screen() {
         assert!(!setup.is_empty());
         let signed_in = neha_app::client::test_support::load_credential_from(&credential).unwrap();
         loop {
-            let views: Vec<neha_space::state::ComputerView> = neha_app::client::command_typed(
+            let views: Vec<neha_record::state::ComputerView> = neha_app::client::command_typed(
                 &signed_in,
                 neha::surface::CommandCall::ComputerList,
             )

@@ -2263,7 +2263,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
         waits.iter().all(|event| event.data["reason"] == "takeover"),
         "the claim did not convert the answered request: {waits:?}"
     );
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     running
         .test_fields()
         .store
@@ -2378,7 +2378,7 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
     );
 
     // The record replays from scratch, skip list included.
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     running
         .test_fields()
         .store

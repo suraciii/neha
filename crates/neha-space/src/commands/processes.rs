@@ -16,9 +16,9 @@ use neha::surface::{
 };
 
 use super::{ApiError, CommandContext, Outcome};
-use crate::state::StateAccess as _;
-use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use neha::time::Timestamp;
+use neha_record::state::StateAccess as _;
+use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
 /// The answer for an ended process whose Computer no longer holds its session.
 const ENDED_OUTPUT_GONE: &str =
@@ -317,7 +317,11 @@ async fn readable_row(
 }
 
 /// Whether the caller may inspect a listed row.
-fn can_inspect_row(row: &BackgroundProcessRow, account: Id, state: &crate::state::State) -> bool {
+fn can_inspect_row(
+    row: &BackgroundProcessRow,
+    account: Id,
+    state: &neha_record::state::State,
+) -> bool {
     row.acting_user_id == account && state.reads_container(row.chat_id, account)
 }
 
@@ -350,7 +354,7 @@ fn can_stop_row(context: &CommandContext<'_>, account: Id, row: &BackgroundProce
 fn full_item(
     row: &BackgroundProcessRow,
     account: Id,
-    state: &crate::state::State,
+    state: &neha_record::state::State,
 ) -> ProcessSessionItem {
     ProcessSessionItem {
         session_id: row.session_id.clone(),
@@ -376,7 +380,7 @@ fn full_item(
 fn resource_item(
     row: &BackgroundProcessRow,
     account: Id,
-    state: &crate::state::State,
+    state: &neha_record::state::State,
 ) -> ProcessSessionItem {
     ProcessSessionItem {
         session_id: row.session_id.clone(),
@@ -399,7 +403,11 @@ fn resource_item(
 
 /// Computer ownership and withdrawn Bot-access stop authority, without the
 /// inspect rule.
-fn stop_by_ownership(state: &crate::state::State, account: Id, row: &BackgroundProcessRow) -> bool {
+fn stop_by_ownership(
+    state: &neha_record::state::State,
+    account: Id,
+    row: &BackgroundProcessRow,
+) -> bool {
     state
         .computers
         .get(&row.computer_id)

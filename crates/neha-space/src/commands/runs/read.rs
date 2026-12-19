@@ -14,9 +14,9 @@ use neha_loop::tools;
 use crate::commands::ensure_result_size;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{ActionView, MessageView, RunStatus, RunView, State, StateAccess};
-use crate::store::read::{RunListQuery, RunSnapshot, RunSnapshotBatch};
-use crate::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};
+use neha_record::state::{ActionView, MessageView, RunStatus, RunView, State, StateAccess};
+use neha_record_sql::store::read::{RunListQuery, RunSnapshot, RunSnapshotBatch};
+use neha_record_sql::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};
 
 use super::choose_run;
 use super::summary;
@@ -210,7 +210,7 @@ pub(crate) async fn run_trace(
             context
                 .store
                 .reader()
-                .queue_place(crate::store::read::QueuePlaceQuery {
+                .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
                     bot: root.run().bot,
                     before: root.run().seq,
                 })
@@ -295,8 +295,8 @@ pub(crate) async fn run_item_detail(
 
 /// Adds the optional Run entry to Bot replies the caller may inspect.
 pub(crate) async fn fill_run_summaries(
-    store: &dyn crate::store::RecordBackend,
-    state: crate::state::StateRef<'_>,
+    store: &dyn neha_record_sql::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
     account: Id,
     messages: &mut [MessageView],
 ) -> Result<(), ApiError> {
@@ -384,7 +384,7 @@ pub(crate) async fn fill_run_summaries(
 // reply, never to a File on an earlier page of the same Run. Unlike the tool
 // trace this is a navigation target, so recheck access at read time.
 fn created_bots(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     run: &ResolvedRun,
     message: Id,
 ) -> Result<Vec<RunCreatedBot>, ApiError> {
@@ -559,7 +559,7 @@ fn page_limit(limit: Option<u32>, maximum: usize) -> Result<usize, ApiError> {
 }
 
 fn read_state<T>(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     read: impl FnOnce(&State) -> Result<T, ApiError>,
 ) -> Result<T, ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -588,7 +588,7 @@ fn ensure_projected_readable(state: &State, account: Id, run: &RunView) -> Resul
 }
 
 fn ensure_resolved_readable(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     account: Id,
     run: &ResolvedRun,
 ) -> Result<(), ApiError> {
@@ -667,7 +667,7 @@ fn list_plan(
     account: Id,
     arguments: RunList,
     limit: usize,
-    projected_thread: Option<&crate::state::ThreadView>,
+    projected_thread: Option<&neha_record::state::ThreadView>,
 ) -> Result<(RunListQuery, Vec<RunView>), ApiError> {
     if [arguments.bot, arguments.chat, arguments.thread]
         .iter()
@@ -785,7 +785,7 @@ fn run_duration_ms(run: &RunView) -> Option<u64> {
 fn run_list_item(
     run: &RunView,
     metadata: Option<&StoredRunMetadata>,
-    costs: Option<crate::billing::RunCostTotals>,
+    costs: Option<neha_record::billing::RunCostTotals>,
     actions: u32,
     stored_reasoning: bool,
 ) -> RunListItem {
@@ -839,7 +839,7 @@ fn trace_plan(
     root: &ResolvedRun,
     children: &[ResolvedRun],
     active_metadata: &HashMap<Id, StoredRunMetadata>,
-    run_costs: &HashMap<Id, crate::billing::RunCostTotals>,
+    run_costs: &HashMap<Id, neha_record::billing::RunCostTotals>,
     position: Option<u32>,
     arguments: RunTrace,
 ) -> Result<TracePlan, ApiError> {

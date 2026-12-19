@@ -35,7 +35,7 @@ const AUTH_METADATA_UNAVAILABLE: &str = "the MCP server's authorization metadata
 ///
 /// The Admin configures the Space's servers; a personal server belongs to its
 /// connector, who configures its client alone.
-fn may_configure(account: &Account, server: &crate::state::McpServerView) -> bool {
+fn may_configure(account: &Account, server: &neha_record::state::McpServerView) -> bool {
     match server.scope {
         McpScope::Space => account.is_admin,
         // The Admin is not special for a personal server: its owner alone
@@ -45,7 +45,7 @@ fn may_configure(account: &Account, server: &crate::state::McpServerView) -> boo
 }
 
 /// Whether one account may read one server's OAuth client metadata.
-fn may_read(account: &Account, server: &crate::state::McpServerView) -> bool {
+fn may_read(account: &Account, server: &neha_record::state::McpServerView) -> bool {
     server.scope == McpScope::Space || server.user == Some(account.id)
 }
 
@@ -445,9 +445,9 @@ pub(super) async fn mcp_oauth_info(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::McpServerView;
     use neha::record::EventDraft;
     use neha::seq::Seq;
+    use neha_record::state::McpServerView;
 
     fn server(scope: McpScope, user: Option<Id>) -> McpServerView {
         McpServerView {

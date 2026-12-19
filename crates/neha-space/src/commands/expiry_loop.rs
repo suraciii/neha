@@ -15,8 +15,6 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
 use crate::commands::plane::CommandPlane;
-use crate::state::RunView;
-use crate::state::waits::ExpirableWait;
 use neha_bot::expiry::{
     Deadline, DueRequest, RUN_STALE_AFTER, expire_request, initial_deadlines_with, next_backoff,
     pending_expiries_with, schedule_request_with, stale_candidate, take_due, timestamp_after,
@@ -27,6 +25,8 @@ use neha_bot::expiry::{
     take_forced_startup_expiries, take_forced_watcher_enqueues,
 };
 use neha_bot::run::RunDeps;
+use neha_record::state::RunView;
+use neha_record::state::waits::ExpirableWait;
 
 /// A gate the hosting open provides: true once the deployment stopped opening.
 pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -413,8 +413,8 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
 /// Resolves the Bot owning an expiring wait without reading evicted Hot
 /// `State::approvals` / `State::vault_requests`.
 async fn wait_bot(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     wait: ExpirableWait,
 ) -> Option<Id> {
     match wait {
@@ -441,7 +441,7 @@ async fn wait_bot(
 
 /// The first-use key an expiring Approval appeared on, if it was such a card.
 async fn approval_first_use(
-    store: &crate::store::ProjectedStore,
+    store: &neha_record_sql::store::ProjectedStore,
     wait: ExpirableWait,
 ) -> Option<(Id, Id, Id)> {
     let ExpirableWait::Approval(id) = wait else {
@@ -457,10 +457,10 @@ async fn approval_first_use(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::{Clock, ManualClock};
-    use crate::state::RunStatus;
-    use crate::store::AppendRequest;
     use neha::record::{Author, EventDraft, EventKind};
+    use neha_record::clock::{Clock, ManualClock};
+    use neha_record::state::RunStatus;
+    use neha_record_sql::store::AppendRequest;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn fail_stale_runs_transitions_bound_board_task_to_failed() {

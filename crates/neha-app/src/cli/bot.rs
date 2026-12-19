@@ -8,12 +8,12 @@ use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
 use neha::surface::{BotComputer, BotCreate, BotSharing, BotUpdate, CommandCall, ThinkingLevel};
+use neha_record::state::BotView;
 use neha_space::commands::responses::{
     BotCreateResult, BotDeleteResult, BotListEntry, BotMcpResult, BotMoveResult, BotSharingResult,
     BotShowResult, BotSkillResult, BotUpdateResult, MemoryListResult, MemoryRemoveResult,
     MemorySaveResult,
 };
-use neha_space::state::BotView;
 
 use super::{parse_thinking, visible_text};
 use crate::client;
@@ -1257,7 +1257,7 @@ mod tests {
         assert_eq!(scoped_revoke.computer, Some(granted));
         assert_eq!(scoped_revoke.grant_remove.as_deref(), Some("/data/shared"));
 
-        let mut view = neha_space::state::BotView {
+        let mut view = neha_record::state::BotView {
             workspace_dir: None,
             id: bot,
             owner: Id::new(),
@@ -1279,10 +1279,10 @@ mod tests {
             mcps: Vec::new(),
             picture: None,
             response_mode: Default::default(),
-            usage: neha_space::state::BotUsage::default(),
+            usage: neha_record::state::BotUsage::default(),
             computer_access: std::collections::HashMap::from([(
                 granted,
-                neha_space::state::ComputerAccess {
+                neha_record::state::ComputerAccess {
                     full_access: false,
                     grants: vec!["/data/shared".to_owned()],
                     read_grants: vec!["/data/ref".to_owned()],

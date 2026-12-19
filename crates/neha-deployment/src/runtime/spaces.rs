@@ -246,7 +246,7 @@ impl DeploymentRuntime {
             }
             match &self.cp.storage {
                 Storage::S3(base) => {
-                    if let Err(error) = neha_space::blobs::purge_s3_space(base, space_id).await {
+                    if let Err(error) = neha_blob::blobs::purge_s3_space(base, space_id).await {
                         tracing::warn!(
                             target: "neha::hosting",
                             event = "hosting.space.import.blob_cleanup_failed",
@@ -963,22 +963,22 @@ impl DeploymentRuntime {
     }
 
     /// Removes the deployment-level objects that belong to one expired Space.
-    async fn purge_space_blobs(&self, id: Id) -> Result<(), neha_space::blobs::BlobsError> {
+    async fn purge_space_blobs(&self, id: Id) -> Result<(), neha_blob::blobs::BlobsError> {
         match &self.cp.storage {
             Storage::Local => Ok(()),
-            Storage::S3(base) => neha_space::blobs::purge_s3_space(base, id).await,
+            Storage::S3(base) => neha_blob::blobs::purge_s3_space(base, id).await,
         }
     }
 
     /// Removes anonymous Page snapshots before the Space Record can disappear.
-    async fn purge_public_page_blobs(&self, id: Id) -> Result<(), neha_space::blobs::BlobsError> {
+    async fn purge_public_page_blobs(&self, id: Id) -> Result<(), neha_blob::blobs::BlobsError> {
         let storage = self.cp.storage.for_space(id);
         if matches!(storage, Storage::Local) {
             self.validate_space_directory(id).await.map_err(|error| {
-                neha_space::blobs::BlobsError::Local(std::io::Error::other(error.to_string()))
+                neha_blob::blobs::BlobsError::Local(std::io::Error::other(error.to_string()))
             })?;
         }
-        let blobs = neha_space::blobs::Blobs::open(&self.space_path(id).join("blobs"), &storage)?;
+        let blobs = neha_blob::blobs::Blobs::open(&self.space_path(id).join("blobs"), &storage)?;
         blobs.delete_all_public_pages().await
     }
 

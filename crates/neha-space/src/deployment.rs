@@ -64,7 +64,7 @@ async fn invalidate_restored_credentials_inner(
     let kek = if deployment == DeploymentMode::Local {
         None
     } else {
-        match crate::kek::from_env() {
+        match neha_crypto::kek::from_env() {
             Ok(Some(provider)) => {
                 provider
                     .load()

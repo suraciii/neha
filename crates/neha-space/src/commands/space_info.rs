@@ -11,7 +11,7 @@ use crate::error::ApiError;
 /// Only a Local deployment with at most one User is personal: a second Member
 /// turns the Space back into a collaborative one. The member count reads the
 /// same projection as the User list.
-pub(crate) fn is_solo_local(deployment: DeploymentMode, state: &crate::state::State) -> bool {
+pub(crate) fn is_solo_local(deployment: DeploymentMode, state: &neha_record::state::State) -> bool {
     deployment == DeploymentMode::Local && super::accounts::members(state).len() <= 1
 }
 

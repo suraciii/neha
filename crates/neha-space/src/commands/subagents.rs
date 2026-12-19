@@ -7,8 +7,8 @@ use serde_json::json;
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::store::read::{SubagentQuery, SubagentRun};
 use neha_bot::run::drafts::{load_pending_approvals_for_runs, stop_drafts_with};
+use neha_record_sql::store::read::{SubagentQuery, SubagentRun};
 
 use crate::commands::runs::may_stop_run_identity;
 use crate::commands::{
@@ -56,7 +56,7 @@ pub(crate) async fn list(
         .values()
         .filter_map(|runs| select_subagent_run(runs).map(|run| run.id))
         .collect();
-    let tasks_by_run: std::collections::HashMap<Id, crate::state::TaskView> = context
+    let tasks_by_run: std::collections::HashMap<Id, neha_record::state::TaskView> = context
         .store
         .reader()
         .tasks_for_active_runs(&latest_ids)
@@ -90,7 +90,7 @@ pub(crate) async fn list(
                     .runs
                     .get(&latest.id)
                     .is_some_and(|run| {
-                        crate::state::State::run_is_board_claim_for_task(
+                        neha_record::state::State::run_is_board_claim_for_task(
                             run,
                             tasks_by_run.get(&run.id),
                         )
@@ -151,7 +151,7 @@ pub(crate) async fn show(
                     .runs
                     .get(&run.id)
                     .is_some_and(|run| {
-                        crate::state::State::run_is_board_claim_for_task(run, active_task.as_ref())
+                        neha_record::state::State::run_is_board_claim_for_task(run, active_task.as_ref())
                     }),
                 account.id,
             )
@@ -211,7 +211,7 @@ pub(crate) async fn stop(
             latest.acting,
             latest.origin,
             state.runs.get(&latest.id).is_some_and(|run| {
-                crate::state::State::run_is_board_claim_for_task(run, latest_task.as_ref())
+                neha_record::state::State::run_is_board_claim_for_task(run, latest_task.as_ref())
             }),
             account.id,
         )?;
@@ -287,7 +287,7 @@ pub(crate) async fn stop(
 }
 
 fn select_subagent_run(runs: &[SubagentRun]) -> Option<&SubagentRun> {
-    crate::state::select_subagent_run(runs, |run| run.status, |run| run.seq)
+    neha_record::state::select_subagent_run(runs, |run| run.status, |run| run.seq)
 }
 
 async fn latest_subagent(

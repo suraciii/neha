@@ -1297,8 +1297,8 @@ fn stored_connection(
     id: Id,
     poller_pod_id: Option<&str>,
     poller_lease_until: Option<i64>,
-) -> neha_space::store::StoredChannelConnection {
-    neha_space::store::StoredChannelConnection {
+) -> neha_record_sql::store::StoredChannelConnection {
+    neha_record_sql::store::StoredChannelConnection {
         id,
         user_id: Id::new(),
         channel_kind: "weixin".to_owned(),
@@ -1329,9 +1329,10 @@ fn channel_election_uses_pod_id_text_and_the_database_clock() {
     let this = Id::new().to_string();
     let other = Id::new().to_string();
     let now = 1_700_000_000_000_000_i64;
-    let polls = |this: &str, pods: &[String], row: &neha_space::store::StoredChannelConnection| {
-        crate::channel::this_pod_polls(this, pods, connection, row, Some(now))
-    };
+    let polls =
+        |this: &str, pods: &[String], row: &neha_record_sql::store::StoredChannelConnection| {
+            crate::channel::this_pod_polls(this, pods, connection, row, Some(now))
+        };
 
     // A never-claimed connection goes to the rendezvous winner: the same
     // `pod_id::text` value the database returns.
@@ -1576,14 +1577,14 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_channel_election_reads_pod_ids_and_skips_stale_or_draining_nodes() {
-    let Some(database_url) = neha_space::postgres::test_database_url() else {
+    let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL Channel election test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&database_url)
         .await
         .expect("an isolated PostgreSQL schema");
-    let control = neha_space::postgres::control_pool_from(&pool)
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
         .await
         .expect("a control pool");
     let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1682,7 +1683,7 @@ async fn postgres_channel_election_reads_pod_ids_and_skips_stale_or_draining_nod
         .expect("the temporary nodes are removed");
     running.shutdown().await;
     pool.close().await;
-    neha_space::postgres::drop_test_schema(&database_url, &schema)
+    neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
 }

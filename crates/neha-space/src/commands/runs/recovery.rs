@@ -15,20 +15,14 @@ use neha::record::Event;
 use neha_computer::Picture;
 use neha_loop::Resume;
 
-use crate::blobs::Blobs;
 use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::LocalPluginRoot;
 use crate::secrets::Secrets;
-use crate::state::State;
-use crate::state::waits::ResumeKind;
-use crate::store::ProjectedStore;
-#[cfg(test)]
-use crate::store::read::HistoryRequest;
-use crate::store::read::HistorySnapshot;
 use neha::diagnostics::scrub_error;
+use neha_blob::blobs::Blobs;
 #[cfg(test)]
 use neha_bot::run::PendingRun;
 use neha_bot::run::RunDeps;
@@ -43,6 +37,12 @@ use neha_bot::run::{
 };
 #[cfg(test)]
 use neha_bot::run::{plan_recovery, plan_resume};
+use neha_record::state::State;
+use neha_record::state::waits::ResumeKind;
+use neha_record_sql::store::ProjectedStore;
+#[cfg(test)]
+use neha_record_sql::store::read::HistoryRequest;
+use neha_record_sql::store::read::HistorySnapshot;
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
@@ -59,9 +59,9 @@ use neha_bot::run::redaction::Scrubbed;
 /// references is started, and the record's runtime permissions are rechecked.
 pub(crate) async fn ensure_resumed_computer_mcp_tools(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     links: &ComputerLinks,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     latest_approval: Option<&neha_record::state::ApprovalView>,
     offered: &mut OfferedTools,
 ) {
@@ -214,9 +214,9 @@ fn push_unique<T: PartialEq>(values: &mut Vec<T>, value: T) {
 
 #[allow(clippy::too_many_arguments)]
 async fn start_pending_computer_mcp_group(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     links: &ComputerLinks,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     offered: &mut OfferedTools,
     group: &neha_bot::run::PendingComputerMcp,
     referred_names: &[String],
@@ -357,11 +357,11 @@ fn note_resumed_computer_approval(
 pub(crate) async fn resume_run(
     plane: &CommandPlane,
     deps: &RunDeps,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     recovered_at_takeover: bool,
 ) -> Result<Finished, ApiError> {
     let store: &ProjectedStore = plane.store.as_ref();
-    let state: crate::state::StateRef<'_> = &plane.state;
+    let state: neha_record::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let blobs_port: &dyn neha_bot::ports::BotBlobPort = deps.plane.blobs.as_ref();
     let picture_computer: &dyn neha_bot::ports::BotComputerPort = deps.plane.computer.as_ref();
@@ -436,7 +436,7 @@ pub(crate) async fn resume_run(
         .map_err(store_error)?;
     let resume_kind = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        crate::state::waits::classify_resume_with(
+        neha_record::state::waits::classify_resume_with(
             &state,
             run,
             latest_approval.as_ref(),
@@ -784,7 +784,7 @@ pub(crate) async fn resume_run(
 fn recovery_input_from_snapshot<'a>(
     snapshot: HistorySnapshot,
     state: &State,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     mcp: &'a McpCatalog,
     prerequisite_evidence: &HashMap<Id, neha_bot::run::PrerequisiteEvidence>,
 ) -> RecoveryInput<'a> {
@@ -812,8 +812,8 @@ fn recovery_input_from_snapshot<'a>(
 /// Rebuilds the Messages and the [`Resume`] one waiting run continues from.
 pub(crate) async fn prepare_resume(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
-    run: &crate::state::RunView,
+    state: neha_record::state::StateRef<'_>,
+    run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<
@@ -857,8 +857,8 @@ pub(crate) async fn prepare_resume(
 /// Plans how one run this Space start found interrupted continues.
 pub(crate) async fn prepare_recovery(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
-    run: &crate::state::RunView,
+    state: neha_record::state::StateRef<'_>,
+    run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
@@ -868,7 +868,7 @@ pub(crate) async fn prepare_recovery(
 #[cfg(test)]
 pub(crate) fn recovery_input<'a>(
     state: &State,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     mcp: &'a McpCatalog,
 ) -> RecoveryInput<'a> {
     let replay = neha_record::state::ReplayState::from_snapshot(
@@ -884,7 +884,7 @@ pub(crate) fn recovery_input<'a>(
 #[cfg(test)]
 pub(crate) fn prepare_resume_replay_for_test(
     state: &neha_record::state::ReplayState,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<
@@ -903,8 +903,8 @@ pub(crate) fn prepare_resume_replay_for_test(
 
 #[cfg(test)]
 pub(crate) fn prepare_recovery_for_test(
-    state: crate::state::StateRef<'_>,
-    run: &crate::state::RunView,
+    state: neha_record::state::StateRef<'_>,
+    run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
@@ -922,7 +922,7 @@ pub(crate) fn prepare_recovery_for_test(
 #[cfg(test)]
 pub(crate) fn prepare_recovery_replay_for_test(
     state: &neha_record::state::ReplayState,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
@@ -936,9 +936,9 @@ pub(crate) fn prepare_recovery_replay_for_test(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_recovered_action(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     pending: &PendingRun,
-    action: &crate::state::ActionView,
+    action: &neha_record::state::ActionView,
     output: String,
     error: Option<String>,
     status: RecordedActionStatus,
@@ -966,11 +966,11 @@ mod tests {
         let owner = Id::new();
         let mut bot = crate::commands::fixtures::bot_view();
         bot.owner = owner;
-        let chat = crate::state::ChatView {
+        let chat = neha_record::state::ChatView {
             id: Id::new(),
             owner,
             bot: bot.id,
-            status: crate::state::ChatStatus::Idle,
+            status: neha_record::state::ChatStatus::Idle,
             active_run: None,
             plan: None,
             waiting: None,
@@ -985,7 +985,7 @@ mod tests {
         run.quiet = true;
         // The quiet check owns no client command to settle.
         run.settles_command = false;
-        run.status = crate::state::RunStatus::Waiting;
+        run.status = neha_record::state::RunStatus::Waiting;
         let chat_id = chat.id;
         {
             let mut state = space.state.write().unwrap();
@@ -1013,7 +1013,7 @@ mod tests {
             .await
             .unwrap()
             .expect("the Run stays in the record");
-        assert_eq!(stored.status, crate::state::RunStatus::Failed);
+        assert_eq!(stored.status, neha_record::state::RunStatus::Failed);
         assert!(
             stored
                 .error

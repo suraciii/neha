@@ -21,8 +21,8 @@ use serde_json::Value;
 
 use crate::commands::{MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
 use crate::commands::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
-use crate::conversation::drafts::{MessageDraft, file_added};
 use crate::vault::SecretSet;
+use neha_record::conversation::drafts::{MessageDraft, file_added};
 
 use super::runtime::RedactingRuntime;
 use neha_bot::run::redaction::scrubbed_app_card;
@@ -476,7 +476,7 @@ impl RedactingRuntime<'_> {
     /// connection metadata, run token, and Vault values for error redaction.
     fn mcp_error_secrets(
         &self,
-        server: Option<&crate::state::McpServerView>,
+        server: Option<&neha_record::state::McpServerView>,
         credential: Option<&str>,
         redactions: &[String],
         vault_values: &[SecretString],
@@ -500,7 +500,7 @@ impl RedactingRuntime<'_> {
     /// while every string is scrubbed in a single pass.
     fn mcp_answer_secrets(
         &self,
-        server: Option<&crate::state::McpServerView>,
+        server: Option<&neha_record::state::McpServerView>,
         credential: Option<&str>,
         redactions: &[String],
         vault_values: &[SecretString],
@@ -546,7 +546,7 @@ impl RedactingRuntime<'_> {
         arguments: &Value,
         answer: &crate::mcp::McpAnswer,
         chat: Id,
-        server: Option<&crate::state::McpServerView>,
+        server: Option<&neha_record::state::McpServerView>,
         credential: Option<&str>,
         redactions: &[String],
         vault_values: &[SecretString],
@@ -916,12 +916,12 @@ pub(crate) trait RunMcpCapabilities: Send + Sync {
     /// Resolves one stdio server's launch specification.
     fn stdio_spec<'a>(
         &'a self,
-        state: crate::state::StateRef<'a>,
+        state: neha_record::state::StateRef<'a>,
         local_plugins: Option<&'a LocalPluginRoot>,
         secrets: &'a Secrets,
         bot: Id,
         acting: Id,
-        server: &'a crate::state::McpServerView,
+        server: &'a neha_record::state::McpServerView,
     ) -> StdioSpecFuture<'a>;
 }
 
@@ -951,7 +951,7 @@ pub(crate) fn mcp_declaration_fits(tool: &crate::mcp::McpTool) -> bool {
 /// address, and configured headers.
 pub(crate) fn server_secret_set(
     credential: &crate::mcp::ResolvedMcpCredential,
-    server: &crate::state::McpServerView,
+    server: &neha_record::state::McpServerView,
 ) -> crate::vault::SecretSet {
     let mut builder = crate::vault::SecretSet::builder();
     crate::vault::add_connection(
@@ -1071,12 +1071,12 @@ pub(crate) fn mcp_tool_fits_run(
 /// and sandbox rules a Run uses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_server_tools(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     local_plugins: Option<&LocalPluginRoot>,
     secrets: &Secrets,
     bot: Id,
     acting: Id,
-    server: &crate::state::McpServerView,
+    server: &neha_record::state::McpServerView,
     capabilities: &dyn RunMcpCapabilities,
 ) -> Result<DiscoveredMcpTools, McpDiscoveryFailure> {
     const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1208,9 +1208,9 @@ pub(crate) async fn discover_server_tools(
 /// instead of falling back to the Space's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_tools(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     local_plugins: Option<&LocalPluginRoot>,
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     secrets: &Secrets,
     bot: Id,
     acting: Id,
@@ -1238,7 +1238,7 @@ pub(crate) async fn discover_tools(
     // `neha` group; a Subagent never gets that group, even under a Primary
     // Bot parent. Both the authority and the Run's lane decide.
     let manages_space = run_may_manage_space(state, bot, acting, run);
-    let servers: Vec<crate::state::McpServerView> = match state.read() {
+    let servers: Vec<neha_record::state::McpServerView> = match state.read() {
         Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
         Err(_) => Vec::new(),
     };
@@ -1345,9 +1345,9 @@ pub(crate) async fn discover_tools(
 /// Discovers and exposes the tool list of the Home Computer's local MCP servers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_computer_mcp(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     links: Option<&dyn neha_bot::ports::BotLinksPort>,
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     secrets: Option<&dyn neha_bot::ports::BotSecrets>,
     run_token: Option<&str>,
     bot: Id,
@@ -1528,7 +1528,7 @@ fn discovery_detail(
 /// Only the acting User's Primary Bot may manage the Space, and a Subagent
 /// never gets the group even when its parent Bot is the Primary Bot.
 pub(crate) fn run_may_manage_space(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     bot: Id,
     acting: Id,
     run: Option<Id>,
@@ -1554,7 +1554,7 @@ pub(crate) fn run_may_manage_space(
 /// is not a Subagent. A Run with `load_tools` history is a current Run:
 /// `restore_loaded_tools` alone rebuilds the subset it loaded, in load order.
 pub(crate) fn append_recorded_space_management(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     run: Option<Id>,
     manages_space: bool,
     tools: &mut Vec<neha_loop::ToolSpec>,

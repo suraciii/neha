@@ -12,8 +12,8 @@ use neha_bot::run::redaction::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
 use neha_loop::tools;
 use serde_json::Value;
 
-use crate::state::{ActionView, State};
-use crate::store::read::RunActionTool;
+use neha_record::state::{ActionView, State};
+use neha_record_sql::store::read::RunActionTool;
 
 /// The longest general action summary, in characters.
 const SUMMARY_CHARS: usize = 180;
@@ -862,10 +862,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{clipped, for_action, for_snapshot, mcp_argument, one_line, visible_tool};
-    use crate::state::{ActionView, McpServerView, SkillView, State};
-    use crate::store::read::RunActionTool;
     use neha::tool::sensitive_argument_key;
     use neha_bot::run::redaction::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
+    use neha_record::state::{ActionView, McpServerView, SkillView, State};
+    use neha_record_sql::store::read::RunActionTool;
 
     fn action(tool: &str, arguments: Value) -> ActionView {
         ActionView {

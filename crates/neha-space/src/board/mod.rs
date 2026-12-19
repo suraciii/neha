@@ -12,7 +12,7 @@ mod reactor;
 
 use neha::id::Id;
 
-use crate::state::{BoardView, State};
+use neha_record::state::{BoardView, State};
 
 pub(crate) use continuation::{
     Batch, Step, drafts as continuation_drafts, is_bound, snapshot, steps as continuation_steps,
@@ -38,7 +38,7 @@ mod tests {
     use neha::record::GroupRole;
     use neha::time::Timestamp;
 
-    use crate::state::{GroupView, State};
+    use neha_record::state::{GroupView, State};
 
     fn board(state: &mut State, owner: Id, reader: Option<Id>) -> Id {
         let id = Id::new();
@@ -71,14 +71,14 @@ mod tests {
                     owner,
                     name: "Team".to_owned(),
                     created: Timestamp::UNIX_EPOCH,
-                    members: vec![crate::state::GroupMemberView {
+                    members: vec![neha_record::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::User { id: reader },
                         added_by: None,
                         role: GroupRole::Read,
                         subscription: None,
                     }],
                     everyone: None,
-                    status: crate::state::ChatStatus::Idle,
+                    status: neha_record::state::ChatStatus::Idle,
                     active_runs: Vec::new(),
                     deleted_bots: Vec::new(),
                     board_id: Some(id),
@@ -119,7 +119,7 @@ mod tests {
         let id = board(&mut state, Id::new(), Some(group_reader));
         let view = state.boards.get_mut(&id).unwrap();
         view.standalone = true;
-        view.members.push(crate::state::GroupMemberView {
+        view.members.push(neha_record::state::GroupMemberView {
             member: neha::record::GroupMemberRef::User { id: reader },
             added_by: None,
             role: GroupRole::Read,

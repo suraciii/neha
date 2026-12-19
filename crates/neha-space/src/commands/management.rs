@@ -20,12 +20,12 @@ use crate::commands::bot_ports::planned_digest;
 use crate::commands::plane::CommandPlane;
 use crate::commands::responses::BoardLibraryResult;
 use crate::config::DeploymentMode;
-use crate::conversation::drafts::MessageDraft;
 use crate::error::ApiError;
-use crate::state::{HasGrants, State, StateAccess, TaskView};
 use neha_bot::run::RunLog;
 use neha_bot::run::management_call::tool_fingerprint;
 use neha_bot::run::ssh_plan::{SshCreateTarget, ssh_create_target};
+use neha_record::conversation::drafts::MessageDraft;
+use neha_record::state::{HasGrants, State, StateAccess, TaskView};
 
 use crate::commands::viewed_computer;
 
@@ -649,10 +649,10 @@ fn precheck_composed(
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             match state.container_kind(arguments.board) {
-                Some(crate::state::ContainerKind::Group) => Err(ApiError::invalid_argument(
+                Some(neha_record::state::ContainerKind::Group) => Err(ApiError::invalid_argument(
                     "space_route_to_board targets a standalone Board, not a Group",
                 )),
-                Some(crate::state::ContainerKind::Board)
+                Some(neha_record::state::ContainerKind::Board)
                     if state.reads_board(arguments.board, acting).is_some() =>
                 {
                     Ok(())
@@ -1075,7 +1075,7 @@ async fn serve_add_ssh_computer(
     // Resolve the Vault metadata and decrypt the credential without holding a
     // global lock. Nothing is dialed until the plan still matches the card.
     let target = ssh_create_target(&plane.state, log.acting, log.bot, log.run, &arguments)?;
-    crate::ssh::validate_settings(&target.host, target.port, &target.username, &pin)
+    neha_ssh::validate_settings(&target.host, target.port, &target.username, &pin)
         .map_err(ApiError::invalid_argument)?;
     if planned_digest(&target, &pin) != settings_digest {
         return Err(ApiError::invalid_argument(
@@ -1157,7 +1157,7 @@ async fn serve_add_ssh_computer(
         ));
     }
     let target = ssh_create_target(&plane.state, log.acting, log.bot, log.run, &arguments)?;
-    crate::ssh::validate_settings(&target.host, target.port, &target.username, &pin)
+    neha_ssh::validate_settings(&target.host, target.port, &target.username, &pin)
         .map_err(ApiError::invalid_argument)?;
     if planned_digest(&target, &pin) != settings_digest {
         return Err(ApiError::invalid_argument(
@@ -1318,7 +1318,7 @@ pub(crate) async fn recover_composite(
     acting: Id,
     call: &SpaceManagementCall,
     fingerprint: &str,
-) -> Result<Option<Value>, crate::store::StoreError> {
+) -> Result<Option<Value>, neha_record_sql::store::StoreError> {
     if let SpaceManagementCall::AddComputer(arguments) = call {
         return recover_add_computer(plane, action, acting, arguments, fingerprint).await;
     }
@@ -1360,7 +1360,7 @@ async fn recover_add_computer(
     acting: Id,
     arguments: &AddComputerArguments,
     fingerprint: &str,
-) -> Result<Option<Value>, crate::store::StoreError> {
+) -> Result<Option<Value>, neha_record_sql::store::StoreError> {
     let store = plane.store.as_ref();
     let Some(added_record) = store.command(step_command(action, "add")).await? else {
         return Ok(None);
@@ -1801,7 +1801,7 @@ async fn recorded_action_cards(plane: &CommandPlane, log: &RunLog<'_>) -> Result
     let mut cursor = run_seq;
     loop {
         let Ok(page) = reader
-            .message_page(crate::store::read::MessagePageQuery {
+            .message_page(neha_record_sql::store::read::MessagePageQuery {
                 chat: log.chat,
                 thread: None,
                 roots_only: false,
@@ -2342,7 +2342,7 @@ async fn read_thread_tail(
         .unwrap_or(DEFAULT_CONTEXT_TAIL)
         .clamp(1, MAX_CONTEXT_TAIL) as usize;
     let messages = reader
-        .read_conversation_window(crate::store::read::HistoryWindowRequest {
+        .read_conversation_window(neha_record_sql::store::read::HistoryWindowRequest {
             chat: board,
             thread: Some(thread),
             around_seq: None,
@@ -2872,8 +2872,12 @@ mod tests {
                 6,
             ),
         ] {
-            crate::state::apply_event(&mut state, &mut crate::state::ColdStore::complete(), &event)
-                .unwrap();
+            neha_record::state::apply_event(
+                &mut state,
+                &mut neha_record::state::ColdStore::complete(),
+                &event,
+            )
+            .unwrap();
         }
         (state, run)
     }

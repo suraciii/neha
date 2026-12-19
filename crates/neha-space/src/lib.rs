@@ -6,18 +6,9 @@
 //! truth, and every change enters it as an event whose sequence number is the
 //! cursor a reader resumes from.
 
-// Tier 1 (base): Space infrastructure, Record/state facades, storage, seams, locks, and observability.
-mod audience;
-pub mod auth_state;
-pub(crate) mod authority;
-pub mod blobs;
-#[doc(hidden)]
-pub mod clock;
+// Tier 1 (base): Space infrastructure, Record/state bindings, storage, seams, locks, and observability.
 pub(crate) mod commit;
 pub mod config;
-pub(crate) mod credentials;
-#[doc(hidden)]
-pub mod crypto;
 #[doc(hidden)]
 pub mod db;
 pub(crate) mod deployment;
@@ -25,35 +16,24 @@ pub mod diagnostics;
 pub(crate) mod error;
 pub mod home;
 pub mod identity;
-pub mod kek;
 pub(crate) mod legacy;
 mod local;
-pub(crate) mod locks;
 pub mod metrics;
 pub(crate) use neha_net::net;
-mod ownership;
 #[cfg(feature = "postgres")]
 #[doc(hidden)]
 pub mod postgres;
 #[doc(hidden)]
 pub mod presence;
-pub(crate) mod projection;
-#[doc(hidden)]
-pub mod proxy;
 pub(crate) mod push;
-pub mod schema;
 pub mod seam;
-mod search;
 pub mod secrets;
 #[doc(hidden)]
 pub mod space_backend;
 pub(crate) mod space_tasks;
 pub mod state;
-pub mod store;
-mod store_error;
-#[cfg(test)]
-pub(crate) mod test_fake_s3;
-pub mod ticket;
+#[cfg(all(test, feature = "test-support"))]
+mod store_contract;
 pub mod transfer;
 #[doc(hidden)]
 pub mod transport;
@@ -65,7 +45,6 @@ pub mod channel;
 pub mod compute_meter;
 pub(crate) mod computer;
 pub mod computer_link;
-mod conversation;
 pub mod mcp {
     pub use neha_mcp::mcp::*;
 
@@ -80,17 +59,15 @@ pub mod mcp {
 #[doc(hidden)]
 pub mod migration;
 pub mod model;
-pub use model::catalog;
 pub use neha_mcp::discovery;
 pub use neha_mcp::oauth;
 pub(crate) use neha_mcp::package_index;
 pub use neha_mcp::plugins;
 pub use neha_mcp::public_directory;
+pub use neha_model_client::catalog;
 pub mod remote;
 pub mod screens;
-pub(crate) mod ssh;
 mod vision;
-mod wait_window;
 pub use neha_mcp::skills;
 pub use neha_mcp::stdio;
 pub mod workers;
@@ -119,6 +96,14 @@ pub use home::{
     DATABASE_FILE as SPACE_DATABASE_FILE, Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION,
 };
 pub use identity::{Account, Identity, IdentityError};
+pub use neha_record::state::{
+    BotUsage, BotView, ChatListEntry, ChatStatus, ChatView, ComputerView, FileView,
+    HotControlState, MessageView, ModelView, ProviderView, RunStatus, RunView, SharedState,
+    SpaceDirectoryCache, State, StateRef, UserView,
+};
+pub use neha_record_sql::store::{
+    AppendRequest, AppendResult, EventPage, Projection, Store, StoreError,
+};
 pub use secrets::{Secrets, SecretsError};
 pub use server::{
     SPACE_EXPORT_HOST_SCHEMA_VERSION, ServerError, SpaceServer, Startup, prepare_start, start,
@@ -127,12 +112,6 @@ pub use server::{
 #[cfg(feature = "test-support")]
 pub use server::{start_with_clock, start_with_worker_config};
 pub use space::{HostedSpace, OpeningSpace, Running, UnloadMode, UnloadOutcome};
-pub use state::{
-    BotUsage, BotView, ChatListEntry, ChatStatus, ChatView, ComputerView, FileView,
-    HotControlState, MessageView, ModelView, ProviderView, RunStatus, RunView, SharedState,
-    SpaceDirectoryCache, State, StateRef, UserView,
-};
-pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, StoreError};
 
 /// What the integration tests need from inside the crate.
 #[cfg(feature = "test-support")]
@@ -141,8 +120,8 @@ pub mod test_support {
     pub use super::commands::test_support as commands;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
-    pub use super::ssh::mock::test_support as ssh;
     pub use neha_bot::automation::pause_check_handoff_for_test;
+    pub use neha_ssh::mock::test_support as ssh;
 
     /// Returns the peak number of concurrent fenced socket waits observed.
     pub fn fenced_socket_wait_peak_for_test() -> usize {
@@ -159,7 +138,7 @@ pub mod test_support {
     /// Migration tests assert that a rebuilt Space keeps the same contract
     /// instead of duplicating the version literal.
     pub fn manifest_version() -> &'static str {
-        super::projection::HOT_STATE_MANIFEST_VERSION
+        neha_record::projection::HOT_STATE_MANIFEST_VERSION
     }
 
     /// The composed-write seams a lost-finish test pauses between.
@@ -216,8 +195,8 @@ pub mod test_support {
     /// record into a fresh [`super::state::State`] and asks this rule. The
     /// record is the second source a consumed child that left Hot needs.
     pub async fn run_tainted(
-        store: &dyn super::store::RecordBackend,
-        state: &super::state::State,
+        store: &dyn neha_record_sql::store::RecordBackend,
+        state: &neha_record::state::State,
         run: neha::id::Id,
     ) -> bool {
         neha_bot::run::auto_review::run_tainted_with(&store.reader(), state, run).await
@@ -230,7 +209,7 @@ pub mod test_support {
         use neha::id::Id;
         use tokio::sync::Notify;
 
-        pub use super::super::clock::{Clock, ManualClock};
+        pub use neha_record::clock::{Clock, ManualClock};
 
         pub fn force_startup_expiry_for_test(space: Id, bot: Id) {
             neha_bot::expiry::force_startup_expiry_for_test(space, bot);
@@ -294,7 +273,7 @@ pub mod test_support {
         pub fn model_post(
             transport: &crate::transport::SharedTransport,
             url: &str,
-        ) -> Result<reqwest::RequestBuilder, crate::model::ModelError> {
+        ) -> Result<reqwest::RequestBuilder, neha_model_client::ModelError> {
             transport.model_client().post(url)
         }
     }
@@ -305,26 +284,59 @@ pub mod test_support {
 
     pub mod store {
         pub fn fail_legacy_import_done_for_test(path: &std::path::Path) {
-            super::super::store::Store::fail_legacy_import_done_for_test(path);
+            neha_record_sql::store::Store::fail_legacy_import_done_for_test(path);
         }
 
         pub fn reset_legacy_import_done_for_test(path: &std::path::Path) {
-            super::super::store::Store::reset_legacy_import_done_for_test(path);
+            neha_record_sql::store::Store::reset_legacy_import_done_for_test(path);
+        }
+    }
+
+    /// Billing notification seams used by ledger integration tests.
+    pub mod workers {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Weak};
+
+        use neha::id::Id;
+        use neha_record::billing::BillingNotifier;
+
+        use crate::workers::WorkerRuntime;
+
+        /// The running Computers one billing event must re-check.
+        pub struct BillingRecheck {
+            /// Re-check every Computer because the shared Space credit changed.
+            pub all: bool,
+            /// Re-check only these owners' Computers because their monthly limit changed.
+            pub owners: HashSet<Id>,
+        }
+
+        /// Downgrades a Worker handle to its billing notifier port.
+        pub fn billing_notifier_weak(worker: &Arc<WorkerRuntime>) -> Weak<dyn BillingNotifier> {
+            crate::workers::billing_notifier_weak(worker)
+        }
+
+        /// Takes the pending billing re-check targets.
+        pub fn take_billing_recheck(worker: &WorkerRuntime) -> BillingRecheck {
+            let recheck = worker.take_billing_recheck();
+            BillingRecheck {
+                all: recheck.all,
+                owners: recheck.owners,
+            }
         }
     }
 
     /// PostgreSQL fixtures and failure-injection clocks.
     #[cfg(feature = "postgres")]
     pub mod postgres {
-        pub use super::super::postgres::cluster::ClusterNode;
-        pub use super::super::postgres::cluster::{
+        pub use neha_record_sql::postgres::cluster::ClusterNode;
+        pub use neha_record_sql::postgres::cluster::{
             bump_fencing_token, due_wakeups_in, expire_pod_for_test, fencing_token_for_test,
             lease_for_test, next_wakeup, try_wake_scanner_lock,
         };
-        pub use super::super::postgres::{
+        pub use neha_record_sql::postgres::{
             control_pool_from, test_admin_pool, test_database_url, test_pool,
         };
-        pub use super::super::schema::{
+        pub use neha_record_sql::schema::{
             RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
             V44_TABLES, V45_TABLES,
         };
@@ -334,7 +346,7 @@ pub mod test_support {
             transaction: &mut sqlx::PgConnection,
             space_id: neha::id::Id,
         ) -> Result<(), crate::StoreError> {
-            crate::store::postgres::PostgresStore::invalidate_restored_credentials_in(
+            neha_record_sql::store::postgres::PostgresStore::invalidate_restored_credentials_in(
                 transaction,
                 space_id,
             )
@@ -349,9 +361,10 @@ pub mod test_support {
             name: String,
             ciphertext: Vec<u8>,
         ) -> Result<(), crate::StoreError> {
-            let store = crate::store::postgres::PostgresStore::open(pool.clone(), space_id)
-                .await
-                .map_err(crate::StoreError::from)?;
+            let store =
+                neha_record_sql::store::postgres::PostgresStore::open(pool.clone(), space_id)
+                    .await
+                    .map_err(crate::StoreError::from)?;
             store
                 .put_secret(name, ciphertext)
                 .await
@@ -364,14 +377,14 @@ pub mod test_support {
             pool: &sqlx::PgPool,
             space_id: neha::id::Id,
         ) -> Result<(), crate::StoreError> {
-            crate::store::postgres::purge(pool, space_id)
+            neha_record_sql::store::postgres::purge(pool, space_id)
                 .await
                 .map_err(Into::into)
         }
 
         /// Returns every table cleared by a cold-Space PostgreSQL purge.
         pub fn purge_tables_for_test() -> impl Iterator<Item = &'static str> {
-            crate::store::postgres::purge_tables()
+            neha_record_sql::store::postgres::purge_tables()
         }
     }
 

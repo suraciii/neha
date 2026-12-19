@@ -1,13 +1,13 @@
-//! Compatibility facade for the PostgreSQL support moved to `neha-record-sql`.
+//! Space startup and configuration wrappers over the PostgreSQL support in
+//! `neha-record-sql`.
 //!
 //! The schema, lease, cluster, pool, and startup primitives live in
-//! `neha_record_sql::postgres`; the Space keeps the startup/config wrappers
-//! that depend on its Home and configuration file.
-
-pub use neha_record_sql::postgres::*;
+//! [`neha_record_sql::postgres`]; this module keeps only the wrappers that
+//! depend on the Space's Home and configuration file.
 
 use neha::deployment::DeploymentMode;
 use neha::id::Id;
+use neha_record_sql::postgres::{Database, PostgresError, startup_database_from_plan};
 
 use crate::config::{Storage, parse_startup_config_with_resources};
 use crate::home::Home;
@@ -61,10 +61,10 @@ mod tests {
     use neha::seq::Seq;
     use serde_json::json;
 
-    use super::{test_pool, test_pool_shared_space};
     use crate::identity::Identity;
-    use crate::store::postgres::PostgresStore;
-    use crate::store::{AppendRequest, Store};
+    use neha_record_sql::postgres::{test_pool, test_pool_shared_space};
+    use neha_record_sql::store::postgres::PostgresStore;
+    use neha_record_sql::store::{AppendRequest, Store};
 
     #[test]
     fn cluster_requires_s3_and_a_kek() {
@@ -86,7 +86,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_record_round_trip_and_fail_closed_isolation() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL contract: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -184,14 +184,14 @@ mod tests {
         );
         reopened.close().await.unwrap();
         pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }
 
     #[tokio::test]
     async fn concurrent_first_owner_creates_have_one_winner() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL owner race test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -234,7 +234,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_pairing_starts_obey_the_source_cap() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL pairing race test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };

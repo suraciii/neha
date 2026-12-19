@@ -10,13 +10,13 @@ use neha::surface::{
     Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
 };
 use neha::usage::{ModelPricing, ProviderScope, format_micro_usd, parse_usd_to_micro_usd};
+use neha_record::state::{ModelView, ProviderView};
 use neha_space::catalog::{CatalogRefresh, CatalogStatus};
 use neha_space::commands::responses::{
     CatalogPreview, CatalogVendor, ModelDefaultResult, ModelSetEnabledResult, PreviewModel,
     ProviderEditResult, ProviderKeyResult, ProviderModelsUpdatedResult, ProviderPreviewResult,
     ProviderRefreshResult, ProviderTestResult, ProviderWriteResult, SpaceSettings,
 };
-use neha_space::state::{ModelView, ProviderView};
 
 use super::{parse_thinking, visible_text};
 use crate::client::{self, Credential};
@@ -1515,8 +1515,8 @@ mod tests {
     use neha::id::Id;
     use neha::surface::{ModelOverrideField, ModelOverrides, ProviderProtocol, ThinkingOverride};
     use neha::usage::ProviderScope;
+    use neha_record::state::{ModelView, ProviderView};
     use neha_space::commands::responses::{ModelDefaultResult, RecordedModel};
-    use neha_space::state::{ModelView, ProviderView};
 
     /// One Provider whose owner and scope can disagree, as a Deployment
     /// Provider's do: no owner, but the authoritative `deployment` scope.

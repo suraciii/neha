@@ -791,7 +791,7 @@ mod approval {
                 .get(&panel.computer)
                 .expect("the Home Computer");
             let config = view.ssh.as_ref().expect("an SSH Computer's settings");
-            crate::ssh::settings_digest(config, &view.workspace)
+            neha_ssh::settings_digest(config, &view.workspace)
         };
         match panel.plan("shell", json!({"command": "pwd"})) {
             ApprovalPlan::Wait(card) => assert_eq!(
@@ -959,7 +959,7 @@ mod approval {
             let state = panel.space.state.read().expect("the Space state");
             let view = state.computers.get(&granted).expect("the granted Computer");
             let config = view.ssh.as_ref().expect("an SSH Computer's settings");
-            crate::ssh::settings_digest(config, &view.workspace)
+            neha_ssh::settings_digest(config, &view.workspace)
         };
 
         match panel.plan(
@@ -1056,7 +1056,7 @@ mod approval {
             let state = panel.space.state.read().expect("the Space state");
             let view = state.computers.get(&source).expect("the granted Computer");
             let config = view.ssh.as_ref().expect("an SSH Computer's settings");
-            crate::ssh::settings_digest(config, &view.workspace)
+            neha_ssh::settings_digest(config, &view.workspace)
         };
         match panel.plan(
             "transfer_file",
@@ -4753,11 +4753,11 @@ mod execute {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let secrets = std::sync::Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
-        let pool = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
+        let pool = neha_ssh::SshPool::new(secrets, neha_ssh::SshEgress::private_for_test());
         let computer = Id::new();
-        let ssh = crate::commands::runs::RunRuntime::Ssh(crate::ssh::SshRuntime::new(
+        let ssh = crate::commands::runs::RunRuntime::Ssh(neha_ssh::SshRuntime::new(
             std::sync::Arc::clone(&pool),
-            crate::ssh::SshTarget {
+            neha_ssh::SshTarget {
                 computer,
                 config: neha::record::SshComputerConfig {
                     host: "127.0.0.1".to_owned(),
@@ -4784,7 +4784,7 @@ mod execute {
         pool.evict(computer);
         assert_eq!(
             ssh.stale_reason().as_deref(),
-            Some(crate::ssh::CHANGED_AFTER_START),
+            Some(neha_ssh::CHANGED_AFTER_START),
             "a stale snapshot names the change in the pool's words"
         );
 
@@ -4944,7 +4944,7 @@ mod journal {
             history_cursors: Vec::new(),
         };
         let model = crate::commands::bot_ports::BareModelClient(
-            crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
         );
         let mut recorder = RunRecorder {
             log,

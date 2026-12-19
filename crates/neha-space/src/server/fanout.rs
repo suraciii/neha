@@ -3,7 +3,7 @@
 //! The record remains the authority for recovery. Live delivery only queues an
 //! `Arc<Event>` for connections whose account may be interested; the subscription
 //! consumer still applies the authoritative visibility rules (the one kind
-//! table in [`crate::audience`]) and capability projection before anything
+//! table in [`neha_record::audience`]) and capability projection before anything
 //! reaches the socket.
 
 use std::collections::{HashMap, HashSet};
@@ -15,7 +15,7 @@ use neha::record::Event;
 use neha::seq::Seq;
 use tokio::sync::{Notify, broadcast, mpsc, mpsc::error::TrySendError};
 
-use crate::audience::{Audience, AudienceContext, candidate_accounts};
+use neha_record::audience::{Audience, AudienceContext, candidate_accounts};
 
 /// The fixed live queue capacity for one WebSocket subscription.
 pub(crate) const CONNECTION_QUEUE_CAPACITY: usize = 256;
@@ -353,7 +353,7 @@ impl FanoutRouter {
     /// Queues one event for every active candidate connection without waiting.
     fn enqueue_with_routing(
         &self,
-        state: crate::state::StateRef<'_>,
+        state: neha_record::state::StateRef<'_>,
         event: &Event,
         routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
     ) {
@@ -453,7 +453,7 @@ impl FanoutRouter {
 /// subscribe to it directly.
 pub(crate) fn publish(
     internal: &broadcast::Sender<Event>,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     router: &FanoutRouter,
     events: &[Event],
 ) {
@@ -462,7 +462,7 @@ pub(crate) fn publish(
 
 pub(crate) fn publish_with_routing(
     internal: &broadcast::Sender<Event>,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     router: &FanoutRouter,
     events: &[Event],
     routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
@@ -473,11 +473,11 @@ pub(crate) fn publish_with_routing(
     }
 }
 
-/// The server's [`EventPublisher`](crate::store::EventPublisher): the one
+/// The server's [`EventPublisher`](neha_record_sql::store::EventPublisher): the one
 /// bridge from a committed batch to the internal bus and live connections.
 pub(crate) struct ServerEventPublisher {
     internal: broadcast::Sender<Event>,
-    state: crate::state::SharedState,
+    state: neha_record::state::SharedState,
     fanout: Arc<FanoutRouter>,
 }
 
@@ -485,7 +485,7 @@ impl ServerEventPublisher {
     /// Builds the publisher for one opened Space.
     pub(crate) fn new(
         internal: broadcast::Sender<Event>,
-        state: crate::state::SharedState,
+        state: neha_record::state::SharedState,
         fanout: Arc<FanoutRouter>,
     ) -> Self {
         Self {
@@ -496,7 +496,7 @@ impl ServerEventPublisher {
     }
 }
 
-impl crate::store::EventPublisher for ServerEventPublisher {
+impl neha_record_sql::store::EventPublisher for ServerEventPublisher {
     fn publish(&self, events: &[Event], routing: Option<&Arc<crate::commit::CommitRoutingMeta>>) {
         #[cfg(any(test, feature = "test-support"))]
         test_bus::publish(events);
@@ -552,7 +552,9 @@ mod tests {
     #[test]
     fn a_poisoned_state_sends_no_event_instead_of_every_event_to_everyone() {
         let router = FanoutRouter::default();
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let poisoner = state.clone();
         std::thread::spawn(move || {
             let _guard = poisoner.write().expect("an unpoisoned state");
@@ -584,7 +586,9 @@ mod tests {
     #[test]
     fn a_slow_connection_does_not_block_another_connection_on_the_same_session() {
         let router = FanoutRouter::default();
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let session = Id::new();
@@ -621,7 +625,9 @@ mod tests {
     #[test]
     fn overflow_recovery_discards_the_old_buffered_batch() {
         let router = FanoutRouter::default();
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let id = ConnectionId::new();
@@ -645,7 +651,9 @@ mod tests {
     #[test]
     fn resubscribing_replaces_the_queue_and_keeps_capabilities_per_connection() {
         let router = FanoutRouter::default();
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let session = Id::new();
@@ -692,7 +700,9 @@ mod tests {
     #[test]
     fn a_closed_receiver_stops_the_subscription_without_overflow() {
         let router = FanoutRouter::default();
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let id = ConnectionId::new();
@@ -738,7 +748,7 @@ mod tests {
         let bot = Id::new();
         let group = Id::new();
         let finished_run = Id::new();
-        let mut hot = crate::state::ReplayState::default();
+        let mut hot = neha_record::state::ReplayState::default();
         let mut apply = |seq: i64, kind: EventKind, author: Author, data: serde_json::Value| {
             hot.apply(&Event {
                 seq: Seq::from_i64(seq).unwrap(),
@@ -785,7 +795,7 @@ mod tests {
         // The terminal Run is already evicted from Hot state; only CommitRoutingMeta names its Group.
         assert!(!hot.runs.contains_key(&finished_run));
 
-        let state = crate::state::SharedState::from_state(hot.hot().clone());
+        let state = neha_record::state::SharedState::from_state(hot.hot().clone());
         let router = FanoutRouter::default();
         let (internal, _) = broadcast::channel(8);
         let member_conn = ConnectionId::new();
@@ -838,7 +848,9 @@ mod tests {
     #[test]
     fn private_events_do_not_queue_or_overflow_unrelated_connections_and_stay_contiguous() {
         let router = FanoutRouter::default();
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let user_a = Id::new();
         let user_b = Id::new();
@@ -875,7 +887,9 @@ mod tests {
     #[test]
     fn overflow_after_long_private_span_advances_recovery_cursor_without_false_expiry() {
         let router = FanoutRouter::default();
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let user_a = Id::new();
         let user_b = Id::new();
@@ -911,7 +925,9 @@ mod tests {
     #[test]
     fn publish_gap_flags_non_candidate_connections_and_blocks_skip_advance() {
         let router = FanoutRouter::with_last_seq(Seq::from_i64(10).unwrap());
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let user_a = Id::new();
         let user_b = Id::new();
@@ -949,7 +965,9 @@ mod tests {
     #[test]
     fn take_overflow_skips_stale_pre_cursor_prefix_and_keeps_unskipped_events() {
         let router = FanoutRouter::with_last_seq(Seq::ZERO);
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let user_a = Id::new();
         let user_b = Id::new();
@@ -996,7 +1014,9 @@ mod tests {
     #[test]
     fn with_last_seq_zero_detects_missing_seq_one_for_non_candidate() {
         let router = FanoutRouter::with_last_seq(Seq::ZERO);
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::from_state(
+            neha_record::state::HotControlState::default(),
+        );
         let (internal, _) = broadcast::channel(8);
         let user_a = Id::new();
         let user_b = Id::new();

@@ -10,11 +10,11 @@ use neha::surface::{
     ProcessSessionStop, ProcessSessionStopResult, ProcessSessionView,
 };
 use neha::time::Timestamp;
+use neha_record::state::{ComputerView, SshStatus};
 use neha_space::commands::responses::{
     ComputerCapability, ComputerDeleteResult, ComputerGrantResult, ComputerMachineResult,
     ComputerResetResult, ControlReleaseResult,
 };
-use neha_space::state::{ComputerView, SshStatus};
 
 use super::{escape_text, format_compute_price, format_duration};
 use crate::client;
@@ -1081,8 +1081,8 @@ mod tests {
     use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
     use neha::surface::{ProcessSessionItem, ProcessSessionStatus};
     use neha::time::Timestamp;
+    use neha_record::state::{ComputerView, SshStatus};
     use neha_space::commands::responses::ComputerCapability;
-    use neha_space::state::{ComputerView, SshStatus};
 
     use super::{
         ComputerCommand, LocalExecutionPolicy, ProcessCommand, computer_phase, computer_row,

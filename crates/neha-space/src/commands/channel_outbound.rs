@@ -28,7 +28,6 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
 use crate::assist_llm::{AssistKind, AssistPrompt};
-use crate::blobs::BlobStream;
 use crate::channel::batch::{TerminalBatch, WaitingBatch, question_tag};
 use crate::channel::service::{ChannelConnection, ChannelStatus, SyncMode};
 use crate::channel::{
@@ -37,8 +36,9 @@ use crate::channel::{
 use crate::error::ApiError;
 use crate::presence::NoticeKind;
 use crate::server::SpaceServer;
-use crate::state::waits::{ActiveWait, WaitSlots};
-use crate::state::{ContainerKind, FileView, MessageView, RunView, State, StateAccess};
+use neha_blob::blobs::BlobStream;
+use neha_record::state::waits::{ActiveWait, WaitSlots};
+use neha_record::state::{ContainerKind, FileView, MessageView, RunView, State, StateAccess};
 
 /// The largest File body one channel message carries.
 const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
@@ -234,7 +234,7 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq, outbound: &mut Ou
         let before = *cursor;
         let page = match reader.events_from(before, 256).await {
             Ok(page) => page,
-            Err(crate::store::StoreError::CursorExpired { floor_seq, .. }) => {
+            Err(neha_record_sql::store::StoreError::CursorExpired { floor_seq, .. }) => {
                 if floor_seq <= before {
                     return;
                 }
@@ -1351,7 +1351,7 @@ async fn deliver_finished_result(
 ///
 /// A Group, a standalone Board, or a legacy Board never reaches the phone: the
 /// channel's contract is one User's Chat with one Bot.
-fn private_chat(state: &crate::state::State, conversation: Id) -> bool {
+fn private_chat(state: &neha_record::state::State, conversation: Id) -> bool {
     state.chats.contains_key(&conversation)
 }
 
@@ -1613,7 +1613,7 @@ async fn finished_run_cards(
     let mut cursor = run.seq;
     'pages: loop {
         let Ok(page) = reader
-            .message_page(crate::store::read::MessagePageQuery {
+            .message_page(neha_record_sql::store::read::MessagePageQuery {
                 chat: run.chat,
                 thread: None,
                 roots_only: false,
@@ -2258,8 +2258,8 @@ struct ReadyWaiting {
 /// read evicted Hot `State::approvals` / `State::vault_requests`.
 #[derive(Default)]
 struct CardFacts {
-    approval: Option<crate::state::ApprovalView>,
-    vault_request: Option<crate::state::VaultRequestView>,
+    approval: Option<neha_record::state::ApprovalView>,
+    vault_request: Option<neha_record::state::VaultRequestView>,
 }
 
 async fn load_card_facts(server: &SpaceServer, card: &PendingCard) -> CardFacts {
@@ -2289,7 +2289,7 @@ async fn load_card_facts(server: &SpaceServer, card: &PendingCard) -> CardFacts 
 }
 
 #[cfg(test)]
-fn card_facts_from_state(state: &crate::state::ReplayState, card: &PendingCard) -> CardFacts {
+fn card_facts_from_state(state: &neha_record::state::ReplayState, card: &PendingCard) -> CardFacts {
     match card {
         PendingCard::Approval { approval, .. } => CardFacts {
             approval: state.approval(*approval).cloned(),
@@ -2414,7 +2414,10 @@ fn pending_card_allowed_with(
 /// Users its Grants let answer. Credential and Takeover cards stay in private
 /// Chats.
 #[cfg(test)]
-fn waiting_recipients(state: &crate::state::ReplayState, payload: &WaitingPayload) -> Vec<Id> {
+fn waiting_recipients(
+    state: &neha_record::state::ReplayState,
+    payload: &WaitingPayload,
+) -> Vec<Id> {
     let facts = card_facts_from_state(state, &payload.card);
     waiting_recipients_with(state.hot(), payload, &facts)
 }
@@ -3191,7 +3194,7 @@ fn waiting_skip_reason(
 
 /// Returns whether a Run's wait is an unanswered takeover request that counts
 /// as a pending item in the channel.
-pub(crate) fn takeover_wait_pending(waiting: &crate::state::RunWaitView) -> bool {
+pub(crate) fn takeover_wait_pending(waiting: &neha_record::state::RunWaitView) -> bool {
     waiting.reason == RunWaitReason::Takeover
         && waiting.answer.is_none()
         && waiting.request.is_some()
@@ -3766,12 +3769,12 @@ async fn send_terminal_text(server: &Arc<SpaceServer>, connection: &ChannelConne
 /// and desktop viewing: a Board being viewed suppresses all of its entries.
 #[cfg(test)]
 fn live_terminal_entries(
-    state: &crate::state::ReplayState,
+    state: &neha_record::state::ReplayState,
     presence: &crate::presence::Presence,
     owner: Id,
     entries: Vec<TerminalEntry>,
 ) -> Vec<TerminalEntry> {
-    let tasks: HashMap<Id, crate::state::TaskView> = state
+    let tasks: HashMap<Id, neha_record::state::TaskView> = state
         .tasks()
         .map(|task| (task.task, task.clone()))
         .collect();
@@ -3783,7 +3786,7 @@ fn live_terminal_entries_with(
     presence: &crate::presence::Presence,
     owner: Id,
     entries: Vec<TerminalEntry>,
-    tasks: &HashMap<Id, crate::state::TaskView>,
+    tasks: &HashMap<Id, neha_record::state::TaskView>,
 ) -> Vec<TerminalEntry> {
     let viewing: HashSet<Id> = entries
         .iter()
@@ -4332,7 +4335,7 @@ async fn stop_typing(server: &Arc<SpaceServer>, connection: Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{
+    use neha_record::state::{
         BoardView, ChatView, ColdAccess as _, ColdSnapshot, GroupView, ReplayState, State,
     };
 
@@ -4734,8 +4737,8 @@ mod tests {
 
     #[test]
     fn takeover_wait_pending_ignores_answered_or_control_waits() {
-        use crate::state::RunWaitView;
         use neha::record::TakeoverAnswer;
+        use neha_record::state::RunWaitView;
 
         let answered = RunWaitView {
             reason: RunWaitReason::Takeover,
@@ -4796,7 +4799,7 @@ mod tests {
                 id: chat,
                 owner,
                 bot,
-                status: crate::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_run: None,
                 plan: None,
                 waiting: None,
@@ -4814,7 +4817,7 @@ mod tests {
                 created: Timestamp::UNIX_EPOCH,
                 members: Vec::new(),
                 everyone: None,
-                status: crate::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
@@ -4985,8 +4988,8 @@ mod tests {
         id: Id,
         role: neha::record::GroupRole,
         bot: bool,
-    ) -> crate::state::GroupMemberView {
-        crate::state::GroupMemberView {
+    ) -> neha_record::state::GroupMemberView {
+        neha_record::state::GroupMemberView {
             member: if bot {
                 neha::record::GroupMemberRef::Bot { id }
             } else {
@@ -5005,8 +5008,8 @@ mod tests {
         bot: Id,
         acting: Id,
         summary: &str,
-    ) -> crate::state::ApprovalView {
-        crate::state::ApprovalView {
+    ) -> neha_record::state::ApprovalView {
+        neha_record::state::ApprovalView {
             approval,
             run,
             bot,
@@ -5057,8 +5060,8 @@ mod tests {
 
     fn permission_fixture() -> PermissionFixture {
         use crate::commands::fixtures::{bot_view, run_view};
-        use crate::state::{QuestionView, UserView};
         use neha::record::QuestionInput;
+        use neha_record::state::{QuestionView, UserView};
         let owner = Id::new();
         let post = Id::new();
         let read = Id::new();
@@ -5124,7 +5127,7 @@ mod tests {
                 created: Timestamp::UNIX_EPOCH,
                 members,
                 everyone: None,
-                status: crate::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
@@ -5310,7 +5313,7 @@ mod tests {
         );
         assert!(!waiting_recipients(&fixture.state, &payload).is_empty());
         {
-            if let crate::state::Lookup::Loaded(view) = fixture
+            if let neha_record::state::Lookup::Loaded(view) = fixture
                 .state
                 .cold_mut()
                 .approval_mut(&fixture.board_approval)
@@ -5332,7 +5335,7 @@ mod tests {
             "a flush drops a card decided while it waited"
         );
         {
-            if let crate::state::Lookup::Loaded(view) = fixture
+            if let neha_record::state::Lookup::Loaded(view) = fixture
                 .state
                 .cold_mut()
                 .approval_mut(&fixture.board_approval)
@@ -5470,7 +5473,7 @@ mod tests {
         for user in [owner, other] {
             state.users.insert(
                 user,
-                crate::state::UserView {
+                neha_record::state::UserView {
                     id: user,
                     display_name: format!("User {user}"),
                     role: neha::role::Role::Member,
@@ -5488,7 +5491,7 @@ mod tests {
                 id: chat,
                 owner,
                 bot,
-                status: crate::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_run: None,
                 plan: None,
                 waiting: None,
@@ -5506,7 +5509,7 @@ mod tests {
         state.runs.insert(run, view);
         state.questions.insert(
             question,
-            crate::state::QuestionView {
+            neha_record::state::QuestionView {
                 question,
                 message: Id::new(),
                 run,
@@ -5794,7 +5797,7 @@ mod tests {
         for (task, group) in [(board_task, fixture.board), (group_task, fixture.group)] {
             state.cold_mut().insert_task(
                 task,
-                crate::state::TaskView {
+                neha_record::state::TaskView {
                     task,
                     group,
                     root_message: Id::new(),
@@ -5863,7 +5866,7 @@ mod tests {
         let task = Id::new();
         state.cold_mut().insert_task(
             task,
-            crate::state::TaskView {
+            neha_record::state::TaskView {
                 task,
                 group: fixture.board,
                 root_message: Id::new(),

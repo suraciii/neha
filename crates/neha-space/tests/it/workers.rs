@@ -5833,7 +5833,7 @@ fn shell_output(stdout: &str) -> neha_computer::ToolOutput {
         omitted_bytes: 0,
         shell: Some(Box::new(neha_computer::ShellOutput {
             exit_code: Some(0),
-            stdout_sha256: neha_space::blobs::digest(stdout.as_bytes()),
+            stdout_sha256: neha::blob::digest(stdout.as_bytes()),
             stdout: stdout.to_owned(),
             stdout_truncated: false,
             stdout_complete: true,

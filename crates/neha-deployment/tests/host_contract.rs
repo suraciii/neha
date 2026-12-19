@@ -41,7 +41,7 @@ impl ContractStores {
         if let Some(cleanup) = cleanup {
             cleanup.pool.close().await;
             if cleanup.drop_schema {
-                neha_space::postgres::drop_test_schema(&cleanup.url, &cleanup.schema)
+                neha_record_sql::postgres::drop_test_schema(&cleanup.url, &cleanup.schema)
                     .await
                     .unwrap();
             }

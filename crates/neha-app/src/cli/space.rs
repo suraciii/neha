@@ -580,10 +580,10 @@ mod tests {
 
     use neha::deployment::DeploymentMode;
     use neha_host::Config;
+    use neha_net::proxy::ProxyConfig;
     use neha_space::config::{
         DatabasePlan, DeploymentPlan, DeploymentPolicy, PrivateRoots, Storage, WorkerPlan,
     };
-    use neha_space::proxy::ProxyConfig;
 
     use super::{Role, deployment_origins, mailer_from_lookup};
     use crate::cli::{Cli, Top};
@@ -798,7 +798,7 @@ mod tests {
         );
 
         // An invalid Cluster KEK names its rule and never the key text.
-        let error = match neha_space::kek::from_env_lookup(setting("NEHA_KEK", "not-a-key")) {
+        let error = match neha_crypto::kek::from_env_lookup(setting("NEHA_KEK", "not-a-key")) {
             Ok(_) => panic!("an invalid KEK is refused"),
             Err(error) => error.to_string(),
         };

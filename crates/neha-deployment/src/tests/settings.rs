@@ -1639,13 +1639,13 @@ mod remote_refresh_tests {
 
     #[tokio::test]
     async fn postgres_remote_space_receives_create_and_revoke_refreshes_on_one_socket() {
-        let Some(database_url) = neha_space::postgres::test_database_url() else {
+        let Some(database_url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&database_url)
             .await
             .expect("a PostgreSQL test schema");
-        let control = neha_space::postgres::control_pool_from(&pool)
+        let control = neha_record_sql::postgres::control_pool_from(&pool)
             .await
             .expect("the control pool");
         let space = Node::start(Role::Space, (*pool).clone(), control.clone()).await;
@@ -1870,7 +1870,7 @@ mod remote_refresh_tests {
         space.running.shutdown().await;
         host.running.shutdown().await;
         pool.close().await;
-        neha_space::postgres::drop_test_schema(&database_url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&database_url, &schema)
             .await
             .unwrap();
     }

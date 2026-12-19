@@ -1,10 +1,10 @@
 use super::super::*;
 use super::test_support::*;
-use crate::state::{ModelView, RunStatus};
+use neha_record::state::{ModelView, RunStatus};
 
-fn empty_history_snapshot() -> crate::store::read::HistorySnapshot {
-    crate::store::read::HistorySnapshot::from_state(
-        crate::store::read::HistoryRequest {
+fn empty_history_snapshot() -> neha_record_sql::store::read::HistorySnapshot {
+    neha_record_sql::store::read::HistorySnapshot::from_state(
+        neha_record_sql::store::read::HistoryRequest {
             run: Id::new(),
             chat: Id::new(),
             thread: None,
@@ -19,7 +19,7 @@ fn empty_history_snapshot() -> crate::store::read::HistorySnapshot {
             run_ids: Vec::new(),
             include_subagent_catalog: false,
         },
-        &crate::state::ReplayState::default(),
+        &neha_record::state::ReplayState::default(),
     )
 }
 
@@ -427,7 +427,7 @@ fn a_compaction_waits_for_a_bot_reply_after_the_previous_summary() {
     let owner = Id::new();
     let bot = Id::new();
     let (computer, chat) = (Id::new(), Id::new());
-    let mut state = crate::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     let user = Author::User(owner);
     let bot_message = |text: String| {
         json!({
@@ -566,7 +566,11 @@ fn waiting_state(
     tool: &str,
     arguments: serde_json::Value,
     completed: &[(Id, &str, serde_json::Value)],
-) -> (neha_record::state::ReplayState, crate::state::RunView, Id) {
+) -> (
+    neha_record::state::ReplayState,
+    neha_record::state::RunView,
+    Id,
+) {
     waiting_state_with(calls, index, tool, arguments, completed, None)
 }
 
@@ -578,7 +582,11 @@ fn waiting_state_with(
     arguments: serde_json::Value,
     completed: &[(Id, &str, serde_json::Value)],
     image: Option<&str>,
-) -> (neha_record::state::ReplayState, crate::state::RunView, Id) {
+) -> (
+    neha_record::state::ReplayState,
+    neha_record::state::RunView,
+    Id,
+) {
     let user = Id::new();
     let bot = Id::new();
     let run = Id::new();
@@ -753,7 +761,7 @@ fn waiting_state_with(
 /// Applies one memory answer to a recovering record.
 fn answer(
     state: &mut State,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
     step: u32,
     call: &str,
     answer: &str,
@@ -1030,7 +1038,7 @@ fn a_restart_reads_the_skips_a_wait_recorded() {
     );
     let view = state.runs.get(&run).expect("the run").clone();
     let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+        &neha_record::state::SharedState::from_state(state),
         &view,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -1056,7 +1064,7 @@ fn resumed_after_handoff_events(
     calls: serde_json::Value,
     reply_seq: i64,
     actions: &[(Id, &str, bool)],
-) -> (State, crate::state::RunView) {
+) -> (State, neha_record::state::RunView) {
     let user = Id::new();
     let bot = Id::new();
     let computer = Id::new();
@@ -1199,7 +1207,7 @@ fn a_restart_after_a_screenshot_keeps_the_handoff_guard_on() {
         !state.is_pre_handoff_reply(view.id, 1),
         "the reply was made after the handoff"
     );
-    let state = crate::state::SharedState::from_state(state);
+    let state = neha_record::state::SharedState::from_state(state);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
         &state,
         &view,
@@ -1377,7 +1385,7 @@ fn a_restart_after_a_handoff_does_not_count_an_older_screenshot() {
         "the picture finished before the handoff resume"
     );
     let view = state.runs.get(&run).expect("the run").clone();
-    let state = crate::state::SharedState::from_state(state);
+    let state = neha_record::state::SharedState::from_state(state);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
         &state,
         &view,
@@ -1540,7 +1548,7 @@ fn a_restart_after_the_skipped_step_does_not_resume_the_approval() {
             11,
         ),
     ];
-    let mut state = crate::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     for event in &events {
         state.apply(event).expect("the fabricated record applies");
     }
@@ -1629,7 +1637,7 @@ fn a_restart_after_a_later_action_reads_the_skip_the_action_started_with() {
         ))
         .unwrap();
     let view = state.runs.get(&view.id).expect("the run").clone();
-    let state = crate::state::SharedState::from_state(state);
+    let state = neha_record::state::SharedState::from_state(state);
     let RecoveryPlan::Continue(plan) = prepare_recovery(
         &state,
         &view,
@@ -1785,7 +1793,7 @@ fn a_restart_reads_a_consumed_approval_through_the_handoff() {
             10,
         ),
     ];
-    let mut state = crate::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     for event in &events {
         state.apply(event).expect("the fabricated record applies");
     }
@@ -2060,7 +2068,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     // App control is offered only while the owner watches the Run.
     space.plane.state.write().unwrap().attended_runs.insert(run);
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let workspace = tempfile::tempdir().unwrap();
     let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
@@ -2187,7 +2195,11 @@ fn test_jpeg() -> Vec<u8> {
 /// The run one replay test resumes: a screenshot, then a shell that waits.
 fn screenshot_waiting_state(
     image: Option<&str>,
-) -> (neha_record::state::ReplayState, crate::state::RunView, Id) {
+) -> (
+    neha_record::state::ReplayState,
+    neha_record::state::RunView,
+    Id,
+) {
     waiting_state_with(
         json!([
             {"call": "call-1", "tool": "screenshot", "arguments": {}, "refused": null},
@@ -2280,7 +2292,7 @@ async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
     // other bytes: a corrupted store must not put them in front of the
     // Model as the recorded picture.
     let recorded = test_jpeg();
-    let digest = crate::blobs::digest(&recorded);
+    let digest = neha::blob::digest(&recorded);
     space
         .plane
         .blobs
@@ -2711,7 +2723,7 @@ fn a_recovery_replays_a_step_whose_actions_all_finished() {
 
 #[test]
 fn a_servers_write_is_not_verified_from_the_computers_disk() {
-    let action = |tool: &str, server: Option<Id>| crate::state::ActionView {
+    let action = |tool: &str, server: Option<Id>| neha_record::state::ActionView {
         id: Id::new(),
         step: 1,
         tool: tool.to_owned(),
@@ -2764,7 +2776,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
         usage: None,
         decision: None,
     };
-    let action = crate::state::ActionView {
+    let action = neha_record::state::ActionView {
         id: Id::new(),
         step: 1,
         tool: "search".to_owned(),
@@ -2871,7 +2883,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
         usage: None,
         decision: None,
     };
-    let action = crate::state::ActionView {
+    let action = neha_record::state::ActionView {
         id: Id::new(),
         step: 1,
         tool: "plan".to_owned(),
@@ -2950,7 +2962,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
         usage: None,
         decision: None,
     };
-    let screenshot = crate::state::ActionView {
+    let screenshot = neha_record::state::ActionView {
         id: Id::new(),
         step: 1,
         tool: "screenshot".to_owned(),
@@ -3039,7 +3051,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
         usage: None,
         decision: None,
     };
-    let action = crate::state::ActionView {
+    let action = neha_record::state::ActionView {
         id: Id::new(),
         step: 1,
         tool: "plan".to_owned(),
@@ -3094,7 +3106,7 @@ fn a_recovery_replays_a_plan_call_from_before_the_tool_existed() {
     let run = Id::new();
     let command = Id::new();
     let action = Id::new();
-    let mut state = crate::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     for event in [
         event(
             EventKind::UserJoined,
@@ -3919,7 +3931,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         history_cursors: Vec::new(),
     };
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = super::super::RunRecorder {
         log,
@@ -3989,7 +4001,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         .unwrap();
 
     // The bytes are in the Blob store under the digest the record names.
-    let digest = crate::blobs::digest(&picture.bytes);
+    let digest = neha::blob::digest(&picture.bytes);
     assert_eq!(space.plane.blobs.get(&digest).await.unwrap(), picture.bytes);
     let state = space.plane.state.read().unwrap();
     let view = state.runs.get(&run).unwrap();
@@ -4041,7 +4053,7 @@ async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
         let appended = space
             .plane
             .store
-            .append(crate::store::AppendRequest::new(
+            .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
                 format!("test:tainted-compact-{}", Id::new()),
                 vec![neha::record::EventDraft::new(
@@ -4069,7 +4081,7 @@ async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
         }
     }
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.log.history_cursors = cursors;
@@ -4119,7 +4131,7 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let call = LoopCall {
         call: "spawn-1".into(),
@@ -4170,13 +4182,13 @@ async fn a_subagent_history_is_its_delegated_input_only() {
 
 #[tokio::test]
 async fn prompt_and_recovery_read_the_same_history_snapshot() {
-    use crate::store::read::{
+    use neha_record_sql::store::read::{
         HistorySnapshotHook, clear_history_snapshot_hook_for_test,
         set_history_snapshot_hook_for_test,
     };
 
     let space = TestSpace::open().await;
-    let (events, fixture) = crate::store::read::history_fixture_events();
+    let (events, fixture) = neha_record_sql::store::read::history_fixture_events();
     space
         .record(Id::new(), "history:fixture", events, json!({}))
         .await;
@@ -4320,7 +4332,7 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         .seq;
 
     struct Hook {
-        store: std::sync::Arc<crate::store::ProjectedStore>,
+        store: std::sync::Arc<neha_record_sql::store::ProjectedStore>,
         drafts: Vec<EventDraft>,
     }
     impl HistorySnapshotHook for Hook {
@@ -4395,7 +4407,7 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
     let request = {
         let shared = space.plane.store.shared_state();
         let state = shared.read().unwrap();
-        crate::store::read::HistoryRequest::for_run(state.runs.get(&run).unwrap(), &state)
+        neha_record_sql::store::read::HistoryRequest::for_run(state.runs.get(&run).unwrap(), &state)
     };
     let snapshot = space
         .plane
@@ -4446,9 +4458,9 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
             snapshot,
             mcp: &McpCatalog::default(),
         };
-        let replay = crate::state::ReplayState::from_snapshot(
+        let replay = neha_record::state::ReplayState::from_snapshot(
             (*state_guard).clone(),
-            crate::state::ColdSnapshot::default(),
+            neha_record::state::ColdSnapshot::default(),
         );
         let (messages, _history_cursors, resume, _usage) =
             neha_bot::run::plan_resume(&replay, &current, input, &std::collections::HashMap::new())
@@ -4602,7 +4614,7 @@ async fn a_spawn_over_the_concurrency_limit_still_records_a_queued_subagent() {
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     for index in 0..5 {
@@ -4641,7 +4653,7 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
@@ -4760,7 +4772,7 @@ async fn a_stop_with_an_unknown_subagent_is_a_tool_refusal() {
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let call = LoopCall {
@@ -4797,7 +4809,7 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
@@ -4880,7 +4892,7 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
@@ -5212,7 +5224,7 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
@@ -5344,11 +5356,11 @@ async fn recorder_deliveries_match_the_hot_pending_subagents() {
         .await;
 
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let read = recorder.deliveries().await.unwrap();
-    let mut replayed = crate::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     for event in space
         .plane
         .store
@@ -5509,7 +5521,7 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         .plane
         .store
         .reader()
-        .pending_deliveries(crate::store::read::PendingDeliveryQuery {
+        .pending_deliveries(neha_record_sql::store::read::PendingDeliveryQuery {
             bot,
             chat: Some(group),
             acting: Some(owner),
@@ -5832,14 +5844,14 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
 
     let reader = space.plane.store.reader();
     let main_lane = reader
-        .lane_runs(crate::store::read::LaneRunQuery {
+        .lane_runs(neha_record_sql::store::read::LaneRunQuery {
             bot,
             subagent: None,
         })
         .await
         .unwrap();
     let sub_a_lane = reader
-        .lane_runs(crate::store::read::LaneRunQuery {
+        .lane_runs(neha_record_sql::store::read::LaneRunQuery {
             bot,
             subagent: Some(subagent_a),
         })
@@ -5856,14 +5868,14 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .unwrap()
         .seq;
     let sql_place = reader
-        .queue_place(crate::store::read::QueuePlaceQuery {
+        .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
             bot,
             before: queued_2_seq,
         })
         .await
         .unwrap();
     let sql_delivery = reader
-        .delivery_context(crate::store::read::DeliveryContextQuery {
+        .delivery_context(neha_record_sql::store::read::DeliveryContextQuery {
             bot,
             chat: group,
             acting: owner,
@@ -5961,7 +5973,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         assert_eq!(sql_place, hot_place);
     };
 
-    let mut replayed = crate::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     for event in space
         .plane
         .store
@@ -6066,7 +6078,7 @@ async fn recorder_steers_point_reads_projected_message_and_file_after_hot_evicti
         .await;
 
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
 
@@ -6091,7 +6103,7 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
@@ -6168,14 +6180,14 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
 mod read_details {
     use super::*;
     use crate::commands::reasoning_row;
-    use crate::state::{
-        ActionView, ChatStatus, ChatView, GroupView, McpServerView, RunView, StepView, UserView,
-    };
-    use crate::store::{AppendRequest, ReasoningWrite, RunMetadataWrite};
     use neha::surface::{
         CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceAction, TraceDirection,
     };
     use neha_loop::model::ReasoningCapture;
+    use neha_record::state::{
+        ActionView, ChatStatus, ChatView, GroupView, McpServerView, RunView, StepView, UserView,
+    };
+    use neha_record_sql::store::{AppendRequest, ReasoningWrite, RunMetadataWrite};
 
     struct Details {
         space: TestSpace,
@@ -6434,7 +6446,7 @@ mod read_details {
     fn exited(mut action: ActionView, code: i32) -> ActionView {
         action.shell = Some(Box::new(neha::record::ShellOutput {
             exit_code: Some(code),
-            stdout_sha256: crate::blobs::digest(action.output.as_bytes()),
+            stdout_sha256: neha::blob::digest(action.output.as_bytes()),
             stdout: action.output.clone(),
             stdout_truncated: false,
             stdout_complete: true,
@@ -9361,7 +9373,7 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
 

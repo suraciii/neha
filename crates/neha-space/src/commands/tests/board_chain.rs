@@ -3,7 +3,7 @@
 
 use super::super::*;
 use super::test_support::*;
-use crate::state::{ReplayState, RunStatus, TaskView};
+use neha_record::state::{ReplayState, RunStatus, TaskView};
 
 /// One Group Thread that holds a Board Task and the Bot that works it.
 struct ClaimSpace {
@@ -853,7 +853,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
             .await
             .unwrap()
             .expect("Task stays in tasks");
-        let chain = crate::state::task_chain::resolve(
+        let chain = neha_record::state::task_chain::resolve(
             &space.plane.store.reader(),
             &space.plane.state,
             &task,
@@ -1086,11 +1086,14 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
     let mut seq_step = 0usize;
     let mut append_step = |drafts: Vec<EventDraft>, label: &str| {
         seq_step += 1;
-        space.plane.store.append(crate::store::AppendRequest::new(
-            Id::new(),
-            format!("board-delivery:{seq_step}:{label}"),
-            drafts,
-        ))
+        space
+            .plane
+            .store
+            .append(neha_record_sql::store::AppendRequest::new(
+                Id::new(),
+                format!("board-delivery:{seq_step}:{label}"),
+                drafts,
+            ))
     };
     append_step(
         vec![

@@ -10,7 +10,7 @@ use neha::id::Id;
 
 use crate::error::ApiError;
 use crate::seam::DeploymentModelCatalog;
-use crate::state::{ModelView, State};
+use neha_record::state::{ModelView, State};
 
 /// Returns whether a Deployment Model can serve as an Auto review default.
 ///
@@ -36,7 +36,7 @@ fn review_model_available(catalog: &DeploymentModelCatalog, model: &ModelView) -
 /// usable layer instead of stopping at the first unusable default.
 pub(crate) fn review_default_candidates(
     state: &State,
-    policy: &crate::billing::StoredQuotaPolicy,
+    policy: &neha_record::billing::StoredQuotaPolicy,
     deployment: Option<&DeploymentModelCatalog>,
 ) -> Vec<Id> {
     let mut candidates = Vec::new();
@@ -86,7 +86,7 @@ pub(crate) async fn try_load_deployment_catalog(
 /// Resolves the single effective Space default Model across Space and Deployment scopes.
 pub(crate) fn effective_space_default_model_id(
     state: &State,
-    policy: &crate::billing::StoredQuotaPolicy,
+    policy: &neha_record::billing::StoredQuotaPolicy,
     deployment: Option<&DeploymentModelCatalog>,
 ) -> Option<Id> {
     if let Some(dep_default) = policy.default_deployment_model

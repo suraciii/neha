@@ -3,7 +3,7 @@
 //! A Task settles only through the Run bound to it, but that Run can end while
 //! the Subagents it spawned still work, still owe a delivery, or wait for a
 //! person. The Task's claim is the chain of Runs the record links with
-//! `subagent_parent` (see [`crate::state::task_chain`]); every path that can end
+//! `subagent_parent` (see [`neha_record::state::task_chain`]); every path that can end
 //! a binding Run, release a wait, or run out of delivery budget asks this
 //! module instead of deciding on its own, so a Task can never be settled early
 //! and can never be left claimed with nothing that could settle it.
@@ -21,10 +21,10 @@ use neha::record::{
     TaskStateChanged,
 };
 
-use crate::state::task_chain::{self, Relation, TaskChain};
-use crate::state::{RunView, SharedState, State, TaskView};
-use crate::store::StoreError;
-use crate::store::read::PendingDeliveryQuery;
+use neha_record::state::task_chain::{self, Relation, TaskChain};
+use neha_record::state::{RunView, SharedState, State, TaskView};
+use neha_record_sql::store::StoreError;
+use neha_record_sql::store::read::PendingDeliveryQuery;
 
 /// What one Task does now that its bound Run is no longer active.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,17 +264,17 @@ pub(crate) fn hold_draft(task: &TaskView, chain: &TaskChain) -> Result<EventDraf
 /// that ended before a restart, the finished children a delivery still owes,
 /// and the delivery link of an evicted claim Run.
 pub(crate) async fn snapshot(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     state: &SharedState,
     task: &TaskView,
     batch: &Batch,
     projected: &HashMap<Id, RunStatus>,
-) -> Result<Snapshot, crate::store::StoreError> {
+) -> Result<Snapshot, neha_record_sql::store::StoreError> {
     let chain = task_chain::resolve(&store.reader(), state, task).await?;
     let binding = chain.bound().or(task.active_run);
     let waiting_candidates: Vec<Id> = {
         let state = state.read().map_err(|_| {
-            crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
+            neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
         })?;
         chain
             .claim
@@ -306,7 +306,7 @@ pub(crate) async fn snapshot(
     };
     let hot = {
         let state = state.read().map_err(|_| {
-            crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
+            neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
         })?;
         let bound = binding.and_then(|run| {
             batch
@@ -346,8 +346,8 @@ fn claim_waits(
     state: &State,
     chain: &TaskChain,
     batch: &Batch,
-    latest_approvals: &HashMap<Id, crate::state::ApprovalView>,
-    vault_requests: &HashMap<Id, crate::state::VaultRequestView>,
+    latest_approvals: &HashMap<Id, neha_record::state::ApprovalView>,
+    vault_requests: &HashMap<Id, neha_record::state::VaultRequestView>,
 ) -> bool {
     let waits = batch
         .requested
@@ -375,8 +375,8 @@ fn claim_waits(
 fn human_wait(
     state: &State,
     run: &RunView,
-    latest_approvals: &HashMap<Id, crate::state::ApprovalView>,
-    vault_requests: &HashMap<Id, crate::state::VaultRequestView>,
+    latest_approvals: &HashMap<Id, neha_record::state::ApprovalView>,
+    vault_requests: &HashMap<Id, neha_record::state::VaultRequestView>,
 ) -> bool {
     if run.status != RunStatus::Waiting {
         return false;
@@ -466,11 +466,11 @@ fn delivery_candidate(task: &TaskView, chain: &TaskChain, batch: &Batch) -> Opti
 
 /// `U`: the claim's finished child results nobody delivered yet.
 async fn undelivered_results(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     state: &SharedState,
     chain: &TaskChain,
     batch: &Batch,
-) -> Result<usize, crate::store::StoreError> {
+) -> Result<usize, neha_record_sql::store::StoreError> {
     let mut children = HashSet::new();
     let (Some(bot), Some(acting)) = (chain.task.claimed_by, chain.acting()) else {
         return Ok(0);
@@ -498,7 +498,7 @@ async fn undelivered_results(
     // A child ending in this batch has no projected row yet.
     {
         let state = state.read().map_err(|_| {
-            crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
+            neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
         })?;
         for (run, status) in &batch.ending {
             if !matches!(status, RunStatus::Succeeded | RunStatus::Failed) {
@@ -544,7 +544,7 @@ pub(crate) fn is_bound(state: TaskState) -> bool {
 pub(crate) fn drafts(
     task: &TaskView,
     steps: &[Step],
-) -> Result<Vec<EventDraft>, crate::store::StoreError> {
+) -> Result<Vec<EventDraft>, neha_record_sql::store::StoreError> {
     let Some(bot) = task.claimed_by else {
         return Ok(Vec::new());
     };
@@ -570,7 +570,7 @@ fn bound_change(
     state: TaskState,
     run: Option<Id>,
     reason: Option<String>,
-) -> Result<EventDraft, crate::store::StoreError> {
+) -> Result<EventDraft, neha_record_sql::store::StoreError> {
     let bound = is_bound(state);
     let data = serde_json::to_value(TaskStateChanged {
         task: task.task,
@@ -580,7 +580,7 @@ fn bound_change(
         by: task.owner,
         reason,
     })
-    .map_err(|error| crate::store::StoreError::Corrupt(error.to_string()))?;
+    .map_err(|error| neha_record_sql::store::StoreError::Corrupt(error.to_string()))?;
     Ok(EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(task.owner))
 }
 
@@ -747,7 +747,7 @@ mod proptests {
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
 
-    use crate::state::{State, TaskView};
+    use neha_record::state::{State, TaskView};
 
     use super::{Snapshot, Step, stays_blocked, steps};
 

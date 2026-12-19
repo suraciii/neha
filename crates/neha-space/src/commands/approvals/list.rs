@@ -6,11 +6,11 @@ pub(crate) fn approval_cards_in(
     state: &State,
     group: Id,
     account: Id,
-    pending_approvals: &[crate::state::ApprovalView],
+    pending_approvals: &[neha_record::state::ApprovalView],
 ) -> Result<Vec<Value>, ApiError> {
     // Board and Group readers see the same bounded approval projection.
-    if !crate::state::StateAccess::is_threaded_container(state, group)
-        || !crate::state::StateAccess::reads_container(state, group, account)
+    if !neha_record::state::StateAccess::is_threaded_container(state, group)
+        || !neha_record::state::StateAccess::reads_container(state, group, account)
     {
         return Err(ApiError::not_found("no such Group"));
     }

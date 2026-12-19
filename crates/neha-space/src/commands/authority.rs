@@ -11,7 +11,7 @@ use neha::id::Id;
 use crate::commands::CommandContext;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::StateRef;
+use neha_record::state::StateRef;
 
 /// Returns whether the account still administers the Space now.
 pub(crate) fn still_administers(
@@ -60,13 +60,13 @@ mod tests {
 
     #[test]
     fn only_the_owner_owns_the_space() {
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         let owner = Id::new();
         let admin = Id::new();
         let stranger = Id::new();
         state.users.insert(
             owner,
-            crate::state::UserView {
+            neha_record::state::UserView {
                 id: owner,
                 display_name: "Owner".to_owned(),
                 role: neha::role::Role::Owner,
@@ -75,14 +75,14 @@ mod tests {
         );
         state.users.insert(
             admin,
-            crate::state::UserView {
+            neha_record::state::UserView {
                 id: admin,
                 display_name: "Admin".to_owned(),
                 role: neha::role::Role::Admin,
                 authenticator: false,
             },
         );
-        let state = crate::state::SharedState::from_state(state);
+        let state = neha_record::state::SharedState::from_state(state);
 
         assert!(owns_space(&state, owner).unwrap());
         assert!(!owns_space(&state, admin).unwrap());

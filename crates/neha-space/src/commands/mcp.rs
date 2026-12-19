@@ -14,7 +14,6 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, McpTransport};
 use serde_json::{Value, json};
 
-use crate::blobs::Blobs;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::local::LocalPluginRoot;
@@ -23,7 +22,8 @@ use crate::mcp::{
 };
 use crate::plugins::{PackageExtraction, materialize_package, package_executable_paths};
 use crate::secrets::Secrets;
-use crate::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
+use neha_blob::blobs::Blobs;
+use neha_record::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
 use super::{
     CommandContext, Outcome, append, append_with_secrets, recorded_outcome, replay_owned,
@@ -115,7 +115,7 @@ struct StdioLocations {
 
 /// Finds the installed Package that owns one projected stdio server.
 fn stdio_locations(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     server: &McpServerView,
 ) -> Result<StdioLocations, String> {
     let recorded = server
@@ -149,7 +149,7 @@ fn stdio_locations(
 /// guard travel with the specification into the stdio client, which drops the
 /// process before the copy.
 async fn installed_stdio_package(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     blobs: &Blobs,
     allow_stdio: bool,
     server: &McpServerView,
@@ -268,7 +268,7 @@ async fn selected_stdio_credential(
 /// here too, before it reaches a client.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn stdio_spec(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     local_plugins: Option<&LocalPluginRoot>,
     blobs: &Blobs,
     allow_stdio: bool,
@@ -290,7 +290,7 @@ pub(crate) async fn stdio_spec(
 /// the response is scrubbed with another.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn stdio_spec_with_credential(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     local_plugins: Option<&LocalPluginRoot>,
     blobs: &Blobs,
     allow_stdio: bool,
@@ -903,10 +903,10 @@ pub(super) async fn mcp_add(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if state.mcps.len() >= crate::state::MAX_MCP_SERVERS {
+        if state.mcps.len() >= neha_record::state::MAX_MCP_SERVERS {
             return Err(ApiError::invalid_argument(format!(
                 "a Space connects at most {} MCP servers",
-                crate::state::MAX_MCP_SERVERS
+                neha_record::state::MAX_MCP_SERVERS
             )));
         }
     }
@@ -1488,7 +1488,7 @@ pub(super) async fn mcp_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let servers: Vec<crate::state::McpServerView> = {
+    let servers: Vec<neha_record::state::McpServerView> = {
         let state = context
             .state
             .read()

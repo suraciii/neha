@@ -24,10 +24,10 @@ use crate::config::Storage;
 use crate::home::Home;
 use crate::identity::{Account, Session};
 use crate::server::ApiError;
-use crate::state::{ActionView, RunStatus};
+use neha_record::state::{ActionView, RunStatus};
 #[cfg(feature = "postgres")]
-use crate::store::read::RunListQuery;
-use crate::store::{AppendRequest, ProjectedStore, Store, StoreError, StoreReader};
+use neha_record_sql::store::read::RunListQuery;
+use neha_record_sql::store::{AppendRequest, ProjectedStore, Store, StoreError, StoreReader};
 
 const DAY: i64 = 24 * 60 * 60 * 1_000_000;
 const NOW_MICROS: i64 = 1_764_112_704_123_456;
@@ -57,7 +57,7 @@ impl Fixture {
         let running = crate::test_support::server::start_with_clock(
             home.clone(),
             0,
-            Arc::new(crate::clock::ManualClock::default()),
+            Arc::new(neha_record::clock::ManualClock::default()),
         )
         .await
         .unwrap();
@@ -70,22 +70,26 @@ impl Fixture {
 
     #[cfg(feature = "postgres")]
     async fn postgres() -> Option<Self> {
-        let url = crate::postgres::test_database_url()?;
-        let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let url = neha_record_sql::postgres::test_database_url()?;
+        let (pool, schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+            .await
+            .unwrap();
         Some(Self::open_postgres(url, pool, schema).await)
     }
 
     /// Opens an isolated schema for a contract that runs schema DDL.
     #[cfg(feature = "postgres")]
     async fn postgres_isolated() -> Option<Self> {
-        let url = crate::postgres::test_database_url()?;
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let url = neha_record_sql::postgres::test_database_url()?;
+        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
         Some(Self::open_postgres(url, pool, schema).await)
     }
 
     #[cfg(feature = "postgres")]
     async fn open_postgres(url: String, pool: Arc<sqlx::PgPool>, schema: String) -> Self {
-        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let control = neha_record_sql::postgres::control_pool_from(&pool)
+            .await
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let space = Id::new();
@@ -95,7 +99,7 @@ impl Fixture {
                 (*pool).clone(),
                 control,
                 space,
-                Arc::new(crate::clock::ManualClock::default()),
+                Arc::new(neha_record::clock::ManualClock::default()),
             )
             .await
             .unwrap(),
@@ -194,7 +198,7 @@ impl Fixture {
             Self::Sqlite { .. } => unreachable!("only the PostgreSQL fixture owns a schema"),
         };
         self.shutdown().await;
-        crate::postgres::drop_test_schema(&url, &schema)
+        neha_record_sql::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }
@@ -215,14 +219,16 @@ impl Fixture {
             panic!("restart_postgres needs the PostgreSQL fixture");
         };
         running.shutdown().await;
-        let control = crate::postgres::control_pool_from(&_pool).await.unwrap();
+        let control = neha_record_sql::postgres::control_pool_from(&_pool)
+            .await
+            .unwrap();
         let server = Arc::new(
             crate::test_support::server::open_postgres_with_clock(
                 home.clone(),
                 (*_pool).clone(),
                 control,
                 space,
-                Arc::new(crate::clock::ManualClock::default()),
+                Arc::new(neha_record::clock::ManualClock::default()),
             )
             .await
             .unwrap(),
@@ -271,7 +277,7 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, *space)
                     .await
                     .unwrap();
                 sqlx::query(
@@ -306,7 +312,7 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, *space)
                     .await
                     .unwrap();
                 sqlx::query(
@@ -344,7 +350,7 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, *space)
                     .await
                     .unwrap();
                 sqlx::query(
@@ -384,7 +390,7 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, *space)
                     .await
                     .unwrap();
                 sqlx::query(
@@ -426,7 +432,7 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut tx = crate::db::ScopedPgTx::begin_read(_pool, *space)
+                let mut tx = neha_sql::db::ScopedPgTx::begin_read(_pool, *space)
                     .await
                     .unwrap();
                 // Tiny fixtures do not yield natural index plans. This setting
@@ -544,7 +550,7 @@ impl Fixture {
                 schema,
                 ..
             } => {
-                let mut tx = crate::db::ScopedPgTx::begin_read(_pool, *space)
+                let mut tx = neha_sql::db::ScopedPgTx::begin_read(_pool, *space)
                     .await
                     .unwrap();
                 sqlx::query("SET LOCAL enable_seqscan = off")
@@ -627,7 +633,9 @@ impl Fixture {
                 // real cost model chooses `runs_subagent_parent` over
                 // `runs_subagent_thread` and `files_sha256` over
                 // `files_chat_seq`.
-                let admin = crate::postgres::test_admin_pool(url, schema).await.unwrap();
+                let admin = neha_record_sql::postgres::test_admin_pool(url, schema)
+                    .await
+                    .unwrap();
                 let mut atx = admin.begin().await.unwrap();
                 sqlx::query(
                     "INSERT INTO runs \
@@ -711,8 +719,12 @@ impl Fixture {
                 let mut connection = sqlx::SqliteConnection::connect_with(&options)
                     .await
                     .unwrap();
-                crate::schema::migrate(&mut connection).await.unwrap();
-                crate::schema::migrate(&mut connection).await.unwrap();
+                neha_record_sql::schema::migrate(&mut connection)
+                    .await
+                    .unwrap();
+                neha_record_sql::schema::migrate(&mut connection)
+                    .await
+                    .unwrap();
                 let count: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM sqlite_master \
                      WHERE type = 'index' AND name = 'events_kind_seq'",
@@ -761,7 +773,7 @@ impl Fixture {
         let foreign_message = Id::new();
         let foreign_file = Id::new();
         {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -809,7 +821,7 @@ impl Fixture {
         );
         let foreign_task = Id::new();
         {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -870,7 +882,7 @@ impl Fixture {
         let foreign_command = Id::new();
         let foreign_message = Id::new();
         {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -921,7 +933,7 @@ impl Fixture {
         );
         let foreign_work = Id::new();
         {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -980,12 +992,14 @@ impl ProjectionFixture {
 
     #[cfg(feature = "postgres")]
     async fn postgres() -> Option<Self> {
-        let url = crate::postgres::test_database_url()?;
-        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let url = neha_record_sql::postgres::test_database_url()?;
+        let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+            .await
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();
         let record = Arc::new(Store::from_backend(Arc::new(
-            crate::store::postgres::PostgresStore::open((*pool).clone(), space)
+            neha_record_sql::store::postgres::PostgresStore::open((*pool).clone(), space)
                 .await
                 .unwrap(),
         )));
@@ -1036,7 +1050,7 @@ impl ProjectionFixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(_pool, *space)
                     .await
                     .unwrap();
                 sqlx::query(
@@ -1075,7 +1089,7 @@ impl ProjectionFixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut tx = crate::db::ScopedPgTx::begin_read(_pool, *space)
+                let mut tx = neha_sql::db::ScopedPgTx::begin_read(_pool, *space)
                     .await
                     .unwrap();
                 let rows = sqlx::query(
@@ -2100,7 +2114,7 @@ async fn bot_file_download_contract(fixture: &Fixture) {
             .queue_run_for_test(base.bot, base.chat, base.owner.account.id);
     let private_token = fixture
         .running()
-        .issue_bot_token_for_test(crate::state::BotToken {
+        .issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot: base.bot,
             chat: base.chat,
@@ -2138,7 +2152,7 @@ async fn bot_file_download_contract(fixture: &Fixture) {
             .queue_run_for_test(base.bot, base.group, base.owner.account.id);
     let group_token = fixture
         .running()
-        .issue_bot_token_for_test(crate::state::BotToken {
+        .issue_bot_token_for_test(neha_record::state::BotToken {
             subagent: None,
             bot: base.bot,
             chat: base.group,
@@ -3178,7 +3192,9 @@ async fn postgres_projection_search_trgm_contract() {
         // Seed 3000 rows per search table inside a rolled-back admin transaction
         // and ANALYZE so PostgreSQL's real cost model chooses the GIN trigram
         // indexes with `~~` pushed into `Index Cond`.
-        let admin = crate::postgres::test_admin_pool(url, schema).await.unwrap();
+        let admin = neha_record_sql::postgres::test_admin_pool(url, schema)
+            .await
+            .unwrap();
         let mut tx = admin.begin().await.unwrap();
         sqlx::query(
             "INSERT INTO messages \

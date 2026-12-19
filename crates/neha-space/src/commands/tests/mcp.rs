@@ -3021,7 +3021,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
                 .acting(owner),
             ],
             json!({}),
-            vec![crate::store::VaultValueWrite::Upsert {
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
                 entry,
                 owner,
                 sealed,
@@ -3517,7 +3517,7 @@ async fn an_mcp_image_with_invalid_media_type_is_skipped_without_storing_a_file(
     let workspace = tempfile::tempdir().unwrap();
     let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
     let payload = b"untrusted-image-bytes".to_vec();
-    let digest = crate::blobs::digest(&payload);
+    let digest = neha::blob::digest(&payload);
     let answer = crate::mcp::McpAnswer {
         content: vec![
             crate::mcp::McpContent::Text("kept".to_owned()),
@@ -5148,7 +5148,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         "the app state never becomes Chat text"
     );
     {
-        use crate::state::StateCollections as _;
+        use neha_record::state::StateCollections as _;
         let state = space.plane.state.read().unwrap();
         let (_, run_context) = state.run_app_context(&run).unwrap();
         assert_eq!(
@@ -5160,7 +5160,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         // escaped data after the reader's text.
         let mut with_context = recorded.clone();
         with_context.app_context = run_context.to_vec();
-        let model_text = crate::state::ColdStore::complete().model_text(&with_context);
+        let model_text = neha_record::state::ColdStore::complete().model_text(&with_context);
         assert!(
             model_text.contains("latest state in an interactive app"),
             "{model_text}"
@@ -5178,12 +5178,13 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         // The production request path reads history from the SQL snapshot;
         // the Hot row supplies the context for the Message this Run owns.
         let run_view = state.runs.get(&run).unwrap();
-        let request = crate::store::read::HistoryRequest::for_run(run_view, &state);
-        let replay = crate::state::ReplayState::from_snapshot(
+        let request = neha_record_sql::store::read::HistoryRequest::for_run(run_view, &state);
+        let replay = neha_record::state::ReplayState::from_snapshot(
             (*state).clone(),
-            crate::state::ColdSnapshot::default(),
+            neha_record::state::ColdSnapshot::default(),
         );
-        let mut snapshot = crate::store::read::HistorySnapshot::from_state(request, &replay);
+        let mut snapshot =
+            neha_record_sql::store::read::HistorySnapshot::from_state(request, &replay);
         snapshot.messages.push(recorded.clone());
         let history = neha_bot::run::history_messages_from_snapshot(
             &snapshot,
@@ -5221,7 +5222,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
             (recovery_run, user_message),
             (recorded.seq, run_context.to_vec()),
         );
-        let recovery = crate::store::read::HistorySnapshot {
+        let recovery = neha_record_sql::store::read::HistorySnapshot {
             run: recovery_run,
             chat,
             group: false,
@@ -5247,7 +5248,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
 
         // An ordinary later Run sees the same Message in history but does not
         // inherit its app state.
-        let later = crate::store::read::HistorySnapshot {
+        let later = neha_record_sql::store::read::HistorySnapshot {
             run: Id::new(),
             chat,
             group: false,
@@ -5708,7 +5709,7 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
 fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     use base64::Engine as _;
 
-    let server = crate::state::McpServerView {
+    let server = neha_record::state::McpServerView {
         server: Id::new(),
         name: "docs".to_owned(),
         url: Some("https://internal.docs.example/mcp".to_owned()),
@@ -5989,7 +5990,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
                 .acting(owner.id),
             ],
             json!({}),
-            vec![crate::store::VaultValueWrite::Upsert {
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
                 entry: vault_entry,
                 owner: owner.id,
                 sealed: vault_gen,
@@ -6187,7 +6188,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
         );
     }
     {
-        let mut replayed = crate::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         space.plane.store.replay(&mut replayed).await.unwrap();
         let recorded = replayed.message(user_msg, chat).unwrap();
         assert_eq!(recorded.text, "User question still goes through");
@@ -6235,7 +6236,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
                 .acting(owner.id),
             ],
             json!({}),
-            vec![crate::store::VaultValueWrite::Upsert {
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
                 entry: short_entry,
                 owner: owner.id,
                 sealed: short_gen,
@@ -6326,7 +6327,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
         );
     }
     let group_msg: Id = serde_json::from_value(group_outcome.result["message"].clone()).unwrap();
-    let mut replayed = crate::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     let group_recorded = replayed.message(group_msg, group_id).unwrap();
     assert_eq!(group_recorded.app_context.len(), 1);
@@ -6391,7 +6392,7 @@ async fn unreadable_deployment_plugins_drop_app_context_without_rejecting_send()
     .await
     .expect("an unreadable Deployment snapshot must not reject message_send");
     let message: Id = serde_json::from_value(outcome.result["message"].clone()).unwrap();
-    let mut replay = crate::state::ReplayState::default();
+    let mut replay = neha_record::state::ReplayState::default();
     space.plane.store.replay(&mut replay).await.unwrap();
     let recorded = replay.message(message, chat).unwrap();
     assert!(
@@ -6804,7 +6805,7 @@ async fn removing_a_direct_mcp_server_removes_the_rules_that_name_it() {
         assert_eq!(state.rules.len(), 1);
         assert_eq!(state.rules[0].rule, other_rule);
     }
-    let mut replayed = crate::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     space.plane.store.replay(&mut replayed).await.unwrap();
     assert_eq!(
         replayed
@@ -7975,7 +7976,7 @@ async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
         state.attended_runs.insert(run);
     }
     let model = crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
     let (frames, mut incoming) = tokio::sync::mpsc::channel(8);
     let _link = space.plane.links.connect_with_version(
@@ -8190,7 +8191,7 @@ async fn computer_mcp_approval_fixture() -> ComputerMcpApproval {
 
 fn computer_mcp_model() -> crate::commands::bot_ports::BareModelClient {
     crate::commands::bot_ports::BareModelClient(
-        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     )
 }
 
@@ -8338,9 +8339,9 @@ async fn computer_mcp_is_refused_in_a_shared_container_even_after_first_use() {
 
 #[tokio::test]
 async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
-    use crate::state::{DeniedCallKey, RuleView};
     use neha::record::{ApprovalReason, LocalExecutionPolicy, RuleEffect};
     use neha_loop::Recorder as _;
+    use neha_record::state::{DeniedCallKey, RuleView};
 
     let fixture = computer_mcp_approval_fixture().await;
     let model = computer_mcp_model();
@@ -8692,10 +8693,10 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
 #[tokio::test]
 async fn computer_mcp_resume_rechecks_attendance_channel_and_owner() {
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
-    use crate::state::RuleView;
     use neha::record::RuleEffect;
     use neha_computer::channel::COMPUTER_MCP_VERSION;
     use neha_loop::Recorder as _;
+    use neha_record::state::RuleView;
 
     let fixture = computer_mcp_approval_fixture().await;
     let model = computer_mcp_model();
@@ -9477,24 +9478,24 @@ async fn record_manual_rule_fields(
 
 async fn reopen_fixture_store(
     fixture: &ComputerMcpApproval,
-) -> std::sync::Arc<crate::store::ProjectedStore> {
+) -> std::sync::Arc<neha_record_sql::store::ProjectedStore> {
     let record = std::sync::Arc::new(
-        crate::store::Store::open(&fixture.space.home)
+        neha_record_sql::store::Store::open(&fixture.space.home)
             .await
             .expect("the fixture record opens again"),
     );
-    crate::store::ProjectedStore::open(record)
+    neha_record_sql::store::ProjectedStore::open(record)
         .await
         .expect("the restarted projection opens")
 }
 
 async fn append_test_events(
-    store: &crate::store::ProjectedStore,
+    store: &neha_record_sql::store::ProjectedStore,
     fingerprint: &str,
     events: Vec<neha::record::EventDraft>,
 ) {
     store
-        .append(crate::store::AppendRequest::new(
+        .append(neha_record_sql::store::AppendRequest::new(
             Id::new(),
             fingerprint.to_owned(),
             events,
@@ -9503,7 +9504,7 @@ async fn append_test_events(
         .unwrap_or_else(|error| panic!("the fixture append {fingerprint} commits: {error}"));
 }
 
-fn test_rules(store: &crate::store::ProjectedStore) -> Vec<crate::state::RuleView> {
+fn test_rules(store: &neha_record_sql::store::ProjectedStore) -> Vec<neha_record::state::RuleView> {
     let state = store.shared_state();
     let state = state.read().unwrap();
     state.rules.clone()
@@ -11773,7 +11774,7 @@ async fn a_computer_mcp_discovery_error_is_scrubbed_bounded_and_cooled_down() {
                 .acting(owner),
             ],
             json!({}),
-            vec![crate::store::VaultValueWrite::Upsert {
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
                 entry,
                 owner,
                 sealed,
@@ -13837,7 +13838,7 @@ async fn computer_mcp_auto_review_stale_mode_and_ask_rule_keep_the_card() {
         let mut state = with_rule.space.plane.state.write().unwrap();
         let bot = with_rule.bot;
         let owner = with_rule.owner;
-        state.rules.push(crate::state::RuleView {
+        state.rules.push(neha_record::state::RuleView {
             rule,
             bot,
             user: owner,

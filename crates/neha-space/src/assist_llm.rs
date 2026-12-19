@@ -47,9 +47,9 @@ use neha::id::Id;
 use neha::surface::ThinkingLevel;
 use sha2::{Digest as _, Sha256};
 
-use crate::billing::{RunUsageMeter, provider_label};
 use crate::commands::plane::CommandPlane;
-use crate::model::{ChatMessage, ChatRequest, ChatRole, ModelClient};
+use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient};
+use neha_record::billing::{RunUsageMeter, provider_label};
 
 /// The wall-clock ceiling of one assist call, including Provider retries.
 pub(crate) const ASSIST_TIMEOUT: Duration = Duration::from_secs(4);
@@ -501,11 +501,11 @@ mod tests {
     use super::*;
     use crate::commands::fixtures::TestSpace;
     use crate::config::SecurityPolicy;
-    use crate::model::ModelClient;
     use crate::seam::{
         BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
         DeploymentUsageDebit,
     };
+    use neha_model_client::ModelClient;
 
     /// How long the fake Provider waits before answering a slow request.
     const SLOW_DELAY: Duration = Duration::from_millis(200);
@@ -1081,7 +1081,7 @@ mod tests {
         space
             .plane
             .store
-            .set_quota_policy(&crate::billing::StoredQuotaPolicy {
+            .set_quota_policy(&neha_record::billing::StoredQuotaPolicy {
                 default_monthly_limit_micro_usd: Some(0),
                 ..Default::default()
             })
@@ -1163,7 +1163,7 @@ mod tests {
             _space_id: Id,
         ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
             Box::pin(async {
-                Ok(Some(crate::billing::build_credit_summary(
+                Ok(Some(neha_record::billing::build_credit_summary(
                     1_000_000, 0, false, false,
                 )))
             })
@@ -1180,8 +1180,8 @@ mod tests {
     ) -> (Arc<CommandPlane>, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let store = crate::store::ProjectedStore::open(Arc::new(
-            crate::store::Store::open(&home).await.unwrap(),
+        let store = neha_record_sql::store::ProjectedStore::open(Arc::new(
+            neha_record_sql::store::Store::open(&home).await.unwrap(),
         ))
         .await
         .unwrap();
@@ -1206,7 +1206,7 @@ mod tests {
             local_hosted: None,
             local_plugins: None,
             blobs: Arc::new(
-                crate::blobs::Blobs::open(&home.blobs_dir(), &crate::config::Storage::Local)
+                neha_blob::blobs::Blobs::open(&home.blobs_dir(), &crate::config::Storage::Local)
                     .unwrap(),
             ),
             secrets: Arc::clone(&secrets),
@@ -1218,9 +1218,9 @@ mod tests {
             digests: crate::commands::attention::DigestCache::new(),
             identity: crate::identity::Identity::open(&home).await.unwrap(),
             links: Arc::new(crate::computer_link::ComputerLinks::new()),
-            ssh: crate::ssh::SshPool::new(
+            ssh: neha_ssh::SshPool::new(
                 secrets.clone(),
-                crate::ssh::SshEgress::of(&SecurityPolicy::default()),
+                neha_ssh::SshEgress::of(&SecurityPolicy::default()),
             ),
             screens: Arc::new(crate::screens::Screens::default()),
             presence: crate::presence::Presence::default(),
@@ -1233,7 +1233,7 @@ mod tests {
             mcp_tools: crate::commands::McpToolsCache::default(),
             runs: Arc::new(neha_bot::run::RunQueue::new()),
             expiry: neha_bot::expiry::Expiry::with_clock(
-                Arc::new(crate::clock::SystemClock),
+                Arc::new(neha_record::clock::SystemClock),
                 Duration::from_secs(30 * 60),
             ),
             standing: Arc::new(neha_bot::automation::StandingControl::new(
@@ -1255,7 +1255,7 @@ mod tests {
             space_id: Id::new().to_string(),
             models: Some(delegated),
             deployment_plugins: None,
-            quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
+            quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),
             external_origin: None,

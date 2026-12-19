@@ -1544,7 +1544,7 @@ async fn wait_for_subagent(running: &Running, chat: Id) -> Id {
                 return run.id;
             }
         }
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         running
             .test_fields()
             .store
@@ -1643,7 +1643,7 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
 async fn make_primary(running: &Running, bot: Id) {
     let owner = running.test_fields().state.read().unwrap().bots[&bot].owner;
     running
-        .append_for_test(neha_space::store::AppendRequest::new(
+        .append_for_test(neha_record_sql::store::AppendRequest::new(
             Id::new(),
             format!("legacy-primary:{bot}"),
             vec![neha::record::EventDraft::new(
@@ -2014,7 +2014,7 @@ async fn a_waiting_delivery_reads_a_cold_child_from_the_record() {
             delivery,
         } = delivery_waiting_on_management(tainted_child).await;
         let store = running.test_fields().store;
-        let mut replayed = neha_space::state::ReplayState::default();
+        let mut replayed = neha_record::state::ReplayState::default();
         store.replay(&mut replayed).await.unwrap();
         let run = replayed
             .run_record(delivery)

@@ -1216,7 +1216,7 @@ impl ComputerLink {
             access: access.clone(),
             env: env.to_vec(),
             secret_files: secret_files.to_vec(),
-            traceparent: crate::diagnostics::current_traceparent(),
+            traceparent: neha_telemetry::diagnostics::current_traceparent(),
             screen_generation,
 
             workspace: workspace.map(ToOwned::to_owned),
@@ -2026,7 +2026,11 @@ impl ComputerLinks {
     }
 
     /// Whether the acting account may operate this Computer's applications.
-    pub(crate) fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+    pub(crate) fn offers_apps(
+        &self,
+        computer: &neha_record::state::ComputerView,
+        acting: Id,
+    ) -> bool {
         computer.owner == acting && self.app_control(computer.id, &computer.kind)
     }
 
@@ -2037,7 +2041,7 @@ impl ComputerLinks {
     /// serve them; an SSH Computer dials no daemon and runs none.
     pub(crate) fn offers_computer_mcp(
         &self,
-        computer: &crate::state::ComputerView,
+        computer: &neha_record::state::ComputerView,
         acting: Id,
     ) -> bool {
         computer.kind != "ssh"
@@ -2356,8 +2360,12 @@ impl ComputerLinks {
     ///
     /// The guard carries the `revocations` rank, so a writer that takes it
     /// under the command plane's own order is checked like any other lock.
-    pub(crate) async fn lock_revocations(&self) -> crate::locks::LockGuard<'_> {
-        crate::locks::LockGuard::single(&self.revocations, crate::locks::Rank::Revocations).await
+    pub(crate) async fn lock_revocations(&self) -> neha_record::locks::LockGuard<'_> {
+        neha_record::locks::LockGuard::single(
+            &self.revocations,
+            neha_record::locks::Rank::Revocations,
+        )
+        .await
     }
 
     /// Removes cached handshake metadata for a forgotten or deleted Computer.

@@ -9,10 +9,10 @@ use neha::record::{Author, EventDraft, EventKind, PageAccess};
 use neha::role::Role;
 use neha::surface::{CommandCall, Search, SearchKind, SearchResults};
 use neha::time::Timestamp;
+use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 use neha_space::commands;
 use neha_space::identity::{Account, Session};
 use neha_space::server::ApiError;
-use neha_space::store::{AppendRequest, ProjectedStore, Store};
 use neha_space::{Home, Running, start};
 use serde_json::json;
 

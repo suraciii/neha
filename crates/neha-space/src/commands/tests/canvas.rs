@@ -9,7 +9,7 @@ use super::test_support::*;
 use neha::seq::Seq;
 use neha_loop::tools::{CanvasEditCall, MemoryCall};
 
-use crate::state::{CanvasView, ChatStatus, GroupView};
+use neha_record::state::{CanvasView, ChatStatus, GroupView};
 
 /// A Group with one Bot run, ready for a Canvas tool call.
 struct CanvasSpace {
@@ -33,7 +33,7 @@ fn canvas_space_with(space: TestSpace) -> CanvasSpace {
     let run = Id::new();
     let command = Id::new();
     {
-        let mut state = crate::state::ReplayState::default();
+        let mut state = neha_record::state::ReplayState::default();
         state
             .apply(&event(
                 EventKind::UserJoined,
@@ -184,7 +184,7 @@ impl CanvasSpace {
             .map(str::to_owned)
     }
 
-    fn canvas(&self) -> crate::state::CanvasView {
+    fn canvas(&self) -> neha_record::state::CanvasView {
         self.space
             .plane
             .state

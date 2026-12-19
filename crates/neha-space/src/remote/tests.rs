@@ -44,7 +44,8 @@ async fn a_lazy_local_runtime_answers_offline_at_once_and_binds_after_connect() 
     let computer = Id::new();
     let bot = Id::new();
     let runs = Arc::new(neha_bot::run::RunQueue::new());
-    let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+    let state =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
     let connector = Arc::new(RemoteConnector::new(
         computer,
         Id::new(),
@@ -1149,7 +1150,7 @@ async fn slow_hosted() -> (
     Arc<SlowPricing>,
     Arc<crate::workers::WorkerRuntime>,
     Arc<neha_bot::run::RunQueue>,
-    crate::state::SharedState,
+    neha_record::state::SharedState,
     Arc<ComputerLinks>,
     Arc<crate::compute_meter::ComputeMeter>,
     Id,
@@ -1157,14 +1158,14 @@ async fn slow_hosted() -> (
 ) {
     let dir = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(dir.path().join("space")).unwrap();
-    let store = crate::store::Store::open(&home).await.unwrap();
-    let state = crate::state::SharedState::from_state(crate::state::State::default());
+    let store = neha_record_sql::store::Store::open(&home).await.unwrap();
+    let state = neha_record::state::SharedState::from_state(neha_record::state::State::default());
     let computer = Id::new();
     let run = Id::new();
     let mut view = crate::commands::fixtures::run_view(None);
     view.id = run;
     view.computer = Some(computer);
-    view.status = crate::state::RunStatus::Running;
+    view.status = neha_record::state::RunStatus::Running;
     state.write().unwrap().runs.insert(run, view);
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -1309,7 +1310,8 @@ async fn a_run_stop_cancels_a_slow_hosted_admission() {
             .await
     });
     pricing.started.notified().await;
-    state.write().unwrap().runs.get_mut(&run).unwrap().status = crate::state::RunStatus::Cancelled;
+    state.write().unwrap().runs.get_mut(&run).unwrap().status =
+        neha_record::state::RunStatus::Cancelled;
     let result = tokio::time::timeout(Duration::from_secs(2), call)
         .await
         .expect("the Run stop interrupts billing admission")
@@ -1328,7 +1330,7 @@ fn slow_connector_inner(
     run: Id,
     worker: Arc<crate::workers::WorkerRuntime>,
     runs: Arc<neha_bot::run::RunQueue>,
-    state: crate::state::SharedState,
+    state: neha_record::state::SharedState,
     links: Arc<ComputerLinks>,
     meter: Arc<crate::compute_meter::ComputeMeter>,
     stop: watch::Receiver<bool>,
@@ -1357,7 +1359,7 @@ fn slow_connector(
     run: Id,
     worker: Arc<crate::workers::WorkerRuntime>,
     runs: Arc<neha_bot::run::RunQueue>,
-    state: crate::state::SharedState,
+    state: neha_record::state::SharedState,
     links: Arc<ComputerLinks>,
     meter: Arc<crate::compute_meter::ComputeMeter>,
     stop: watch::Receiver<bool>,
@@ -1374,7 +1376,7 @@ fn slow_connector_with_timeouts(
     run: Id,
     worker: Arc<crate::workers::WorkerRuntime>,
     runs: Arc<neha_bot::run::RunQueue>,
-    state: crate::state::SharedState,
+    state: neha_record::state::SharedState,
     links: Arc<ComputerLinks>,
     meter: Arc<crate::compute_meter::ComputeMeter>,
     stop: watch::Receiver<bool>,
@@ -1918,7 +1920,8 @@ async fn a_failed_lazy_bind_keeps_the_one_shot_grant_for_the_next_action() {
     let computer = Id::new();
     let bot = Id::new();
     let runs = Arc::new(neha_bot::run::RunQueue::new());
-    let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+    let state =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
     let connector = Arc::new(RemoteConnector::new(
         computer,
         Id::new(),
@@ -2169,18 +2172,18 @@ async fn a_mid_wake_drain_ends_the_wake_wait() {
 fn hosted_bind_fixture() -> (
     Arc<crate::workers::WorkerRuntime>,
     Arc<neha_bot::run::RunQueue>,
-    crate::state::SharedState,
+    neha_record::state::SharedState,
     Arc<ComputerLinks>,
     Id,
     Id,
 ) {
-    let state = crate::state::SharedState::from_state(crate::state::State::default());
+    let state = neha_record::state::SharedState::from_state(neha_record::state::State::default());
     let computer = Id::new();
     let run = Id::new();
     let mut view = crate::commands::fixtures::run_view(None);
     view.id = run;
     view.computer = Some(computer);
-    view.status = crate::state::RunStatus::Running;
+    view.status = neha_record::state::RunStatus::Running;
     state.write().unwrap().runs.insert(run, view);
     let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
         "http://127.0.0.1:1",
@@ -2200,7 +2203,7 @@ fn hosted_connector(
     run: Id,
     worker: Arc<crate::workers::WorkerRuntime>,
     runs: &Arc<neha_bot::run::RunQueue>,
-    state: crate::state::SharedState,
+    state: neha_record::state::SharedState,
     links: &Arc<ComputerLinks>,
 ) -> RemoteConnector {
     RemoteConnector::new(
@@ -2222,7 +2225,8 @@ fn hosted_connector(
 
 /// The authority a lazy runtime uses to bind a paired Local Computer.
 fn local_connector(computer: Id, links: &Arc<ComputerLinks>) -> Arc<RemoteConnector> {
-    let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+    let state =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
     let runs = Arc::new(neha_bot::run::RunQueue::new());
     Arc::new(RemoteConnector::new(
         computer,

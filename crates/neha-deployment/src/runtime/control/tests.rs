@@ -13,9 +13,9 @@ use uuid::Uuid;
 use super::{ControlDelivery, ControlRequest, Owner};
 use crate::Hosting;
 use neha_host::{Config, HostStore, Mailer};
+use neha_net::proxy::ProxyConfig;
+use neha_record_sql::postgres::cluster::ClusterNode;
 use neha_space::config::Storage;
-use neha_space::postgres::cluster::ClusterNode;
-use neha_space::proxy::ProxyConfig;
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -38,7 +38,7 @@ impl Fixture {
     }
 
     async fn open_with(shared: bool) -> Option<Self> {
-        let url = neha_space::postgres::test_database_url()?;
+        let url = neha_record_sql::postgres::test_database_url()?;
         let directory = tempfile::tempdir().unwrap();
         let (pool, schema) = if shared {
             crate::postgres::test_pool_shared_host(&url).await.unwrap()
@@ -119,7 +119,7 @@ impl Fixture {
         control.close().await;
         admin.close().await;
         if let Some((url, schema)) = cleanup {
-            neha_space::postgres::drop_test_schema(&url, &schema)
+            neha_record_sql::postgres::drop_test_schema(&url, &schema)
                 .await
                 .unwrap();
         }
@@ -148,7 +148,7 @@ impl Fixture {
         .execute(&*self.pool)
         .await
         .unwrap();
-        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&self.pool, space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&self.pool, space)
             .await
             .unwrap();
         sqlx::query(
@@ -208,7 +208,7 @@ impl Fixture {
     }
 
     async fn set_cold(&self, epoch: i64) {
-        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&self.pool, self.space)
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&self.pool, self.space)
             .await
             .unwrap();
         sqlx::query(
@@ -663,7 +663,7 @@ async fn expired_worker_cleanup_controls_live_until_postgres_confirms_them() {
     };
     fixture.set_cold(1).await;
     let mut transaction = fixture.pool.begin().await.unwrap();
-    neha_space::postgres::cluster::record_worker_cleanup_in(
+    neha_record_sql::postgres::cluster::record_worker_cleanup_in(
         &mut transaction,
         fixture.space,
         1,

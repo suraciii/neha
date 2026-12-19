@@ -21,14 +21,14 @@ use neha::id::Id;
 use neha::time::Timestamp;
 use neha::usage::{ComputePolicy, calculate_compute_cost_micro_usd};
 
-use crate::billing::{
+use crate::seam::{ComputeUsageDebit, DelegatedModels, HostedComputePricing};
+use neha_record::billing::{
     ComputeBillingScope, ComputeCheckContext, ComputeRefusal, ComputeUsageRecordRow,
     check_compute_allowed, reconcile_unsynced_compute_usage,
 };
-use crate::seam::{ComputeUsageDebit, DelegatedModels, HostedComputePricing};
-use crate::state::SharedState;
+use neha_record::state::SharedState;
 #[cfg(test)]
-use crate::store::Store;
+use neha_record_sql::store::Store;
 
 /// How long one Hosted Compute session runs before its next ledger slice.
 pub use neha_supervisor_client::DEFAULT_COMPUTE_SETTLE_INTERVAL as DEFAULT_SETTLE_INTERVAL;
@@ -117,7 +117,7 @@ fn charge_slice(
 
 /// Meters worker-backed Hosted Computer sessions for one Space.
 pub struct ComputeMeter {
-    store: Arc<dyn crate::store::RecordBackend>,
+    store: Arc<dyn neha_record_sql::store::RecordBackend>,
     state: SharedState,
     space_id: Option<Id>,
     delegated: Option<Arc<dyn DelegatedModels>>,
@@ -195,7 +195,7 @@ impl ComputeMeter {
     /// Builds a meter with the production 60-second slice interval.
     #[must_use]
     pub fn new(
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         state: SharedState,
         space_id: Option<Id>,
         delegated: Option<Arc<dyn DelegatedModels>>,
@@ -216,7 +216,7 @@ impl ComputeMeter {
     /// Builds a meter with an explicit slice interval (tests inject a short one).
     #[must_use]
     pub fn new_with_settle_interval(
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         state: SharedState,
         space_id: Option<Id>,
         delegated: Option<Arc<dyn DelegatedModels>>,
@@ -240,7 +240,7 @@ impl ComputeMeter {
     /// time deterministic.
     #[allow(clippy::too_many_arguments)]
     fn with_clock(
-        store: Arc<dyn crate::store::RecordBackend>,
+        store: Arc<dyn neha_record_sql::store::RecordBackend>,
         state: SharedState,
         space_id: Option<Id>,
         delegated: Option<Arc<dyn DelegatedModels>>,
@@ -400,7 +400,7 @@ impl ComputeMeter {
             pricing: self.pricing.as_deref(),
             worker_runtime: worker
                 .as_deref()
-                .map(|worker| worker as &dyn crate::billing::BillingNotifier),
+                .map(|worker| worker as &dyn neha_record::billing::BillingNotifier),
             owner,
             acting_user: acting,
             now: Timestamp::now(),
@@ -1182,12 +1182,12 @@ mod tests {
     use neha::surface::SpaceCreditSummary;
 
     use super::*;
-    use crate::billing::{ComputeBillingScope, StoredQuotaPolicy, build_credit_summary};
     use crate::home::Home;
     use crate::seam::{
         BoxFuture, DeploymentModelCatalog, DeploymentModelRuntime, DeploymentUsageDebit,
     };
-    use crate::state::State;
+    use neha_record::billing::{ComputeBillingScope, StoredQuotaPolicy, build_credit_summary};
+    use neha_record::state::State;
 
     #[test]
     fn slice_segment_charges_match_one_exact_calculation() {

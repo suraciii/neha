@@ -7,7 +7,7 @@
 //! `VaultSaved`, `VaultRequestGranted`, `VaultDeclined`, `RunResumed`,
 //! `RunFinished`, `RunQueued`, `RunStarted`, `RunReply`).
 //!
-//! [`ProjectedStore`](crate::store::ProjectedStore) runs [`commit_reactor`]
+//! [`ProjectedStore`](neha_record_sql::store::ProjectedStore) runs [`commit_reactor`]
 //! inside its write lock immediately before `CommitPlan::build_with_cold_read`,
 //! enriching the batch with any derived `TaskStateChanged` drafts so the Run
 //! event and its Task transition still land in the same atomic transaction,
@@ -29,10 +29,10 @@ use neha::record::{
 use serde_json::Value;
 
 use super::continuation::{self, Batch, QueuedRun, Step};
-use crate::state::{SharedState, State, TaskChain, TaskView};
-use crate::store::{CommitReactor, StoreError};
+use neha_record::state::{SharedState, State, TaskChain, TaskView};
+use neha_record_sql::store::{CommitReactor, StoreError};
 
-/// Returns the Space's Board commit reactor for [`crate::store::ProjectedStore`].
+/// Returns the Space's Board commit reactor for [`neha_record_sql::store::ProjectedStore`].
 pub(crate) fn commit_reactor() -> CommitReactor {
     std::sync::Arc::new(|store, state, drafts| {
         Box::pin(derive_task_transitions(store, state, drafts))
@@ -53,7 +53,7 @@ pub(crate) fn commit_reactor() -> CommitReactor {
 /// otherwise, and it cannot see a child that left Hot state, so the record
 /// carries the reactor's answer where every projection reads it.
 pub(crate) async fn derive_task_transitions(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     state: &SharedState,
     drafts: Vec<EventDraft>,
 ) -> Result<Vec<EventDraft>, StoreError> {
@@ -151,7 +151,7 @@ fn parse_status(draft: &EventDraft) -> Option<RunStatus> {
 /// Folds the batch into the facts the continuation decision needs, in record
 /// order.
 async fn collect_batch(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     drafts: &[EventDraft],
 ) -> Result<Batch, StoreError> {
     let mut batch = Batch::default();
@@ -251,7 +251,7 @@ async fn collect_batch(
 
 /// Returns the Run one request draft belongs to.
 async fn request_run(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     draft: &EventDraft,
 ) -> Result<Option<Id>, StoreError> {
     if let Some(run) = parse_id(&draft.data, "run") {
@@ -270,7 +270,7 @@ async fn request_run(
 
 /// Returns the Run one answered wait belongs to.
 async fn answered_run(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     data: &Value,
 ) -> Result<Option<Id>, StoreError> {
     if let Some(run) = parse_id(data, "run") {
@@ -290,7 +290,7 @@ async fn answered_run(
 /// Reads Hot state for the synchronous fold.
 ///
 /// The fold holds the lock only for its own duration; no caller awaits under it.
-fn awaitless_state(state: &SharedState) -> Result<crate::state::StateRead<'_>, StoreError> {
+fn awaitless_state(state: &SharedState) -> Result<neha_record::state::StateRead<'_>, StoreError> {
     state
         .read()
         .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))
@@ -330,7 +330,7 @@ fn queued_run(draft: &EventDraft) -> Result<Option<QueuedRun>, StoreError> {
 /// A Run reaches its Task by binding it, or by working the Task's Thread as a
 /// delivery Run or a Subagent. A Run outside the Thread reaches no Task at all.
 async fn affected_tasks(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     state: &SharedState,
     batch: &Batch,
 ) -> Result<Vec<TaskView>, StoreError> {
@@ -381,7 +381,7 @@ async fn affected_tasks(
 /// implies.
 #[allow(clippy::too_many_arguments)]
 async fn step_drafts(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     state: &SharedState,
     task: &TaskView,
     chain: &TaskChain,
@@ -444,7 +444,7 @@ async fn step_drafts(
 pub(crate) fn cascade_drafts(
     state: &State,
     chain: &TaskChain,
-    pending_approvals: &HashMap<Id, crate::state::ApprovalView>,
+    pending_approvals: &HashMap<Id, neha_record::state::ApprovalView>,
 ) -> Vec<EventDraft> {
     cascade_except(
         state,
@@ -464,7 +464,7 @@ pub(crate) fn cascade_drafts_except(
     state: &State,
     chain: &TaskChain,
     skip: &HashSet<Id>,
-    pending_approvals: &HashMap<Id, crate::state::ApprovalView>,
+    pending_approvals: &HashMap<Id, neha_record::state::ApprovalView>,
 ) -> Vec<EventDraft> {
     cascade_except(state, chain, &HashMap::new(), skip, pending_approvals)
 }
@@ -475,7 +475,7 @@ fn cascade_except(
     chain: &TaskChain,
     ending: &HashMap<Id, RunStatus>,
     skip: &HashSet<Id>,
-    pending_approvals: &HashMap<Id, crate::state::ApprovalView>,
+    pending_approvals: &HashMap<Id, neha_record::state::ApprovalView>,
 ) -> Vec<EventDraft> {
     let mut ended = HashSet::new();
     let mut drafts = Vec::new();
@@ -496,7 +496,7 @@ fn cascade_except(
 
 /// Builds the `ready` transitions a completed Task unlocks.
 async fn ready_dependents(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     task: &TaskView,
     bot: Id,
     transitioned: &mut HashSet<Id>,

@@ -1213,7 +1213,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     .expect("quiet check2 reaches computer");
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let mut replayed = neha_space::state::ReplayState::default();
+            let mut replayed = neha_record::state::ReplayState::default();
             running
                 .test_fields()
                 .store
@@ -1232,7 +1232,7 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
     })
     .await
     .expect("changed firing recorded");
-    let mut replayed = neha_space::state::ReplayState::default();
+    let mut replayed = neha_record::state::ReplayState::default();
     running
         .test_fields()
         .store
@@ -1316,7 +1316,7 @@ async fn space_usage_attributes_computers_to_their_owner() {
         (theirs, "Theirs", Some(Id::new())),
     ] {
         ledger
-            .record_compute_usage(neha_space::billing::ComputeUsageRecordRow {
+            .record_compute_usage(neha_record::billing::ComputeUsageRecordRow {
                 id: Id::new(),
                 idempotency_key: format!("compute:test:{computer_id}"),
                 created_at: now.as_microseconds(),
@@ -1329,7 +1329,7 @@ async fn space_usage_attributes_computers_to_their_owner() {
                 session_id: format!("session-{computer_id}"),
                 slice_index: 0,
                 duration_seconds: 60,
-                billing_scope: neha_space::billing::ComputeBillingScope::Space,
+                billing_scope: neha_record::billing::ComputeBillingScope::Space,
                 rate_micro_usd_per_hour: 60_000,
                 cost_micro_usd: 1_000,
                 deployment_synced: true,

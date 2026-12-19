@@ -405,7 +405,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             .expect("the frozen Account's queued Run must be persisted");
         assert_eq!(
             ended.status,
-            neha_space::state::RunStatus::Cancelled,
+            neha_record::state::RunStatus::Cancelled,
             "the frozen Account's queued Run must end"
         );
         assert!(!server.state.read().unwrap().runs.contains_key(&run));

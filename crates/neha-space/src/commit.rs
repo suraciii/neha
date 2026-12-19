@@ -10,7 +10,9 @@ use neha::record::EventDraft;
 use serde_json::Value;
 
 use crate::error::ApiError;
-use crate::store::{AppendRequest, AppendResult, ProjectedStore, SecretWrite, VaultValueWrite};
+use neha_record_sql::store::{
+    AppendRequest, AppendResult, ProjectedStore, SecretWrite, VaultValueWrite,
+};
 
 #[cfg(test)]
 pub(crate) use neha_record::commit::ephemeral_vault_deletes;
@@ -96,26 +98,30 @@ pub(crate) async fn append_request(
     request: AppendRequest,
 ) -> Result<AppendResult, ApiError> {
     let appended = store.append(request).await.map_err(|error| match error {
-        crate::store::StoreError::InvalidEvent(message) => ApiError::invalid_argument(message),
+        neha_record_sql::store::StoreError::InvalidEvent(message) => {
+            ApiError::invalid_argument(message)
+        }
         other => store_error(other),
     })?;
     Ok(appended)
 }
 
-pub(crate) fn store_error(error: crate::store::StoreError) -> ApiError {
+pub(crate) fn store_error(error: neha_record_sql::store::StoreError) -> ApiError {
     match error {
-        crate::store::StoreError::IdempotencyConflict(id) => ApiError::idempotency_conflict(
-            format!("command {id} was reused with different parameters"),
-        ),
-        crate::store::StoreError::UpgradeRequired { kind } => {
+        neha_record_sql::store::StoreError::IdempotencyConflict(id) => {
+            ApiError::idempotency_conflict(format!(
+                "command {id} was reused with different parameters"
+            ))
+        }
+        neha_record_sql::store::StoreError::UpgradeRequired { kind } => {
             ApiError::unsupported_version(format!("this Space must be upgraded to read {kind}"))
         }
-        crate::store::StoreError::AlreadyOwned => {
+        neha_record_sql::store::StoreError::AlreadyOwned => {
             ApiError::unavailable("this Space is moving to another owner")
         }
-        crate::store::StoreError::FatalProjection(_)
-        | crate::store::StoreError::CommitUnknown(_)
-        | crate::store::StoreError::Closed => {
+        neha_record_sql::store::StoreError::FatalProjection(_)
+        | neha_record_sql::store::StoreError::CommitUnknown(_)
+        | neha_record_sql::store::StoreError::Closed => {
             ApiError::unavailable("this Space must restart before it can accept writes")
         }
         other => ApiError::internal(other.to_string()),

@@ -14,7 +14,7 @@ use crate::commands::plane::CommandPlane;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::seam::DELEGATED_ISSUER;
-use crate::state::{HasGrants, State};
+use neha_record::state::{HasGrants, State};
 
 /// The landing kind of a Board target.
 pub(crate) const LANDING_KIND_BOARD: &str = "board";

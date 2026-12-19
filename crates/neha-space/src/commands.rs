@@ -37,15 +37,14 @@ use neha::surface::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::blobs::Blobs;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
-use crate::conversation::drafts::MessageDraft;
 use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use neha_blob::blobs::Blobs;
 use neha_bot::error::BotError;
 pub(crate) use neha_bot::memory::{memory_entry_json, memory_limits_json};
 #[cfg(feature = "test-support")]
@@ -53,13 +52,15 @@ pub(crate) use neha_bot::run::memory_pause;
 #[cfg(test)]
 use neha_bot::run::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
 use neha_bot::runtime::SharedRuntime as BotRuntime;
+use neha_record::conversation::drafts::MessageDraft;
 
 use crate::error::ApiError;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
-use crate::state::{BotView, ComputerView, RuleView, SharedRuntime, State, StateAccess};
-use crate::store::{CommandRecord, ProjectedStore};
+use crate::state::SharedRuntime;
 use crate::workers::WorkerRuntime;
+use neha_record::state::{BotView, ComputerView, RuleView, State, StateAccess};
+use neha_record_sql::store::{CommandRecord, ProjectedStore};
 
 pub(crate) use crate::commit::append;
 pub(crate) use crate::commit::{
@@ -108,17 +109,17 @@ pub(crate) mod retention_loop;
 pub(crate) mod runs;
 #[cfg(test)]
 use crate::commands::runs::offered_tools;
-pub(crate) use crate::locks::GroupLocks;
-pub(crate) use crate::locks::Locks;
-pub use crate::locks::OwnedLockGuard;
-#[doc(hidden)]
-pub use crate::locks::command_root;
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub(crate) use crate::locks::in_lock_order_root;
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
 pub(crate) use mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
+pub(crate) use neha_record::locks::GroupLocks;
+pub(crate) use neha_record::locks::Locks;
+pub use neha_record::locks::OwnedLockGuard;
+#[doc(hidden)]
+pub use neha_record::locks::command_root;
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub(crate) use neha_record::locks::in_lock_order_root;
 pub use plane::CommandPlane;
 // The Bot command handlers use these Group and Computer helpers too; each
 // name stays owned by its private module.
@@ -376,7 +377,7 @@ pub struct CommandContext<'a> {
     /// The record.
     pub store: &'a ProjectedStore,
     /// The in-process projection.
-    pub state: crate::state::StateRef<'a>,
+    pub state: neha_record::state::StateRef<'a>,
     /// Process-local state shared by this Space's commands and Run pumps.
     pub(crate) runtime: &'a SharedRuntime,
     /// The configuration values this running Space uses.
@@ -403,7 +404,7 @@ pub struct CommandContext<'a> {
     /// Concrete in-process process managers, keyed by Computer.
     pub(crate) local_process_managers: &'a crate::commands::bot_ports::SpaceProcessManagers,
     /// The Space's SSH connections, one per SSH Computer.
-    pub(crate) ssh: &'a crate::ssh::SshPool,
+    pub(crate) ssh: &'a neha_ssh::SshPool,
     /// The screens clients are watching.
     pub screens: &'a crate::screens::Screens,
     /// Live desktop leases and session time zones.
@@ -484,7 +485,7 @@ pub struct CommandContext<'a> {
     /// runs under a Hosting process.
     pub(crate) deployment_plugins: Option<&'a Arc<dyn crate::seam::DeploymentPlugins>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
-    pub(crate) quota_reservations: &'a Arc<crate::billing::QuotaReservations>,
+    pub(crate) quota_reservations: &'a Arc<neha_record::billing::QuotaReservations>,
 }
 
 impl<'a> CommandContext<'a> {
@@ -527,11 +528,11 @@ pub(crate) struct CommandEnvelope<'a> {
     pub(crate) fingerprint: String,
 }
 
-impl From<crate::conversation::Error> for ApiError {
-    fn from(error: crate::conversation::Error) -> Self {
+impl From<neha_record::conversation::Error> for ApiError {
+    fn from(error: neha_record::conversation::Error) -> Self {
         match error {
-            crate::conversation::Error::NotFound(message) => ApiError::not_found(message),
-            crate::conversation::Error::InvalidArgument(message) => {
+            neha_record::conversation::Error::NotFound(message) => ApiError::not_found(message),
+            neha_record::conversation::Error::InvalidArgument(message) => {
                 ApiError::invalid_argument(message)
             }
         }
@@ -1222,7 +1223,7 @@ async fn execute_inner(
                                     && !view.expired
                                     && chat.is_none_or(|id| view.chat == id)
                                     && state.runs.get(&view.run).is_some_and(|run| {
-                                        run.status == crate::state::RunStatus::Waiting
+                                        run.status == neha_record::state::RunStatus::Waiting
                                     })
                             })
                             .filter(|view| state.chats.contains_key(&view.chat))
@@ -1911,9 +1912,9 @@ pub(crate) fn can_use_bot_or_not_found(
 }
 
 pub(crate) fn ensure_bot_token_live(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     runtime: &BotRuntime,
-    token: &crate::state::BotToken,
+    token: &neha_record::state::BotToken,
 ) -> Result<(), ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     let runtime = runtime
@@ -2012,10 +2013,10 @@ async fn pause_hosted_create_before_append(command: Id) {
 /// unreferenced, content-addressed blob.
 pub(crate) async fn bot_page_save(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     runtime: &BotRuntime,
     blobs: &Blobs,
-    token: &crate::state::BotToken,
+    token: &neha_record::state::BotToken,
     save: PageSave,
 ) -> Result<Outcome, ApiError> {
     if save.bytes.is_empty() || save.bytes.len() as u64 > MAX_PAGE_BYTES {
@@ -2062,7 +2063,7 @@ pub(crate) async fn bot_page_save(
     let (page, version, title, message) = {
         let current = state.read().map_err(|_| ApiError::internal("state lock"))?;
         // Both threaded containers require a live Grant when publishing a Page.
-        if crate::state::StateAccess::is_threaded_container(&*current, token.chat) {
+        if neha_record::state::StateAccess::is_threaded_container(&*current, token.chat) {
             if !current.can_act_in_conversation(token.chat, token.bot, token.acting) {
                 return Err(ApiError::forbidden(
                     "the Bot and acting User cannot post in the Group",
@@ -2216,7 +2217,7 @@ pub(crate) async fn bot_page_save(
 }
 
 /// Refuses a Page save replay that belongs to another Bot or Chat.
-fn check_page_replay(result: &Value, token: &crate::state::BotToken) -> Result<(), ApiError> {
+fn check_page_replay(result: &Value, token: &neha_record::state::BotToken) -> Result<(), ApiError> {
     let id = |field: &str| {
         result
             .get(field)
@@ -2241,9 +2242,9 @@ fn check_page_replay(result: &Value, token: &crate::state::BotToken) -> Result<(
 /// File with that Run's work.
 pub(crate) async fn bot_message(
     store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     runtime: &BotRuntime,
-    token: &crate::state::BotToken,
+    token: &neha_record::state::BotToken,
     chat: Id,
     text: String,
     file: Option<Id>,
@@ -2344,7 +2345,7 @@ pub(crate) async fn pause_after_screen_check(bot: Id) {
     }
 }
 pub(crate) fn message_bot(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     chat: Id,
     owner: Id,
     has_file: bool,
@@ -2368,7 +2369,7 @@ pub(crate) fn message_bot(
 }
 
 pub(crate) fn read(
-    state: crate::state::StateRef<'_>,
+    state: neha_record::state::StateRef<'_>,
     read: impl FnOnce(&State) -> Result<Value, ApiError>,
 ) -> Result<Outcome, ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -2434,7 +2435,7 @@ async fn computer_capabilities(
 }
 
 pub(crate) async fn existing(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
 ) -> Result<Option<CommandRecord>, ApiError> {
@@ -2454,7 +2455,7 @@ pub(crate) async fn existing(
 /// an empty Model list: the current one keeps `models: []`, while the shape
 /// before and after #441 omitted the field.
 pub(crate) async fn existing_compatible(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     alternate: Option<&str>,
@@ -2527,7 +2528,7 @@ pub(crate) fn alternate_provider_add_fingerprint(
 }
 
 pub(crate) async fn existing_outcome(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
     record: CommandRecord,
 ) -> Result<Outcome, ApiError> {
@@ -2580,7 +2581,7 @@ fn settle_retired_policy(value: &mut Value) {
 
 /// Returns a recorded command's outcome, but only to the User who ran it.
 pub(crate) async fn replay_owned(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
@@ -2617,7 +2618,7 @@ pub(crate) async fn replay_owned(
 }
 
 pub(crate) async fn recorded_outcome(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
 ) -> Result<Outcome, ApiError> {
     let record = store
@@ -2629,7 +2630,7 @@ pub(crate) async fn recorded_outcome(
 }
 
 async fn await_completion(
-    store: &dyn crate::store::RecordBackend,
+    store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
 ) -> Result<Value, ApiError> {
     for _ in 0..1500 {
@@ -2813,11 +2814,11 @@ mod prompt_tests {
 
     #[test]
     fn a_group_history_labels_other_authors_as_data() {
-        use crate::state::{ChatStatus, MessageView, State};
         #[cfg(test)]
         use neha::record::Author;
         use neha::seq::Seq;
         use neha::time::Timestamp;
+        use neha_record::state::{ChatStatus, MessageView, State};
 
         let message = |chat: Id, author: Author, at: Timestamp, seq: Seq, text: &str| MessageView {
             id: Id::new(),
@@ -2852,7 +2853,7 @@ mod prompt_tests {
         let mut state = State::default();
         state.groups.insert(
             group,
-            crate::state::GroupView {
+            neha_record::state::GroupView {
                 description: None,
                 id: group,
                 owner: actor,
@@ -2877,8 +2878,10 @@ mod prompt_tests {
             Seq::ZERO,
             "do the work",
         );
-        let state =
-            crate::state::ReplayState::from_snapshot(state, crate::state::ColdSnapshot::default());
+        let state = neha_record::state::ReplayState::from_snapshot(
+            state,
+            neha_record::state::ColdSnapshot::default(),
+        );
         assert_eq!(
             super::model_message(&state, &acting, bot, Some(actor)).role,
             super::LoopRole::User
@@ -2918,11 +2921,11 @@ mod prompt_tests {
 
     #[test]
     fn a_target_bot_reads_its_current_handoff_as_the_instruction() {
-        use crate::state::{ChatStatus, ColdAccess as _, MessageView, ReplayState};
         #[cfg(test)]
         use neha::record::Author;
         use neha::seq::Seq;
         use neha::time::Timestamp;
+        use neha_record::state::{ChatStatus, ColdAccess as _, MessageView, ReplayState};
 
         let message = |chat: Id, author: Author, at: Timestamp, seq: Seq, text: &str| MessageView {
             id: Id::new(),
@@ -2956,7 +2959,7 @@ mod prompt_tests {
         let mut state = ReplayState::default();
         state.groups.insert(
             group,
-            crate::state::GroupView {
+            neha_record::state::GroupView {
                 description: None,
                 id: group,
                 owner: actor,
@@ -3006,16 +3009,16 @@ mod prompt_tests {
 
     #[test]
     fn a_group_run_reads_only_its_threads_messages() {
-        use crate::state::ColdAccess as _;
         use neha::seq::Seq;
         use neha::time::Timestamp;
+        use neha_record::state::ColdAccess as _;
 
         let group = Id::new();
         let bot = Id::new();
         let acting = Id::new();
         let root = Id::new();
         let other = Id::new();
-        let message = |id: Id, text: &str, thread: Id, seq: i64| crate::state::MessageView {
+        let message = |id: Id, text: &str, thread: Id, seq: i64| neha_record::state::MessageView {
             id,
             chat: group,
             author: Author::User(acting),
@@ -3044,10 +3047,10 @@ mod prompt_tests {
         let reply = message(Id::new(), "reply one", root, 2);
         let other_message = message(other, "root two", other, 3);
         let other_reply = message(Id::new(), "reply two", other, 4);
-        let mut state = crate::state::ReplayState::default();
+        let mut state = neha_record::state::ReplayState::default();
         state.groups.insert(
             group,
-            crate::state::GroupView {
+            neha_record::state::GroupView {
                 description: None,
                 id: group,
                 owner: acting,
@@ -3055,7 +3058,7 @@ mod prompt_tests {
                 created: Timestamp::UNIX_EPOCH,
                 members: Vec::new(),
                 everyone: None,
-                status: crate::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_runs: Vec::new(),
                 deleted_bots: Vec::new(),
                 board_id: None,
@@ -3089,11 +3092,11 @@ mod prompt_tests {
 
     #[test]
     fn a_group_prompt_keeps_group_memory_without_private_memory() {
-        use crate::state::{ChatStatus, MemoryView, State};
         use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
         use neha::record::{Event, KIND_VERSION};
         use neha::seq::Seq;
         use neha::time::Timestamp;
+        use neha_record::state::{ChatStatus, MemoryView, State};
 
         let owner = Id::new();
         let member = Id::new();
@@ -3151,20 +3154,20 @@ mod prompt_tests {
             .unwrap();
         state.groups.insert(
             group,
-            crate::state::GroupView {
+            neha_record::state::GroupView {
                 description: None,
                 id: group,
                 owner,
                 name: "Team".to_owned(),
                 created: Timestamp::UNIX_EPOCH,
                 members: vec![
-                    crate::state::GroupMemberView {
+                    neha_record::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::User { id: member },
                         added_by: None,
                         role: neha::record::GroupRole::Read,
                         subscription: None,
                     },
-                    crate::state::GroupMemberView {
+                    neha_record::state::GroupMemberView {
                         member: neha::record::GroupMemberRef::Bot { id: bot },
                         added_by: None,
                         role: neha::record::GroupRole::Post,
@@ -3204,7 +3207,7 @@ mod prompt_tests {
             superseded: false,
             superseded_by: None,
         };
-        let cold = crate::state::ColdSnapshot {
+        let cold = neha_record::state::ColdSnapshot {
             memories: [
                 memory(
                     Id::new(),
@@ -3252,7 +3255,7 @@ mod prompt_tests {
             .collect(),
             ..Default::default()
         };
-        let state = crate::state::ReplayState::from_snapshot(state, cold);
+        let state = neha_record::state::ReplayState::from_snapshot(state, cold);
         let listed: serde_json::Value = serde_json::from_str(
             &neha_bot::memory::list_memories_output(&state, bot, member, group, owner),
         )
@@ -3269,7 +3272,7 @@ mod prompt_tests {
         assert!(!texts.contains(&"extra owner rule"));
         assert!(!texts.contains(&"owner note"));
         let entries: Vec<MemoryView> = state.active_memories_of(bot).into_iter().cloned().collect();
-        let shared = crate::state::SharedState::from_state(state.hot().clone());
+        let shared = neha_record::state::SharedState::from_state(state.hot().clone());
         let prompt =
             neha_bot::run::memory_prompt_for_entries(&shared, bot, group, member, &entries);
         assert!(prompt.notes.iter().any(|note| note.text == "shared note"));
@@ -3297,7 +3300,7 @@ pub mod test_support {
 
     use super::RunRuntime as InnerRunRuntime;
     use crate::error::ApiError;
-    use crate::state::ActionView;
+    use neha_record::state::ActionView;
 
     /// Pauses one Page save between bearer auth and the Hot token re-check.
     pub fn pause_bot_page_save_for_test(
@@ -3336,11 +3339,11 @@ pub mod test_support {
 
     /// Applies test fixture events through the same projection as a command.
     pub async fn append(
-        store: &dyn crate::store::RecordBackend,
-        state: crate::state::StateRef<'_>,
+        store: &dyn neha_record_sql::store::RecordBackend,
+        state: neha_record::state::StateRef<'_>,
         drafts: Vec<neha::record::EventDraft>,
     ) -> Result<(), ApiError> {
-        let request = crate::store::AppendRequest::new(
+        let request = neha_record_sql::store::AppendRequest::new(
             Id::new(),
             format!("test-fixture:{}", Id::new()),
             drafts,
@@ -3351,7 +3354,7 @@ pub mod test_support {
         if !appended.existing
             && store
                 .as_any()
-                .downcast_ref::<crate::store::ProjectedStore>()
+                .downcast_ref::<neha_record_sql::store::ProjectedStore>()
                 .is_none()
         {
             neha_bot::error::BotError::apply(state, &appended.events)?;
@@ -3361,13 +3364,13 @@ pub mod test_support {
 
     /// Commits one test command directly through the Space's projected store.
     pub async fn commit_append_for_test(
-        store: &crate::store::ProjectedStore,
+        store: &neha_record_sql::store::ProjectedStore,
         command: Id,
         fingerprint: String,
         drafts: Vec<neha::record::EventDraft>,
         result: Option<serde_json::Value>,
         confirmation: Option<(Id, serde_json::Value)>,
-    ) -> Result<crate::store::AppendResult, ApiError> {
+    ) -> Result<neha_record_sql::store::AppendResult, ApiError> {
         crate::commit::append(store, command, fingerprint, drafts, result, confirmation).await
     }
 
@@ -3553,7 +3556,7 @@ pub mod test_support {
 
     /// Loads the provider-native state a resumed step needs.
     pub async fn load_resume_continuation(
-        store: &dyn crate::store::RecordBackend,
+        store: &dyn neha_record_sql::store::RecordBackend,
         run: Id,
         resume: &mut Option<neha_loop::Resume>,
     ) -> Result<(), ApiError> {

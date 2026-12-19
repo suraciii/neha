@@ -40,8 +40,8 @@ use crate::state::SharedRuntime;
 use neha::diagnostics::scrub_error;
 
 use crate::computer_link::ComputerLinks;
-use crate::store::StoreError;
-use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+use neha_record_sql::store::StoreError;
+use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
 /// How long a manual Wake holds a Desktop awake without work.
 ///
@@ -131,8 +131,8 @@ impl DrainCode {
 
     /// The code naming one Hosted Compute refusal.
     #[must_use]
-    pub fn for_refusal(refusal: &crate::billing::ComputeRefusal) -> Self {
-        use crate::billing::ComputeRefusal;
+    pub fn for_refusal(refusal: &neha_record::billing::ComputeRefusal) -> Self {
+        use neha_record::billing::ComputeRefusal;
 
         match refusal {
             ComputeRefusal::Paused => Self::ComputePaused,
@@ -455,7 +455,7 @@ struct Hold {
     until: Instant,
 }
 
-impl crate::billing::BillingNotifier for WorkerRuntime {
+impl neha_record::billing::BillingNotifier for WorkerRuntime {
     fn notify_billing_change(&self) {
         WorkerRuntime::notify_billing_change(self);
     }
@@ -468,9 +468,9 @@ impl crate::billing::BillingNotifier for WorkerRuntime {
 /// Downgrades a Worker handle to its billing notifier port.
 pub(crate) fn billing_notifier_weak(
     worker: &Arc<WorkerRuntime>,
-) -> std::sync::Weak<dyn crate::billing::BillingNotifier> {
+) -> std::sync::Weak<dyn neha_record::billing::BillingNotifier> {
     let concrete: Arc<WorkerRuntime> = Arc::clone(worker);
-    let notifier: Arc<dyn crate::billing::BillingNotifier> = concrete;
+    let notifier: Arc<dyn neha_record::billing::BillingNotifier> = concrete;
     Arc::downgrade(&notifier)
 }
 
@@ -1111,7 +1111,7 @@ impl WorkerRuntime {
         }
         #[cfg(not(test))]
         {
-            crate::blobs::new_workspace_archive_nonce()
+            neha_blob::blobs::new_workspace_archive_nonce()
         }
     }
 

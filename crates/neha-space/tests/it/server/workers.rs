@@ -53,7 +53,7 @@ async fn a_legacy_hosted_workspace_moves_to_the_current_layout() {
         ))
         .await
         .unwrap();
-    let mut state = neha_space::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     store.replay(&mut state).await.unwrap();
     store.close().await.unwrap();
 
@@ -91,10 +91,10 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
         .join("workspace");
     std::fs::create_dir_all(&legacy).unwrap();
     std::fs::write(legacy.join("sentinel.txt"), "legacy work").unwrap();
-    let mut state = neha_space::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     state.computers.insert(
         computer,
-        neha_space::state::ComputerView {
+        neha_record::state::ComputerView {
             id: computer,
             owner: Id::new(),
             kind: "hosted".to_owned(),
@@ -236,7 +236,7 @@ async fn a_legacy_migration_does_not_follow_an_in_home_alias() {
         ))
         .await
         .unwrap();
-    let mut state = neha_space::state::ReplayState::default();
+    let mut state = neha_record::state::ReplayState::default();
     store.replay(&mut state).await.unwrap();
     store.close().await.unwrap();
 

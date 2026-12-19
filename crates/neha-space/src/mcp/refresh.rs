@@ -652,7 +652,7 @@ fn refreshed_credential(
 
 /// Returns the process wall clock in Unix seconds.
 fn unix_seconds_now() -> i64 {
-    crate::auth_state::unix_micros_now() / 1_000_000
+    neha::auth_state::unix_micros_now() / 1_000_000
 }
 
 #[cfg(test)]
@@ -803,7 +803,7 @@ mod tests {
 
     /// Returns the process wall clock in Unix seconds.
     fn now_seconds() -> i64 {
-        crate::auth_state::unix_micros_now() / 1_000_000
+        neha::auth_state::unix_micros_now() / 1_000_000
     }
 
     /// One stored OAuth credential.

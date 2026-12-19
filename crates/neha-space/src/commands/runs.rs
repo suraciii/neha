@@ -108,8 +108,8 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{RunStatus, RunView};
 use neha_bot::run::known_usage;
+use neha_record::state::{RunStatus, RunView};
 
 use crate::commands::{
     CommandContext, Outcome, existing, existing_outcome, json_error, store_error,
@@ -184,8 +184,8 @@ pub(crate) fn pause_run_stop_after_identity_for_test(
 /// Run is theirs to stop, as the Chat contract says.
 #[cfg(test)]
 pub(crate) fn may_stop_run(
-    state: &crate::state::State,
-    run: &crate::state::RunView,
+    state: &neha_record::state::State,
+    run: &neha_record::state::RunView,
     account: Id,
 ) -> Result<(), ApiError> {
     may_stop_run_identity(
@@ -194,14 +194,14 @@ pub(crate) fn may_stop_run(
         run.chat,
         run.acting,
         run.origin,
-        crate::state::State::run_is_board_claim_for_task(run, None),
+        neha_record::state::State::run_is_board_claim_for_task(run, None),
         account,
     )
 }
 
 /// The Bot/Chat/Group authority shared by Hot and projected stop targets.
 pub(crate) fn may_stop_run_identity(
-    state: &crate::state::State,
+    state: &neha_record::state::State,
     bot_id: Id,
     chat: Id,
     acting: Id,
@@ -326,7 +326,7 @@ async fn refuse_unreadable_claim(context: &CommandContext<'_>, run: Id) -> Resul
         .task_for_active_run(run)
         .await
         .map_err(store_error)?
-        .filter(|task| crate::state::task_chain::is_bound(task.state));
+        .filter(|task| neha_record::state::task_chain::is_bound(task.state));
     match task {
         Some(task) => crate::commands::resolve_claim(context.store, context.state, &task)
             .await
@@ -493,7 +493,8 @@ async fn stop_target(
             .is_none_or(|projected| hot_is_newer(projected.seq, projected.status, hot))
     }) {
         let target = hot.expect("the Hot branch carries a Run");
-        let board = crate::state::State::run_is_board_claim_for_task(target, active_task.as_ref());
+        let board =
+            neha_record::state::State::run_is_board_claim_for_task(target, active_task.as_ref());
         may_stop_run_identity(
             &state,
             target.bot,
@@ -564,7 +565,7 @@ async fn stop_target(
 /// records these drafts, so the Run's own loop cannot write between them.
 pub(crate) async fn stop_end_events(
     context: &CommandContext<'_>,
-    run: &crate::state::RunView,
+    run: &neha_record::state::RunView,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = known_usage(context.state, run.id);
     let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
@@ -623,7 +624,10 @@ fn compact_action(action: &Value) -> Value {
     compact
 }
 
-fn bounded_run(run: &crate::state::RunView, charms: &[summary::Charms]) -> Result<Value, ApiError> {
+fn bounded_run(
+    run: &neha_record::state::RunView,
+    charms: &[summary::Charms],
+) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(run).map_err(json_error)?;
     if let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut) {
         for (action, charm) in actions.iter_mut().zip(charms) {
@@ -720,7 +724,7 @@ pub(crate) async fn run_show(
             context
                 .store
                 .reader()
-                .queue_place(crate::store::read::QueuePlaceQuery {
+                .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
                     bot: selected.bot,
                     before: selected.seq,
                 })
@@ -763,7 +767,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::state::{ActionView, BotView, ChatStatus, ChatView, RunView, StepView};
+    use neha_record::state::{ActionView, BotView, ChatStatus, ChatView, RunView, StepView};
 
     #[test]
     fn a_compact_action_keeps_a_recorded_target_and_omits_a_missing_one() {

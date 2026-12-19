@@ -18,8 +18,8 @@ use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
 use neha_deployment::test_support::postgres as pg_test;
 use neha_deployment::{Hosting, RunningHosting};
 use neha_host::{Config, Mailer, Role};
+use neha_record_sql::postgres::drop_test_schema;
 use neha_space::config::Storage;
-use neha_space::postgres::drop_test_schema;
 use neha_space::server::test_support as server_test;
 use neha_supervisor_client::WorkerConfig;
 use reqwest::StatusCode as HttpStatus;
@@ -896,7 +896,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control() {
     assert_socket_ended(&mut member_socket).await;
     assert_eq!(
         server_test::run_status_for_test(&server, run).await,
-        Some(neha_space::state::RunStatus::Cancelled)
+        Some(neha_record::state::RunStatus::Cancelled)
     );
     {
         let epochs = supervisor.state.epochs.lock().unwrap();
@@ -2050,7 +2050,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         .await
         .unwrap()
         .expect("the provisioned Member");
-    let board_member_roles = |state: &neha_space::state::State| -> Vec<neha::record::GroupRole> {
+    let board_member_roles = |state: &neha_record::state::State| -> Vec<neha::record::GroupRole> {
         state.boards[&board]
             .members
             .iter()

@@ -1179,7 +1179,7 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
     {
         let state = running.test_fields().state.read().unwrap();
         let run = state.runs.get(&ruled).expect("the run exists");
-        assert_eq!(run.status, neha_space::state::RunStatus::Waiting);
+        assert_eq!(run.status, neha_record::state::RunStatus::Waiting);
         assert!(
             run.steps.is_empty() && run.actions.is_empty(),
             "an action the User must answer is not sent to the Computer"

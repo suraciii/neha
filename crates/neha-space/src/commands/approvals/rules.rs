@@ -29,7 +29,7 @@ struct NormalizedRule {
 /// What the projection says about the rule a command asks for.
 struct ResolvedRule {
     /// The very same rule, when the caller already made it.
-    existing: Option<crate::state::RuleView>,
+    existing: Option<neha_record::state::RuleView>,
     skill: Option<Id>,
     script: Option<String>,
     server: Option<Id>,
@@ -760,7 +760,7 @@ mod tests {
     use neha::record::RuleEffect;
 
     use super::{NormalizedRule, resolve_rule};
-    use crate::state::State;
+    use neha_record::state::State;
 
     /// The rule a command asks to add, as normalization would hand it over.
     fn requested() -> NormalizedRule {
