@@ -26,7 +26,7 @@ use neha::id::Id;
 use neha::record::{RunOrigin, TaskState};
 use neha::seq::Seq;
 
-use super::{RunView, SharedState, State, TaskView};
+use super::{ReplayState, RunView, SharedState, State, TaskView};
 
 /// How one Run relates to a Task's current claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,98 +186,118 @@ impl State {
     /// reports itself incomplete instead of pretending the walk found the Run
     /// that started the claim.
     pub fn task_chain(&self, task: &TaskView) -> TaskChain {
-        let mut claim = Vec::new();
-        let mut claim_seqs = Vec::new();
-        let mut acting = None;
-        let mut unresolved = None;
-        let mut complete = true;
-        let mut current = task.active_run;
-        while let Some(run_id) = current {
-            // A claim is as long as its deliveries made it, and a User Message
-            // lets a Task spend its delivery budget again, so the walk follows
-            // every link. A loop is impossible: each link's enqueue cursor is
-            // strictly earlier than the one before it.
-            if claim.contains(&run_id) {
-                complete = false;
-                break;
-            }
-            claim.push(run_id);
-            let Some(run) = self.runs.get(&run_id) else {
-                unresolved = Some(run_id);
-                break;
-            };
-            if !claim_run_belongs(task, run)
-                || acting.is_some_and(|acting| acting != run.acting)
-                || claim_seqs.last().is_some_and(|seq| run.seq >= *seq)
-            {
-                complete = false;
-                break;
-            }
-            acting.get_or_insert(run.acting);
-            claim_seqs.push(run.seq);
-            match (run.origin, run.subagent_parent) {
-                (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
-                (RunOrigin::BoardTask, _) => break,
-                _ => {
-                    // A chain that ends anywhere else is a link the record does
-                    // not explain, not a claim.
-                    complete = false;
-                    break;
-                }
-            }
+        task_chain_from(task, |id| self.runs.get(id), || self.runs.values())
+    }
+}
+
+/// Returns the Subagent Runs whose recorded parent is on this claim.
+///
+/// The parent may have left Hot state; its enqueue cursor was read with the
+/// rest of the claim, so the ordering still says whether the child was
+/// queued after the Run that spawned it. A claim whose cursor the walk did
+/// not read cannot vouch for a child of that Run, and the child is left out
+/// until [`resolve`] completes the walk.
+fn claim_children<'a>(
+    task: &TaskView,
+    claim: &[Id],
+    claim_seqs: &[Seq],
+    acting: Option<Id>,
+    runs: impl Iterator<Item = &'a RunView>,
+) -> HashSet<Id> {
+    let mut children = HashSet::new();
+    for run in runs {
+        if run.subagent.is_none() {
+            continue;
         }
-        let children = self.claim_children(task, &claim, &claim_seqs, acting);
-        TaskChain {
-            task: task.clone(),
-            claim,
-            claim_seqs,
-            children,
-            acting,
-            unresolved,
-            complete,
+        let Some(parent_id) = run.subagent_parent else {
+            continue;
+        };
+        let Some(index) = claim.iter().position(|id| *id == parent_id) else {
+            continue;
+        };
+        let Some(parent_seq) = claim_seqs.get(index) else {
+            continue;
+        };
+        let in_scope = run.chat == task.group
+            && run.thread_id.unwrap_or(run.message) == task.thread
+            && task.claimed_by == Some(run.bot)
+            && acting.is_none_or(|acting| run.acting == acting);
+        // A child is queued after the Run that spawned it, for the same
+        // Acting User.
+        let ordered = run.seq > *parent_seq;
+        if in_scope && ordered {
+            children.insert(run.id);
         }
     }
+    children
+}
 
-    /// Returns the Subagent Runs whose recorded parent is on this claim.
-    ///
-    /// The parent may have left Hot state; its enqueue cursor was read with the
-    /// rest of the claim, so the ordering still says whether the child was
-    /// queued after the Run that spawned it. A claim whose cursor the walk did
-    /// not read cannot vouch for a child of that Run, and the child is left out
-    /// until [`resolve`] completes the walk.
-    fn claim_children(
-        &self,
-        task: &TaskView,
-        claim: &[Id],
-        claim_seqs: &[Seq],
-        acting: Option<Id>,
-    ) -> HashSet<Id> {
-        let mut children = HashSet::new();
-        for run in self.runs.values() {
-            if run.subagent.is_none() {
-                continue;
-            }
-            let Some(parent_id) = run.subagent_parent else {
-                continue;
-            };
-            let Some(index) = claim.iter().position(|id| *id == parent_id) else {
-                continue;
-            };
-            let Some(parent_seq) = claim_seqs.get(index) else {
-                continue;
-            };
-            let in_scope = run.chat == task.group
-                && run.thread_id.unwrap_or(run.message) == task.thread
-                && task.claimed_by == Some(run.bot)
-                && acting.is_none_or(|acting| run.acting == acting);
-            // A child is queued after the Run that spawned it, for the same
-            // Acting User.
-            let ordered = run.seq > *parent_seq;
-            if in_scope && ordered {
-                children.insert(run.id);
+fn task_chain_from<'a, I>(
+    task: &TaskView,
+    lookup: impl Fn(&Id) -> Option<&'a RunView>,
+    runs: impl Fn() -> I,
+) -> TaskChain
+where
+    I: Iterator<Item = &'a RunView>,
+{
+    let mut claim = Vec::new();
+    let mut claim_seqs = Vec::new();
+    let mut acting = None;
+    let mut unresolved = None;
+    let mut complete = true;
+    let mut current = task.active_run;
+    while let Some(run_id) = current {
+        // A claim is as long as its deliveries made it, and a User Message
+        // lets a Task spend its delivery budget again, so the walk follows
+        // every link. A loop is impossible: each link's enqueue cursor is
+        // strictly earlier than the one before it.
+        if claim.contains(&run_id) {
+            complete = false;
+            break;
+        }
+        claim.push(run_id);
+        let Some(run) = lookup(&run_id) else {
+            unresolved = Some(run_id);
+            break;
+        };
+        if !claim_run_belongs(task, run)
+            || acting.is_some_and(|acting| acting != run.acting)
+            || claim_seqs.last().is_some_and(|seq| run.seq >= *seq)
+        {
+            complete = false;
+            break;
+        }
+        acting.get_or_insert(run.acting);
+        claim_seqs.push(run.seq);
+        match (run.origin, run.subagent_parent) {
+            (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
+            (RunOrigin::BoardTask, _) => break,
+            _ => {
+                // A chain that ends anywhere else is a link the record does
+                // not explain, not a claim.
+                complete = false;
+                break;
             }
         }
-        children
+    }
+    let children = claim_children(task, &claim, &claim_seqs, acting, runs());
+    TaskChain {
+        task: task.clone(),
+        claim,
+        claim_seqs,
+        children,
+        acting,
+        unresolved,
+        complete,
+    }
+}
+
+impl ReplayState {
+    /// Returns the claim chain of one Task from Hot state and the cold
+    /// terminal snapshot.
+    #[must_use]
+    pub fn task_chain(&self, task: &TaskView) -> TaskChain {
+        task_chain_from(task, |id| self.run_record(*id), || self.all_runs())
     }
 }
 
@@ -357,7 +377,13 @@ pub async fn resolve(
         let state = state.read().map_err(|_| {
             crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
         })?;
-        let children = state.claim_children(task, &chain.claim, &chain.claim_seqs, chain.acting);
+        let children = claim_children(
+            task,
+            &chain.claim,
+            &chain.claim_seqs,
+            chain.acting,
+            state.runs.values(),
+        );
         chain.children = children;
     }
     Ok(chain)

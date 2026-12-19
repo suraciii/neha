@@ -39,7 +39,8 @@ use serde_json::Value;
 
 use crate::commit::CommitRoutingMeta;
 use crate::state::{
-    ApprovalView, HasGrants, MessageView, PageAcl, ReplayState, State, TaskView, VaultRequestView,
+    ApprovalView, HasGrants, MessageView, PageAcl, QuestionView, ReplayState, RunView, State,
+    TaskView, VaultRequestView,
 };
 use crate::store::{Routing, RoutingIds};
 
@@ -96,6 +97,14 @@ pub trait AudienceState {
     fn cold_page_acl(&self, _page: Id) -> Option<&PageAcl> {
         None
     }
+    /// Returns a cold terminal Run, when the oracle has one loaded.
+    fn cold_run(&self, _run: Id) -> Option<&RunView> {
+        None
+    }
+    /// Returns a cold historical Question, when the oracle has one loaded.
+    fn cold_question(&self, _question: Id) -> Option<&QuestionView> {
+        None
+    }
 }
 
 impl AudienceState for State {
@@ -127,6 +136,14 @@ impl AudienceState for ReplayState {
 
     fn cold_page_acl(&self, page: Id) -> Option<&PageAcl> {
         self.cold().page_acl_value(&page)
+    }
+
+    fn cold_run(&self, run: Id) -> Option<&RunView> {
+        self.cold().terminal_run_value(&run)
+    }
+
+    fn cold_question(&self, question: Id) -> Option<&QuestionView> {
+        self.cold().question_value(&question)
     }
 }
 
@@ -600,6 +617,22 @@ impl AudienceContext<'_> {
         }
     }
 
+    /// Returns a cold terminal Run when this context is a complete oracle.
+    fn cold_run(&self, run: Id) -> Option<&RunView> {
+        match self {
+            Self::FullState(state) => state.cold_run(run),
+            Self::Live { .. } | Self::CatchUp { .. } => None,
+        }
+    }
+
+    /// Returns a cold historical Question when this context is a complete oracle.
+    fn cold_question(&self, question: Id) -> Option<&QuestionView> {
+        match self {
+            Self::FullState(state) => state.cold_question(question),
+            Self::Live { .. } | Self::CatchUp { .. } => None,
+        }
+    }
+
     /// Resolves one Run's placement and Subagent facts.
     ///
     /// Hot State wins when it still holds the Run. Otherwise Live uses the
@@ -632,7 +665,7 @@ impl AudienceContext<'_> {
                 }),
             Self::FullState(_) => None,
         };
-        if let Some(view) = state.runs.get(&run) {
+        if let Some(view) = state.runs.get(&run).or_else(|| self.cold_run(run)) {
             return Some(RunFacts {
                 chat: view.chat,
                 acting: view.acting,
@@ -696,7 +729,11 @@ impl AudienceContext<'_> {
     /// terminal visibility reads the Run route instead.
     fn question(&self, question: Id) -> Option<RequestFacts> {
         let state = self.state();
-        if let Some(view) = state.questions.get(&question) {
+        if let Some(view) = state
+            .questions
+            .get(&question)
+            .or_else(|| self.cold_question(question))
+        {
             return Some(RequestFacts {
                 chat: view.chat,
                 acting: view.acting,

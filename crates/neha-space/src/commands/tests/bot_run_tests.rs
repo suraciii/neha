@@ -4070,7 +4070,7 @@ mod taint {
         }
         assert!(
             run_tainted(space.plane.store.as_ref(), &space.state, turn2).await,
-            "evicting the tainted parent from Hot must not launder the child Subagent"
+            "removing the tainted parent from Hot must not launder the child Subagent"
         );
     }
 

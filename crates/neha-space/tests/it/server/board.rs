@@ -614,8 +614,7 @@ async fn wait_for_subagents(running: &Running, chat: Id, count: usize) -> Vec<Id
             .await
             .unwrap();
         let mut runs = replayed
-            .runs
-            .values()
+            .all_runs()
             .filter(|run| run.chat == chat && run.subagent.is_some())
             .collect::<Vec<_>>();
         runs.sort_by_key(|run| run.seq);
@@ -2512,7 +2511,7 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
             .replay(&mut replayed)
             .await
             .unwrap();
-        if let Some(subagent) = replayed.runs.get(&child).and_then(|run| run.subagent) {
+        if let Some(subagent) = replayed.run_record(child).and_then(|run| run.subagent) {
             return subagent;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;

@@ -2271,7 +2271,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
         .await
         .unwrap();
     assert_eq!(
-        replayed.runs[&run].status,
+        replayed.run_record(run).unwrap().status,
         neha::record::RunStatus::Succeeded
     );
 
@@ -2386,7 +2386,7 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
         .await
         .unwrap();
     assert_eq!(
-        replayed.runs[&run].status,
+        replayed.run_record(run).unwrap().status,
         neha::record::RunStatus::Succeeded
     );
 

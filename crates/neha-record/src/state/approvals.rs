@@ -10,7 +10,6 @@ use neha::record::{
     RuleRemoved,
 };
 
-use super::access::Lookup;
 use super::waits::{self, WaitTransition};
 use super::*;
 
@@ -85,8 +84,10 @@ where
     {
         return Err("an approval must name a connected server".to_owned());
     }
-    let run = required(
-        state.run(&data.run),
+    let run = required_run(
+        state,
+        cold,
+        data.run,
         "an approval must belong to a started run",
     )?;
     if !waits::can_enter_request_status(run.status) {
@@ -115,8 +116,10 @@ where
     if cold.approvals().any(|view| view.approval == data.approval) {
         return Err("an approval is recorded once".to_owned());
     }
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "an approval must belong to a started run",
     )?;
     waits::transition(run, WaitTransition::EnterApproval(data.approval))?;
@@ -206,8 +209,10 @@ where
     {
         return Err("an approval expires as its run's Bot".to_owned());
     }
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "an expired approval must belong to a started run",
     )?;
     waits::transition(run, WaitTransition::ExpireApproval(data.approval))?;
@@ -321,8 +326,10 @@ where
     // acting User: an answer covers that User's Bots, never the answerer's.
     let group = state.is_threaded_container(chat);
     let solo = crate::state::StateAccess::is_solo_owner_container(state, chat, data.user);
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "a decided approval must belong to a started run",
     )?;
     let quiet_watcher = run.quiet;
@@ -411,22 +418,28 @@ where
         // The folder is allowed for the action this answer resumed, whether or
         // not the answer also lasts for later runs. A lasting answer updates
         // the Bot, which the run's pinned access deliberately ignores.
-        if let Lookup::Loaded(run) = state.run_mut(&data.run) {
+        if let Ok(run) = run_mut_at(
+            state,
+            cold,
+            data.run,
+            "a decided approval must belong to a started run",
+        ) {
             run.once_grant = scope;
         }
     }
     if allow && reason == ApprovalReason::ReadGrant {
         // A one-time read reaches the resumed action as a read root, never as
         // a write root: the answer allowed a read.
-        if let Lookup::Loaded(run) = state.run_mut(&data.run) {
+        if let Ok(run) = run_mut_at(
+            state,
+            cold,
+            data.run,
+            "a decided approval must belong to a started run",
+        ) {
             run.once_read_grant = read_scope;
         }
     }
-    if !allow
-        && matches!(
-            state.run(&data.run),
-            Lookup::Loaded(run) if run.status == RunStatus::Running
-        )
+    if !allow && run_at(state, cold, data.run)?.is_some_and(|run| run.status == RunStatus::Running)
     {
         // The action never runs. Its resumed step reads this exact tool result
         // and records the call as skipped, so the Model continues without it.

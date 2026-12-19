@@ -219,7 +219,9 @@ pub fn latest_due_with_cold<C: ColdAccess>(
     now: Timestamp,
 ) -> Option<Timestamp> {
     latest_due_with(work, now, |cursor| {
-        cold.standing_fired(work.work, cursor) || state.standing_check_exists(work.work, cursor)
+        cold.standing_fired(work.work, cursor)
+            || state.standing_check_exists(work.work, cursor)
+            || cold.quiet_check_seen(work.work, cursor)
     })
 }
 
@@ -263,6 +265,7 @@ pub fn next_unhandled_with_cold<C: ColdAccess>(
     for _ in 0..200_000 {
         if !cold.standing_fired(work.work, cursor)
             && !state.standing_check_exists(work.work, cursor)
+            && !cold.quiet_check_seen(work.work, cursor)
         {
             return Some(cursor);
         }

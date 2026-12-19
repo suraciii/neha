@@ -8,9 +8,8 @@
 use neha::id::Id;
 use neha::record::{GroupRole, NotificationScope, PlanState};
 use neha::seq::Seq;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
-use super::RunScope;
 use super::chats::ChatRuns;
 use super::container::{ContainerKind, HasGrants};
 use super::standing::StandingWorkView;
@@ -300,7 +299,7 @@ pub fn present<T, K: EntityKind>(lookup: Lookup<T, K>) -> Result<bool, String> {
     optional(lookup).map(|value| value.is_some())
 }
 
-fn unloaded<K: EntityKind>(key: EntityKey<K>) -> String {
+pub(super) fn unloaded<K: EntityKind>(key: EntityKey<K>) -> String {
     format!("reducer read set omitted {} {:?}", K::NAME, key.key)
 }
 
@@ -762,27 +761,6 @@ pub trait StateAccess: StateCollections {
             .unwrap_or(0)
     }
 
-    /// The Runs one preload snapshot typed for each cascade scope.
-    ///
-    /// `None` means the caller reduced over the complete Run history and must
-    /// reach a cascade through [`StateCollections::runs`] instead. `Some` means
-    /// the reducer may not scan the Run map: the projection read named exactly
-    /// the Runs the batch's cascade events remove.
-    fn preloaded_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
-        None
-    }
-
-    /// The still-active Runs of each preloaded Bot scope's own Bot.
-    ///
-    /// A Bot deletion reads these to refuse a cascade that would remove a live
-    /// Run, without scanning the resident Run history or trusting a Chat index
-    /// whose active set a complete State does not carry. Only the Bot's own
-    /// Runs appear: a foreign Bot's active Run in a removed private Chat goes
-    /// with the Chat, as it always has.
-    fn preloaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
-        None
-    }
-
     /// Clears every transient/active-run side table for a set of discarded Runs.
     ///
     /// Shared by [`Self::discard_runs`] (live preloaded cascades) and the full
@@ -894,6 +872,7 @@ macro_rules! define_state_access {
             $(entry $hentry:ident;)?
             $(remove $hremove:ident;)?
             $(remove_known $hremove_known:ident;)?
+            $(evict $hevict:ident;)?
             $(retain $hretain:ident;)?
             $(update $hupdate:ident;)?
             $(update_where $hupdate_where:ident;)?
@@ -972,6 +951,7 @@ macro_rules! define_state_access {
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue>;)?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue>;)?
                 $(fn $hremove_known(&mut self, key: &$hkey);)?
+                $(fn $hevict(&mut self, key: &$hkey) -> Option<$hvalue>;)?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default;)?
                 $(fn $hretain(&mut self, keep: impl FnMut(&$hkey, &$hvalue) -> bool);)?
                 $(fn $hupdate(&mut self, update: impl FnMut(&$hkey, &mut $hvalue));)?
@@ -1049,6 +1029,7 @@ macro_rules! define_state_access {
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue> { self.$hfield.insert(key, value) })?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key) })?
                 $(fn $hremove_known(&mut self, key: &$hkey) { let _ = self.$hfield.remove(key); })?
+                $(fn $hevict(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key) })?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default {
                     match self.$hfield.entry(key) {
                         std::collections::hash_map::Entry::Occupied(entry) => Lookup::Loaded(entry.into_mut()),
@@ -1229,13 +1210,6 @@ macro_rules! define_state_access {
         pub struct OverlayState<'a> {
             pub base: &'a State,
             pub read_set: ReadSet,
-            /// The Runs one preload snapshot typed for each cascade scope.
-            ///
-            /// A batch reduced over a partially loaded Run history may not
-            /// scan [`State::runs`] to find the Runs its cascades remove.
-            preloaded_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
-            /// The still-active Runs of each preloaded cascade scope.
-            preloaded_active_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
             current_seq: Seq,
             checkpoint: Option<Box<OverlayState<'a>>>,
             $($field: super::overlay::OverlayMap<'a, $key, $value, $kind>,)*
@@ -1262,8 +1236,6 @@ macro_rules! define_state_access {
                     $($ofield: super::overlay::OverlayOrder::new(&base.$ofield),)*
                     $($cfield: super::overlay::OverlayScalar::default(),)*
                     read_set,
-                    preloaded_run_ids: None,
-                    preloaded_active_run_ids: None,
                     current_seq: Seq::ZERO,
                     checkpoint: None,
                 }
@@ -1335,6 +1307,7 @@ macro_rules! define_state_access {
                 $(fn $hinsert(&mut self, key: $hkey, value: $hvalue) -> Option<$hvalue> { self.$hfield.insert(key, value, self.current_seq) })?
                 $(fn $hremove(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.remove(key, self.current_seq) })?
                 $(fn $hremove_known(&mut self, key: &$hkey) { self.$hfield.remove_known(key, self.current_seq); })?
+                $(fn $hevict(&mut self, key: &$hkey) -> Option<$hvalue> { self.$hfield.evict(key, self.current_seq) })?
                 $(fn $hentry(&mut self, key: $hkey) -> Lookup<&mut $hvalue, $hkind> where $hvalue: Default {
                     self.$hfield.entry_loaded(key, &self.read_set, self.current_seq)
                 })?
@@ -1510,11 +1483,13 @@ define_state_access! {
     };
     hmap runs : Runs, Id => RunView {
         get run; mut run_mut; iter runs; entries runs_entries;
-        insert insert_run; remove remove_run; remove_known remove_run_known; retain retain_runs;
+        insert insert_run; remove remove_run; remove_known remove_run_known; evict evict_run;
+        retain retain_runs;
     } |key: &Id| ReadEntity::Run(*key);
     hmap questions : Questions, Id => super::QuestionView {
         get question; mut question_mut; iter questions; entries question_entries;
-        insert insert_question; retain retain_questions; update_where update_questions_where;
+        insert insert_question; evict evict_question; retain retain_questions;
+        update_where update_questions_where;
     } |key: &Id| ReadEntity::Question(*key);
     btree boards : Boards, Id => super::BoardView {
         get board; mut board_mut; iter boards; entries board_entries;
@@ -1601,14 +1576,6 @@ impl StateAccess for State {
 }
 
 impl StateAccess for OverlayState<'_> {
-    fn preloaded_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
-        self.preloaded_run_ids
-    }
-
-    fn preloaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
-        self.preloaded_active_run_ids
-    }
-
     fn begin_event(&mut self, seq: Seq) {
         self.checkpoint = Some(Box::new(self.clone()));
         self.current_seq = seq;
@@ -1622,32 +1589,5 @@ impl StateAccess for OverlayState<'_> {
         if let Some(previous) = self.checkpoint.take() {
             *self = *previous;
         }
-    }
-}
-
-impl<'a> OverlayState<'a> {
-    /// Makes preloaded terminal Runs readable alongside Hot active Runs.
-    pub fn use_preloaded_runs(&mut self, runs: &'a HashMap<Id, RunView>) {
-        self.runs.use_preloaded(runs);
-    }
-
-    /// Makes preloaded historical Questions readable alongside Hot Questions.
-    pub fn use_preloaded_questions(&mut self, questions: &'a HashMap<Id, super::QuestionView>) {
-        self.questions.use_preloaded(questions);
-    }
-
-    /// Restricts a batch's cascade reads to the Runs one projection snapshot
-    /// typed for its events, so the reducer never scans the Run history.
-    pub fn use_preloaded_run_ids(&mut self, run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>) {
-        self.preloaded_run_ids = Some(run_ids);
-    }
-
-    /// Makes the still-active Runs of each cascade scope readable to the
-    /// activity guard without a resident Run history.
-    pub fn use_preloaded_active_run_ids(
-        &mut self,
-        active_run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>,
-    ) {
-        self.preloaded_active_run_ids = Some(active_run_ids);
     }
 }

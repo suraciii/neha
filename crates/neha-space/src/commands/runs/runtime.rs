@@ -7051,9 +7051,10 @@ mod tests {
         );
 
         // A compaction after the previous picture likewise disables dedup.
-        // It is appended through the real ProjectedStore: #1056 evicts Hot
-        // compactions after every append, so the runtime must read the
-        // durable projection rather than `state.compactions`.
+        // It is appended through the real ProjectedStore: reducers write
+        // Compactions into the cold projection and keep them out of Hot state,
+        // so the runtime must read the durable projection rather than a Hot
+        // `state.compactions` map.
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
         let message = Id::new();
         let message_event = space

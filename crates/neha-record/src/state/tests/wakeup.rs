@@ -20,15 +20,8 @@ fn assert_wakeup_matches(state: &State, wakeup: &WakeupState, now: Timestamp) {
     );
 }
 
-fn apply_commit(state: &mut State, wakeup: &mut WakeupState, event: Event) {
-    let base_seq = Seq::from_i64(event.seq.as_i64() - 1).unwrap();
-    let mut planned = state.clone();
-    let plan =
-        CommitPlan::build(&planned, base_seq, vec![event.clone()], wakeup, event.at).unwrap();
-    plan.apply(base_seq, &mut planned, wakeup).unwrap();
-    state.apply(&event).unwrap();
-    assert_eq!(planned, *state);
-    assert_wakeup_matches(state, wakeup, event.at);
+fn apply_commit(state: &mut ReplayState, wakeup: &mut WakeupState, event: Event) {
+    apply_commit_replay(state, wakeup, event);
 }
 
 fn assert_wakeup_matches_replay(state: &ReplayState, wakeup: &WakeupState, now: Timestamp) {
@@ -363,7 +356,7 @@ fn a_legacy_run_without_chat_metadata_survives_user_removal() {
     wakeup
         .apply_event(&started, state.hot(), state.cold())
         .unwrap();
-    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Running);
 
     let removed = event(
         EventKind::UserRemoved,
@@ -373,7 +366,7 @@ fn a_legacy_run_without_chat_metadata_survives_user_removal() {
     );
     apply_commit(&mut state, &mut wakeup, removed);
     assert!(state.runs.contains_key(&run));
-    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Running);
 }
 
 #[test]
@@ -406,12 +399,13 @@ fn a_legacy_run_without_chat_metadata_matches_bot_deletion() {
     let direct_error = state.apply(&deleted).unwrap_err();
     assert_eq!(state, before);
     assert_eq!(
-        CommitPlan::build(
-            &before,
+        CommitPlan::build_with_snapshot(
+            before.hot(),
             Seq::from_i64(2).unwrap(),
             vec![deleted],
             &wakeup,
             Timestamp::UNIX_EPOCH,
+            Some(before.cold_snapshot()),
         ),
         Err(CommitPlanError::Event {
             kind: EventKind::BotDeleted,
@@ -419,7 +413,7 @@ fn a_legacy_run_without_chat_metadata_matches_bot_deletion() {
             message: direct_error,
         })
     );
-    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Running);
 
     apply_commit(
         &mut state,
@@ -429,10 +423,10 @@ fn a_legacy_run_without_chat_metadata_matches_bot_deletion() {
             Author::Bot(bot),
             member,
             run_finished(run, "succeeded"),
-            4,
+            3,
         ),
     );
-    assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Succeeded);
     apply_commit(
         &mut state,
         &mut wakeup,
@@ -440,7 +434,7 @@ fn a_legacy_run_without_chat_metadata_matches_bot_deletion() {
             EventKind::BotDeleted,
             Author::User(owner),
             serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
-            5,
+            4,
         ),
     );
     assert!(!state.bots.contains_key(&bot));
@@ -483,7 +477,7 @@ fn bot_deletion_removes_a_foreign_bot_run_from_its_known_private_chat() {
     wakeup
         .apply_event(&started, state.hot(), state.cold())
         .unwrap();
-    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Running);
 
     apply_commit(
         &mut state,
@@ -539,9 +533,9 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
         approval_decided(run, first, true, owner),
         8,
     );
-    assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Succeeded);
     apply_commit_replay(&mut state, &mut wakeup, decided);
-    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Running);
     assert_wakeup_matches_replay(&state, &wakeup, Timestamp::UNIX_EPOCH);
 
     let takeover = Id::new();
@@ -579,7 +573,7 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
             10,
         ),
     );
-    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Running);
     apply_commit_replay(
         &mut state,
         &mut wakeup,
@@ -595,7 +589,7 @@ fn a_late_decision_can_revive_a_terminal_run_without_losing_later_expiries() {
             11,
         ),
     );
-    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Running);
 
     let second = Id::new();
     let expiry = Timestamp::from_microseconds(200_000_000).unwrap();
@@ -643,7 +637,7 @@ fn a_late_vault_save_revives_the_run_and_allows_a_wait() {
         ))
         .unwrap();
     let mut wakeup = WakeupState::from_state(&state, state.cold()).unwrap();
-    assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Succeeded);
 
     apply_commit_replay(
         &mut state,
@@ -663,7 +657,7 @@ fn a_late_vault_save_revives_the_run_and_allows_a_wait() {
             7,
         ),
     );
-    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Running);
     assert_eq!(state.runs[&run].vault_request, None);
 
     apply_commit_replay(
@@ -809,7 +803,7 @@ fn a_denied_late_approval_keeps_the_run_terminal_and_rejects_a_wait() {
             7,
         ),
     );
-    assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Succeeded);
 
     let waiting = acted_event(
         EventKind::RunWaiting,
@@ -827,12 +821,13 @@ fn a_denied_late_approval_keeps_the_run_terminal_and_rejects_a_wait() {
     let direct_error = state.apply(&waiting).unwrap_err();
     assert_eq!(state, before);
     assert_eq!(
-        CommitPlan::build(
-            &before,
+        CommitPlan::build_with_snapshot(
+            before.hot(),
             Seq::from_i64(7).unwrap(),
             vec![waiting],
             &wakeup,
             Timestamp::UNIX_EPOCH,
+            Some(before.cold_snapshot()),
         ),
         Err(CommitPlanError::Event {
             kind: EventKind::RunWaiting,
@@ -840,7 +835,7 @@ fn a_denied_late_approval_keeps_the_run_terminal_and_rejects_a_wait() {
             message: direct_error,
         })
     );
-    assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Succeeded);
 }
 
 #[test]
@@ -898,7 +893,7 @@ fn a_late_question_decision_cannot_revive_a_terminal_run() {
         ))
         .unwrap();
     let wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
-    assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Succeeded);
     let decided = acted_event(
         EventKind::QuestionDecided,
         Author::User(owner),
@@ -914,12 +909,13 @@ fn a_late_question_decision_cannot_revive_a_terminal_run() {
     );
     let direct_error = state.clone().apply(&decided).unwrap_err();
     assert_eq!(
-        CommitPlan::build(
-            &state,
+        CommitPlan::build_with_snapshot(
+            state.hot(),
             Seq::from_i64(7).unwrap(),
             vec![decided],
             &wakeup,
             Timestamp::UNIX_EPOCH,
+            Some(state.cold_snapshot()),
         ),
         Err(CommitPlanError::Event {
             kind: EventKind::QuestionDecided,
@@ -1236,7 +1232,7 @@ fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     wakeup
         .apply_event(&finished, state.hot(), state.cold())
         .unwrap();
-    assert_eq!(state.runs[&run].status, RunStatus::Succeeded);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Succeeded);
     assert_eq!(wakeup.orphan_quiet_count(), 1);
 
     let added = acted_event(
@@ -1249,7 +1245,7 @@ fn a_terminal_quiet_run_queued_before_its_work_is_backfilled_on_add() {
     apply_commit(&mut state, &mut wakeup, added);
     assert_eq!(wakeup.orphan_quiet_count(), 0);
     assert_eq!(wakeup.occurrence_count(work), 1);
-    assert_wakeup_matches(state.hot(), &wakeup, Timestamp::UNIX_EPOCH);
+    assert_wakeup_matches_replay(&state, &wakeup, Timestamp::UNIX_EPOCH);
     assert_eq!(
         wakeup.next_wakeup_at(state.hot(), Timestamp::UNIX_EPOCH),
         Some(Timestamp::from_microseconds(600_000_000).unwrap())

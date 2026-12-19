@@ -1841,8 +1841,9 @@ pub async fn read_preload(
 /// `projection_seq` trust marker.
 ///
 /// Reserved for exclusive write-locked projection rebuild and incremental
-/// catch-up loops, which write their own batches and evict cold history between
-/// pages while `projection_seq` is absent or advancing.
+/// catch-up loops, which write their own batches and keep Hot state to active
+/// Runs and pending or active-Run Questions between pages while
+/// `projection_seq` is absent or advancing.
 pub async fn read_preload_unchecked(
     exec: &mut DbExec<'_>,
     request: PreloadRequest,
@@ -2560,13 +2561,15 @@ async fn read_preload_rows(
         pages,
         page_acls,
         tasks,
+        terminal_runs: runs,
+        questions,
+        run_ids,
+        active_run_ids,
         ..ColdSnapshot::default()
     };
     Ok(
-        PreloadBatch::from_projection(watermark, request, run_ids, active_run_ids)
-            .with_cold(cold)
-            .with_runs(runs)
-            .with_questions(questions),
+        PreloadBatch::from_projection(watermark, request, BTreeMap::new(), BTreeMap::new())
+            .with_cold(cold),
     )
 }
 

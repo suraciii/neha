@@ -1031,7 +1031,8 @@ fn representative_success_prefixes_match_including_cascades() {
         }
     }
     assert_eq!(direct.task(task).unwrap().state, TaskState::Failed);
-    assert!(direct.questions[&question].closed);
+    assert!(!direct.questions.contains_key(&question));
+    assert!(direct.question(question).unwrap().closed);
     assert!(
         direct
             .cold_snapshot()

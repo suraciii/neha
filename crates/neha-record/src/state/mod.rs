@@ -150,6 +150,163 @@ pub use vault::CredentialRefusal;
 pub use waits::TakeoverRefusal;
 pub use wakeup::WakeupState;
 
+/// A Run a reducer read named.
+///
+/// A Run resident in Hot state is borrowed; a terminal Run that already left
+/// Hot state is cloned from the cold snapshot so the read observes the same
+/// view the reducer expects.
+pub(super) enum RunAt<'a> {
+    Hot(&'a RunView),
+    Cold(Box<RunView>),
+}
+
+impl RunAt<'_> {
+    pub(super) fn view(&self) -> &RunView {
+        match self {
+            Self::Hot(view) => view,
+            Self::Cold(view) => view.as_ref(),
+        }
+    }
+}
+
+impl std::ops::Deref for RunAt<'_> {
+    type Target = RunView;
+
+    fn deref(&self) -> &Self::Target {
+        self.view()
+    }
+}
+
+/// Returns the Run a reducer read names from Hot state or the cold terminal
+/// snapshot.
+pub(super) fn run_at<'a, S: StateAccess, C: ColdAccess>(
+    state: &'a S,
+    cold: &C,
+    run: Id,
+) -> Result<Option<RunAt<'a>>, String> {
+    match state.run(&run) {
+        Lookup::Loaded(view) => Ok(Some(RunAt::Hot(view))),
+        Lookup::Absent => match cold.terminal_run(&run) {
+            Lookup::Loaded(view) => Ok(Some(RunAt::Cold(Box::new(view.clone())))),
+            Lookup::Absent => Ok(None),
+            Lookup::NotLoaded(key) => Err(access::unloaded(key)),
+        },
+        Lookup::NotLoaded(key) => Err(access::unloaded(key)),
+    }
+}
+
+/// Requires one Run from Hot state or the cold terminal snapshot.
+pub(super) fn required_run<'a, S: StateAccess, C: ColdAccess>(
+    state: &'a S,
+    cold: &C,
+    run: Id,
+    missing: &str,
+) -> Result<RunAt<'a>, String> {
+    match run_at(state, cold, run)? {
+        Some(view) => Ok(view),
+        None => Err(missing.to_owned()),
+    }
+}
+
+/// Reports whether one Run is resident in Hot state or the cold terminal
+/// snapshot.
+pub(super) fn present_run<S: StateAccess, C: ColdAccess>(
+    state: &S,
+    cold: &C,
+    run: Id,
+) -> Result<bool, String> {
+    Ok(run_at(state, cold, run)?.is_some())
+}
+
+/// Returns a Question from Hot state or the cold historical snapshot.
+pub(super) fn required_question<S: StateAccess, C: ColdAccess>(
+    state: &S,
+    cold: &C,
+    question: Id,
+    missing: &str,
+) -> Result<QuestionView, String> {
+    match state.question(&question) {
+        Lookup::Loaded(view) => Ok(view.clone()),
+        Lookup::Absent => match cold.question(&question) {
+            Lookup::Loaded(view) => Ok(view.clone()),
+            Lookup::Absent => Err(missing.to_owned()),
+            Lookup::NotLoaded(key) => Err(access::unloaded(key)),
+        },
+        Lookup::NotLoaded(key) => Err(access::unloaded(key)),
+    }
+}
+
+/// Returns a mutable Run view, reviving a terminal Run that already left Hot
+/// state so the event can change it. [`settle_terminal_runs`] returns a Run
+/// that stays terminal to the cold snapshot after the event.
+pub(super) fn run_mut_at<'a, S: StateAccess, C: ColdAccess>(
+    state: &'a mut S,
+    cold: &mut C,
+    run: Id,
+    missing: &str,
+) -> Result<&'a mut RunView, String> {
+    let absent = match state.run(&run) {
+        Lookup::Loaded(_) => false,
+        Lookup::Absent => true,
+        Lookup::NotLoaded(key) => return Err(access::unloaded(key)),
+    };
+    if absent {
+        let revived = match cold.terminal_run(&run) {
+            Lookup::Loaded(view) => Some(view.clone()),
+            Lookup::Absent => None,
+            Lookup::NotLoaded(key) => return Err(access::unloaded(key)),
+        };
+        let Some(view) = revived else {
+            return Err(missing.to_owned());
+        };
+        cold.remove_terminal_run(&run);
+        cold.note_revived_run(run);
+        state.insert_run(run, view);
+    }
+    match state.run_mut(&run) {
+        Lookup::Loaded(view) => Ok(view),
+        Lookup::Absent => Err(missing.to_owned()),
+        Lookup::NotLoaded(key) => Err(access::unloaded(key)),
+    }
+}
+
+/// Keeps Hot state active-only after one event: a terminal Run that a reducer
+/// revived from the cold snapshot and left terminal returns to it.
+pub(super) fn settle_terminal_runs<S: StateAccess, C: ColdAccess>(state: &mut S, cold: &mut C) {
+    for run_id in cold.take_revived_runs() {
+        let finished = state
+            .run(&run_id)
+            .loaded()
+            .filter(|run| run.status.is_terminal())
+            .cloned();
+        if let Some(run) = finished {
+            retire_terminal_run(state, cold, run_id, run);
+        }
+    }
+}
+
+/// Moves one terminal Run and its non-pending Questions out of Hot state.
+pub(super) fn retire_terminal_run<S: StateAccess, C: ColdAccess>(
+    state: &mut S,
+    cold: &mut C,
+    run_id: Id,
+    run: RunView,
+) {
+    state.evict_run(&run_id);
+    state.remove_run_usage(&run_id);
+    state.remove_run_activity(&run_id);
+    cold.insert_terminal_run(run_id, run);
+    let questions: Vec<(Id, QuestionView)> = state
+        .question_entries()
+        .filter(|(_, question)| question.run == run_id && !question.pending())
+        .map(|(id, question)| (*id, question.clone()))
+        .collect();
+    for (question_id, question) in questions {
+        state.evict_question(&question_id);
+        cold.insert_question(question_id, question);
+    }
+}
+
 /// An MCP server a Space or a User connected.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct McpServerView {
@@ -653,14 +810,16 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
 }
 
 /// Bounded single-writer Hot directory cache (Class A config/roster/routing
-/// entities plus active Runs and pending Questions).
+/// entities, active Runs, and pending or active-Run Questions).
 ///
-/// Cold and large collections (`messages`, `files`, `group_threads`, `pages`,
-/// `page_acls`, `tasks`, `approvals`, `memories`, `vault_requests`,
-/// `vault_uses`, `compactions`, `standing_firings`, and terminal `runs`) are
-/// served from SQL; the collections still resident here during M1.2 are
-/// evicted after every commit by [`State::evict_cold_history`]. Pages, Page
-/// ACLs, and Tasks already live only in the batch-scoped [`ColdStore`].
+/// Every cold and large collection (`messages`, `files`, `group_threads`,
+/// `pages`, `page_acls`, `tasks`, `approvals`, `memories`, `vault_requests`,
+/// `vault_uses`, `compactions`, `standing_firings`, terminal `runs`, and
+/// historical `questions`) is served from SQL. The reducer moves an entity out
+/// of Hot state at its event point through the batch-scoped [`ColdStore`], so
+/// no post-commit eviction pass is needed: a finished Run leaves `runs` when
+/// `RunFinished` applies, and every Question of that Run (after its pending
+/// ones are closed) leaves `questions` with it.
 pub type SpaceDirectoryCache = State;
 
 /// The control state shared by commands, runs, screens, and fanout.
@@ -900,7 +1059,10 @@ pub struct State {
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
     pub chat_runs: HashMap<Id, chats::ChatRuns>,
-    /// The runs, by identifier.
+    /// The active Runs, by identifier.
+    ///
+    /// A terminal Run leaves this map when [`EventKind::RunFinished`] applies;
+    /// its canonical row and terminal view stay in SQL and the cold snapshot.
     pub runs: HashMap<Id, RunView>,
     /// The last record event that named each unfinished run. It is derived on
     /// replay and omitted from snapshots; a missing entry falls back to the
@@ -957,8 +1119,10 @@ pub struct State {
     /// run's pairs.
     #[serde(default)]
     pub vault_run_grants: HashSet<(Id, Id)>,
-    /// The Questions, by identifier. Decided and expired Questions stay so a
-    /// client can read what became of their Cards.
+    /// The pending or active-Run Questions, by identifier.
+    ///
+    /// A Question whose Run finished leaves this map at the end event; its
+    /// canonical row and historical view stay in SQL and the cold snapshot.
     pub questions: HashMap<Id, QuestionView>,
     /// Standing Work, by identifier. A finished one-time item stays until removal.
     pub standing_work: HashMap<Id, StandingWorkView>,
@@ -1430,21 +1594,6 @@ impl State {
         task_chain::may_derive(run, task, chain.as_ref())
     }
 
-    /// Evicts historical and large SQL-authoritative collections, keeping
-    /// resident Hot State identical to a cold open. A collection that grew
-    /// past the small resident budget releases its allocation too, so a burst
-    /// never pins peak heap memory for the rest of the Space's life.
-    pub fn evict_cold_history(&mut self) {
-        self.runs.retain(|_, run| run.status.is_active());
-        let active_runs = &self.runs;
-        self.run_usage
-            .retain(|run, _| active_runs.contains_key(run));
-        self.run_activity
-            .retain(|run, _| active_runs.contains_key(run));
-        self.questions
-            .retain(|_, question| question.pending() || active_runs.contains_key(&question.run));
-    }
-
     fn background(&self, chat: Id, thread: Option<Id>, viewer: Option<Id>) -> Vec<SubagentView> {
         let mut latest: HashMap<Id, &RunView> = HashMap::new();
         for run in self
@@ -1759,15 +1908,19 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::MessageAdded(data) => chats::apply_message_added(state, cold, event, data)?,
             EventData::RunQueued(data) => runs::apply_queued(state, cold, event, data)?,
             EventData::RunStarted(data) => runs::apply_started(state, cold, event, data)?,
-            EventData::RunContext(data) => runs::apply_context(state, event, data)?,
-            EventData::RunAccess(data) => runs::apply_access(state, event, data)?,
+            EventData::RunContext(data) => runs::apply_context(state, cold, event, data)?,
+            EventData::RunAccess(data) => runs::apply_access(state, cold, event, data)?,
             EventData::RunFinished(data) => runs::apply_finished(state, cold, event, data)?,
-            EventData::RunStep(data) => runs::apply_step(state, event, data)?,
-            EventData::ActionStarted(data) => runs::apply_action_started(state, event, data)?,
-            EventData::ActionFinished(data) => runs::apply_action_finished(state, event, data)?,
+            EventData::RunStep(data) => runs::apply_step(state, cold, event, data)?,
+            EventData::ActionStarted(data) => runs::apply_action_started(state, cold, event, data)?,
+            EventData::ActionFinished(data) => {
+                runs::apply_action_finished(state, cold, event, data)?
+            }
             EventData::RunReply(data) => runs::apply_reply(state, cold, event, data)?,
             EventData::RunSteered(data) => runs::apply_steered(state, cold, event, data)?,
-            EventData::SubagentAnswered(data) => runs::apply_subagent_answered(state, event, data)?,
+            EventData::SubagentAnswered(data) => {
+                runs::apply_subagent_answered(state, cold, event, data)?
+            }
             EventData::ApprovalRequested(data) => {
                 approvals::apply_requested(state, cold, event, data)?
             }
@@ -1796,12 +1949,12 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::PluginDisabled(data) => plugins::apply_disabled(state, data)?,
             EventData::MemoryAdded(data) => memory::apply_added(state, cold, event, data)?,
             EventData::MemoryRemoved(data) => memory::apply_removed(state, cold, event, data)?,
-            EventData::MemoryAnswered(data) => memory::apply_answered(state, event, data)?,
+            EventData::MemoryAnswered(data) => memory::apply_answered(state, cold, event, data)?,
             EventData::ChatCompacted(data) => chats::apply_compacted(state, cold, event, data)?,
             EventData::RunWaiting(data) => runs::apply_waiting(state, cold, event, data)?,
             EventData::RunResumed(data) => runs::apply_resumed(state, cold, event, data)?,
             EventData::ScreenControl(data) => runs::apply_screen_control(state, event, data)?,
-            EventData::RunPlanned(data) => runs::apply_planned(state, event, data)?,
+            EventData::RunPlanned(data) => runs::apply_planned(state, cold, event, data)?,
             EventData::VaultRequested(data) => vault::apply_requested(state, cold, event, data)?,
             EventData::VaultSaved(data) => vault::apply_saved(state, cold, event, data)?,
             EventData::VaultAnswered(data) => vault::apply_answered(state, cold, event, data)?,
@@ -1838,6 +1991,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
                 state.insert_run_activity(run, event.at);
             }
         }
+        settle_terminal_runs(state, cold);
         Ok(())
     })();
     if result.is_err() {

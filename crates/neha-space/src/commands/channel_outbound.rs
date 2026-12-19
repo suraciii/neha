@@ -1368,9 +1368,9 @@ fn channel_container_allowed(server: &SpaceServer, chat: Id) -> bool {
 
 /// Reads the Run and its reply from the projection.
 ///
-/// Hot state evicts a terminal Run with every Message and File after each
-/// commit, so the projection is the only source still holding them when the
-/// event is delivered.
+/// The reducer moves a terminal Run, its Questions, and the cold Message and
+/// File history out of Hot state, so the projection is the only source still
+/// holding them when the event is delivered.
 async fn finished_run(
     server: &SpaceServer,
     data: &RunFinished,

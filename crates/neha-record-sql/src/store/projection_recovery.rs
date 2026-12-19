@@ -5046,7 +5046,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     record.replay(&mut replayed).await.unwrap();
 
     let revived = &hydrated.runs[&run];
-    let expected = &replayed.runs[&run];
+    let expected = &replayed.run_record(run).unwrap();
     assert_eq!(revived.status, neha_record::state::RunStatus::Running);
     assert_eq!(revived.status, expected.status);
     assert_eq!(revived.steps.len(), 1);
@@ -5448,13 +5448,13 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
 }
 
 #[tokio::test]
-async fn sqlite_resumable_rebuild_checkpoints_and_resumes_across_batches_with_cold_eviction() {
+async fn sqlite_resumable_rebuild_checkpoints_and_resumes_across_batches_with_cold_snapshots() {
     let (directory, home, record, projected) = sqlite_fixture().await;
     let (chat, file, mut drafts) = file_corpus();
     let owner = Id::new();
     drafts.push(joined(owner, "BatchOwner"));
     // Exceed REBUILD_PAGE_SIZE (256) so rebuild runs across 2 batches and
-    // exercises preload + evict_cold_history() across batch boundaries.
+    // exercises preload and cold snapshots across batch boundaries.
     for i in 0..270 {
         let msg = Id::new();
         drafts.push(EventDraft::new(

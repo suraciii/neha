@@ -493,7 +493,11 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
         Some("active vault")
     );
 
-    assert_eq!(&state.runs[&run], &expected_run);
+    assert_eq!(state.terminal_run(run), Some(&expected_run));
+    assert!(
+        !state.runs.contains_key(&run),
+        "a finished Run leaves Hot state"
+    );
     assert_eq!(state.run_usage(run), usage);
     assert_eq!(
         state
@@ -3040,7 +3044,7 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         "a finished child that the parent has not read taints nothing"
     );
     assert_eq!(
-        state.runs[&child].result.as_deref(),
+        state.run_record(child).unwrap().result.as_deref(),
         Some("X is 42."),
         "RunFinished prunes replies but keeps the child result"
     );
@@ -3059,7 +3063,7 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         ))
         .unwrap();
     assert_eq!(
-        state.runs[&child].status,
+        state.run_record(child).unwrap().status,
         RunStatus::Succeeded,
         "a repeated end keeps the first end"
     );
@@ -3081,8 +3085,11 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
         ))
         .unwrap();
     assert!(state.unconsumed_deliveries(parent).is_empty());
-    assert!(state.runs[&child].delivered);
-    assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
+    assert!(state.run_record(child).unwrap().delivered);
+    assert_eq!(
+        state.run_record(child).unwrap().result.as_deref(),
+        Some("X is 42.")
+    );
     // The reply records the delivery it read, so the record rebuilds the
     // parent's taint even after the child leaves Hot on a restart.
     assert!(
@@ -3101,8 +3108,11 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
             9,
         ))
         .unwrap();
-    assert!(state.runs[&child].delivered);
-    assert_eq!(state.runs[&child].result.as_deref(), Some("X is 42."));
+    assert!(state.run_record(child).unwrap().delivered);
+    assert_eq!(
+        state.run_record(child).unwrap().result.as_deref(),
+        Some("X is 42.")
+    );
     assert!(state.unconsumed_deliveries(parent).is_empty());
 }
 
@@ -3938,9 +3948,9 @@ fn an_ended_run_without_a_taint_flag_fails_closed() {
             6,
         ))
         .unwrap();
-    assert_eq!(state.runs[&run].tainted, None);
+    assert_eq!(state.run_record(run).unwrap().tainted, None);
     assert!(
-        crate::state::taint::run_tainted_hot(&state, run),
+        crate::state::taint::run_tainted_hot_with_cold(&state, state.cold(), run),
         "an end that cannot prove itself clean reads as tainted"
     );
 }
@@ -4021,10 +4031,10 @@ fn the_external_level_is_recorded_and_a_missing_one_fails_closed() {
                 6,
             ))
             .unwrap();
-        assert_eq!(state.runs[&run].tainted, tainted);
-        assert_eq!(state.runs[&run].external_taint, external);
+        assert_eq!(state.run_record(run).unwrap().tainted, tainted);
+        assert_eq!(state.run_record(run).unwrap().external_taint, external);
         assert_eq!(
-            crate::state::taint::run_external_tainted_hot(&state, run),
+            crate::state::taint::run_external_tainted_hot_with_cold(&state, state.cold(), run),
             hot_external
         );
     }
@@ -4145,11 +4155,12 @@ fn a_parents_external_level_is_recorded_and_missing_external_ends_fail_closed() 
             .apply(&acted_event(EventKind::RunFinished, bot, owner, end, 6))
             .unwrap();
         assert_eq!(
-            crate::state::taint::parent_hot_taint(&state, parent).0,
+            crate::state::taint::parent_hot_taint_with_cold(&state, state.cold(), parent).0,
             expected_tainted
         );
         assert_eq!(
-            crate::state::taint::parent_hot_external_taint(&state, parent).0,
+            crate::state::taint::parent_hot_external_taint_with_cold(&state, state.cold(), parent)
+                .0,
             expected_external
         );
     }
@@ -4514,7 +4525,6 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
         Id::new(),
         21,
     );
-    state.evict_cold_history();
     assert!(
         state.run_handed_off_without_later_steer(run1),
         "a Handoff keeps the reply suppressed"
@@ -4539,7 +4549,6 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
         Id::new(),
         33,
     );
-    state.evict_cold_history();
     assert!(
         state.run_handed_off_without_later_steer(run2),
         "a steer before the Handoff keeps the reply suppressed"
@@ -4568,14 +4577,13 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
         41,
     );
     steer(&mut state, run3, Id::new(), vec![first], 42);
-    state.evict_cold_history();
     assert!(
         !state.run_handed_off_without_later_steer(run3),
         "a steer after the Handoff reopens the reply"
     );
     assert!(
         state.run_addressed_by_steer(run3),
-        "the addressed steer survives the eviction"
+        "the addressed steer stays resident"
     );
 
     // handoff -> steer -> handoff -> true. The later Handoff of a Run the
@@ -4642,7 +4650,6 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
         Id::new(),
         55,
     );
-    state.evict_cold_history();
     assert!(
         state.run_handed_off_without_later_steer(target_run4),
         "a later Handoff restores the suppression"
@@ -4731,30 +4738,26 @@ fn a_silent_run_stops_being_silent_when_a_steer_addresses_it_or_it_acts() {
             ))
             .unwrap();
     };
-    state.evict_cold_history();
     assert!(
         state.run_may_end_silently(run),
         "an unaddressed silent Run may end silently"
     );
 
     steer(&mut state, Id::new(), 2, Vec::new(), false);
-    state.evict_cold_history();
     assert!(
         state.run_may_end_silently(run),
         "an unaddressed steer keeps the permission"
     );
 
     steer(&mut state, Id::new(), 4, vec![bot], false);
-    state.evict_cold_history();
     assert!(
         !state.run_may_end_silently(run),
-        "a steer that names the Bot must be answered, even after the eviction"
+        "a steer that names the Bot must be answered"
     );
 
     // `@all` and a Reply are explicit addresses too.
     state.addressed_by_steer_runs.remove(&run);
     steer(&mut state, Id::new(), 6, Vec::new(), true);
-    state.evict_cold_history();
     assert!(
         !state.run_may_end_silently(run),
         "@all addresses every Bot in the Group"
@@ -4795,10 +4798,9 @@ fn a_silent_run_stops_being_silent_when_a_steer_addresses_it_or_it_acts() {
             10,
         ))
         .unwrap();
-    state.evict_cold_history();
     assert!(
         !state.run_may_end_silently(run),
-        "a Reply is an explicit address, even after the eviction"
+        "a Reply is an explicit address"
     );
 
     // A visible Action also removes the permission, whatever the steer says.
@@ -4885,4 +4887,169 @@ fn a_process_wake_names_its_thread_in_the_recorded_input() {
         ))
         .unwrap();
     assert_eq!(state.runs[&other].thread_id, None);
+}
+
+#[test]
+fn run_finished_moves_the_terminal_run_and_all_questions_to_the_cold_snapshot() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat) = (Id::new(), Id::new());
+    let run = Id::new();
+    let mut state = ReplayState::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    let bot = Author::Bot(bot_id);
+    let data = serde_json::json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot_id,
+        "command": Id::new(),
+        "message": Id::new(),
+    });
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(EventKind::RunStarted, bot, owner, data, 5))
+        .unwrap();
+    let mut seq = 6;
+    let ask = |state: &mut ReplayState, question: Id, seq: &mut i64| {
+        let message = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::MessageAdded,
+                bot,
+                owner,
+                serde_json::json!({
+                    "message": message,
+                    "chat": chat,
+                    "text": "Continue?",
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+                *seq,
+            ))
+            .unwrap();
+        *seq += 1;
+        state
+            .apply(&acted_event(
+                EventKind::QuestionRequested,
+                bot,
+                owner,
+                serde_json::json!({
+                    "question": question,
+                    "message": message,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot_id,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "question-call",
+                    "input": {"text": "Continue?"},
+                    "expires_at": null,
+                }),
+                *seq,
+            ))
+            .unwrap();
+        *seq += 1;
+    };
+    let decided = Id::new();
+    ask(&mut state, decided, &mut seq);
+    state
+        .apply(&acted_event(
+            EventKind::QuestionDecided,
+            Author::User(owner),
+            owner,
+            serde_json::json!({
+                "question": decided,
+                "run": run,
+                "user": owner,
+                "message": null,
+                "decision": {"kind": "skipped"},
+            }),
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    let expired = Id::new();
+    ask(&mut state, expired, &mut seq);
+    state
+        .apply(&acted_event(
+            EventKind::QuestionExpired,
+            bot,
+            owner,
+            serde_json::json!({"question": expired, "run": run}),
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    let pending = Id::new();
+    ask(&mut state, pending, &mut seq);
+    assert!(state.hot().questions.contains_key(&pending));
+    assert!(
+        state
+            .question(decided)
+            .is_some_and(|question| question.decision.is_some())
+    );
+    assert!(
+        state
+            .question(expired)
+            .is_some_and(|question| question.expired)
+    );
+    assert!(state.hot().runs.contains_key(&run));
+
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            bot,
+            owner,
+            serde_json::json!({"run": run, "status": "succeeded"}),
+            seq,
+        ))
+        .unwrap();
+
+    assert!(!state.hot().runs.contains_key(&run));
+    assert_eq!(
+        state.terminal_run(run).map(|run| run.status),
+        Some(RunStatus::Succeeded)
+    );
+    assert!(state.hot().questions.is_empty());
+    for question in [decided, expired, pending] {
+        assert!(!state.hot().questions.contains_key(&question));
+        assert!(state.cold().question_value(&question).is_some());
+    }
+    assert!(state.question(decided).unwrap().decision.is_some());
+    assert!(!state.question(decided).unwrap().closed);
+    assert!(state.question(expired).unwrap().expired);
+    assert!(!state.question(expired).unwrap().closed);
+    assert!(state.question(pending).unwrap().closed);
+    assert!(!state.question(pending).unwrap().pending());
+
+    // Hot state only ever holds active Runs and pending or active-Run Questions.
+    assert!(state.hot().runs.values().all(|run| run.status.is_active()));
+    assert!(
+        state
+            .hot()
+            .questions
+            .values()
+            .all(|question| question.pending() || state.hot().runs.contains_key(&question.run))
+    );
 }

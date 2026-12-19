@@ -5989,8 +5989,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .max()
         .unwrap_or(neha::seq::Seq::ZERO);
     let hot_deliveries = replayed
-        .runs
-        .values()
+        .all_runs()
         .filter(|run| {
             run.origin == neha::record::RunOrigin::SubagentDelivery
                 && run.bot == bot

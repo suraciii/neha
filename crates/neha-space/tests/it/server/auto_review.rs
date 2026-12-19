@@ -1552,8 +1552,7 @@ async fn wait_for_subagent(running: &Running, chat: Id) -> Id {
             .await
             .unwrap();
         if let Some(run) = replayed
-            .runs
-            .values()
+            .all_runs()
             .find(|run| run.chat == chat && run.subagent.is_some())
         {
             return run.id;
@@ -2018,8 +2017,7 @@ async fn a_waiting_delivery_reads_a_cold_child_from_the_record() {
         let mut replayed = neha_space::state::ReplayState::default();
         store.replay(&mut replayed).await.unwrap();
         let run = replayed
-            .runs
-            .get(&delivery)
+            .run_record(delivery)
             .expect("the waiting delivery Run is in the replay");
         assert!(
             matches!(
@@ -2048,9 +2046,11 @@ async fn a_waiting_delivery_reads_a_cold_child_from_the_record() {
             Some(tainted_child),
             "the evidence flag the cold lookup must read"
         );
-        // Only the evidence row leaves Hot; the scanned Run keeps its own row.
-        assert!(replayed.runs.remove(&child).is_some());
-        assert_eq!(replayed.runs[&delivery].tainted, None);
+        // The terminal child already left Hot into the cold snapshot; the
+        // scanned Run keeps its own row.
+        assert!(!replayed.runs.contains_key(&child));
+        assert!(replayed.terminal_run(child).is_some());
+        assert_eq!(replayed.run_record(delivery).unwrap().tainted, None);
         assert_eq!(
             neha_space::test_support::run_tainted(store, &replayed, delivery).await,
             tainted_child,

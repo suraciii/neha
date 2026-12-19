@@ -1431,7 +1431,6 @@ pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, 
         write_rebuild_batch(exec, &plan).await?;
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
-        state.evict_cold_history();
         applied_seq = next_applied;
     }
     if cursor != last {

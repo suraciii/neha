@@ -19,7 +19,7 @@ use neha::id::Id;
 use neha::time::Timestamp;
 use serde_json::Value;
 
-use crate::state::{ActionView, RunView};
+use crate::state::{ActionView, ColdAccess, ColdStore, RunView};
 use crate::store::read::SubagentQuery;
 use crate::store::{ProjectedStore, StoreReader};
 
@@ -521,21 +521,63 @@ pub fn run_external_tainted_hot(state: &crate::state::State, run: Id) -> bool {
     run_taint_hot_axis(state, run, Axis::External)
 }
 
+/// Returns whether one Run is tainted, reading a terminal Run that left Hot
+/// state from the cold snapshot.
+pub fn run_tainted_hot_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    run: Id,
+) -> bool {
+    run_taint_hot_axis_with_cold(state, cold, run, Axis::Tainted)
+}
+
+/// Returns whether one Run is external-tainted, reading a terminal Run that
+/// left Hot state from the cold snapshot.
+pub fn run_external_tainted_hot_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    run: Id,
+) -> bool {
+    run_taint_hot_axis_with_cold(state, cold, run, Axis::External)
+}
+
 /// Returns both taint levels when Hot state alone decides them, or `None` for
 /// either level still needing the record.
 pub fn run_taint_hot(state: &crate::state::State, run: Id) -> Option<RunTaint> {
-    let view = state.runs.get(&run)?;
-    let tainted = known_flag(state, view, Axis::Tainted)?;
-    let external = known_flag(state, view, Axis::External)?;
+    run_taint_hot_with_cold(state, &ColdStore::complete(), run)
+}
+
+/// Returns both taint levels when Hot state and the cold terminal snapshot
+/// alone decide them, or `None` for either level still needing the record.
+pub fn run_taint_hot_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    run: Id,
+) -> Option<RunTaint> {
+    let view = state
+        .runs
+        .get(&run)
+        .or_else(|| cold.terminal_run_value(&run))?;
+    let tainted = known_flag_with_cold(state, cold, view, Axis::Tainted)?;
+    let external = known_flag_with_cold(state, cold, view, Axis::External)?;
     Some(RunTaint { tainted, external })
 }
 
 fn run_taint_hot_axis(state: &crate::state::State, run: Id, axis: Axis) -> bool {
-    match state
+    run_taint_hot_axis_with_cold(state, &ColdStore::complete(), run, axis)
+}
+
+fn run_taint_hot_axis_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    run: Id,
+    axis: Axis,
+) -> bool {
+    let view = state
         .runs
         .get(&run)
-        .map(|view| scan_hot_taint_axis(state, view, axis))
-    {
+        .or_else(|| cold.terminal_run_value(&run));
+    match view.map(|view| scan_hot_taint_axis_with_cold(state, cold, view, axis)) {
         Some(TaintScan::Known(tainted)) => tainted,
         Some(TaintScan::Cold(_)) | None => true,
     }
@@ -569,7 +611,16 @@ pub fn known_run_taint(state: &crate::state::State, run: &RunView) -> Option<Run
 }
 
 fn known_flag(state: &crate::state::State, run: &RunView, axis: Axis) -> Option<bool> {
-    match scan_hot_taint_axis(state, run, axis) {
+    known_flag_with_cold(state, &ColdStore::complete(), run, axis)
+}
+
+fn known_flag_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    run: &RunView,
+    axis: Axis,
+) -> Option<bool> {
+    match scan_hot_taint_axis_with_cold(state, cold, run, axis) {
         TaintScan::Known(tainted) => Some(tainted),
         TaintScan::Cold(_) => None,
     }
@@ -577,7 +628,16 @@ fn known_flag(state: &crate::state::State, run: &RunView, axis: Axis) -> Option<
 
 /// Reads the recorded evidence for one Run at one taint level.
 fn scan_hot_taint_axis(state: &crate::state::State, run: &RunView, axis: Axis) -> TaintScan {
-    scan_hot_taint_inner(state, run, axis, true)
+    scan_hot_taint_axis_with_cold(state, &ColdStore::complete(), run, axis)
+}
+
+fn scan_hot_taint_axis_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    run: &RunView,
+    axis: Axis,
+) -> TaintScan {
+    scan_hot_taint_inner(state, cold, run, axis, true)
 }
 
 /// Evaluates whether a Subagent's parent Run is already tainted in Hot state,
@@ -593,11 +653,44 @@ pub fn parent_hot_external_taint(state: &crate::state::State, parent: Id) -> (bo
     parent_hot_axis(state, parent, Axis::External)
 }
 
+/// Evaluates whether a Subagent's parent Run is tainted, reading a terminal
+/// parent that left Hot state from the cold snapshot.
+pub fn parent_hot_taint_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    parent: Id,
+) -> (bool, Vec<Id>) {
+    parent_hot_axis_with_cold(state, cold, parent, Axis::Tainted)
+}
+
+/// Evaluates whether a Subagent's parent Run is external-tainted, reading a
+/// terminal parent that left Hot state from the cold snapshot.
+pub fn parent_hot_external_taint_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    parent: Id,
+) -> (bool, Vec<Id>) {
+    parent_hot_axis_with_cold(state, cold, parent, Axis::External)
+}
+
 fn parent_hot_axis(state: &crate::state::State, parent: Id, axis: Axis) -> (bool, Vec<Id>) {
-    let Some(view) = state.runs.get(&parent) else {
+    parent_hot_axis_with_cold(state, &ColdStore::complete(), parent, axis)
+}
+
+fn parent_hot_axis_with_cold<C: ColdAccess>(
+    state: &crate::state::State,
+    cold: &C,
+    parent: Id,
+    axis: Axis,
+) -> (bool, Vec<Id>) {
+    let Some(view) = state
+        .runs
+        .get(&parent)
+        .or_else(|| cold.terminal_run_value(&parent))
+    else {
         return (false, vec![parent]);
     };
-    match scan_hot_taint_inner(state, view, axis, false) {
+    match scan_hot_taint_inner(state, cold, view, axis, false) {
         TaintScan::Known(tainted) => (tainted, Vec::new()),
         TaintScan::Cold(cold) => {
             let cold = *cold;
@@ -611,8 +704,9 @@ fn parent_hot_axis(state: &crate::state::State, parent: Id, axis: Axis) -> (bool
 
 /// Reads the recorded evidence for one Run at one taint level, optionally
 /// inheriting the taint of a Subagent's parent Run.
-fn scan_hot_taint_inner(
+fn scan_hot_taint_inner<C: ColdAccess>(
     state: &crate::state::State,
+    cold_store: &C,
     run: &RunView,
     axis: Axis,
     follow_parent: bool,
@@ -649,21 +743,29 @@ fn scan_hot_taint_inner(
     // the child before it runs any tool of its own.
     if let Some(subagent) = run.subagent {
         if follow_parent && let Some(parent_id) = run.subagent_parent {
-            let (parent_tainted, parent_cold) = parent_hot_axis(state, parent_id, axis);
+            let (parent_tainted, parent_cold) =
+                parent_hot_axis_with_cold(state, cold_store, parent_id, axis);
             if parent_tainted {
                 tainted = true;
             }
             cold.flags.extend(parent_cold);
         }
         let mut hot = std::collections::HashMap::new();
-        for prior in state.runs.values().filter(|other| {
-            other.subagent == Some(subagent)
-                && other.chat == run.chat
-                && other.bot == run.bot
-                && other.acting == run.acting
-                && other.seq < run.seq
-                && (other.input.is_some() || other.result.is_some() || other.status.is_terminal())
-        }) {
+        for prior in state
+            .runs
+            .values()
+            .chain(cold_store.terminal_runs())
+            .filter(|other| {
+                other.subagent == Some(subagent)
+                    && other.chat == run.chat
+                    && other.bot == run.bot
+                    && other.acting == run.acting
+                    && other.seq < run.seq
+                    && (other.input.is_some()
+                        || other.result.is_some()
+                        || other.status.is_terminal())
+            })
+        {
             let flag = axis.recorded(prior);
             hot.insert(prior.id, flag);
             if flag != Some(false) {
@@ -743,7 +845,11 @@ fn scan_hot_taint_inner(
         // that child's durable flag is not clean. The reply keeps the child
         // ids, so the taint survives the child leaving Hot.
         for child in &reply.consumed_deliveries {
-            match state.runs.get(child) {
+            match state
+                .runs
+                .get(child)
+                .or_else(|| cold_store.terminal_run_value(child))
+            {
                 Some(view) if axis.recorded(view) != Some(false) => tainted = true,
                 Some(_) => {}
                 None => cold.flags.push(*child),

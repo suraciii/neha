@@ -275,8 +275,8 @@ pub async fn enqueue(
         }
     }
     // The anchor Message routes the Run into its Thread. Hot state keeps no
-    // Message history (a commit evicts it to keep the control state small), so
-    // the Thread is resolved from the record. The marker line carries it into
+    // Message history (the reducer writes it to the cold projection), so the
+    // Thread is resolved from the record. The marker line carries it into
     // the recorded input, which is how the replay after a restart routes the
     // same Run the same way without a new wire field.
     let anchor = match plane

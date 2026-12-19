@@ -1772,7 +1772,7 @@ fn an_old_denied_record_replays_to_its_failed_end() {
         ))
         .unwrap();
 
-    assert_eq!(state.runs[&run].status, RunStatus::Failed);
+    assert_eq!(state.run_record(run).unwrap().status, RunStatus::Failed);
     assert!(
         !state.wait_skips.contains_key(&run),
         "a failed end clears the interim skips"

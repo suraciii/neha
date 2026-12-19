@@ -3054,7 +3054,6 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
         })?;
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
-        state.evict_cold_history();
         applied_seq = next;
     }
     if cursor != last {
@@ -3173,7 +3172,6 @@ async fn catch_up_projections(
         marked_seq = cursor;
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
-        state.evict_cold_history();
         applied_seq = next;
     }
     if cursor != last {
@@ -4107,18 +4105,19 @@ mod preload_tests {
             .await
             .unwrap();
         assert_eq!(
-            batch.run_ids.get(&scope),
+            batch.cold.run_ids.get(&scope),
             Some(&BTreeSet::from([bot_run, foreign_run, chat_run]))
         );
         // Only the Bot's own active Runs may refuse the deletion. The
         // foreign Bot's active Run in its private Chat is removed with the
         // Chat but never guards it.
         assert_eq!(
-            batch.active_run_ids.get(&scope),
+            batch.cold.active_run_ids.get(&scope),
             Some(&BTreeSet::from([bot_run, chat_run]))
         );
         assert!(
             !batch
+                .cold
                 .active_run_ids
                 .get(&scope)
                 .is_some_and(|active| active.contains(&foreign_run))
@@ -4130,11 +4129,11 @@ mod preload_tests {
             .await
             .unwrap();
         assert_eq!(
-            batch.run_ids.get(&chat_scope),
+            batch.cold.run_ids.get(&chat_scope),
             Some(&BTreeSet::from([foreign_run]))
         );
         // A Chat scope feeds no activity guard.
-        assert!(!batch.active_run_ids.contains_key(&chat_scope));
+        assert!(!batch.cold.active_run_ids.contains_key(&chat_scope));
 
         let empty_scope = RunScope::Bot {
             bot: Id::new(),
@@ -4144,9 +4143,9 @@ mod preload_tests {
             .preload(run_request(5, vec![empty_scope.clone()]))
             .await
             .unwrap();
-        assert_eq!(batch.run_ids.get(&empty_scope), Some(&BTreeSet::new()));
+        assert_eq!(batch.cold.run_ids.get(&empty_scope), Some(&BTreeSet::new()));
         assert_eq!(
-            batch.active_run_ids.get(&empty_scope),
+            batch.cold.active_run_ids.get(&empty_scope),
             Some(&BTreeSet::new())
         );
     }
@@ -4178,8 +4177,11 @@ mod preload_tests {
             .preload(run_request(9, vec![scope.clone()]))
             .await
             .unwrap();
-        assert_eq!(batch.run_ids.get(&scope), Some(&BTreeSet::from([target])));
-        assert!(!batch.active_run_ids.contains_key(&scope));
+        assert_eq!(
+            batch.cold.run_ids.get(&scope),
+            Some(&BTreeSet::from([target]))
+        );
+        assert!(!batch.cold.active_run_ids.contains_key(&scope));
     }
 
     #[tokio::test]

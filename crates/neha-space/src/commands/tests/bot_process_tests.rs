@@ -744,6 +744,7 @@ mod standing_work {
                 standing_work_concurrent: concurrent,
                 ..LimitsConfig::default()
             });
+            let initial_state = state.read().unwrap().clone();
             let ops = StandingOps {
                 store: &store,
                 state: &state,
@@ -781,10 +782,19 @@ mod standing_work {
                     .await
                     .unwrap();
             }
-            let state = state.read().unwrap();
-            let active: Vec<_> = state
-                .runs
-                .values()
+            let appended = store
+                .reader()
+                .events_from(Seq::ZERO, 10_000)
+                .await
+                .unwrap()
+                .events;
+            let mut replayed =
+                crate::state::ReplayState::from_snapshot(initial_state, ColdSnapshot::default());
+            for event in &appended {
+                replayed.apply(event).unwrap();
+            }
+            let active: Vec<_> = replayed
+                .all_runs()
                 .filter(|run| run.standing_work == Some(work.work))
                 .collect();
             assert_eq!(active.len(), 3);

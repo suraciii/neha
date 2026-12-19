@@ -603,6 +603,7 @@ where
         cold.retain_tasks(|_, task| task.group != data.board);
         cold.retain_approvals(|_, approval| approval.chat != data.board);
         state.retain_questions(|_, question| question.chat != data.board);
+        cold.retain_questions(|_, question| question.chat != data.board);
         cold.retain_vault_requests(|_, request| request.chat != data.board);
         cold.retain_compactions(|(chat, _, _), _| *chat != data.board);
     }

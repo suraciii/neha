@@ -18,8 +18,10 @@ where
     S: StateAccess,
     C: ColdAccess,
 {
-    let run = required(
-        state.run(&data.run),
+    let run = required_run(
+        state,
+        cold,
+        data.run,
         "a Question must belong to an existing run",
     )?;
     if !waits::can_enter_request_status(run.status) {
@@ -33,7 +35,7 @@ where
     {
         return Err("a Question is written by its run's Bot".to_owned());
     }
-    if present(state.question(&data.question))? {
+    if present(state.question(&data.question))? || present(cold.question(&data.question))? {
         return Err("a Question is recorded once".to_owned());
     }
     let input = serde_json::to_value(&data.input)
@@ -53,8 +55,10 @@ where
     {
         return Err("a Question's Message must carry its Card".to_owned());
     }
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "a Question must belong to an existing run",
     )?;
     waits::transition(run, WaitTransition::EnterQuestion(data.question))?;
@@ -95,11 +99,12 @@ where
     S: StateAccess,
     C: ColdAccess,
 {
-    let question = required(
-        state.question(&data.question),
+    let question = required_question(
+        state,
+        cold,
+        data.question,
         "a decided Question must have been requested",
-    )?
-    .clone();
+    )?;
     if !question.pending() {
         return Err("a Question is decided once".to_owned());
     }
@@ -149,8 +154,10 @@ where
             answer_app_context = Some((answer_id, answer.seq, answer.app_context.clone()));
         }
     }
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "a decided Question must belong to a run",
     )?;
     waits::transition(run, WaitTransition::DecideQuestion(data.question))?;
@@ -179,11 +186,12 @@ where
     S: StateAccess,
     C: ColdAccess,
 {
-    let question = required(
-        state.question(&data.question),
+    let question = required_question(
+        state,
+        cold,
+        data.question,
         "an expired Question must have been requested",
-    )?
-    .clone();
+    )?;
     if !question.pending() {
         return Err("a Question expires only while it is pending".to_owned());
     }
@@ -195,8 +203,10 @@ where
     {
         return Err("a Question expires as its run's Bot".to_owned());
     }
-    let run = required(
-        state.run_mut(&data.run),
+    let run = run_mut_at(
+        state,
+        cold,
+        data.run,
         "an expired Question must belong to a run",
     )?;
     waits::transition(run, WaitTransition::ExpireQuestion(data.question))?;

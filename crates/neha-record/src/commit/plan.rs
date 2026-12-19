@@ -25,8 +25,8 @@ use crate::state::{
 };
 use crate::store::preload::PreloadBatch;
 
-/// Compact routing facts for a Run whose terminal state may be evicted from
-/// Hot `State::runs` right before live WebSocket fanout runs.
+/// Compact routing facts for a Run whose terminal state may leave Hot
+/// `State::runs` in the commit before live WebSocket fanout runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRoutingMeta {
     pub chat: Id,
@@ -73,9 +73,9 @@ pub struct PageRoutingMeta {
     pub read_only: bool,
 }
 
-/// Pre-eviction routing facts captured while building one [`CommitPlan`] so
-/// live fanout and WebSocket visibility still route events whose Run, Task,
-/// Page, or Card left Hot state on commit.
+/// Routing facts captured while building one [`CommitPlan`] so live fanout and
+/// WebSocket visibility still route events whose Run, Task, Page, or Card
+/// leaves Hot state in the commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommitRoutingMeta {
     pub runs: HashMap<Id, RunRoutingMeta>,
@@ -117,7 +117,6 @@ pub struct CommitPlan {
 
 struct PlanProjectionBase<'a> {
     state: &'a State,
-    preload: Option<&'a PreloadBatch>,
 }
 
 impl ProjectionBase for PlanProjectionBase<'_> {
@@ -126,10 +125,7 @@ impl ProjectionBase for PlanProjectionBase<'_> {
     }
 
     fn run(&self, id: &Id) -> Option<&RunView> {
-        self.state
-            .runs
-            .get(id)
-            .or_else(|| self.preload.and_then(|batch| batch.runs.get(id)))
+        self.state.runs.get(id)
     }
 
     fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
@@ -353,12 +349,6 @@ impl CommitPlan {
             });
         }
         let mut overlay = OverlayState::new(base, read_set);
-        if let Some(batch) = preloaded.as_ref() {
-            overlay.use_preloaded_runs(&batch.runs);
-            overlay.use_preloaded_questions(&batch.questions);
-            overlay.use_preloaded_run_ids(&batch.run_ids);
-            overlay.use_preloaded_active_run_ids(&batch.active_run_ids);
-        }
         let read_set = preloaded
             .as_ref()
             .map(|batch| batch.read_set.clone())
@@ -409,23 +399,14 @@ impl CommitPlan {
         let state_delta = overlay.into_delta();
         let cold_base = cold.base_arc();
         let cold_delta = cold.into_delta();
-        let routing_meta = capture_routing_meta(
-            base,
-            preloaded.as_ref(),
-            Some(&cold_base),
-            &state_delta,
-            &cold_delta,
-            &events,
-        );
+        let routing_meta =
+            capture_routing_meta(base, &cold_base, &state_delta, &cold_delta, &events);
         let run_scopes = crate::projection::run_scopes(&base.chats, &events).map_err(|error| {
             CommitPlanError::Projection {
                 message: error.to_string(),
             }
         })?;
-        let projection_base = PlanProjectionBase {
-            state: base,
-            preload: preloaded.as_ref(),
-        };
+        let projection_base = PlanProjectionBase { state: base };
         let mut projection_mutations = ProjectionPlanner::mutations(
             &projection_base,
             &state_delta,
@@ -540,8 +521,7 @@ impl CommitPlan {
 
 fn capture_routing_meta(
     base: &State,
-    preload: Option<&PreloadBatch>,
-    cold_base: Option<&ColdSnapshot>,
+    cold_base: &ColdSnapshot,
     delta: &StateDelta,
     cold_delta: &ColdDelta,
     events: &[Event],
@@ -553,7 +533,8 @@ fn capture_routing_meta(
         computer: run.computer,
         thread_id: run.thread_id.or_else(|| {
             cold_base
-                .and_then(|cold| cold.messages.get_first(run.message, run.chat))
+                .messages
+                .get_first(run.message, run.chat)
                 .and_then(|message| message.thread_id)
         }),
         subagent_title: run.subagent_title.clone(),
@@ -568,10 +549,13 @@ fn capture_routing_meta(
                 if let Some(run) = base
                     .runs
                     .get(id)
-                    .or_else(|| preload.and_then(|batch| batch.runs.get(id)))
+                    .or_else(|| cold_base.terminal_runs.get(id))
                 {
                     meta.runs.insert(*id, run_meta(run));
                 }
+            }
+            Change::Evict(touch) => {
+                meta.runs.insert(*id, run_meta(&touch.value));
             }
         }
     }
@@ -587,8 +571,8 @@ fn capture_routing_meta(
                     },
                 );
             }
-            Change::Delete { .. } => {
-                if let Some(approval) = cold_base.and_then(|cold| cold.approvals.get(id)) {
+            Change::Delete { .. } | Change::Evict(_) => {
+                if let Some(approval) = cold_base.approvals.get(id) {
                     meta.approvals.insert(
                         *id,
                         ApprovalRoutingMeta {
@@ -616,7 +600,7 @@ fn capture_routing_meta(
                 if let Some(question) = base
                     .questions
                     .get(id)
-                    .or_else(|| preload.and_then(|batch| batch.questions.get(id)))
+                    .or_else(|| cold_base.questions.get(id))
                 {
                     meta.questions.insert(
                         *id,
@@ -626,6 +610,15 @@ fn capture_routing_meta(
                         },
                     );
                 }
+            }
+            Change::Evict(touch) => {
+                meta.questions.insert(
+                    *id,
+                    QuestionRoutingMeta {
+                        chat: touch.value.chat,
+                        acting: touch.value.acting,
+                    },
+                );
             }
         }
     }
@@ -640,8 +633,8 @@ fn capture_routing_meta(
                     },
                 );
             }
-            Change::Delete { .. } => {
-                if let Some(request) = cold_base.and_then(|cold| cold.vault_requests.get(id)) {
+            Change::Delete { .. } | Change::Evict(_) => {
+                if let Some(request) = cold_base.vault_requests.get(id) {
                     meta.vault_requests.insert(
                         *id,
                         VaultRequestRoutingMeta {
@@ -663,8 +656,8 @@ fn capture_routing_meta(
                     },
                 );
             }
-            Change::Delete { .. } => {
-                if let Some(task) = cold_base.and_then(|cold| cold.tasks.get(id)) {
+            Change::Delete { .. } | Change::Evict(_) => {
+                if let Some(task) = cold_base.tasks.get(id) {
                     meta.tasks
                         .insert(*id, TaskRoutingMeta { group: task.group });
                 }
@@ -684,8 +677,8 @@ fn capture_routing_meta(
                     },
                 );
             }
-            Change::Delete { .. } => {
-                if let Some(acl) = cold_base.and_then(|cold| cold.page_acls.get(id)) {
+            Change::Delete { .. } | Change::Evict(_) => {
+                if let Some(acl) = cold_base.page_acls.get(id) {
                     meta.pages.insert(
                         *id,
                         PageRoutingMeta {
@@ -715,8 +708,8 @@ fn capture_routing_meta(
                     },
                 );
             }
-            Change::Delete { .. } => {
-                if let Some(acl) = cold_base.and_then(|cold| cold.page_acls.get(id)) {
+            Change::Delete { .. } | Change::Evict(_) => {
+                if let Some(acl) = cold_base.page_acls.get(id) {
                     meta.pages.insert(
                         *id,
                         PageRoutingMeta {
@@ -740,7 +733,7 @@ fn capture_routing_meta(
             && let Some(run) = base
                 .runs
                 .get(&run_id)
-                .or_else(|| preload.and_then(|batch| batch.runs.get(&run_id)))
+                .or_else(|| cold_base.terminal_runs.get(&run_id))
         {
             meta.runs.insert(run_id, run_meta(run));
         }
@@ -750,7 +743,7 @@ fn capture_routing_meta(
             .and_then(serde_json::Value::as_str)
             .and_then(|value| value.parse::<Id>().ok())
             && !meta.approvals.contains_key(&approval_id)
-            && let Some(approval) = cold_base.and_then(|cold| cold.approvals.get(&approval_id))
+            && let Some(approval) = cold_base.approvals.get(&approval_id)
         {
             meta.approvals.insert(
                 approval_id,
@@ -767,7 +760,7 @@ fn capture_routing_meta(
             .and_then(serde_json::Value::as_str)
             .and_then(|value| value.parse::<Id>().ok())
             && !meta.vault_requests.contains_key(&request_id)
-            && let Some(request) = cold_base.and_then(|cold| cold.vault_requests.get(&request_id))
+            && let Some(request) = cold_base.vault_requests.get(&request_id)
         {
             meta.vault_requests.insert(
                 request_id,
@@ -783,7 +776,7 @@ fn capture_routing_meta(
             .and_then(serde_json::Value::as_str)
             .and_then(|value| value.parse::<Id>().ok())
             && !meta.tasks.contains_key(&task_id)
-            && let Some(task) = cold_base.and_then(|cold| cold.tasks.get(&task_id))
+            && let Some(task) = cold_base.tasks.get(&task_id)
         {
             meta.tasks
                 .insert(task_id, TaskRoutingMeta { group: task.group });
@@ -794,7 +787,7 @@ fn capture_routing_meta(
             .and_then(serde_json::Value::as_str)
             .and_then(|value| value.parse::<Id>().ok())
             && !meta.pages.contains_key(&page_id)
-            && let Some(acl) = cold_base.and_then(|cold| cold.page_acls.get(&page_id))
+            && let Some(acl) = cold_base.page_acls.get(&page_id)
         {
             meta.pages.insert(
                 page_id,
@@ -1365,6 +1358,19 @@ mod tests {
         }
     }
 
+    /// Replays setup events and restores terminal Runs into Hot state,
+    /// modeling a snapshot written before the reducer evicted them.
+    fn apply_all_legacy_terminal_runs(base: &mut State, events: &[Event]) {
+        let mut replay = crate::state::ReplayState::default();
+        for event in events {
+            replay.apply(event).unwrap();
+        }
+        *base = replay.hot().clone();
+        for run in replay.cold().terminal_runs_iter() {
+            base.runs.insert(run.id, run.clone());
+        }
+    }
+
     #[test]
     fn a_stale_preload_batch_is_refused_before_the_reducer_runs() {
         let base = State::default();
@@ -1704,7 +1710,7 @@ mod tests {
         let (chat, other_chat) = (Id::new(), Id::new());
         let (removed_run, kept_run) = (Id::new(), Id::new());
         let mut base = State::default();
-        apply_all(
+        apply_all_legacy_terminal_runs(
             &mut base,
             &[
                 joined_with_role(owner, 1, true),
@@ -1814,7 +1820,7 @@ mod tests {
         let (chat, other_chat) = (Id::new(), Id::new());
         let (removed_run, kept_run) = (Id::new(), Id::new());
         let mut base = State::default();
-        apply_all(
+        apply_all_legacy_terminal_runs(
             &mut base,
             &[
                 joined_with_role(owner, 1, true),
@@ -2158,7 +2164,7 @@ mod tests {
         let (first_chat, second_chat) = (Id::new(), Id::new());
         let (first_run, second_run) = (Id::new(), Id::new());
         let mut base = State::default();
-        apply_all(
+        apply_all_legacy_terminal_runs(
             &mut base,
             &[
                 joined_with_role(owner, 1, true),
@@ -2284,7 +2290,7 @@ mod tests {
         let chat = Id::new();
         let run = Id::new();
         let mut base = State::default();
-        apply_all(
+        apply_all_legacy_terminal_runs(
             &mut base,
             &[
                 joined_with_role(owner, 1, true),
@@ -2613,5 +2619,265 @@ mod tests {
         assert!(!applied.runs.contains_key(&run));
         assert!(!applied.bots.contains_key(&bot));
         assert_run_usage_cleared(&applied, run);
+    }
+    #[test]
+    fn run_finished_evicts_run_and_questions_without_a_sql_run_delete() {
+        let owner = Id::new();
+        let (computer, home, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (run, question, card) = (Id::new(), Id::new(), Id::new());
+        let mut replay = crate::state::ReplayState::default();
+        for event in [
+            joined_with_role(owner, 1, true),
+            computer_created(owner, computer, 2),
+            bot_created(owner, bot, computer, home, 3),
+            chat_created(owner, chat, owner, bot, 4),
+            run_queued(bot, owner, chat, run, 5),
+            run_started(bot, owner, chat, run, 6),
+        ] {
+            replay.apply(&event).unwrap();
+        }
+        let added = acted_event(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            owner,
+            7,
+            serde_json::json!({
+                "message": card,
+                "chat": chat,
+                "text": "Continue?",
+                "run": run,
+                "card": {
+                    "kind": "question",
+                    "question": question,
+                    "input": {"text": "Continue?"},
+                },
+            }),
+        );
+        replay.apply(&added).unwrap();
+        let asked = acted_event(
+            EventKind::QuestionRequested,
+            Author::Bot(bot),
+            owner,
+            8,
+            serde_json::json!({
+                "question": question,
+                "message": card,
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": 0,
+                "call": "question-call",
+                "input": {"text": "Continue?"},
+                "expires_at": null,
+            }),
+        );
+        replay.apply(&asked).unwrap();
+        assert!(replay.hot().questions.contains_key(&question));
+
+        let expected = at(8);
+        let wakeup = WakeupState::from_state(replay.hot(), replay.cold()).unwrap();
+        let finished = run_finished(bot, owner, run, 9);
+        let plan = CommitPlan::build_with_snapshot(
+            replay.hot(),
+            expected,
+            vec![finished.clone()],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+            Some(replay.cold_snapshot()),
+        )
+        .unwrap();
+        let mutations = plan.projection_mutations();
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::RunUpsert(row)
+                if row.run_id == run.to_string() && row.status == "succeeded"
+        )));
+        assert!(!mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::RunDelete { run_id, .. } if *run_id == run
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::ActiveRunDelete(id) if *id == run
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::QuestionUpsert(row)
+                if row.question_id == question.to_string() && row.closed == 1
+        )));
+        let routing = plan
+            .routing_meta()
+            .expect("routing meta for evicted entities");
+        assert_eq!(routing.runs[&run].chat, chat);
+        assert_eq!(routing.runs[&run].acting, owner);
+        assert_eq!(routing.questions[&question].chat, chat);
+        assert_eq!(routing.questions[&question].acting, owner);
+
+        let mut cold = replay.cold_snapshot();
+        plan.cold_delta().apply_to(&mut cold);
+        assert!(cold.terminal_runs.contains_key(&run));
+        assert!(
+            cold.questions
+                .get(&question)
+                .is_some_and(|question| question.closed)
+        );
+        let mut hot = replay.hot().clone();
+        let mut plan_wakeup = wakeup;
+        plan.apply(expected, &mut hot, &mut plan_wakeup).unwrap();
+        assert!(!hot.runs.contains_key(&run));
+        assert!(!hot.questions.contains_key(&question));
+        assert!(!hot.run_activity.contains_key(&run));
+        assert_run_usage_cleared(&hot, run);
+
+        let mut direct = replay;
+        direct.apply(&finished).unwrap();
+        assert_eq!(direct.hot(), &hot);
+        assert_eq!(
+            direct.cold().terminal_run_value(&run),
+            cold.terminal_runs.get(&run)
+        );
+        assert_eq!(
+            direct.cold().question_value(&question),
+            cold.questions.get(&question)
+        );
+    }
+    #[test]
+    fn run_finished_skips_unchanged_decided_question_upsert() {
+        let owner = Id::new();
+        let (computer, home, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (run, decided, pending) = (Id::new(), Id::new(), Id::new());
+        let (decided_card, pending_card) = (Id::new(), Id::new());
+        let mut replay = crate::state::ReplayState::default();
+        for event in [
+            joined_with_role(owner, 1, true),
+            computer_created(owner, computer, 2),
+            bot_created(owner, bot, computer, home, 3),
+            chat_created(owner, chat, owner, bot, 4),
+            run_queued(bot, owner, chat, run, 5),
+            run_started(bot, owner, chat, run, 6),
+        ] {
+            replay.apply(&event).unwrap();
+        }
+        let ask = |question: Id, card: Id, step: u32, seq: i64| {
+            vec![
+                acted_event(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    owner,
+                    seq,
+                    serde_json::json!({
+                        "message": card,
+                        "chat": chat,
+                        "text": "Continue?",
+                        "run": run,
+                        "card": {
+                            "kind": "question",
+                            "question": question,
+                            "input": {"text": "Continue?"},
+                        },
+                    }),
+                ),
+                acted_event(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    owner,
+                    seq + 1,
+                    serde_json::json!({
+                        "question": question,
+                        "message": card,
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": step,
+                        "index": 0,
+                        "call": format!("call-{step}"),
+                        "input": {"text": "Continue?"},
+                        "expires_at": null,
+                    }),
+                ),
+            ]
+        };
+        for event in ask(decided, decided_card, 1, 7) {
+            replay.apply(&event).unwrap();
+        }
+        replay
+            .apply(&acted_event(
+                EventKind::QuestionDecided,
+                Author::User(owner),
+                owner,
+                9,
+                serde_json::json!({
+                    "question": decided,
+                    "run": run,
+                    "user": owner,
+                    "message": null,
+                    "decision": {"kind": "skipped"},
+                }),
+            ))
+            .unwrap();
+        for event in ask(pending, pending_card, 2, 10) {
+            replay.apply(&event).unwrap();
+        }
+        assert!(replay.hot().questions.contains_key(&decided));
+        assert!(replay.hot().questions.contains_key(&pending));
+
+        let expected = at(11);
+        let wakeup = WakeupState::from_state(replay.hot(), replay.cold()).unwrap();
+        let finished = run_finished(bot, owner, run, 12);
+        let plan = CommitPlan::build_with_snapshot(
+            replay.hot(),
+            expected,
+            vec![finished],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+            Some(replay.cold_snapshot()),
+        )
+        .unwrap();
+        let mutations = plan.projection_mutations();
+        assert!(
+            !mutations.iter().any(|mutation| matches!(
+                mutation,
+                ProjectionMutation::QuestionUpsert(row)
+                    if row.question_id == decided.to_string()
+            )),
+            "an unchanged decided Question must not be rewritten by RunFinished"
+        );
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::QuestionUpsert(row)
+                if row.question_id == pending.to_string() && row.closed == 1
+        )));
+        assert!(!mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::QuestionDelete(id) if *id == decided || *id == pending
+        )));
+        assert!(
+            plan.state_delta()
+                .questions
+                .changes
+                .iter()
+                .any(|(id, change)| *id == decided && matches!(change, Change::Evict(_)))
+        );
+        assert!(
+            plan.cold_delta()
+                .questions
+                .changes
+                .iter()
+                .any(|(id, change)| *id == decided && matches!(change, Change::Upsert(_)))
+        );
+        let mut cold = replay.cold_snapshot();
+        plan.cold_delta().apply_to(&mut cold);
+        assert_eq!(
+            cold.questions.get(&decided),
+            replay.hot().questions.get(&decided)
+        );
+        assert!(
+            cold.questions
+                .get(&pending)
+                .is_some_and(|question| question.closed)
+        );
     }
 }
