@@ -12,7 +12,8 @@
 use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashSet;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use neha::id::Id;
@@ -43,8 +44,9 @@ static CONTROL_POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static HEARTBEAT_POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static SPACE_SEMAPHORES: LazyLock<Mutex<HashMap<Id, Arc<tokio::sync::Semaphore>>>> =
+static SPACE_SEMAPHORES: LazyLock<Mutex<HashMap<Id, Weak<tokio::sync::Semaphore>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static CONFIGURED_POOL_MAX_CONNECTIONS: AtomicU32 = AtomicU32::new(0);
 
 /// How long a runtime business query waits for a connection.
 const RUNTIME_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -63,17 +65,26 @@ const RUNTIME_MAX_LIFETIME: Duration = Duration::from_secs(600);
 /// pooling, which rejects the `options` startup parameter.
 pub(crate) const SPACE_STATEMENT_TIMEOUT_MS: u32 = 30_000;
 
+fn space_semaphore_permits() -> usize {
+    let configured = CONFIGURED_POOL_MAX_CONNECTIONS.load(Ordering::Relaxed);
+    let max_connections = if configured > 0 {
+        configured
+    } else {
+        pool_max_connections()
+    };
+    max_connections.saturating_sub(2).max(1) as usize
+}
+
 /// Returns the process-wide fairness permit for one Space id.
 pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
     let mut semaphores = SPACE_SEMAPHORES.lock().expect("Space semaphore registry");
-    semaphores
-        .entry(space_id)
-        .or_insert_with(|| {
-            Arc::new(tokio::sync::Semaphore::new(
-                pool_max_connections().saturating_sub(2).max(1) as usize,
-            ))
-        })
-        .clone()
+    if let Some(existing) = semaphores.get(&space_id).and_then(Weak::upgrade) {
+        return existing;
+    }
+    semaphores.retain(|_, weak| weak.strong_count() > 0);
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(space_semaphore_permits()));
+    semaphores.insert(space_id, Arc::downgrade(&semaphore));
+    semaphore
 }
 
 /// The default number of connections in a PostgreSQL pool.
@@ -147,13 +158,7 @@ pub async fn shared_pool(url: &str) -> Result<Arc<PgPool>, PgError> {
     }
     let max_connections = max_connections_from_env()?;
     let statement_cache_capacity = statement_cache_from_env()?;
-    let options = url
-        .parse::<PgConnectOptions>()?
-        .statement_cache_capacity(statement_cache_capacity);
-    let pool =
-        Arc::new(build_runtime_pool(options, max_connections, RUNTIME_ACQUIRE_TIMEOUT).await?);
-    let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
-    Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
+    shared_pool_with(url, max_connections, statement_cache_capacity).await
 }
 
 async fn shared_pool_with(
@@ -170,7 +175,14 @@ async fn shared_pool_with(
     let pool =
         Arc::new(build_runtime_pool(options, max_connections, RUNTIME_ACQUIRE_TIMEOUT).await?);
     let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
-    Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
+    let pool = match pools.entry(url.to_owned()) {
+        std::collections::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            CONFIGURED_POOL_MAX_CONNECTIONS.store(max_connections, Ordering::Relaxed);
+            Arc::clone(entry.insert(pool))
+        }
+    };
+    Ok(pool)
 }
 
 /// Returns the process-wide business and control pools for a URL.
@@ -582,8 +594,37 @@ mod tests {
         verify_runtime_role,
     };
 
+    static TEST_CONFIG_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
+    struct ConfiguredPoolMaxGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl ConfiguredPoolMaxGuard {
+        fn lock() -> Self {
+            let lock = TEST_CONFIG_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            super::CONFIGURED_POOL_MAX_CONNECTIONS.store(0, std::sync::atomic::Ordering::Relaxed);
+            Self { _lock: lock }
+        }
+
+        fn set(&self, max_connections: u32) {
+            super::CONFIGURED_POOL_MAX_CONNECTIONS
+                .store(max_connections, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for ConfiguredPoolMaxGuard {
+        fn drop(&mut self) {
+            super::CONFIGURED_POOL_MAX_CONNECTIONS.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     #[test]
     fn space_semaphores_reuse_one_fairness_registry_per_space() {
+        let _guard = ConfiguredPoolMaxGuard::lock();
         let space = neha::id::Id::new();
         let first = super::space_semaphore(space);
         let second = super::space_semaphore(space);
@@ -594,6 +635,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn space_semaphores_evict_dropped_entries_on_miss() {
+        let _guard = ConfiguredPoolMaxGuard::lock();
+        let ephemeral = neha::id::Id::new();
+        let semaphore = super::space_semaphore(ephemeral);
+        assert!(
+            super::SPACE_SEMAPHORES
+                .lock()
+                .unwrap()
+                .contains_key(&ephemeral)
+        );
+        drop(semaphore);
+
+        let active = neha::id::Id::new();
+        let _active_semaphore = super::space_semaphore(active);
+        let registry = super::SPACE_SEMAPHORES.lock().unwrap();
+        assert!(
+            !registry.contains_key(&ephemeral),
+            "dropped Space semaphores must be evicted from SPACE_SEMAPHORES"
+        );
+        assert!(registry.contains_key(&active));
+    }
+
+    #[test]
+    fn space_semaphores_sync_with_configured_pool_max_connections() {
+        let guard = ConfiguredPoolMaxGuard::lock();
+        guard.set(20);
+        let space = neha::id::Id::new();
+        let semaphore = super::space_semaphore(space);
+        assert_eq!(semaphore.available_permits(), 18);
+
+        guard.set(2);
+        let minimum = super::space_semaphore(neha::id::Id::new());
+        assert_eq!(minimum.available_permits(), 1);
+    }
+
     #[tokio::test]
     async fn runtime_pool_construction_refuses_less_than_two_connections() {
         let err = super::shared_pool_with("postgres://127.0.0.1:1/unused", 1, 0)
@@ -602,6 +679,11 @@ mod tests {
         assert!(
             matches!(&err, super::PgError::Config(message) if message.contains("at least 2")),
             "{err}"
+        );
+        assert_ne!(
+            super::CONFIGURED_POOL_MAX_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "rejected pool sizes must never overwrite CONFIGURED_POOL_MAX_CONNECTIONS"
         );
         let options = "postgres://127.0.0.1:1/unused"
             .parse::<PgConnectOptions>()

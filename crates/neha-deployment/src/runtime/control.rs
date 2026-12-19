@@ -28,7 +28,7 @@ static MEMBER_PROVISION_PAUSES: std::sync::Mutex<
     Option<std::collections::HashMap<Id, ControlPause>>,
 > = std::sync::Mutex::new(None);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub(super) fn pause_member_provision_for_test(space_id: Id) -> ControlPause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),

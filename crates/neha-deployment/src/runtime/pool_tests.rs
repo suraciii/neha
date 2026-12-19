@@ -32,6 +32,7 @@ use neha_host::store::HostStore;
 const MOCK_SECRET: &str = "pool-test-secret";
 
 /// One request a mock Pod or Gateway received.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 #[derive(Clone, Debug)]
 struct Captured {
     path: String,
@@ -69,6 +70,7 @@ impl MockInternal {
         Self::start_with(responder, false).await
     }
 
+    #[cfg(feature = "postgres")]
     async fn start_blocked(
         responder: impl Fn(&str, Option<&str>) -> StatusCode + Send + Sync + 'static,
     ) -> Self {
@@ -98,6 +100,7 @@ impl MockInternal {
         Self { base, state, task }
     }
 
+    #[cfg(feature = "postgres")]
     fn authority(&self) -> String {
         self.base.strip_prefix("http://").unwrap().to_owned()
     }

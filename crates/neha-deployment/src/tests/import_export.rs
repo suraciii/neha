@@ -175,6 +175,7 @@ async fn source_archive_with_group_message(text: &str) -> (Vec<u8>, Id, Id) {
 
 /// One source archive carrying both a content File blob and an installed
 /// Plugin archive.
+#[cfg(feature = "postgres")]
 struct PortableBlobArchive {
     archive: Vec<u8>,
     file_id: Id,
@@ -183,6 +184,7 @@ struct PortableBlobArchive {
     plugin_digest: String,
 }
 
+#[cfg(feature = "postgres")]
 async fn source_archive_with_blobs() -> PortableBlobArchive {
     let source = local_multi_fixture().await;
     let source_root = source.set_up().await;

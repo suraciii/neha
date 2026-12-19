@@ -29,8 +29,6 @@
 //! forces exactly one early refresh, which is what lets a provider rotate keys
 //! without a restart.
 
-#![allow(dead_code)] // The hosting routes are the only production caller and land beside this module.
-
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -677,8 +675,9 @@ impl std::fmt::Debug for UserInfoClaims {
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Audience {
-    /// A token issued to one client.
-    One(String),
+    /// A token issued to one client. `jsonwebtoken` validates the value; the
+    /// `String` field ensures serde still requires a string `aud` claim.
+    One(#[allow(dead_code)] String),
     /// A token issued to several clients.
     Many(Vec<String>),
 }
