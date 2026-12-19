@@ -154,7 +154,11 @@ test("a Space page can open its root but never receives the Space list", async (
   await exposed.nehaDesktop.setLocale("zh-CN");
   assert.deepEqual(calls[4], ["desktop:set-locale", "zh-CN", undefined]);
   await exposed.nehaDesktop.setLocale("zh-CN", { initial: true });
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[5])), ["desktop:set-locale", "zh-CN", { initial: true }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[5])), [
+    "desktop:set-locale",
+    "zh-CN",
+    { initial: true },
+  ]);
   // "Follow the system" is a real choice: null must reach the main process as
   // null instead of being swallowed into undefined.
   await exposed.nehaDesktop.setLocale(null);
@@ -262,7 +266,10 @@ test("a Space page opens its Workspace and Files only through the narrow bridge"
 
   await bridge.openLocalWorkspace();
   await bridge.openLocalWorkspace("Neha");
-  assert.equal(await bridge.resolveDroppedFolderPath({ path: "/projects/dropped" }), "/projects/dropped");
+  assert.equal(
+    await bridge.resolveDroppedFolderPath({ path: "/projects/dropped" }),
+    "/projects/dropped",
+  );
   // A dropped File with no path on disk (for example, a pasted or synthetic
   // File) needs no main-process check and resolves null.
   assert.equal(await bridge.resolveDroppedFolderPath({ path: "" }), null);
@@ -274,25 +281,25 @@ test("a Space page opens its Workspace and Files only through the narrow bridge"
   await bridge.openSpaceFile(123, null);
   await bridge.saveSpaceFileAs({}, ["Report.pdf"]);
   await bridge.saveSpaceExportAs({}, ["other.tar.gz"]);
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls)),
-    [
-      ["desktop:open-local-workspace"],
-      ["desktop:open-local-workspace", "Neha"],
-      ["desktop:verify-dropped-folder", "/projects/dropped"],
-      ["desktop:open-space-file", id, "Report.pdf"],
-      ["desktop:save-space-file-as", id, "Report.pdf"],
-      ["desktop:save-space-export-as", ""],
-      ["desktop:save-space-export-as", "neha-space-export.tar.gz"],
-      ["desktop:open-space-file", "", ""],
-      ["desktop:save-space-file-as", "", ""],
-      ["desktop:save-space-export-as", ""],
-    ],
-  );
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls)), [
+    ["desktop:open-local-workspace"],
+    ["desktop:open-local-workspace", "Neha"],
+    ["desktop:verify-dropped-folder", "/projects/dropped"],
+    ["desktop:open-space-file", id, "Report.pdf"],
+    ["desktop:save-space-file-as", id, "Report.pdf"],
+    ["desktop:save-space-export-as", ""],
+    ["desktop:save-space-export-as", "neha-space-export.tar.gz"],
+    ["desktop:open-space-file", "", ""],
+    ["desktop:save-space-file-as", "", ""],
+    ["desktop:save-space-export-as", ""],
+  ]);
 
   // Without Electron's `webUtils` the page learns no local path at all.
   const bare = load("space");
-  assert.equal(await bare.exposed.nehaDesktop.resolveDroppedFolderPath({ path: "/projects/dropped" }), null);
+  assert.equal(
+    await bare.exposed.nehaDesktop.resolveDroppedFolderPath({ path: "/projects/dropped" }),
+    null,
+  );
   assert.deepEqual(bare.calls, []);
 
   // A path the main process refuses never reaches the renderer as a string.

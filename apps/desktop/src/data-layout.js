@@ -26,23 +26,35 @@ const LEGACY_DIRECTORIES = [
 ];
 
 /** Returns whether a directory still contains the old flat Space layout. */
+/**
+ * @param {string} directory
+ * @param {Pick<typeof fs, "existsSync">} [filesystem]
+ */
 function hasLegacyLayout(directory, filesystem = fs) {
   if (LEGACY_ENTRIES.some((name) => filesystem.existsSync(path.join(directory, name)))) {
     return true;
   }
-  if (filesystem.existsSync(path.join(directory, "host")) ||
-      filesystem.existsSync(path.join(directory, "spaces"))) {
+  if (
+    filesystem.existsSync(path.join(directory, "host")) ||
+    filesystem.existsSync(path.join(directory, "spaces"))
+  ) {
     return false;
   }
   if (filesystem.existsSync(path.join(directory, "secrets", "master.key"))) return true;
-  return LEGACY_DIRECTORIES.filter((name) =>
-    filesystem.existsSync(path.join(directory, name)),
-  ).length >= 2;
+  return (
+    LEGACY_DIRECTORIES.filter((name) => filesystem.existsSync(path.join(directory, name))).length >=
+    2
+  );
 }
 
 /**
  * Renames an old flat Space home beside itself as neha.home.alpha-<timestamp>.
  * Returns the archive path, or null when there is no old layout.
+ */
+/**
+ * @param {string} directory
+ * @param {string} timestamp
+ * @param {Pick<typeof fs, "existsSync" | "renameSync">} [filesystem]
  */
 function archiveLegacyHome(directory, timestamp, filesystem = fs) {
   if (!hasLegacyLayout(directory, filesystem)) return null;

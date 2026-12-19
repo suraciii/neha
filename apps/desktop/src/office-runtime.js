@@ -24,12 +24,24 @@ const zlib = require("node:zlib");
 
 const MANIFEST = "manifest-v1.json";
 const RUNTIME_ROOT_ENV = "NEHA_OFFICE_RUNTIME_ROOT";
+/** @typedef {{ archive: string, url: string, sha256: string, size: number, format: string, binary: string, member: string }} OfficeArtifact */
+/** @typedef {{ schemaVersion: number, uv: { version: string, release: string, license: string, checksums: { url: string, sha256: string }, mirrorTemplate: string, artifacts: Record<string, OfficeArtifact> }, python: { version: string, installMirror: string }, pypi: { index: string, mirror: string }, packages: Array<{ name: string, version: string }> }} OfficeManifest */
+/** @typedef {{ name?: string, message?: string, stderr?: unknown, code?: string | number, signal?: string, preserveStaging?: boolean }} OfficeErrorLike */
+
+/** @type {Record<string, string[]>} */
 const SUPPORTED = {
   win32: ["x64", "arm64"],
   darwin: ["arm64", "x64"],
   linux: ["x64", "arm64"],
 };
-const PLATFORMS = ["win32-x64", "win32-arm64", "darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"];
+const PLATFORMS = [
+  "win32-x64",
+  "win32-arm64",
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-x64",
+  "linux-arm64",
+];
 const SHA256 = /^[a-f0-9]{64}$/;
 const MAX_ARCHIVE = 64 * 1024 * 1024;
 const MAX_BINARY = 128 * 1024 * 1024;
@@ -61,18 +73,30 @@ function supportsOfficeRuntime(platform = process.platform, arch = process.arch)
   return Array.isArray(SUPPORTED[platform]) && SUPPORTED[platform].includes(arch);
 }
 
+/**
+ * @param {string | Uint8Array} value
+ */
 function sha256Hex(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, any>}
+ */
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * @param {unknown} value
+ * @param {string} label
+ * @returns {URL}
+ */
 function parseHttpsUrl(value, label) {
   let url;
   try {
-    url = new URL(value);
+    url = new URL(/** @type {any} */ (value));
   } catch {
     throw new Error(`Invalid ${label}`);
   }
@@ -82,6 +106,10 @@ function parseHttpsUrl(value, label) {
   return url;
 }
 
+/**
+ * @param {unknown} template
+ * @param {{ version: unknown, archive: unknown }} parts
+ */
 function expandMirrorTemplate(template, { version, archive }) {
   if (typeof template !== "string" || template.length === 0 || template.length > 2048) {
     throw new Error("Invalid uv mirror template");
@@ -89,7 +117,11 @@ function expandMirrorTemplate(template, { version, archive }) {
   return template.split("{version}").join(String(version)).split("{archive}").join(String(archive));
 }
 
-/** Expands an explicit mirror URL or base directory to one archive URL. */
+/** Expands an explicit mirror URL or base directory to one archive URL.
+ * @param {unknown} value
+ * @param {unknown} version
+ * @param {string} archive
+ */
 function expandMirrorValue(value, version, archive) {
   if (typeof value !== "string" || value.trim() === "" || value.length > 2048) {
     throw new Error("Invalid uv mirror URL");
@@ -108,9 +140,15 @@ function expandMirrorValue(value, version, archive) {
   return `${trimmed.replace(/\/+$/, "")}/${archive}`;
 }
 
+/**
+ * @param {OfficeManifest} manifest
+ * @param {OfficeArtifact} artifact
+ * @param {{ env?: NodeJS.ProcessEnv, mirror?: unknown }} [options]
+ */
 function resolveUvMirrorRaw(manifest, artifact, options = {}) {
   const env = options.env ?? process.env;
-  const configured = options.mirror ?? (typeof env.NEHA_UV_MIRROR === "string" ? env.NEHA_UV_MIRROR.trim() : "");
+  const configured =
+    options.mirror ?? (typeof env.NEHA_UV_MIRROR === "string" ? env.NEHA_UV_MIRROR.trim() : "");
   if (configured !== undefined && configured !== "") {
     return expandMirrorValue(configured, manifest.uv.version, artifact.archive);
   }
@@ -120,19 +158,26 @@ function resolveUvMirrorRaw(manifest, artifact, options = {}) {
   });
 }
 
+/**
+ * @param {unknown} hostname
+ */
 function isLoopbackHost(hostname) {
-  const host = String(hostname).toLowerCase().replace(/^\[|\]$/g, "");
+  const host = String(hostname)
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
   return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }
 
 /**
  * Requires HTTPS for every manifest or mirror URL. Plain HTTP is accepted only
  * for an explicit loopback test hook (`allowInsecureHttp: true`).
+ * @param {unknown} value
+ * @param {{ allowInsecureHttp?: boolean, label?: string }} [options]
  */
 function validateDownloadUrl(value, { allowInsecureHttp = false, label = "uv download" } = {}) {
   let url;
   try {
-    url = new URL(value);
+    url = new URL(/** @type {any} */ (value));
   } catch {
     throw new Error(`Invalid ${label} URL`);
   }
@@ -144,7 +189,11 @@ function validateDownloadUrl(value, { allowInsecureHttp = false, label = "uv dow
   throw new Error(`${label} requires an https:// URL`);
 }
 
-/** Returns the validated official and mirror URLs for one artifact. */
+/** Returns the validated official and mirror URLs for one artifact.
+ * @param {OfficeManifest} manifest
+ * @param {OfficeArtifact} artifact
+ * @param {{ env?: NodeJS.ProcessEnv, url?: unknown, mirror?: unknown, allowInsecureHttp?: boolean }} [options]
+ */
 function resolveUvDownloadUrls(manifest, artifact, options = {}) {
   const allowInsecureHttp = options.allowInsecureHttp === true;
   const official = validateDownloadUrl(options.url ?? artifact.url, {
@@ -158,8 +207,13 @@ function resolveUvDownloadUrls(manifest, artifact, options = {}) {
   return { official, mirror };
 }
 
+/**
+ * @param {unknown} name
+ * @param {{ directory?: boolean }} [options]
+ */
 function normalizeArchivePath(name, { directory = false } = {}) {
   if (typeof name !== "string" || name.length === 0 || name.length > 4096) return null;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: C0 control characters are the boundary this archive path validator rejects.
   if (/[\x00-\x1f\x7f]/.test(name)) return null;
   if (name.includes("\\")) return null;
   if (name.startsWith("/") || /^[A-Za-z]:/.test(name)) return null;
@@ -171,18 +225,32 @@ function normalizeArchivePath(name, { directory = false } = {}) {
   return parts.join("/");
 }
 
+/**
+ * @param {unknown} name
+ * @param {{ directory?: boolean }} [options]
+ */
 function validateArchiveMember(name, options = {}) {
   const normalized = normalizeArchivePath(name, options);
   if (normalized === null) throw new Error(`Unsafe uv archive member: ${name}`);
   return normalized;
 }
 
+/**
+ * @param {Buffer} buffer
+ * @param {number} start
+ * @param {number} length
+ */
 function readTarString(buffer, start, length) {
   const slice = buffer.subarray(start, start + length);
   const end = slice.indexOf(0);
   return (end === -1 ? slice : slice.subarray(0, end)).toString("utf8");
 }
 
+/**
+ * @param {Buffer} buffer
+ * @param {number} start
+ * @param {number} length
+ */
 function readTarOctal(buffer, start, length) {
   const raw = buffer.subarray(start, start + length);
   let end = raw.length;
@@ -198,12 +266,17 @@ function readTarOctal(buffer, start, length) {
   return Number.parseInt(text, 8);
 }
 
+/**
+ * @param {Buffer} bytes
+ * @param {OfficeArtifact} artifact
+ */
 function extractFromTarGz(bytes, artifact) {
   let data;
   try {
     data = zlib.gunzipSync(bytes, { maxOutputLength: MAX_TAR_BYTES });
   } catch (error) {
-    if (error?.code === "ERR_BUFFER_TOO_LARGE") throw new Error("uv archive is too large");
+    if (/** @type {OfficeErrorLike} */ (error)?.code === "ERR_BUFFER_TOO_LARGE")
+      throw new Error("uv archive is too large");
     throw new Error("Invalid uv archive: not a gzip tar");
   }
   let offset = 0;
@@ -247,10 +320,15 @@ function extractFromTarGz(bytes, artifact) {
     }
     offset = dataStart + Math.ceil(size / 512) * 512;
   }
-  if (!target || target.length === 0) throw new Error(`Missing uv archive member: ${artifact.member}`);
+  if (!target || target.length === 0)
+    throw new Error(`Missing uv archive member: ${artifact.member}`);
   return target;
 }
 
+/**
+ * @param {Buffer} bytes
+ * @param {OfficeArtifact} artifact
+ */
 function extractFromZip(bytes, artifact) {
   const minimumEocd = 22;
   if (bytes.length < minimumEocd) throw new Error("Invalid uv archive: missing zip directory");
@@ -363,14 +441,22 @@ function extractFromZip(bytes, artifact) {
     }
     target = output;
   }
-  if (!target || target.length === 0) throw new Error(`Missing uv archive member: ${artifact.member}`);
+  if (!target || target.length === 0)
+    throw new Error(`Missing uv archive member: ${artifact.member}`);
   return target;
 }
 
-/** Validates every member path and returns just the regular uv binary bytes. */
+/** Validates every member path and returns just the regular uv binary bytes.
+ * @param {Buffer} archive
+ * @param {OfficeArtifact} artifact
+ */
 function extractUvBinary(archive, artifact) {
   if (!Buffer.isBuffer(archive)) throw new Error("Invalid uv archive");
-  if (!isObject(artifact) || typeof artifact.member !== "string" || typeof artifact.format !== "string") {
+  if (
+    !isObject(artifact) ||
+    typeof artifact.member !== "string" ||
+    typeof artifact.format !== "string"
+  ) {
     throw new Error("Invalid uv artifact");
   }
   const member = validateArchiveMember(artifact.member);
@@ -379,6 +465,10 @@ function extractUvBinary(archive, artifact) {
   throw new Error(`Unsupported uv archive format: ${artifact.format}`);
 }
 
+/**
+ * @param {unknown} manifest
+ * @returns {OfficeManifest}
+ */
 function validateManifest(manifest) {
   if (!isObject(manifest) || manifest.schemaVersion !== 1) {
     throw new Error("Invalid office runtime manifest");
@@ -401,14 +491,18 @@ function validateManifest(manifest) {
   );
   if (!isObject(uv.artifacts)) throw new Error("Invalid office runtime manifest artifacts");
   const keys = Object.keys(uv.artifacts).sort();
-  if (keys.length !== PLATFORMS.length || keys.some((key, index) => key !== [...PLATFORMS].sort()[index])) {
+  if (
+    keys.length !== PLATFORMS.length ||
+    keys.some((key, index) => key !== [...PLATFORMS].sort()[index])
+  ) {
     throw new Error("Invalid office runtime manifest platforms");
   }
   /** @type {Record<string, any>} */
   const artifacts = {};
   for (const platformKey of PLATFORMS) {
     const artifact = uv.artifacts[platformKey];
-    if (!isObject(artifact)) throw new Error(`Invalid office runtime manifest artifact: ${platformKey}`);
+    if (!isObject(artifact))
+      throw new Error(`Invalid office runtime manifest artifact: ${platformKey}`);
     const isWindows = platformKey.startsWith("win32-");
     const format = isWindows ? "zip" : "tar.gz";
     const binary = isWindows ? "uv.exe" : "uv";
@@ -490,7 +584,12 @@ function validateManifest(manifest) {
   };
 }
 
+/**
+ * @param {unknown} input
+ * @returns {OfficeManifest}
+ */
 function parseManifest(input) {
+  /** @type {any} */
   let value = input;
   if (Buffer.isBuffer(input) || input instanceof Uint8Array) {
     value = Buffer.from(input).toString("utf8");
@@ -505,10 +604,16 @@ function parseManifest(input) {
   return validateManifest(value);
 }
 
+/**
+ * @param {Uint8Array} bytes
+ */
 function manifestDigest(bytes) {
   return sha256Hex(bytes);
 }
 
+/**
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, home?: string }} [options]
+ */
 function machineHome(options = {}) {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
@@ -523,6 +628,9 @@ function machineHome(options = {}) {
   return os.homedir();
 }
 
+/**
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, home?: string, runtimeRoot?: string }} [options]
+ */
 function resolveRuntimeRoot(options = {}) {
   const env = options.env ?? process.env;
   if (typeof options.runtimeRoot === "string" && options.runtimeRoot.trim() !== "") {
@@ -535,17 +643,23 @@ function resolveRuntimeRoot(options = {}) {
   return path.join(machineHome(options), ".neha", "runtime");
 }
 
+/**
+ * @param {string} parent
+ * @param {string} child
+ */
 function pathWithin(parent, child) {
   const relative = path.relative(path.resolve(parent), path.resolve(child));
   return (
     relative === "" ||
-    (relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
   );
 }
 
-/** The directories the runtime must never overlap: Neha's hidden stores. */
+/** The directories the runtime must never overlap: Neha's hidden stores.
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} platform
+ * @param {string} home
+ */
 function protectedRuntimeRoots(env, platform, home) {
   const roots = [];
   for (const key of ["NEHA_HOME", "NEHA_COMPUTER_HOME", "NEHA_DESKTOP_HOME"]) {
@@ -579,12 +693,16 @@ function protectedRuntimeRoots(env, platform, home) {
   return roots;
 }
 
+/**
+ * @param {string} directory
+ * @param {string} label
+ */
 async function requireRealDirectory(directory, label) {
   let stat;
   try {
     stat = await fs.lstat(directory);
   } catch (error) {
-    if (error?.code === "ENOENT") return false;
+    if (/** @type {OfficeErrorLike} */ (error)?.code === "ENOENT") return false;
     throw error;
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -593,13 +711,16 @@ async function requireRealDirectory(directory, label) {
   return true;
 }
 
+/**
+ * @param {string} target
+ */
 async function nearestExistingPath(target) {
   let current = path.resolve(target);
   for (;;) {
     try {
       return { path: current, stat: await fs.lstat(current) };
     } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+      if (/** @type {OfficeErrorLike} */ (error)?.code !== "ENOENT") throw error;
       const parent = path.dirname(current);
       if (parent === current) throw error;
       current = parent;
@@ -607,12 +728,19 @@ async function nearestExistingPath(target) {
   }
 }
 
+/**
+ * @param {string} target
+ */
 async function canonicalPotentialPath(target) {
   const existing = await nearestExistingPath(target);
   const canonical = await fs.realpath(existing.path);
   return path.join(canonical, path.relative(existing.path, path.resolve(target)));
 }
 
+/**
+ * @param {string} runtimeRoot
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, home?: string, runtimeRoot?: string }} options
+ */
 async function assertSafeRuntimeLayout(runtimeRoot, options) {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
@@ -623,7 +751,10 @@ async function assertSafeRuntimeLayout(runtimeRoot, options) {
       throw new Error("Office runtime must stay outside Neha's hidden and user-data directories");
     }
     const canonicalRoot = await canonicalPotentialPath(root);
-    if (pathWithin(canonicalRoot, canonicalRuntime) || pathWithin(canonicalRuntime, canonicalRoot)) {
+    if (
+      pathWithin(canonicalRoot, canonicalRuntime) ||
+      pathWithin(canonicalRuntime, canonicalRoot)
+    ) {
       throw new Error("Office runtime must stay outside Neha's hidden and user-data directories");
     }
   }
@@ -649,18 +780,31 @@ async function assertSafeRuntimeLayout(runtimeRoot, options) {
   }
 }
 
+/**
+ * @param {string} platform
+ */
 function uvBinaryName(platform) {
   return platform === "win32" ? "uv.exe" : "uv";
 }
 
+/**
+ * @param {string} platform
+ */
 function pythonRelPathFor(platform) {
   return platform === "win32" ? "Scripts/python.exe" : "bin/python";
 }
 
+/**
+ * @param {string} pythonVersion
+ * @param {string} platform
+ */
 function sitePackagesRelative(pythonVersion, platform) {
   return platform === "win32" ? "Lib/site-packages" : `lib/python${pythonVersion}/site-packages`;
 }
 
+/**
+ * @param {{ env?: NodeJS.ProcessEnv, locale?: unknown, timeZone?: unknown }} [options]
+ */
 function prefersMirror(options = {}) {
   const env = options.env ?? process.env;
   const tags = [];
@@ -704,15 +848,20 @@ function prefersMirror(options = {}) {
 function buildUvEnvironment(baseEnv, { runtimeRoot, manifest, mirror = false } = {}) {
   const env = { ...(baseEnv ?? {}) };
   env.UV_PYTHON_PREFERENCE = "only-managed";
-  env.UV_PYTHON_INSTALL_DIR = path.join(runtimeRoot, "python");
+  env.UV_PYTHON_INSTALL_DIR = path.join(/** @type {string} */ (runtimeRoot), "python");
   // uv refuses a call that sets either of these together with
   // `UV_PYTHON_PREFERENCE`, so the host's copy must not reach the child.
   delete env.UV_MANAGED_PYTHON;
   delete env.UV_NO_MANAGED_PYTHON;
-  const defaults = { UV_CACHE_DIR: path.join(runtimeRoot, "cache", "uv") };
+  /** @type {Record<string, any>} */
+  const defaults = {
+    UV_CACHE_DIR: path.join(/** @type {string} */ (runtimeRoot), "cache", "uv"),
+  };
   if (mirror) {
-    defaults.UV_PYTHON_INSTALL_MIRROR = manifest.python.installMirror;
-    defaults.UV_DEFAULT_INDEX = manifest.pypi.mirror;
+    /** @type {any} */
+    const runtimeManifest = manifest;
+    defaults.UV_PYTHON_INSTALL_MIRROR = runtimeManifest.python.installMirror;
+    defaults.UV_DEFAULT_INDEX = runtimeManifest.pypi.mirror;
   }
   for (const [key, value] of Object.entries(defaults)) {
     if (env[key] === undefined) env[key] = value;
@@ -721,6 +870,10 @@ function buildUvEnvironment(baseEnv, { runtimeRoot, manifest, mirror = false } =
   return env;
 }
 
+/**
+ * @param {string} pythonVersion
+ * @param {string} officeDir
+ */
 function venvArgs(pythonVersion, officeDir) {
   // `--relocatable` makes console scripts and activation scripts resolve the
   // interpreter relative to the environment, so moving the staged venv into
@@ -728,6 +881,10 @@ function venvArgs(pythonVersion, officeDir) {
   return ["venv", "--python", pythonVersion, "--relocatable", officeDir];
 }
 
+/**
+ * @param {string} pythonPath
+ * @param {Array<{ name: string, version: string }>} packages
+ */
 function pipInstallArgs(pythonPath, packages) {
   // `--only-binary :all:` refuses every source distribution, so no package's
   // build backend ever runs on the machine during the install.
@@ -849,17 +1006,31 @@ except Exception:
 `;
 }
 
+/**
+ * @param {AbortSignal | null | undefined} signal
+ * @param {number} timeoutMs
+ */
 function combinedSignal(signal, timeoutMs) {
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+/**
+ * @param {unknown} error
+ */
 function cleanError(error) {
-  const message = error && typeof error.message === "string" ? error.message.trim() : String(error);
+  const failure = /** @type {OfficeErrorLike} */ (error);
+  const message =
+    failure && typeof failure.message === "string" ? failure.message.trim() : String(error);
   const oneLine = message.split(/\r?\n/)[0] || "unknown error";
   return oneLine.length > 300 ? `${oneLine.slice(0, 297)}...` : oneLine;
 }
 
+/**
+ * @param {string} command
+ * @param {string[]} args
+ * @param {{ env?: NodeJS.ProcessEnv, cwd?: string, timeoutMs: number, signal?: AbortSignal | null }} options
+ */
 async function execFileDefault(command, args, { env, cwd, timeoutMs, signal }) {
   const runSignal = combinedSignal(signal, timeoutMs);
   try {
@@ -873,17 +1044,18 @@ async function execFileDefault(command, args, { env, cwd, timeoutMs, signal }) {
     });
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (error?.name === "AbortError" || error?.name === "TimeoutError") {
+    const failure = /** @type {OfficeErrorLike} */ (error);
+    if (failure?.name === "AbortError" || failure?.name === "TimeoutError") {
       throw new Error(`timed out after ${timeoutMs} ms`);
     }
-    const stderr = typeof error?.stderr === "string" ? error.stderr.trim() : "";
+    const stderr = typeof failure?.stderr === "string" ? failure.stderr.trim() : "";
     const detail = stderr
       ? cleanError({ message: stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(" | ") })
       : "";
     let reason;
-    if (typeof error?.code === "string") reason = `failed to start (${error.code})`;
-    else if (error?.signal) reason = `terminated by ${error.signal}`;
-    else if (Number.isInteger(error?.code)) reason = `exited with code ${error.code}`;
+    if (typeof failure?.code === "string") reason = `failed to start (${failure.code})`;
+    else if (failure?.signal) reason = `terminated by ${failure.signal}`;
+    else if (Number.isInteger(failure?.code)) reason = `exited with code ${failure.code}`;
     else reason = cleanError(error);
     throw new Error(`${reason}${detail ? `: ${detail}` : ""}`);
   }
@@ -894,6 +1066,10 @@ async function execFileDefault(command, args, { env, cwd, timeoutMs, signal }) {
  * same HTTPS rule as the manifest URL before it is requested. A 3xx answer
  * without a usable `Location`, an over-long chain, or a downgrade to plain
  * HTTP is refused; the body is read only from the final non-redirect answer.
+ *
+ * @param {string} url
+ * @param {{ signal: AbortSignal, fetch: typeof fetch, allowInsecureHttp: boolean }} options
+ * @returns {Promise<{ response: Response, url: string }>}
  */
 async function fetchThroughRedirects(url, { signal, fetch: fetchImpl, allowInsecureHttp }) {
   let current = url;
@@ -921,9 +1097,15 @@ async function fetchThroughRedirects(url, { signal, fetch: fetchImpl, allowInsec
   }
 }
 
+/**
+ * @param {string} url
+ * @param {OfficeArtifact} artifact
+ * @param {{ signal?: AbortSignal | null, downloadTimeoutMs: number, fetch: typeof fetch, allowInsecureHttp?: boolean }} options
+ */
 async function downloadArchive(url, artifact, options) {
   const signal = combinedSignal(options.signal, options.downloadTimeoutMs);
   const allowInsecureHttp = options.allowInsecureHttp === true;
+  /** @type {Response} */
   let response;
   try {
     ({ response } = await fetchThroughRedirects(url, {
@@ -934,7 +1116,8 @@ async function downloadArchive(url, artifact, options) {
   } catch (error) {
     if (options.signal?.aborted) throw error;
     if (error instanceof DownloadError) throw error;
-    if (error?.name === "AbortError" || error?.name === "TimeoutError") {
+    const failure = /** @type {OfficeErrorLike} */ (error);
+    if (failure?.name === "AbortError" || failure?.name === "TimeoutError") {
       throw new DownloadError("timed out");
     }
     throw new DownloadError(cleanError(error));
@@ -965,7 +1148,9 @@ async function downloadArchive(url, artifact, options) {
       const buffer = Buffer.from(chunk);
       size += buffer.length;
       if (size > artifact.size || size > MAX_ARCHIVE) {
-        throw new IntegrityError(`uv archive is too large (limit ${Math.min(artifact.size, MAX_ARCHIVE)} bytes)`);
+        throw new IntegrityError(
+          `uv archive is too large (limit ${Math.min(artifact.size, MAX_ARCHIVE)} bytes)`,
+        );
       }
       hash.update(buffer);
       chunks.push(buffer);
@@ -973,7 +1158,8 @@ async function downloadArchive(url, artifact, options) {
   } catch (error) {
     if (error instanceof IntegrityError) throw error;
     if (options.signal?.aborted) throw error;
-    if (error?.name === "AbortError" || error?.name === "TimeoutError") {
+    const failure = /** @type {OfficeErrorLike} */ (error);
+    if (failure?.name === "AbortError" || failure?.name === "TimeoutError") {
       throw new DownloadError("timed out");
     }
     throw new DownloadError(cleanError(error));
@@ -987,27 +1173,42 @@ async function downloadArchive(url, artifact, options) {
   return Buffer.concat(chunks, size);
 }
 
+/**
+ * @param {(from: string, to: string) => Promise<void>} rename
+ * @param {string} from
+ * @param {string} to
+ */
 async function renameSoon(rename, from, to) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       await rename(from, to);
       return;
     } catch (error) {
-      if (!["EPERM", "EBUSY"].includes(error?.code) || attempt >= 5) throw error;
+      if (
+        !["EPERM", "EBUSY"].includes(String(/** @type {OfficeErrorLike} */ (error)?.code)) ||
+        attempt >= 5
+      )
+        throw error;
       await delay(40 * 2 ** attempt);
     }
   }
 }
 
+/**
+ * @param {string} file
+ */
 async function pathKind(file) {
   try {
     return await fs.lstat(file);
   } catch (error) {
-    if (error?.code === "ENOENT") return null;
+    if (/** @type {OfficeErrorLike} */ (error)?.code === "ENOENT") return null;
     throw error;
   }
 }
 
+/**
+ * @param {string} file
+ */
 async function regularFileExists(file) {
   try {
     const stat = await fs.stat(file);
@@ -1017,6 +1218,11 @@ async function regularFileExists(file) {
   }
 }
 
+/**
+ * @param {string} runtimeRoot
+ * @param {string} digest
+ * @param {string} platform
+ */
 async function fastPathReady(runtimeRoot, digest, platform) {
   const uv = path.join(runtimeRoot, "bin", uvBinaryName(platform));
   const uvStat = await pathKind(uv);
@@ -1039,6 +1245,12 @@ async function fastPathReady(runtimeRoot, digest, platform) {
   return regularFileExists(path.join(officeDir, ...expectedPython.split("/")));
 }
 
+/**
+ * @param {string} runtimeRoot
+ * @param {string} stagingRoot
+ * @param {(from: string, to: string) => Promise<void>} rename
+ * @param {(message: string, detail?: string) => void} log
+ */
 async function publishInstall(runtimeRoot, stagingRoot, rename, log) {
   const liveBin = path.join(runtimeRoot, "bin");
   const liveOffice = path.join(runtimeRoot, "office");
@@ -1056,7 +1268,7 @@ async function publishInstall(runtimeRoot, stagingRoot, rename, log) {
       await renameSoon(rename, liveBin, backupBin);
       binBackedUp = true;
     } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+      if (/** @type {OfficeErrorLike} */ (error)?.code !== "ENOENT") throw error;
     }
     await renameSoon(rename, stagedBin, liveBin);
     binPublished = true;
@@ -1064,7 +1276,7 @@ async function publishInstall(runtimeRoot, stagingRoot, rename, log) {
       await renameSoon(rename, liveOffice, backupOffice);
       officeBackedUp = true;
     } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+      if (/** @type {OfficeErrorLike} */ (error)?.code !== "ENOENT") throw error;
     }
     await renameSoon(rename, stagedOffice, liveOffice);
     officePublished = true;
@@ -1105,7 +1317,7 @@ async function publishInstall(runtimeRoot, stagingRoot, rename, log) {
         log("could not restore the previous uv binary:", cleanError(restoreError));
       }
     }
-    if (preserveStaging) error.preserveStaging = true;
+    if (preserveStaging) /** @type {OfficeErrorLike} */ (error).preserveStaging = true;
     throw error;
   }
 }
@@ -1131,7 +1343,9 @@ async function ensureOfficeRuntime(options = {}) {
   if (options.signal?.aborted) throw new Error("office runtime install was cancelled");
   const runtimeRoot = resolveRuntimeRoot({ ...options, env, platform });
   await assertSafeRuntimeLayout(runtimeRoot, { ...options, env, platform });
-  const manifestPath = options.manifestPath ?? path.join(__dirname, "..", "..", "..", "eng", "office-runtime", MANIFEST);
+  const manifestPath =
+    options.manifestPath ??
+    path.join(__dirname, "..", "..", "..", "eng", "office-runtime", MANIFEST);
   const manifestBytes = await fs.readFile(manifestPath);
   const manifest = parseManifest(manifestBytes);
   const digest = manifestDigest(manifestBytes);
@@ -1168,7 +1382,8 @@ async function ensureOfficeRuntime(options = {}) {
   });
   const explicitMirror = typeof env.NEHA_UV_MIRROR === "string" && env.NEHA_UV_MIRROR.trim() !== "";
   const state = {
-    preferMirror: prefersMirror({ env, locale: options.locale, timeZone: options.timeZone }) || explicitMirror,
+    preferMirror:
+      prefersMirror({ env, locale: options.locale, timeZone: options.timeZone }) || explicitMirror,
   };
   const stagingRoot = path.join(runtimeRoot, `.staging-${randomUUID()}`);
   let preserveStaging = false;
@@ -1240,7 +1455,14 @@ async function ensureOfficeRuntime(options = {}) {
 
     const stagedOffice = path.join(stagingRoot, "office");
     const stagedPython = path.join(stagedOffice, ...relPath.split("/"));
-    const runStep = async (label, command, args, { timeoutMs, resetOffice = false, smoke = false }) => {
+    /**
+     * @param {string} label
+     * @param {string} command
+     * @param {string[]} args
+     * @param {{ timeoutMs: number, resetOffice?: boolean, smoke?: boolean }} stepOptions
+     */
+    const runStep = async (label, command, args, stepOptions) => {
+      const { timeoutMs, resetOffice = false, smoke = false } = stepOptions;
       const modes = state.preferMirror ? ["mirror", "official"] : ["official", "mirror"];
       let lastError = null;
       for (let index = 0; index < modes.length; index += 1) {
@@ -1288,7 +1510,10 @@ async function ensureOfficeRuntime(options = {}) {
     if (!(await regularFileExists(stagedPython))) {
       throw new Error(`Office runtime Python is missing at ${relPath}`);
     }
-    const siteDir = path.join(stagedOffice, ...sitePackagesRelative(pythonVersion, platform).split("/"));
+    const siteDir = path.join(
+      stagedOffice,
+      ...sitePackagesRelative(pythonVersion, platform).split("/"),
+    );
     let siteStat;
     try {
       siteStat = await fs.lstat(siteDir);
@@ -1298,14 +1523,16 @@ async function ensureOfficeRuntime(options = {}) {
     if (!siteStat.isDirectory()) {
       throw new Error("Office runtime virtual environment has no site-packages directory");
     }
-    await fs.writeFile(path.join(siteDir, "sitecustomize.py"), sitecustomizeSource(), { mode: 0o600 });
+    await fs.writeFile(path.join(siteDir, "sitecustomize.py"), sitecustomizeSource(), {
+      mode: 0o600,
+    });
 
     await runStep("smoke test", stagedPython, smokeImportArgs(), {
       timeoutMs: smokeTimeoutMs,
       smoke: true,
     });
 
-    const now = typeof options.now === "function" ? options.now() : options.now ?? Date.now();
+    const now = typeof options.now === "function" ? options.now() : (options.now ?? Date.now());
     const verifiedAt = new Date(now).toISOString();
     const receipt = {
       schemaVersion: 1,
@@ -1324,7 +1551,7 @@ async function ensureOfficeRuntime(options = {}) {
     await publishInstall(runtimeRoot, stagingRoot, rename, log);
     return { changed: true };
   } catch (error) {
-    preserveStaging = error?.preserveStaging === true;
+    preserveStaging = /** @type {OfficeErrorLike} */ (error)?.preserveStaging === true;
     if (preserveStaging) log("office runtime staging kept for recovery:", stagingRoot);
     throw error;
   } finally {

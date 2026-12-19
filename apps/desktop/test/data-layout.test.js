@@ -4,11 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const {
-  LEGACY_ENTRIES,
-  archiveLegacyHome,
-  hasLegacyLayout,
-} = require("../src/data-layout");
+const { LEGACY_ENTRIES, archiveLegacyHome, hasLegacyLayout } = require("../src/data-layout");
 
 test("archives the old flat Space home without moving a unified home", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-layout-"));
@@ -25,14 +21,8 @@ test("archives the old flat Space home without moving a unified home", (t) => {
   const archived = archiveLegacyHome(home, "2026-12-08T00-00-00-000Z");
   assert.equal(archived, path.join(root, "neha.home.alpha-2026-12-08T00-00-00-000Z"));
   assert.equal(fs.existsSync(home), false);
-  assert.equal(
-    fs.readFileSync(path.join(archived, "db", "neha.sqlite3"), "utf8"),
-    "old record",
-  );
-  assert.equal(
-    fs.readFileSync(path.join(archived, "secrets", "master.key"), "utf8"),
-    "old key",
-  );
+  assert.equal(fs.readFileSync(path.join(archived, "db", "neha.sqlite3"), "utf8"), "old record");
+  assert.equal(fs.readFileSync(path.join(archived, "secrets", "master.key"), "utf8"), "old key");
   assert.equal(fs.readFileSync(path.join(archived, "blobs", "file"), "utf8"), "old file");
 
   fs.mkdirSync(path.join(home, "host"), { recursive: true });
@@ -52,10 +42,7 @@ test("archives a partially restored old home without a database directory", (t) 
   assert.equal(hasLegacyLayout(home), true);
   const archived = archiveLegacyHome(home, "test");
   assert.ok(archived);
-  assert.equal(
-    fs.readFileSync(path.join(archived, "secrets", "master.key"), "utf8"),
-    "old key",
-  );
+  assert.equal(fs.readFileSync(path.join(archived, "secrets", "master.key"), "utf8"), "old key");
   assert.equal(fs.readFileSync(path.join(archived, "blobs", "file"), "utf8"), "old file");
 });
 
@@ -64,7 +51,7 @@ test("a multi-Space root with only Host secrets is not a flat Space home", (t) =
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, "secrets"));
   fs.writeFileSync(path.join(root, "secrets", "host.key"), "host key");
-  fs.writeFileSync(path.join(root, "config.toml"), "[storage]\nbackend = \"s3\"\n");
+  fs.writeFileSync(path.join(root, "config.toml"), '[storage]\nbackend = "s3"\n');
   assert.equal(hasLegacyLayout(root), false);
   assert.equal(archiveLegacyHome(root, "test"), null);
 });
@@ -83,8 +70,5 @@ test("recognizes every legacy root entry and avoids archive name collisions", (t
   fs.mkdirSync(home);
   fs.writeFileSync(path.join(home, "identity.db"), "old identity");
   fs.mkdirSync(path.join(root, "neha.home.alpha-stamp"));
-  assert.equal(
-    archiveLegacyHome(home, "stamp"),
-    path.join(root, "neha.home.alpha-stamp-1"),
-  );
+  assert.equal(archiveLegacyHome(home, "stamp"), path.join(root, "neha.home.alpha-stamp-1"));
 });

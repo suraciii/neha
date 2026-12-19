@@ -9,14 +9,12 @@ import { packageVersion } from "./package-library.mjs";
 const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.resolve(desktop, "../..");
 const resources = path.join(desktop, "resources");
-const target = process.platform === "win32"
-  ? "x86_64-pc-windows-msvc"
-  : "x86_64-pc-windows-gnu";
+const target = process.platform === "win32" ? "x86_64-pc-windows-msvc" : "x86_64-pc-windows-gnu";
 
 function quoteWindowsArg(value) {
   if (!/[\s"]/u.test(value)) return value;
   const escaped = value
-    .replace(/(\\*)"/g, (_match, slashes) => `${slashes}${slashes}\"`)
+    .replace(/(\\*)"/g, (_match, slashes) => `${slashes}${slashes}"`)
     .replace(/(\\+)$/g, (_match, slashes) => `${slashes}${slashes}`);
   return `"${escaped}"`;
 }
@@ -26,7 +24,7 @@ function run(command, args, extraEnv = {}) {
   // A Windows batch file needs cmd.exe, and cmd.exe needs every path quoted:
   // ordinary checkouts can live under "C:\\Users\\Ada Lovelace\\neha".
   const batch = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
-  const file = batch ? (process.env.ComSpec || "cmd.exe") : command;
+  const file = batch ? process.env.ComSpec || "cmd.exe" : command;
   const payload = [command, ...args].map(quoteWindowsArg).join(" ");
   const argv = batch ? ["/D", "/S", "/C", `"${payload}"`] : args;
   const result = spawnSync(file, argv, {
@@ -46,7 +44,13 @@ console.log(`Packaging Neha ${version}`);
 run("cargo", ["build", "--locked", "--release", "--target", target, "-p", "neha-app"]);
 run(process.platform === "win32" ? "pnpm.cmd" : "pnpm", ["--dir", path.join(repo, "ui"), "build"]);
 
-const sidecar = path.join(repo, "target", target, "release", process.platform === "win32" ? "neha.exe" : "neha.exe");
+const sidecar = path.join(
+  repo,
+  "target",
+  target,
+  "release",
+  process.platform === "win32" ? "neha.exe" : "neha.exe",
+);
 if (!fs.existsSync(sidecar)) throw new Error(`missing sidecar: ${sidecar}`);
 const ui = path.join(repo, "ui", "dist");
 if (!fs.existsSync(path.join(ui, "index.html"))) throw new Error(`missing UI build: ${ui}`);
@@ -60,14 +64,7 @@ run(
   process.platform === "win32"
     ? path.join(desktop, "node_modules", ".bin", "electron-builder.cmd")
     : path.join(desktop, "node_modules", ".bin", "electron-builder"),
-  [
-    "--win",
-    "nsis",
-    "--x64",
-    "--publish",
-    "never",
-    `--config.extraMetadata.version=${version}`,
-  ],
+  ["--win", "nsis", "--x64", "--publish", "never", `--config.extraMetadata.version=${version}`],
   { CSC_IDENTITY_AUTO_DISCOVERY: "false" },
 );
 

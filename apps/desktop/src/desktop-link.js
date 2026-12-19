@@ -12,6 +12,11 @@ const { messages: desktopMessages } = require("./i18n");
 const CODE = /^[A-Za-z0-9_-]{43}$/;
 const REDEEM_TIMEOUT_MS = 10_000;
 
+/** @typedef {import("./shell-context").ShellContext} ShellContext */
+
+/**
+ * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
+ */
 module.exports = function createDesktopLink({ ctx, electron, lib }) {
   const { session } = electron;
   const { selection, URL } = lib;
@@ -19,9 +24,13 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   // A link can arrive before the shell has finished starting: the OS launches
   // the app with it. Hold those until every domain function exists.
   let ready = false;
+  /** @type {string[]} */
   const queue = [];
 
-  /** The code and deployment origin a `neha://join` link names, or null. */
+  /**
+   * The code and deployment origin a `neha://join` link names, or null.
+   * @param {unknown} value
+   */
   function parse(value) {
     let link;
     try {
@@ -47,7 +56,10 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     return { code, origin: target.origin };
   }
 
-  /** Asks the person before a link spends its code. */
+  /**
+   * Asks the person before a link spends its code.
+   * @param {string} origin
+   */
   async function confirmLink(origin) {
     const dialog = electron.dialog;
     // Without a way to ask, the shell does not spend the code.
@@ -73,7 +85,10 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     }
   }
 
-  /** Tells the person a link could not open, without repeating its code. */
+  /**
+   * Tells the person a link could not open, without repeating its code.
+   * @param {string} origin
+   */
   async function reportFailure(origin) {
     const dialog = electron.dialog;
     if (!dialog?.showMessageBox) return;
@@ -95,7 +110,10 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     }
   }
 
-  /** Redeems one link and opens the Space it hands over. */
+  /**
+   * Redeems one link and opens the Space it hands over.
+   * @param {string} value
+   */
   async function redeem(value) {
     const link = parse(value);
     if (link === null) return;
@@ -126,19 +144,24 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       await ctx.addRemoteSpace(url);
       ctx.showMainWindow();
     } catch (error) {
-      ctx.log("a Space link could not be redeemed:", error?.message || String(error));
+      const failure = /** @type {{ message?: string }} */ (error);
+      ctx.log("a Space link could not be redeemed:", failure?.message || String(error));
       await reportFailure(link.origin);
     }
   }
 
-  /** Accepts one link from the OS, before or after startup. */
+  /**
+   * Accepts one link from the OS, before or after startup.
+   * @param {unknown} value
+   */
   function handleDesktopLink(value) {
     if (typeof value !== "string" || value === "") return;
+    const url = value;
     if (!ready || typeof ctx.addRemoteSpace !== "function") {
-      queue.push(value);
+      queue.push(url);
       return;
     }
-    void redeem(value);
+    void redeem(url);
   }
 
   /** Starts redeeming the links that arrived during startup. */

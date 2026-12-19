@@ -77,7 +77,7 @@ function localSpace(main, session) {
 
 function pair(file, key, workspace, url = key) {
   const spaces = fs.existsSync(file)
-    ? JSON.parse(fs.readFileSync(file, "utf8")).spaces ?? []
+    ? (JSON.parse(fs.readFileSync(file, "utf8")).spaces ?? [])
     : [];
   const index = spaces.findIndex((entry) => entry.space_key === key);
   const record = {
@@ -333,12 +333,14 @@ test("a removable drive or mount point must be connected before a folder is open
     return entries[target];
   };
   const noMounts = () => "";
-  const listed = (mount) =>
-    `36 35 98:0 /mnt1 ${mount} rw,noatime - ext4 /dev/sdb1 rw\n`;
+  const listed = (mount) => `36 35 98:0 /mnt1 ${mount} rw,noatime - ext4 /dev/sdb1 rw\n`;
 
   // Windows: a drive root exists and is a directory; that rule is unchanged.
   assert.equal(mountProblem("E:\\Work", "win32", statMap({ "E:\\": stats(1) }), noMounts), null);
-  assert.equal(mountProblem("E:\\Work", "win32", statMap({}), noMounts), "The drive E:\\ is not connected.");
+  assert.equal(
+    mountProblem("E:\\Work", "win32", statMap({}), noMounts),
+    "The drive E:\\ is not connected.",
+  );
   assert.equal(
     mountProblem("E:\\Work", "win32", statMap({ "E:\\": stats(1, false) }), noMounts),
     "The drive E:\\ is not connected.",
@@ -347,16 +349,31 @@ test("a removable drive or mount point must be connected before a folder is open
   // macOS: /Volumes/<vol> must live on another device than /Volumes. A plain
   // empty directory there is not a mounted disk.
   assert.equal(
-    mountProblem("/Volumes/ExtSSD/Neha", "darwin", statMap({ "/Volumes/ExtSSD": stats(2), "/Volumes": stats(1) }), noMounts),
+    mountProblem(
+      "/Volumes/ExtSSD/Neha",
+      "darwin",
+      statMap({ "/Volumes/ExtSSD": stats(2), "/Volumes": stats(1) }),
+      noMounts,
+    ),
     null,
   );
   assert.equal(
-    mountProblem("/Volumes/ExtSSD/Neha", "darwin", statMap({ "/Volumes/ExtSSD": stats(1), "/Volumes": stats(1) }), noMounts),
+    mountProblem(
+      "/Volumes/ExtSSD/Neha",
+      "darwin",
+      statMap({ "/Volumes/ExtSSD": stats(1), "/Volumes": stats(1) }),
+      noMounts,
+    ),
     "The disk /Volumes/ExtSSD is not connected.",
     "a plain directory on the same device is not a mounted volume",
   );
   assert.equal(
-    mountProblem("/Volumes/ExtSSD/Neha", "darwin", statMap({ "/Volumes/ExtSSD": stats(2) }), noMounts),
+    mountProblem(
+      "/Volumes/ExtSSD/Neha",
+      "darwin",
+      statMap({ "/Volumes/ExtSSD": stats(2) }),
+      noMounts,
+    ),
     "The disk /Volumes/ExtSSD is not connected.",
     "a missing /Volumes cannot prove the volume is mounted",
   );
@@ -371,7 +388,13 @@ test("a removable drive or mount point must be connected before a folder is open
     realpath: () => "/",
   };
   assert.equal(
-    mountProblem("/Volumes/Macintosh HD/Users/ada", "darwin", statMap({ "/Volumes/Macintosh HD": stats(1) }), noMounts, symlinkToRoot),
+    mountProblem(
+      "/Volumes/Macintosh HD/Users/ada",
+      "darwin",
+      statMap({ "/Volumes/Macintosh HD": stats(1) }),
+      noMounts,
+      symlinkToRoot,
+    ),
     null,
     "the boot-volume link is treated as mounted",
   );
@@ -380,42 +403,87 @@ test("a removable drive or mount point must be connected before a folder is open
   // its parent. A plain directory with its parent's dev and no mount entry is
   // refused before any ghost directory is created.
   assert.equal(
-    mountProblem("/mnt/disk/Neha", "linux", statMap({ "/mnt/disk": stats(2), "/mnt": stats(1) }), noMounts),
+    mountProblem(
+      "/mnt/disk/Neha",
+      "linux",
+      statMap({ "/mnt/disk": stats(2), "/mnt": stats(1) }),
+      noMounts,
+    ),
     null,
   );
   assert.equal(
-    mountProblem("/mnt/disk/Neha", "linux", statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }), noMounts),
+    mountProblem(
+      "/mnt/disk/Neha",
+      "linux",
+      statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }),
+      noMounts,
+    ),
     "The disk /mnt/disk is not connected.",
     "an ordinary directory under /mnt is not a mount",
   );
   assert.equal(
-    mountProblem("/mnt/disk/Neha", "linux", statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }), () => listed("/mnt/disk")),
+    mountProblem(
+      "/mnt/disk/Neha",
+      "linux",
+      statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }),
+      () => listed("/mnt/disk"),
+    ),
     null,
     "a bind mount on the same device is still a mount when mountinfo lists it",
   );
   assert.equal(
-    mountProblem("/mnt/disk/Neha", "linux", statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }), () => listed("/mnt/other")),
+    mountProblem(
+      "/mnt/disk/Neha",
+      "linux",
+      statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }),
+      () => listed("/mnt/other"),
+    ),
     "The disk /mnt/disk is not connected.",
   );
   // Mountinfo escapes a space as \040; the anchor compares after decoding.
   assert.equal(
-    mountProblem("/mnt/my disk/Neha", "linux", statMap({ "/mnt/my disk": stats(1), "/mnt": stats(1) }), () => listed("/mnt/my\\040disk")),
+    mountProblem(
+      "/mnt/my disk/Neha",
+      "linux",
+      statMap({ "/mnt/my disk": stats(1), "/mnt": stats(1) }),
+      () => listed("/mnt/my\\040disk"),
+    ),
     null,
   );
   assert.equal(
-    mountProblem("/media/me/USB/Neha", "linux", statMap({ "/media/me/USB": stats(1), "/media/me": stats(1) }), () => listed("/media/me/USB")),
+    mountProblem(
+      "/media/me/USB/Neha",
+      "linux",
+      statMap({ "/media/me/USB": stats(1), "/media/me": stats(1) }),
+      () => listed("/media/me/USB"),
+    ),
     null,
   );
   assert.equal(
-    mountProblem("/media/me/USB/Neha", "linux", statMap({ "/media/me/USB": stats(1), "/media/me": stats(1) }), noMounts),
+    mountProblem(
+      "/media/me/USB/Neha",
+      "linux",
+      statMap({ "/media/me/USB": stats(1), "/media/me": stats(1) }),
+      noMounts,
+    ),
     "The disk /media/me is not connected.",
   );
   assert.equal(
-    mountProblem("/run/media/me/USB", "linux", statMap({ "/run/media/me/USB": stats(2), "/run/media/me": stats(1) }), noMounts),
+    mountProblem(
+      "/run/media/me/USB",
+      "linux",
+      statMap({ "/run/media/me/USB": stats(2), "/run/media/me": stats(1) }),
+      noMounts,
+    ),
     null,
   );
   assert.equal(
-    mountProblem("/run/media/me/USB/Neha", "linux", statMap({ "/run/media/me/USB": stats(1), "/run/media/me": stats(1) }), noMounts),
+    mountProblem(
+      "/run/media/me/USB/Neha",
+      "linux",
+      statMap({ "/run/media/me/USB": stats(1), "/run/media/me": stats(1) }),
+      noMounts,
+    ),
     "The disk /run/media/me is not connected.",
   );
   assert.equal(
@@ -434,34 +502,69 @@ test("a removable drive or mount point must be connected before a folder is open
     "The disk /mnt is not connected.",
   );
   assert.equal(
-    mountProblem("/media/usb", "linux", statMap({ "/media/usb": stats(2), "/media": stats(1) }), noMounts),
+    mountProblem(
+      "/media/usb",
+      "linux",
+      statMap({ "/media/usb": stats(2), "/media": stats(1) }),
+      noMounts,
+    ),
     null,
     "a two-segment /media/<vol> mount passes",
   );
   assert.equal(
-    mountProblem("/media/usb", "linux", statMap({ "/media/usb": stats(1), "/media": stats(1) }), noMounts),
+    mountProblem(
+      "/media/usb",
+      "linux",
+      statMap({ "/media/usb": stats(1), "/media": stats(1) }),
+      noMounts,
+    ),
     "The disk /media/usb is not connected.",
   );
   assert.equal(
-    mountProblem("/media/usb/newdir", "linux", statMap({ "/media/usb": stats(2), "/media": stats(1) }), noMounts),
+    mountProblem(
+      "/media/usb/newdir",
+      "linux",
+      statMap({ "/media/usb": stats(2), "/media": stats(1) }),
+      noMounts,
+    ),
     null,
     "a missing child under a mounted /media/<vol> is reachable",
   );
   assert.equal(
-    mountProblem("/run/media/usb", "linux", statMap({ "/run/media/usb": stats(2), "/run/media": stats(1) }), noMounts),
+    mountProblem(
+      "/run/media/usb",
+      "linux",
+      statMap({ "/run/media/usb": stats(2), "/run/media": stats(1) }),
+      noMounts,
+    ),
     null,
   );
   assert.equal(
-    mountProblem("/run/media/usb", "linux", statMap({ "/run/media/usb": stats(1), "/run/media": stats(1) }), noMounts),
+    mountProblem(
+      "/run/media/usb",
+      "linux",
+      statMap({ "/run/media/usb": stats(1), "/run/media": stats(1) }),
+      noMounts,
+    ),
     "The disk /run/media/usb is not connected.",
   );
   // A mount at the /media or /run/media base itself admits descendants too.
   assert.equal(
-    mountProblem("/media/usb/deep", "linux", statMap({ "/media": stats(2), "/": stats(1) }), noMounts),
+    mountProblem(
+      "/media/usb/deep",
+      "linux",
+      statMap({ "/media": stats(2), "/": stats(1) }),
+      noMounts,
+    ),
     null,
   );
   assert.equal(
-    mountProblem("/run/media/usb/deep", "linux", statMap({ "/run/media": stats(2), "/run": stats(1) }), noMounts),
+    mountProblem(
+      "/run/media/usb/deep",
+      "linux",
+      statMap({ "/run/media": stats(2), "/run": stats(1) }),
+      noMounts,
+    ),
     null,
   );
   assert.equal(
@@ -524,8 +627,14 @@ test("opening the working directory reads the saved Workspace and refuses every 
   acme.mainFrame.url = `${ACME}/`;
   const launcher = { isDestroyed: () => false };
   const root = { isDestroyed: () => false };
-  assert.equal((await open({ sender: launcher, senderFrame: { url: "neha://ui/desktop.html" } })).ok, false);
-  assert.equal((await open({ sender: root, senderFrame: { url: "https://example.com/" } })).ok, false);
+  assert.equal(
+    (await open({ sender: launcher, senderFrame: { url: "neha://ui/desktop.html" } })).ok,
+    false,
+  );
+  assert.equal(
+    (await open({ sender: root, senderFrame: { url: "https://example.com/" } })).ok,
+    false,
+  );
   assert.equal((await open({ sender: acme })).ok, false);
 
   let visible = false;
@@ -549,7 +658,20 @@ test("a bot folder stays one safe segment inside the working directory", async (
   assert.equal(fs.statSync(path.join(workspace, "Neha")).isDirectory(), true);
 
   const openedBefore = main.openPaths.length;
-  for (const bad of ["", ".", "..", "a/b", "a\\b", ".hidden", "shared", "CON", "CON.txt", "name.", "name ", "x".repeat(129)]) {
+  for (const bad of [
+    "",
+    ".",
+    "..",
+    "a/b",
+    "a\\b",
+    ".hidden",
+    "shared",
+    "CON",
+    "CON.txt",
+    "name.",
+    "name ",
+    "x".repeat(129),
+  ]) {
     const result = await open(eventOf(local), bad);
     assert.equal(result.ok, false, bad);
   }
@@ -625,7 +747,13 @@ test("a dropped path is returned only for a directory the active Space may see",
   assert.equal(await verify(eventOf(local), folder), null);
   const subframe = { ...acme.mainFrame, routingId: acme.mainFrame.routingId + 1 };
   assert.equal(await verify(eventOf(acme, subframe), folder), null);
-  assert.equal(await verify({ sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } }, folder), null);
+  assert.equal(
+    await verify(
+      { sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } },
+      folder,
+    ),
+    null,
+  );
   acme.mainFrame.url = "https://login.example.com/";
   assert.equal(await verify(eventOf(acme), folder), null);
 });
@@ -644,7 +772,14 @@ test("opening a Space File uses only the active Space's own origin and session",
 
   // The renderer cannot name a URL, a query, or another id shape.
   const fetchedBefore = downloads.length;
-  for (const badId of ["", "abc", "../" + FILE_ID, FILE_ID + "?x=1", FILE_ID + "/x", FILE_ID.toUpperCase()]) {
+  for (const badId of [
+    "",
+    "abc",
+    "../" + FILE_ID,
+    FILE_ID + "?x=1",
+    FILE_ID + "/x",
+    FILE_ID.toUpperCase(),
+  ]) {
     const result = await open(eventOf(acme), badId, "Report.pdf");
     assert.equal(result.ok, false, badId);
   }
@@ -726,11 +861,7 @@ test("opening a Space File uses only the active Space's own origin and session",
   const tooLarge = await open(eventOf(acme), FILE_ID, "Report.pdf");
   assert.equal(tooLarge.ok, false);
   assert.equal(main.openPaths.length, openedBefore);
-  assert.equal(
-    fs.existsSync(localPath),
-    true,
-    "a failed attempt leaves earlier copies untouched",
-  );
+  assert.equal(fs.existsSync(localPath), true, "a failed attempt leaves earlier copies untouched");
 
   // A frame that navigated away, a background Space, a subframe, and pages
   // that are not Spaces never trigger a download.
@@ -744,7 +875,16 @@ test("opening a Space File uses only the active Space's own origin and session",
   acme.mainFrame.url = "https://login.example.com/";
   assert.equal((await open(eventOf(acme), FILE_ID, "Report.pdf")).ok, false);
   acme.mainFrame.url = `${ACME}/`;
-  assert.equal((await open({ sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } }, FILE_ID, "Report.pdf")).ok, false);
+  assert.equal(
+    (
+      await open(
+        { sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } },
+        FILE_ID,
+        "Report.pdf",
+      )
+    ).ok,
+    false,
+  );
   assert.equal((await open({ sender: acme }, FILE_ID, "Report.pdf")).ok, false);
   assert.equal(downloads.length, fetchCount, "denied requests never download");
 
@@ -924,13 +1064,19 @@ test("Save As cancels, writes atomically, and refuses a stale or second request"
 
   // Cancel answers canceled and downloads nothing.
   main.setSaveDialogResult({ canceled: true });
-  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "Report.pdf")), { ok: true, canceled: true });
+  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "Report.pdf")), {
+    ok: true,
+    canceled: true,
+  });
   assert.equal(main.saveDialogs.length, 1);
   assert.equal(main.saveDialogs[0].options.defaultPath, "Report.pdf");
   assert.equal(fs.existsSync(target), false);
 
   // A path-like display name is reduced to one safe default name.
-  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "../../bad.exe")), { ok: true, canceled: true });
+  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "../../bad.exe")), {
+    ok: true,
+    canceled: true,
+  });
   assert.equal(main.saveDialogs[1].options.defaultPath, ".._.._bad.exe");
 
   // Success writes the whole file where the User chose and leaves no temp file.
@@ -996,7 +1142,10 @@ test("Save As cancels, writes atomically, and refuses a stale or second request"
   });
   assert.equal((await save(eventOf(acme), FILE_ID, "three.pdf")).ok, false);
   main.setSaveDialogResult({ canceled: true });
-  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "three.pdf")), { ok: true, canceled: true });
+  assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "three.pdf")), {
+    ok: true,
+    canceled: true,
+  });
 });
 
 test("Save As refuses pages and ids the open bridge refuses", async (t) => {
@@ -1012,7 +1161,16 @@ test("Save As refuses pages and ids the open bridge refuses", async (t) => {
   assert.equal((await save(eventOf(studio), FILE_ID, "Report.pdf")).ok, false);
   const subframe = { ...acme.mainFrame, routingId: acme.mainFrame.routingId + 1 };
   assert.equal((await save(eventOf(acme, subframe), FILE_ID, "Report.pdf")).ok, false);
-  assert.equal((await save({ sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } }, FILE_ID, "Report.pdf")).ok, false);
+  assert.equal(
+    (
+      await save(
+        { sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } },
+        FILE_ID,
+        "Report.pdf",
+      )
+    ).ok,
+    false,
+  );
   assert.equal(main.saveDialogs.length, 0, "refused requests never open the dialog");
 
   // A page hidden to the tray or Dock never opens a save dialog.
@@ -1216,8 +1374,12 @@ test("Space export allows one save at a time and drops a stale page", async (t) 
   assert.equal((await save(eventOf(acme, subframe), "")).ok, false);
   assert.equal((await save(eventOf(studio), "")).ok, false);
   assert.equal(
-    (await save({ sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } }, ""))
-      .ok,
+    (
+      await save(
+        { sender: { isDestroyed: () => false }, senderFrame: { url: "neha://ui/desktop.html" } },
+        "",
+      )
+    ).ok,
     false,
   );
   assert.equal(main.saveDialogs.length, dialogsBeforeRefusal);

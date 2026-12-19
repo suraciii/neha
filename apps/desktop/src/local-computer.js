@@ -16,6 +16,12 @@ const PAIRING_DEVICE_LENGTH = 22;
 // The pairing tables already read, by config file and the stamp of its last
 // write. The CLI is the only writer, and it replaces the file, so a changed
 // stamp is the one sign that the cached answer is stale.
+/** @typedef {{ space_key: string, space_url: string, computer: string, workspace: string }} PairingRecord */
+/** @typedef {{ pid: number, parent: number, group: number, start: string }} ProcessRow */
+/** @typedef {{ version: number, spaces: PairingRecord[] }} PairingTable */
+/** @typedef {{ pid?: number, exitCode?: number | null, signalCode?: string | null, stdin?: { writableEnded?: boolean, end?(): void }, once(event: string, listener: (...args: any[]) => void): void }} DaemonChild */
+
+/** @type {Map<string, { stamp: string, table: PairingTable }>} */
 const pairingTables = new Map();
 
 /** The stable key of a Space URL, or null when the value is not a pure origin.
@@ -25,6 +31,7 @@ const pairingTables = new Map();
  * Space keeps its origin. The rule matches the CLI's `space_key`: a record
  * with userinfo, a path beyond `/`, a query, or a fragment is not a pairing
  * identity and is refused by the Rust reader too.
+ * @param {unknown} value
  */
 function spaceKey(value) {
   if (typeof value !== "string" || value === "") return null;
@@ -49,22 +56,34 @@ function spaceKey(value) {
   return url.origin;
 }
 
-/** Whether a URL hostname names this machine's loopback. */
+/** Whether a URL hostname names this machine's loopback.
+ * @param {string} hostname
+ */
 function isLoopbackHostname(hostname) {
   const host = hostname.replace(/^\[|\]$/g, "");
-  return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.endsWith(".localhost");
+  return (
+    host === "127.0.0.1" || host === "::1" || host === "localhost" || host.endsWith(".localhost")
+  );
 }
 
-/** Whether a value is the canonical UUIDv7 a Computer id must be. */
+/** Whether a value is the canonical UUIDv7 a Computer id must be.
+ * @param {unknown} value
+ */
 function isComputerId(value) {
   return typeof value === "string" && COMPUTER_ID.test(value);
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The on-disk identity of a path, resolving symlinks when it exists. */
+/** The on-disk identity of a path, resolving symlinks when it exists.
+ * @param {string} value
+ */
 function resolvedPath(value) {
   try {
     return fs.realpathSync(value);
@@ -73,7 +92,10 @@ function resolvedPath(value) {
   }
 }
 
-/** Whether one resolved path is the other or sits below it, by path segment. */
+/** Whether one resolved path is the other or sits below it, by path segment.
+ * @param {string} parent
+ * @param {string} child
+ */
 function pathContains(parent, child) {
   const relative = path.relative(resolvedPath(parent), resolvedPath(child));
   return (
@@ -82,7 +104,10 @@ function pathContains(parent, child) {
   );
 }
 
-/** Whether two Workspaces are the same directory or one contains the other. */
+/** Whether two Workspaces are the same directory or one contains the other.
+ * @param {string} left
+ * @param {string} right
+ */
 function pathsOverlap(left, right) {
   return pathContains(left, right) || pathContains(right, left);
 }
@@ -94,6 +119,8 @@ function pathsOverlap(left, right) {
  * against the full set of rules, refuses the whole file when one is unusable,
  * and keeps tokens out of its answer. So this only checks the shape of the
  * answer; a record that is not four strings is not an answer to trust.
+ * @param {unknown} entry
+ * @returns {PairingRecord | null}
  */
 function pairingRecord(entry) {
   if (!isPlainObject(entry)) return null;
@@ -115,35 +142,46 @@ function pairingRecord(entry) {
  *
  * The reason never carries the table's content: a token or a Space address
  * must not reach a log through it.
+ * @param {string} configFile
+ * @param {string} reason
  */
 function unreadablePairings(configFile, reason) {
-  const error = /** @type {Error & { code: string }} */ (new Error(
-    `the saved Computer configuration at ${configFile} could not be read: ${reason}`,
-  ));
+  const error = /** @type {Error & { code: string }} */ (
+    new Error(`the saved Computer configuration at ${configFile} could not be read: ${reason}`)
+  );
   error.code = UNREADABLE_PAIRINGS;
   return error;
 }
 
-/** The pairing table in one CLI answer, or the error that says there is none. */
+/** The pairing table in one CLI answer, or the error that says there is none.
+ * @param {unknown} body
+ * @param {string} configFile
+ * @returns {PairingTable}
+ */
 function pairingTable(body, configFile) {
-  if (body?.version !== PAIRINGS_VERSION || !Array.isArray(body.spaces)) {
+  const source = /** @type {{ version?: unknown, spaces?: unknown } | null | undefined} */ (body);
+  if (source?.version !== PAIRINGS_VERSION || !Array.isArray(source.spaces)) {
     throw unreadablePairings(configFile, "the CLI did not answer with a pairing table");
   }
-  const spaces = body.spaces.map(pairingRecord);
+  const spaces = source.spaces.map(pairingRecord);
   if (spaces.some((entry) => entry === null)) {
     throw unreadablePairings(configFile, "the CLI did not answer with a pairing table");
   }
-  return { version: PAIRINGS_VERSION, spaces };
+  return { version: PAIRINGS_VERSION, spaces: /** @type {PairingRecord[]} */ (spaces) };
 }
 
-/** The stamp of a pairing table's last write; a missing file is one stamp too. */
+/** The stamp of a pairing table's last write; a missing file is one stamp too.
+ * @param {string} configFile
+ * @returns {string}
+ */
 function tableStamp(configFile) {
   try {
     const stats = fs.statSync(configFile);
     return `${stats.ino}:${stats.size}:${stats.mtimeMs}`;
   } catch (error) {
-    if (error.code === "ENOENT") return "missing";
-    throw unreadablePairings(configFile, error.message);
+    const failure = /** @type {NodeJS.ErrnoException} */ (error);
+    if (failure.code === "ENOENT") return "missing";
+    throw unreadablePairings(configFile, failure.message);
   }
 }
 
@@ -152,6 +190,7 @@ function tableStamp(configFile) {
  *
  * Pairing commands only read and write the pairing table; relay settings
  * inherited from the Desktop's environment must never reach them.
+ * @param {Record<string, string | undefined>} overrides
  */
 function pairingEnv(overrides) {
   const env = { ...process.env, ...overrides };
@@ -162,7 +201,11 @@ function pairingEnv(overrides) {
   return env;
 }
 
-/** Asks the CLI for the validated pairing table saved at `configFile`. */
+/** Asks the CLI for the validated pairing table saved at `configFile`.
+ * @param {string} binaryPath
+ * @param {string} configFile
+ * @returns {PairingTable}
+ */
 function loadPairings(binaryPath, configFile) {
   let result;
   const invocation = cliInvocation(binaryPath, ["computer", "pairings", "--json"]);
@@ -178,7 +221,10 @@ function loadPairings(binaryPath, configFile) {
       windowsHide: true,
     });
   } catch (error) {
-    throw unreadablePairings(configFile, error.message);
+    throw unreadablePairings(
+      configFile,
+      /** @type {{ message?: string }} */ (error).message ?? String(error),
+    );
   }
   if (result.error) throw unreadablePairings(configFile, result.error.message);
   if (result.status !== 0) {
@@ -203,6 +249,9 @@ function loadPairings(binaryPath, configFile) {
  * mistakes a broken table for an unpaired machine and pairs the Space twice.
  * The answer is kept until the file changes, so asking again while nothing
  * was written starts no process.
+ * @param {string} binaryPath
+ * @param {string} configFile
+ * @returns {PairingTable}
  */
 function readPairings(binaryPath, configFile) {
   const stamp = tableStamp(configFile);
@@ -217,11 +266,15 @@ function readPairings(binaryPath, configFile) {
 /**
  * Reads the table ahead of the first synchronous ask, so a cold binary does
  * not stall a menu. A failure here is only logged: the next read reports it.
+ * @param {string} binaryPath
+ * @param {string} configFile
  */
 async function prefetchPairings(binaryPath, configFile) {
   const stamp = tableStamp(configFile);
   const { body } = await runPairingCommand(binaryPath, path.dirname(configFile), [
-    "computer", "pairings", "--json",
+    "computer",
+    "pairings",
+    "--json",
   ]);
   const table = pairingTable(body, configFile);
   pairingTables.set(configFile, { stamp, table });
@@ -229,14 +282,24 @@ async function prefetchPairings(binaryPath, configFile) {
   return table;
 }
 
-/** The record that names the same Space as `spaceUrl`, or null. */
+/** The record that names the same Space as `spaceUrl`, or null.
+ * @param {string} binaryPath
+ * @param {string} configFile
+ * @param {string} spaceUrl
+ */
 function findPairing(binaryPath, configFile, spaceUrl) {
   const key = spaceKey(spaceUrl);
   if (key === null) return null;
-  return readPairings(binaryPath, configFile).spaces.find((saved) => saved.space_key === key) ?? null;
+  return (
+    readPairings(binaryPath, configFile).spaces.find((saved) => saved.space_key === key) ?? null
+  );
 }
 
-/** The paired Computer id, only when a valid pairing belongs to this Space. */
+/** The paired Computer id, only when a valid pairing belongs to this Space.
+ * @param {string} binaryPath
+ * @param {string} configFile
+ * @param {string} spaceUrl
+ */
 function localComputerId(binaryPath, configFile, spaceUrl) {
   try {
     return findPairing(binaryPath, configFile, spaceUrl)?.computer ?? null;
@@ -245,8 +308,18 @@ function localComputerId(binaryPath, configFile, spaceUrl) {
   }
 }
 
-/** Runs the bundled CLI's hidden pairing-table command with a bounded wait. */
-function runPairingCommand(binaryPath, computerHome, args, { input = null, timeoutMs = 15_000 } = {}) {
+/** Runs the bundled CLI's hidden pairing-table command with a bounded wait.
+ * @param {string} binaryPath
+ * @param {string} computerHome
+ * @param {string[]} args
+ * @param {{ input?: string | null, timeoutMs?: number }} [options]
+ */
+function runPairingCommand(
+  binaryPath,
+  computerHome,
+  args,
+  { input = null, timeoutMs = 15_000 } = {},
+) {
   return new Promise((resolve, reject) => {
     const invocation = cliInvocation(binaryPath, args);
     let child;
@@ -263,16 +336,20 @@ function runPairingCommand(binaryPath, computerHome, args, { input = null, timeo
     let stdout = "";
     let stderr = "";
     let settled = false;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
+    /** @param {unknown} error @param {unknown} [value] */
     const finish = (error, value) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       if (error) reject(error);
       else resolve(value);
     };
     timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch {}
+      try {
+        child.kill("SIGKILL");
+      } catch {}
       finish(new Error("the pairing table command timed out"));
     }, timeoutMs);
     child.stdout.on("data", (chunk) => {
@@ -288,7 +365,9 @@ function runPairingCommand(binaryPath, computerHome, args, { input = null, timeo
         return;
       }
       let body = null;
-      try { body = JSON.parse(stdout.trim()); } catch {}
+      try {
+        body = JSON.parse(stdout.trim());
+      } catch {}
       finish(null, { body, stderr });
     });
     child.stdin.on("error", () => {});
@@ -296,32 +375,59 @@ function runPairingCommand(binaryPath, computerHome, args, { input = null, timeo
   });
 }
 
-/** Applies one approved pairing through the CLI's locked writer. */
+/** Applies one approved pairing through the CLI's locked writer.
+ * @param {string} binaryPath
+ * @param {string} computerHome
+ * @param {unknown} entry
+ */
 async function applyPairing(binaryPath, computerHome, entry) {
   const record = pairingRecord(entry);
-  if (record === null || typeof entry.token !== "string") {
+  const source = /** @type {{ token?: unknown }} */ (entry);
+  if (record === null || typeof source?.token !== "string") {
     throw new Error("the pairing is not usable");
   }
-  const result = await runPairingCommand(binaryPath, computerHome, [
-    "computer", "pairings", "apply",
-    "--operation", "upsert",
-    "--space", record.space_key,
-    "--space-url", record.space_url,
-    "--computer", record.computer,
-    "--workspace", record.workspace,
-  ], { input: JSON.stringify({ token: entry.token }) });
+  const result = await runPairingCommand(
+    binaryPath,
+    computerHome,
+    [
+      "computer",
+      "pairings",
+      "apply",
+      "--operation",
+      "upsert",
+      "--space",
+      record.space_key,
+      "--space-url",
+      record.space_url,
+      "--computer",
+      record.computer,
+      "--workspace",
+      record.workspace,
+    ],
+    { input: JSON.stringify({ token: source.token }) },
+  );
   if (result.body?.changed !== true) throw new Error("the pairing table refused the update");
   return true;
 }
 
-/** Points one saved Local Space record at the origin this start serves. */
+/** Points one saved Local Space record at the origin this start serves.
+ * @param {string} binaryPath
+ * @param {string} computerHome
+ * @param {string} key
+ * @param {string} spaceUrl
+ */
 async function refreshPairing(binaryPath, computerHome, key, spaceUrl) {
   if (spaceKey(spaceUrl) === null) throw new Error("the Space URL is not usable");
   const result = await runPairingCommand(binaryPath, computerHome, [
-    "computer", "pairings", "apply",
-    "--operation", "refresh",
-    "--space", key,
-    "--space-url", spaceUrl,
+    "computer",
+    "pairings",
+    "apply",
+    "--operation",
+    "refresh",
+    "--space",
+    key,
+    "--space-url",
+    spaceUrl,
   ]);
   if (result.body?.changed !== true) throw new Error("the pairing table has no such pairing");
   return true;
@@ -334,6 +440,10 @@ async function refreshPairing(binaryPath, computerHome, key, spaceUrl) {
  * Desktop saved its Local Space under `userData/workspace`, while a current
  * one names `~/.neha/local`. A record is only a candidate when its saved
  * Workspace is one of these.
+ * @param {string} binaryPath
+ * @param {string} configFile
+ * @param {string} spaceUrl
+ * @param {unknown} expectedWorkspaces
  */
 function migrationCandidate(binaryPath, configFile, spaceUrl, expectedWorkspaces) {
   const canonical = spaceKey(spaceUrl);
@@ -364,15 +474,26 @@ function migrationCandidate(binaryPath, configFile, spaceUrl, expectedWorkspaces
   };
 }
 
-/** Moves one old loopback record through the CLI's locked writer. */
+/** Moves one old loopback record through the CLI's locked writer.
+ * @param {string} binaryPath
+ * @param {string} computerHome
+ * @param {{ spaceKey: string, spaceUrl: string, fromKey: string, workspace: string }} migration
+ */
 async function migratePairing(binaryPath, computerHome, migration) {
   const result = await runPairingCommand(binaryPath, computerHome, [
-    "computer", "pairings", "apply",
-    "--operation", "migrate",
-    "--space", migration.spaceKey,
-    "--space-url", migration.spaceUrl,
-    "--from-key", migration.fromKey,
-    "--workspace", migration.workspace,
+    "computer",
+    "pairings",
+    "apply",
+    "--operation",
+    "migrate",
+    "--space",
+    migration.spaceKey,
+    "--space-url",
+    migration.spaceUrl,
+    "--from-key",
+    migration.fromKey,
+    "--workspace",
+    migration.workspace,
   ]);
   return result.body?.changed === true;
 }
@@ -399,13 +520,19 @@ async function removePairing(binaryPath, computerHome, key, { computer } = {}) {
   return result.body?.changed === true;
 }
 
-/** The Workspace a saved pairing already names for this Space, or null. */
+/** The Workspace a saved pairing already names for this Space, or null.
+ * @param {string} binaryPath
+ * @param {string} configFile
+ * @param {string} spaceUrl
+ */
 function pairingWorkspace(binaryPath, configFile, spaceUrl) {
   const saved = findPairing(binaryPath, configFile, spaceUrl);
   return typeof saved?.workspace === "string" && saved.workspace !== "" ? saved.workspace : null;
 }
 
-/** The first eight bytes of SHA-256 as sixteen lowercase hex digits. */
+/** The first eight bytes of SHA-256 as sixteen lowercase hex digits.
+ * @param {unknown} spaceKeyValue
+ */
 function shortDigest(spaceKeyValue) {
   return createHash("sha256").update(String(spaceKeyValue)).digest("hex").slice(0, 16);
 }
@@ -418,6 +545,7 @@ function shortDigest(spaceKeyValue) {
  * the digest hashes the whole Space key and keeps two Spaces whose readable
  * parts collide in separate directories. It mirrors the CLI's
  * `workspace_slug` so both sides name one Space's default Workspace the same.
+ * @param {unknown} spaceKeyValue
  */
 function workspaceSlug(spaceKeyValue) {
   const key = String(spaceKeyValue);
@@ -450,9 +578,12 @@ const MACHINE_NAME_FALLBACK = "Computer";
 const SCUTIL_PATH = "/usr/sbin/scutil";
 const SCUTIL_TIMEOUT_MS = 2_000;
 
-/** A hostname-shaped name: control-free, trimmed, and at most 64 characters. */
+/** A hostname-shaped name: control-free, trimmed, and at most 64 characters.
+ * @param {unknown} raw
+ */
 function cleanMachineName(raw) {
   const text = String(raw ?? "")
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this machine-name cleaner strips.
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
     .trim();
   // Truncate by code point so a surrogate pair is never split, then trim the
@@ -460,7 +591,9 @@ function cleanMachineName(raw) {
   return [...text].slice(0, MACHINE_NAME_MAX).join("").trim();
 }
 
-/** macOS's human-readable computer name, or "" when scutil cannot answer. */
+/** macOS's human-readable computer name, or "" when scutil cannot answer.
+ * @param {typeof spawnSync} run
+ */
 function scutilComputerName(run) {
   try {
     const result = run(SCUTIL_PATH, ["--get", "ComputerName"], {
@@ -483,8 +616,13 @@ function scutilComputerName(run) {
  * Bonjour appends. Both stay silent on failure so pairing never blocks on a
  * missing tool. The `runner` and `hostname` hooks exist so the policy can be
  * unit-tested without reading the host's own identity.
+ * @param {{ platform?: string, runner?: typeof spawnSync, hostname?: () => string }} [options]
  */
-function machineName({ platform = process.platform, runner = spawnSync, hostname = os.hostname } = {}) {
+function machineName({
+  platform = process.platform,
+  runner = spawnSync,
+  hostname = os.hostname,
+} = {}) {
   if (platform === "darwin") {
     const named = cleanMachineName(scutilComputerName(runner));
     if (named !== "") return named;
@@ -499,6 +637,9 @@ function machineName({ platform = process.platform, runner = spawnSync, hostname
   return name === "" ? MACHINE_NAME_FALLBACK : name;
 }
 
+/**
+ * @param {unknown} value
+ */
 function pairingDevice(value) {
   return (
     typeof value === "string" &&
@@ -508,6 +649,9 @@ function pairingDevice(value) {
   );
 }
 
+/**
+ * @param {unknown} value
+ */
 function pairingCode(value) {
   return (
     typeof value === "string" &&
@@ -516,6 +660,10 @@ function pairingCode(value) {
   );
 }
 
+/**
+ * @param {Response} response
+ * @param {string} spaceUrl
+ */
 async function pairingResponse(response, spaceUrl) {
   if (!response.ok) {
     throw new Error(`the Space at ${spaceUrl} answered ${response.status}`);
@@ -527,6 +675,10 @@ async function pairingResponse(response, spaceUrl) {
   }
 }
 
+/**
+ * @param {string} spaceUrl
+ * @param {string} [suffix]
+ */
 function pairingUrl(spaceUrl, suffix = "") {
   if (spaceKey(spaceUrl) === null) throw new Error("the Space URL is not usable");
   const base = String(spaceUrl).replace(/\/+$/, "");
@@ -540,8 +692,13 @@ function pairingUrl(spaceUrl, suffix = "") {
  * stores their digests and answers with the device and code a signed-in User
  * approves. The request carries no session: a Hosted Space pairs a machine by
  * code, not by a credential the shell happens to hold.
+ * @param {string} spaceUrl
+ * @param {{ machine: string, workspace: string, token: string, pollSecret: string, fetchImpl?: typeof fetch, signal?: AbortSignal | null }} options
  */
-async function startRemotePairing(spaceUrl, { machine, workspace, token, pollSecret, fetchImpl = fetch, signal }) {
+async function startRemotePairing(
+  spaceUrl,
+  { machine, workspace, token, pollSecret, fetchImpl = fetch, signal },
+) {
   const started = await fetchImpl(pairingUrl(spaceUrl), {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
@@ -550,7 +707,9 @@ async function startRemotePairing(spaceUrl, { machine, workspace, token, pollSec
     // A Stop aborts the request at once; the transaction still settles, so a
     // quit never has to wait for the Space's first answer. The deadline still
     // applies: the caller's signal must not disable it.
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+      : AbortSignal.timeout(30_000),
   });
   const body = await pairingResponse(started, spaceUrl);
   if (!pairingDevice(body?.device)) {
@@ -574,6 +733,10 @@ async function startRemotePairing(spaceUrl, { machine, workspace, token, pollSec
  * Returns `pending`, `approved` with the Computer id, or `gone` when the Space
  * forgot the pairing because its code expired or was replaced. The Space's
  * answer is not echoed: only a canonical Computer id is accepted.
+ * @param {string} spaceUrl
+ * @param {string} device
+ * @param {string} pollSecret
+ * @param {{ fetchImpl?: typeof fetch }} [options]
  */
 async function pollRemotePairing(spaceUrl, device, pollSecret, { fetchImpl = fetch } = {}) {
   const response = await fetchImpl(pairingUrl(spaceUrl, `/${device}`), {
@@ -602,9 +765,12 @@ const ACTION_TARGET = "neha::computer";
 const CREDENTIAL_REJECTED = "credential";
 
 /** The ancestry of live Unix processes. A driver or shell can start a new
- * session, so a signal to the daemon's group alone does not reach them all. */
+ * session, so a signal to the daemon's group alone does not reach them all.
+ * @returns {ProcessRow[]}
+ */
 function processTable() {
   if (process.platform === "linux") {
+    /** @type {ProcessRow[]} */
     const rows = [];
     for (const entry of fs.readdirSync("/proc")) {
       if (!/^\d+$/.test(entry)) continue;
@@ -612,27 +778,55 @@ function processTable() {
         const stat = fs.readFileSync(`/proc/${entry}/stat`, "utf8");
         // comm is parenthesized and may itself contain spaces and parentheses.
         const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-        rows.push({ pid: Number(entry), parent: Number(fields[1]), group: Number(fields[2]), start: fields[19] });
-      } catch { /* A process may exit during the scan. */ }
+        rows.push({
+          pid: Number(entry),
+          parent: Number(fields[1]),
+          group: Number(fields[2]),
+          start: fields[19],
+        });
+      } catch {
+        /* A process may exit during the scan. */
+      }
     }
     return rows;
   }
-  const result = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="], { encoding: "utf8", timeout: 1500 });
-  if (result.status !== 0) throw new Error("could not inspect the process table");
-  return result.stdout.trim().split("\n").map(line => {
-    const [pid, parent, group, ...start] = line.trim().split(/\s+/);
-    return { pid: Number(pid), parent: Number(parent), group: Number(group), start: start.join(" ") };
+  const result = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="], {
+    encoding: "utf8",
+    timeout: 1500,
   });
+  if (result.status !== 0) throw new Error("could not inspect the process table");
+  return result.stdout
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const [pid, parent, group, ...start] = line.trim().split(/\s+/);
+      return {
+        pid: Number(pid),
+        parent: Number(parent),
+        group: Number(group),
+        start: start.join(" "),
+      };
+    });
 }
 
+/**
+ * @param {number} pid
+ * @param {(message: string, detail?: string) => void} log
+ */
 function killDaemonGroups(pid, log) {
-  const kill = id => {
-    try { process.kill(id, "SIGKILL"); } catch (error) {
-      if (error.code !== "ESRCH") log("could not stop a Local Computer process:", error.message);
+  /** @param {number} id */
+  const kill = (id) => {
+    try {
+      process.kill(id, "SIGKILL");
+    } catch (error) {
+      const failure = /** @type {{ code?: string, message?: string }} */ (error);
+      if (failure.code !== "ESRCH")
+        log("could not stop a Local Computer process:", failure.message);
     }
   };
   try {
     const rows = processTable();
+    /** @type {ProcessRow[]} */
     const descendants = [];
     const owned = new Set([pid]);
     for (const parent of owned) {
@@ -645,7 +839,7 @@ function killDaemonGroups(pid, log) {
     // Signal descendants before their parents can leave them orphaned. Only
     // target a group through its own observed leader, never a shared parent group.
     if (descendants.length) {
-      const current = new Map(processTable().map(row => [row.pid, row]));
+      const current = new Map(processTable().map((row) => [row.pid, row]));
       for (const row of descendants.reverse()) {
         const now = current.get(row.pid);
         if (now?.start !== row.start || now?.parent !== row.parent) continue;
@@ -653,27 +847,45 @@ function killDaemonGroups(pid, log) {
         kill(row.pid);
       }
     }
-  } catch (error) { log("could not inspect Local Computer descendants:", error.message); }
+  } catch (error) {
+    log(
+      "could not inspect Local Computer descendants:",
+      /** @type {{ message?: string }} */ (error).message,
+    );
+  }
   kill(-pid);
   kill(pid);
 }
 
-/** Reads only status records from the desktop-managed daemon's JSON stderr. */
+/** Reads only status records from the desktop-managed daemon's JSON stderr.
+ * @param {string} line
+ */
 function localComputerStatus(line) {
   let record;
-  try { record = JSON.parse(line); } catch { return null; }
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return null;
+  }
   if (record?.target !== STATUS_TARGET || record.service !== "neha-computer") return null;
   switch (record.event) {
-    case "computer.connected": return "Online";
-    case "computer.disconnected": return "Offline";
+    case "computer.connected":
+      return "Online";
+    case "computer.disconnected":
+      return "Offline";
     case "computer.screen.opened":
     case "computer.screen.closed":
     case "computer.control.changed":
-      if (!Number.isSafeInteger(record.viewers) || record.viewers < 0 ||
-          typeof record.controlled !== "boolean") return null;
+      if (
+        !Number.isSafeInteger(record.viewers) ||
+        record.viewers < 0 ||
+        typeof record.controlled !== "boolean"
+      )
+        return null;
       if (record.controlled) return "Controlled remotely";
       return record.viewers > 0 ? "Being watched remotely" : "Online";
-    default: return null;
+    default:
+      return null;
   }
 }
 
@@ -684,10 +896,15 @@ function localComputerStatus(line) {
  * Space refused the saved pairing token, which only a fresh pairing can repair.
  * The line is read without its target so a daemon that names the record on a
  * neighbouring target is still recognized.
+ * @param {string} line
  */
 function localComputerConnectFailure(line) {
   let record;
-  try { record = JSON.parse(line); } catch { return null; }
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return null;
+  }
   if (record?.service !== "neha-computer" || record.event !== "computer.connect.failed") {
     return null;
   }
@@ -700,10 +917,15 @@ function localComputerConnectFailure(line) {
  * The daemon reports an Action when it finishes, never when it starts; that
  * record is the only action-level signal the desktop-managed daemon emits.
  * The shell uses it as evidence that a Space is working on this computer now.
+ * @param {string} line
  */
 function localComputerActionPhase(line) {
   let record;
-  try { record = JSON.parse(line); } catch { return null; }
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return null;
+  }
   if (
     record?.service !== "neha-computer" ||
     record.target !== ACTION_TARGET ||
@@ -718,43 +940,67 @@ function localComputerActionPhase(line) {
   return "finished";
 }
 
-/** Whether one daemon stderr line records a remote Action. */
+/** Whether one daemon stderr line records a remote Action.
+ * @param {string} line
+ */
 function isLocalComputerAction(line) {
   return localComputerActionPhase(line) !== null;
 }
 
 /** Close the owned daemon's stdin so it releases held input and joins viewers.
- * A repeat click or a stalled shutdown kills only this daemon's tree. */
-function stopComputerDaemon(child, { force = false, graceMs = 8000, closeMs = 500, log = console.error } = {}) {
-  const live = () => child?.pid && child.exitCode === null && child.signalCode === null;
+ * A repeat click or a stalled shutdown kills only this daemon's tree.
+ * @param {DaemonChild | null | undefined} child
+ * @param {{ force?: boolean, graceMs?: number, closeMs?: number, log?: (message: string, detail?: string) => void }} [options]
+ */
+function stopComputerDaemon(
+  child,
+  { force = false, graceMs = 8000, closeMs = 500, log = console.error } = {},
+) {
+  const live = () => Boolean(child?.pid && child.exitCode === null && child.signalCode === null);
   if (!live()) {
     // A daemon that exited but has not emitted "close" still holds its handle.
     // Wait briefly so the caller can clear it instead of spinning.
     if (!child?.pid) return;
-    return /** @type {Promise<void>} */ (new Promise(resolve => {
-      const timeout = setTimeout(() => resolve(undefined), closeMs);
-      child.once("close", () => {
-        clearTimeout(timeout);
-        resolve();
-      });
-    }));
+    const exiting = child;
+    return /** @type {Promise<void>} */ (
+      new Promise((resolve) => {
+        const timeout = setTimeout(() => resolve(undefined), closeMs);
+        exiting.once("close", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+      })
+    );
   }
-  const pid = child.pid;
+  const running = child;
+  if (!running?.pid) return;
+  const pid = running.pid;
   const terminate = () => {
     if (!live()) return;
     if (process.platform === "win32") {
-      const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
       if (result.status !== 0) log("could not stop the Local Computer tree");
     } else {
       killDaemonGroups(pid, log);
     }
   };
-  return /** @type {Promise<void>} */ (new Promise(resolve => {
-    const timeout = setTimeout(terminate, graceMs);
-    child.once("close", () => { clearTimeout(timeout); resolve(); });
-    if (force) terminate();
-    else if (!child.stdin.writableEnded) child.stdin.end();
-  }));
+  return /** @type {Promise<void>} */ (
+    new Promise((resolve) => {
+      const timeout = setTimeout(terminate, graceMs);
+      running.once("close", () => {
+        clearTimeout(timeout);
+        resolve();
+      });
+      if (force) terminate();
+      else {
+        const stdin = /** @type {{ writableEnded?: boolean, end(): void }} */ (running.stdin);
+        if (!stdin.writableEnded) stdin.end();
+      }
+    })
+  );
 }
 
 module.exports = {

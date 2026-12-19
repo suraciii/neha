@@ -127,7 +127,9 @@ async function installVerifiedDshCua(computerHome) {
   const artifact = manifest.artifacts[`${process.platform}-${process.arch}`];
   if (!artifact) return false;
   const target = path.join(computerHome, "dsh-cua", manifest.version);
-  const required = [...new Set([artifact.entry, "cua-helper.json", ...artifact.files.map((file) => file.target)])];
+  const required = [
+    ...new Set([artifact.entry, "cua-helper.json", ...artifact.files.map((file) => file.target)]),
+  ];
   const sorted = required.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   const lines = [];
   for (const relative of sorted) {
@@ -182,7 +184,7 @@ function crc32(buffer) {
       crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
     }
   }
-  return (~crc) >>> 0;
+  return ~crc >>> 0;
 }
 
 function zip(entries) {
@@ -260,7 +262,14 @@ function buildArchive(artifact, binary) {
 
 async function writeFixture(
   base,
-  { name = MANIFEST, platform = "linux", arch = "x64", binary = Buffer.from("fake-uv-binary"), archive, mutateManifest } = {},
+  {
+    name = MANIFEST,
+    platform = "linux",
+    arch = "x64",
+    binary = Buffer.from("fake-uv-binary"),
+    archive,
+    mutateManifest,
+  } = {},
 ) {
   const manifest = JSON.parse(await fs.readFile(MANIFEST_PATH, "utf8"));
   const key = `${platform}-${arch}`;
@@ -423,10 +432,13 @@ test("the pinned manifest matches the official uv 0.13.13 release and the locked
   assert.equal(manifest.pypi.mirror, "https://mirrors.aliyun.com/pypi/simple/");
   assert.deepEqual(manifest.packages, EXPECTED_PACKAGES);
   assert.equal(manifestDigest(bytes), sha256(bytes));
-  assert.equal(expandMirrorTemplate(manifest.uv.mirrorTemplate, {
-    version: manifest.uv.version,
-    archive: "uv-x86_64-unknown-linux-gnu.tar.gz",
-  }), "https://gh-proxy.com/https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz");
+  assert.equal(
+    expandMirrorTemplate(manifest.uv.mirrorTemplate, {
+      version: manifest.uv.version,
+      archive: "uv-x86_64-unknown-linux-gnu.tar.gz",
+    }),
+    "https://gh-proxy.com/https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz",
+  );
   assert.deepEqual(parseManifest(JSON.stringify(manifest)), manifest);
   assert.deepEqual(parseManifest(Buffer.from(JSON.stringify(manifest))), manifest);
 });
@@ -517,17 +529,17 @@ test("installs and verifies the Linux runtime, then takes the idempotent fast pa
     packages: EXPECTED_PACKAGES,
     verifiedAt: "2026-12-19T00:00:00.000Z",
   });
-  assert.equal(
-    fsSync.statSync(path.join(runtimeRoot, "office", "bin", "python")).isFile(),
-    true,
-  );
+  assert.equal(fsSync.statSync(path.join(runtimeRoot, "office", "bin", "python")).isFile(), true);
   const sitecustomize = await fs.readFile(
     path.join(runtimeRoot, "office", "lib", "python3.12", "site-packages", "sitecustomize.py"),
     "utf8",
   );
   assert.equal(sitecustomize, sitecustomizeSource());
   assert.equal(fake.calls.length, 3);
-  assert.deepEqual(fake.calls.map((call) => call.kind), ["venv", "pip", "smoke"]);
+  assert.deepEqual(
+    fake.calls.map((call) => call.kind),
+    ["venv", "pip", "smoke"],
+  );
   const venv = fake.calls[0];
   assert.deepEqual(venv.args.slice(0, 4), ["venv", "--python", "3.12", "--relocatable"]);
   assert.equal(path.basename(venv.args[4]), "office");
@@ -582,10 +594,11 @@ test("installs and verifies the Linux runtime, then takes the idempotent fast pa
   });
   assert.deepEqual(await ensureOfficeRuntime(nextOptions), { changed: true });
   assert.equal(
-    (JSON.parse(await fs.readFile(path.join(runtimeRoot, "office", "runtime-receipt.json"), "utf8"))).manifestDigest,
+    JSON.parse(await fs.readFile(path.join(runtimeRoot, "office", "runtime-receipt.json"), "utf8"))
+      .manifestDigest,
     nextFixture.digest,
   );
-  assert.equal((await fs.readFile(path.join(runtimeRoot, "bin", "uv"), "utf8")), "fake-uv-linux-2");
+  assert.equal(await fs.readFile(path.join(runtimeRoot, "bin", "uv"), "utf8"), "fake-uv-linux-2");
   await fs.rm(path.join(runtimeRoot, "bin", "uv"));
   assert.deepEqual(await ensureOfficeRuntime(nextOptions), { changed: true });
   assert.deepEqual((await fs.readdir(runtimeRoot)).sort(), ["bin", "cache", "office", "python"]);
@@ -610,7 +623,10 @@ test("installs the Windows zip layout with a Scripts python and Lib/site-package
     runCommand: fake.runner,
   });
   assert.deepEqual(await ensureOfficeRuntime(options), { changed: true });
-  assert.equal(await fs.readFile(path.join(runtimeRoot, "bin", "uv.exe"), "utf8"), "fake-uv-windows");
+  assert.equal(
+    await fs.readFile(path.join(runtimeRoot, "bin", "uv.exe"), "utf8"),
+    "fake-uv-windows",
+  );
   assert.equal(
     await fs.readFile(path.join(runtimeRoot, "bin", "SHA256SUMS"), "utf8"),
     `${sha256(Buffer.from("fake-uv-windows"))}  uv.exe\n`,
@@ -625,12 +641,13 @@ test("installs the Windows zip layout with a Scripts python and Lib/site-package
     true,
   );
   assert.equal(
-    fsSync.existsSync(
-      path.join(runtimeRoot, "office", "Lib", "site-packages", "sitecustomize.py"),
-    ),
+    fsSync.existsSync(path.join(runtimeRoot, "office", "Lib", "site-packages", "sitecustomize.py")),
     true,
   );
-  assert.deepEqual(fake.calls.map((call) => call.kind), ["venv", "pip", "smoke"]);
+  assert.deepEqual(
+    fake.calls.map((call) => call.kind),
+    ["venv", "pip", "smoke"],
+  );
   assert.equal(fake.calls[2].command, path.join(fake.calls[0].args[4], "Scripts", "python.exe"));
   assert.deepEqual(await ensureOfficeRuntime(options), { changed: false });
 });
@@ -642,7 +659,10 @@ test("validates runtime roots, keeps NEHA_HOME separate, and honours the test ro
   const computer = path.join(base, "computer-home");
   const override = path.join(base, "override-runtime");
   assert.equal(
-    resolveRuntimeRoot({ env: { HOME: home, NEHA_HOME: space, NEHA_COMPUTER_HOME: computer }, platform: "linux" }),
+    resolveRuntimeRoot({
+      env: { HOME: home, NEHA_HOME: space, NEHA_COMPUTER_HOME: computer },
+      platform: "linux",
+    }),
     path.join(home, ".neha", "runtime"),
   );
   assert.equal(
@@ -654,10 +674,7 @@ test("validates runtime roots, keeps NEHA_HOME separate, and honours the test ro
   );
   assert.equal(resolveRuntimeRoot({ runtimeRoot: override, env: { HOME: home } }), override);
   assert.equal(machineHome({ env: { HOME: home }, platform: "linux" }), home);
-  assert.equal(
-    machineHome({ env: { USERPROFILE: home }, platform: "win32" }),
-    path.resolve(home),
-  );
+  assert.equal(machineHome({ env: { USERPROFILE: home }, platform: "win32" }), path.resolve(home));
 
   const fixture = await writeFixture(base, { binary: Buffer.from("fake-uv-home") });
   const server = await bytesServer(t, fixture.archive);
@@ -830,11 +847,7 @@ test("rejects traversal, absolute paths, links, duplicate members, and missing t
       { name: "pkg/uv", data: "uv-bytes" },
       { name, data: "evil" },
     ]);
-    assert.throws(
-      () => extractUvBinary(bytes, tarArtifact),
-      /Unsafe uv archive member/,
-      name,
-    );
+    assert.throws(() => extractUvBinary(bytes, tarArtifact), /Unsafe uv archive member/, name);
   }
   assert.throws(
     () =>
@@ -874,7 +887,13 @@ test("rejects traversal, absolute paths, links, duplicate members, and missing t
     /Missing uv archive member/,
   );
   const zipArtifact = { format: "zip", member: "uv.exe" };
-  for (const name of ["../escape.txt", "/etc/passwd", "pkg/../../escape.txt", "pkg\\evil.txt", "C:\\evil.exe"]) {
+  for (const name of [
+    "../escape.txt",
+    "/etc/passwd",
+    "pkg/../../escape.txt",
+    "pkg\\evil.txt",
+    "C:\\evil.exe",
+  ]) {
     assert.throws(
       () =>
         extractUvBinary(
@@ -917,7 +936,10 @@ test("rejects traversal, absolute paths, links, duplicate members, and missing t
   assert.throws(() => validateArchiveMember("../uv"), /Unsafe uv archive member/);
   assert.equal(validateArchiveMember("dir/uv"), "dir/uv");
   assert.equal(validateArchiveMember("dir/", { directory: true }), "dir");
-  assert.throws(() => extractUvBinary(validTar, { format: "rar", member: "pkg/uv" }), /Unsupported uv archive format/);
+  assert.throws(
+    () => extractUvBinary(validTar, { format: "rar", member: "pkg/uv" }),
+    /Unsupported uv archive format/,
+  );
 
   // A manifest-valid archive with a hostile member must fail before publish
   // and leave nothing behind.
@@ -1005,7 +1027,8 @@ test("enforces HTTPS on manifest, override, and mirror URLs and rejects malforme
       manifest.schemaVersion = 2;
     },
     (manifest) => {
-      manifest.uv.artifacts["linux-x64"].url = "http://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz";
+      manifest.uv.artifacts["linux-x64"].url =
+        "http://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz";
     },
     (manifest) => {
       manifest.uv.artifacts["linux-x64"].sha256 = "not-a-hash";
@@ -1041,7 +1064,11 @@ test("enforces HTTPS on manifest, override, and mirror URLs and rejects malforme
   for (const mutate of invalid) {
     const manifest = clone();
     mutate(manifest);
-    assert.throws(() => validateManifest(manifest), /Invalid office runtime manifest|Invalid office runtime manifest/, mutate.toString());
+    assert.throws(
+      () => validateManifest(manifest),
+      /Invalid office runtime manifest|Invalid office runtime manifest/,
+      mutate.toString(),
+    );
   }
   assert.throws(() => parseManifest("{not json"), /Invalid office runtime manifest JSON/);
 
@@ -1057,34 +1084,42 @@ test("enforces HTTPS on manifest, override, and mirror URLs and rejects malforme
     return result;
   };
   await assert.rejects(
-    ensureOfficeRuntime(httpsBase({
-      url: server.url(`/${fixture.artifact.archive}`),
-      mirror: server.url(`/${fixture.artifact.archive}`),
-      allowInsecureHttp: false,
-    })),
+    ensureOfficeRuntime(
+      httpsBase({
+        url: server.url(`/${fixture.artifact.archive}`),
+        mirror: server.url(`/${fixture.artifact.archive}`),
+        allowInsecureHttp: false,
+      }),
+    ),
     /https:\/\//i,
   );
   await assert.rejects(
-    ensureOfficeRuntime(httpsBase({
-      url: `https://official.invalid/${fixture.artifact.archive}`,
-      mirror: server.url(`/${fixture.artifact.archive}`),
-      allowInsecureHttp: false,
-    })),
+    ensureOfficeRuntime(
+      httpsBase({
+        url: `https://official.invalid/${fixture.artifact.archive}`,
+        mirror: server.url(`/${fixture.artifact.archive}`),
+        allowInsecureHttp: false,
+      }),
+    ),
     /https:\/\//i,
   );
   await assert.rejects(
-    ensureOfficeRuntime(httpsBase({
-      url: `https://official.invalid/${fixture.artifact.archive}`,
-      mirror: `http://mirror.example.test/${fixture.artifact.archive}`,
-      allowInsecureHttp: true,
-    })),
+    ensureOfficeRuntime(
+      httpsBase({
+        url: `https://official.invalid/${fixture.artifact.archive}`,
+        mirror: `http://mirror.example.test/${fixture.artifact.archive}`,
+        allowInsecureHttp: true,
+      }),
+    ),
     /https:\/\//i,
   );
   await assert.rejects(
-    ensureOfficeRuntime(httpsBase({
-      env: { NEHA_UV_MIRROR: server.url(`/${fixture.artifact.archive}`) },
-      allowInsecureHttp: false,
-    })),
+    ensureOfficeRuntime(
+      httpsBase({
+        env: { NEHA_UV_MIRROR: server.url(`/${fixture.artifact.archive}`) },
+        allowInsecureHttp: false,
+      }),
+    ),
     /https:\/\//i,
   );
   assert.equal(fsSync.existsSync(runtimeRoot), false);
@@ -1120,7 +1155,10 @@ test("falls back from a failed or timed-out official uv download to the domestic
   assert.equal(official.requests.length, 1);
   assert.equal(mirror.requests.length, 1);
   for (const call of fake.calls) {
-    assert.equal(call.env.UV_PYTHON_INSTALL_MIRROR, "https://registry.npmmirror.com/-/binary/python-build-standalone");
+    assert.equal(
+      call.env.UV_PYTHON_INSTALL_MIRROR,
+      "https://registry.npmmirror.com/-/binary/python-build-standalone",
+    );
     assert.equal(call.env.UV_DEFAULT_INDEX, "https://mirrors.aliyun.com/pypi/simple/");
   }
   assert.match(logs.join("\n"), /official uv download failed/);
@@ -1129,7 +1167,9 @@ test("falls back from a failed or timed-out official uv download to the domestic
   // A timeout is a transport failure too, but uses the injected fetch so no
   // wall-clock timer decides the test.
   const timeoutBase = path.join(base, "timeout");
-  const timeoutFixture = await writeFixture(timeoutBase, { binary: Buffer.from("fake-uv-timeout") });
+  const timeoutFixture = await writeFixture(timeoutBase, {
+    binary: Buffer.from("fake-uv-timeout"),
+  });
   const fetched = [];
   const timeoutOptions = makeOptions(timeoutFixture, runtimeRoot, home, {
     allowInsecureHttp: false,
@@ -1285,7 +1325,10 @@ test("retries failed uv commands once with mirror settings and keeps explicit UV
     runCommand: fake.runner,
   });
   assert.deepEqual(await ensureOfficeRuntime(options), { changed: true });
-  assert.deepEqual(fake.calls.map((call) => call.kind), ["venv", "venv", "pip", "pip", "smoke"]);
+  assert.deepEqual(
+    fake.calls.map((call) => call.kind),
+    ["venv", "venv", "pip", "pip", "smoke"],
+  );
   const mirrorVars = (call) => ({
     python: call.env.UV_PYTHON_INSTALL_MIRROR,
     index: call.env.UV_DEFAULT_INDEX,
@@ -1304,7 +1347,8 @@ test("retries failed uv commands once with mirror settings and keeps explicit UV
   assert.match(logs.join("\n"), /uv venv/);
   assert.match(logs.join("\n"), /uv pip install/);
   assert.equal(
-    (JSON.parse(await fs.readFile(path.join(runtimeRoot, "office", "runtime-receipt.json"), "utf8"))).manifestDigest,
+    JSON.parse(await fs.readFile(path.join(runtimeRoot, "office", "runtime-receipt.json"), "utf8"))
+      .manifestDigest,
     fixture.digest,
   );
   assert.deepEqual(await ensureOfficeRuntime(options), { changed: false });
@@ -1328,7 +1372,10 @@ test("retries failed uv commands once with mirror settings and keeps explicit UV
   assert.equal(zhOfficial.requests.length, 0);
   assert.equal(zhMirror.requests.length, 1);
   for (const call of zhFake.calls) {
-    assert.equal(call.env.UV_PYTHON_INSTALL_MIRROR, "https://registry.npmmirror.com/-/binary/python-build-standalone");
+    assert.equal(
+      call.env.UV_PYTHON_INSTALL_MIRROR,
+      "https://registry.npmmirror.com/-/binary/python-build-standalone",
+    );
     assert.equal(call.env.UV_DEFAULT_INDEX, "https://mirrors.aliyun.com/pypi/simple/");
   }
 
@@ -1421,12 +1468,13 @@ test("NEHA_UV_MIRROR overrides the uv archive mirror and prefers it directly", a
     expandMirrorValue("https://mirror.invalid/uv/uv.tar.gz", "0.13.13", "uv.tar.gz"),
     "https://mirror.invalid/uv/uv.tar.gz",
   );
-  assert.throws(() => expandMirrorValue("not a url", "0.13.13", "uv.tar.gz"), /Invalid uv mirror URL/);
-  const urls = resolveUvDownloadUrls(
-    fixture.manifest,
-    fixture.artifact,
-    { env: { NEHA_UV_MIRROR: "https://mirror.invalid/base" } },
+  assert.throws(
+    () => expandMirrorValue("not a url", "0.13.13", "uv.tar.gz"),
+    /Invalid uv mirror URL/,
   );
+  const urls = resolveUvDownloadUrls(fixture.manifest, fixture.artifact, {
+    env: { NEHA_UV_MIRROR: "https://mirror.invalid/base" },
+  });
   assert.deepEqual(urls, {
     official: fixture.artifact.url,
     mirror: `https://mirror.invalid/base/${fixture.artifact.archive}`,
@@ -1440,7 +1488,10 @@ test("NEHA_UV_MIRROR overrides the uv archive mirror and prefers it directly", a
   assert.equal(prefersMirror({ env: { TZ: "Asia/Chongqing" }, locale: "en-US" }), true);
   assert.equal(prefersMirror({ env: {}, locale: "en-US", timeZone: "PRC" }), true);
   assert.equal(prefersMirror({ env: {}, locale: "en-US", timeZone: "UTC" }), false);
-  assert.equal(prefersMirror({ env: { LANG: "en_US.UTF-8" }, locale: "en-US", timeZone: "Asia/Tokyo" }), false);
+  assert.equal(
+    prefersMirror({ env: { LANG: "en_US.UTF-8" }, locale: "en-US", timeZone: "Asia/Tokyo" }),
+    false,
+  );
 });
 
 test("keeps the previous good environment when venv, pip, smoke, or publication fails and cleans staging", async (t) => {
@@ -1645,10 +1696,7 @@ test("cancels an in-flight install cleanly and refuses to start when aborted", a
 
 test("sitecustomize configures matplotlib lazily and the smoke command imports all seven packages", () => {
   assert.deepEqual(smokeImportArgs(), ["-c", SMOKE_IMPORT]);
-  assert.equal(
-    SMOKE_IMPORT,
-    "import docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib",
-  );
+  assert.equal(SMOKE_IMPORT, "import docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib");
   assert.deepEqual(venvArgs("3.12", "/tmp/office"), [
     "venv",
     "--python",
@@ -1691,7 +1739,7 @@ test("sitecustomize configures matplotlib lazily and the smoke command imports a
     "Noto Sans CJK SC",
     "SimHei",
     "DejaVu Sans",
-    "matplotlib.use(\"Agg\"",
+    'matplotlib.use("Agg"',
     "try:",
     "except Exception:",
     "_ConfiguredMatplotlibLoader",
@@ -1700,7 +1748,11 @@ test("sitecustomize configures matplotlib lazily and the smoke command imports a
   ]) {
     assert.ok(source.includes(expected), `sitecustomize.py should contain ${expected}`);
   }
-  assert.equal(/^\s*import matplotlib/m.test(source), false, "sitecustomize must not import matplotlib eagerly");
+  assert.equal(
+    /^\s*import matplotlib/m.test(source),
+    false,
+    "sitecustomize must not import matplotlib eagerly",
+  );
   assert.equal(/^\s*from matplotlib/m.test(source), false);
   assert.ok(source.split("\n").length < 130);
 });
@@ -1798,7 +1850,10 @@ test("the office runtime scheduler is non-blocking, restarts only live daemons o
   });
   third.schedule();
   await service.ctx.officeTask;
-  assert.match(service.logs.at(-1), /could not prepare the managed office runtime: uv download failed/);
+  assert.match(
+    service.logs.at(-1),
+    /could not prepare the managed office runtime: uv download failed/,
+  );
   assert.deepEqual(service.restarts, []);
   assert.equal(service.ctx.officeTasksRunning, 0);
 });
@@ -1819,7 +1874,9 @@ test("the office runtime scheduler serializes installs, cancels with a fresh sig
       maxActive = Math.max(maxActive, active);
       order.push(options.signal);
       return new Promise((resolve, reject) => {
-        options.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        options.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+          once: true,
+        });
         resolvers.push((result) => {
           active -= 1;
           resolve(result);
@@ -1903,7 +1960,11 @@ test("installDriver queues the office runtime after the driver without blocking 
     markLocalServiceStarted: () => {},
     log: (...args) => logs.push(args.map(String).join(" ")),
     controllerDaemonLive: (candidate) =>
-      Boolean(candidate.daemon && candidate.daemon.exitCode === null && candidate.daemon.signalCode === null),
+      Boolean(
+        candidate.daemon &&
+          candidate.daemon.exitCode === null &&
+          candidate.daemon.signalCode === null,
+      ),
     restartControllerDaemon: (candidate) => restarts.push(candidate),
     systemLocale: () => "en-US",
     preferencesView: () => ({ systemTimeZone: "UTC" }),
@@ -1927,7 +1988,11 @@ test("installDriver queues the office runtime after the driver without blocking 
       }),
   );
   computer.installDriver(controller);
-  assert.equal(officeCalls.length, 0, "the office install does not start before the driver task settles");
+  assert.equal(
+    officeCalls.length,
+    0,
+    "the office install does not start before the driver task settles",
+  );
   await ctx.driverTask;
   assert.equal(controller.driverState, "installed");
   await flush();
@@ -2079,7 +2144,7 @@ test("refuses symlinked managed paths and hidden Neha directories before writing
 test("a saved paired Space cold start schedules the office runtime", async () => {
   const after = [];
   let officeCalls = 0;
-  let daemonStarts = 0;
+  const daemonStarts = 0;
   const main = loadMain(
     { after: (fn) => after.push(fn) },
     {

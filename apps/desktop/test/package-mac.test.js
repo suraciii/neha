@@ -21,11 +21,14 @@ test("defaults to the host architecture and never publishes", () => {
 });
 
 test("parses architecture, version, and publish overrides", () => {
-  assert.deepEqual(mac.parseArgs(["--arch", "x64", "--version", "2026.12.2", "--publish", "always"], "arm64"), {
-    arch: "x64",
-    version: "2026.12.2",
-    publish: "always",
-  });
+  assert.deepEqual(
+    mac.parseArgs(["--arch", "x64", "--version", "2026.12.2", "--publish", "always"], "arm64"),
+    {
+      arch: "x64",
+      version: "2026.12.2",
+      publish: "always",
+    },
+  );
   // pnpm forwards the separator from `pnpm package:mac -- --arch arm64`.
   assert.deepEqual(mac.parseArgs(["--", "--arch", "arm64"], "x64"), {
     arch: "arm64",
@@ -108,10 +111,10 @@ test("builds without publishing and only adds the signing overrides the mode nee
     "never",
     "--config.extraMetadata.version=1.2.3",
   ];
-  assert.deepEqual(
-    mac.electronBuilderArgs(options, "1.2.3", { signed: false, notarize: false }),
-    [...expected, "--config.mac.identity=-"],
-  );
+  assert.deepEqual(mac.electronBuilderArgs(options, "1.2.3", { signed: false, notarize: false }), [
+    ...expected,
+    "--config.mac.identity=-",
+  ]);
   assert.deepEqual(mac.electronBuilderArgs(options, "1.2.3", { signed: true, notarize: false }), [
     ...expected,
     "--config.mac.forceCodeSigning=true",
@@ -123,16 +126,11 @@ test("builds without publishing and only adds the signing overrides the mode nee
   ]);
   // Even a release build is written locally first; verification precedes upload.
   assert.deepEqual(
-    mac.electronBuilderArgs(
-      { arch: "arm64", publish: "always" },
-      "1.2.3",
-      { signed: true, notarize: true },
-    ),
-    [
-      ...expected,
-      "--config.mac.forceCodeSigning=true",
-      "--config.mac.notarize=true",
-    ],
+    mac.electronBuilderArgs({ arch: "arm64", publish: "always" }, "1.2.3", {
+      signed: true,
+      notarize: true,
+    }),
+    [...expected, "--config.mac.forceCodeSigning=true", "--config.mac.notarize=true"],
   );
 });
 
@@ -172,7 +170,12 @@ test("validates that latest-mac.yml names the injected version and target ZIP", 
 
 test("marks ad-hoc local macOS previews as prereleases so the updater never treats them as Stable", () => {
   assert.equal(
-    mac.resolveMacVersion("2026.12.1", { arch: "arm64", publish: "never" }, { signed: false, notarize: false }, {}),
+    mac.resolveMacVersion(
+      "2026.12.1",
+      { arch: "arm64", publish: "never" },
+      { signed: false, notarize: false },
+      {},
+    ),
     "2026.12.1-preview",
   );
   assert.equal(
@@ -189,11 +192,21 @@ test("marks ad-hoc local macOS previews as prereleases so the updater never trea
     "0.0.42-ci.gfe3c569",
   );
   assert.equal(
-    mac.resolveMacVersion("2026.12.1", { arch: "arm64", publish: "never" }, { signed: true, notarize: false }, {}),
+    mac.resolveMacVersion(
+      "2026.12.1",
+      { arch: "arm64", publish: "never" },
+      { signed: true, notarize: false },
+      {},
+    ),
     "2026.12.1",
   );
   assert.equal(
-    mac.resolveMacVersion("2026.12.1", { arch: "arm64", version: "2026.12.2", publish: "never" }, { signed: false, notarize: false }, {}),
+    mac.resolveMacVersion(
+      "2026.12.1",
+      { arch: "arm64", version: "2026.12.2", publish: "never" },
+      { signed: false, notarize: false },
+      {},
+    ),
     "2026.12.2",
   );
   // A nightly version already carries its prerelease; a preview suffix would
@@ -219,7 +232,12 @@ test("marks ad-hoc local macOS previews as prereleases so the updater never trea
   );
   // A Beta package is already prerelease; an unsigned one gets no extra suffix.
   assert.equal(
-    mac.resolveMacVersion("2026.12.0-beta.1", { arch: "arm64", publish: "never" }, { signed: false, notarize: false }, {}),
+    mac.resolveMacVersion(
+      "2026.12.0-beta.1",
+      { arch: "arm64", publish: "never" },
+      { signed: false, notarize: false },
+      {},
+    ),
     "2026.12.0-beta.1",
   );
   assert.throws(() =>
@@ -249,7 +267,11 @@ test("reads the legacy UPDATE_CHANNEL name as the same packaging channel", () =>
   };
   assert.equal(
     library.resolvePackageVersion("2026.12.1", resolved),
-    library.resolvePackageVersion("2026.12.1", { ...resolved, NEHA_DESKTOP_UPDATE_CHANNEL: undefined, UPDATE_CHANNEL: "nightly" }),
+    library.resolvePackageVersion("2026.12.1", {
+      ...resolved,
+      NEHA_DESKTOP_UPDATE_CHANNEL: undefined,
+      UPDATE_CHANNEL: "nightly",
+    }),
   );
   assert.equal(
     library.resolvePackageVersion("2026.12.1", {
@@ -266,12 +288,30 @@ test("reads the legacy UPDATE_CHANNEL name as the same packaging channel", () =>
 });
 
 test("refuses to publish an unsigned, unnotarized, or mismatched macOS package", () => {
-  assert.doesNotThrow(() => mac.assertPublishable("never", { signed: false, notarize: false }, "2026.12.1-preview"));
+  assert.doesNotThrow(() =>
+    mac.assertPublishable("never", { signed: false, notarize: false }, "2026.12.1-preview"),
+  );
   assert.doesNotThrow(() =>
     mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1", "2026.12.1", {}),
   );
-  assert.throws(() => mac.assertPublishable("always", { signed: false, notarize: false }, "2026.12.1", "2026.12.1", {}));
-  assert.throws(() => mac.assertPublishable("always", { signed: true, notarize: false }, "2026.12.1", "2026.12.1", {}));
+  assert.throws(() =>
+    mac.assertPublishable(
+      "always",
+      { signed: false, notarize: false },
+      "2026.12.1",
+      "2026.12.1",
+      {},
+    ),
+  );
+  assert.throws(() =>
+    mac.assertPublishable(
+      "always",
+      { signed: true, notarize: false },
+      "2026.12.1",
+      "2026.12.1",
+      {},
+    ),
+  );
   assert.throws(() =>
     mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.2", "2026.12.1", {}),
   );
@@ -279,23 +319,37 @@ test("refuses to publish an unsigned, unnotarized, or mismatched macOS package",
     mac.assertPublishable("always", { signed: true, notarize: true }, "1.99.0", "1.99.0", {}),
   );
   assert.throws(() =>
-    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1-ci.gfe3c569", "2026.12.1", {}),
-  );
-  assert.throws(() =>
-    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1-preview", "2026.12.1", {}),
-  );
-  // A macOS release is Stable-only; a Beta is packaged but never published here.
-  assert.throws(() =>
-    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.0-beta.1", "2026.12.0-beta.1", {}),
+    mac.assertPublishable(
+      "always",
+      { signed: true, notarize: true },
+      "2026.12.1-ci.gfe3c569",
+      "2026.12.1",
+      {},
+    ),
   );
   assert.throws(() =>
     mac.assertPublishable(
       "always",
       { signed: true, notarize: true },
+      "2026.12.1-preview",
       "2026.12.1",
-      "2026.12.1",
-      { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" },
+      {},
     ),
+  );
+  // A macOS release is Stable-only; a Beta is packaged but never published here.
+  assert.throws(() =>
+    mac.assertPublishable(
+      "always",
+      { signed: true, notarize: true },
+      "2026.12.0-beta.1",
+      "2026.12.0-beta.1",
+      {},
+    ),
+  );
+  assert.throws(() =>
+    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1", "2026.12.1", {
+      NEHA_DESKTOP_UPDATE_CHANNEL: "beta",
+    }),
   );
   // Only the Stable channel may publish, even with matching CalVer versions.
   for (const env of [
@@ -313,13 +367,9 @@ test("refuses to publish an unsigned, unnotarized, or mismatched macOS package",
     );
   }
   assert.doesNotThrow(() =>
-    mac.assertPublishable(
-      "always",
-      { signed: true, notarize: true },
-      "2026.12.1",
-      "2026.12.1",
-      { NEHA_DESKTOP_UPDATE_CHANNEL: "stable" },
-    ),
+    mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1", "2026.12.1", {
+      NEHA_DESKTOP_UPDATE_CHANNEL: "stable",
+    }),
   );
 });
 
@@ -341,7 +391,9 @@ test("rejects missing or out-of-range workspace versions", () => {
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "1.2"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2025.12.1"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.13.1"'));
-  assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.12.0-beta.99"'));
+  assert.throws(() =>
+    library.parseWorkspaceVersion('[workspace.package]\nversion = "2026.12.0-beta.99"'),
+  );
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "2215.12.1"'));
   assert.throws(() => library.parseWorkspaceVersion('[workspace.package]\nversion = "02026.12.1"'));
   assert.equal(
@@ -380,10 +432,7 @@ test("packages CalVer for Stable and a run-scoped prerelease for Nightly", () =>
     library.resolvePackageVersion("2026.12.1", { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }),
     "0.0.0-ci.local",
   );
-  assert.equal(
-    library.resolvePackageVersion("2026.12.0-beta.1", {}),
-    "2026.12.0-beta.1",
-  );
+  assert.equal(library.resolvePackageVersion("2026.12.0-beta.1", {}), "2026.12.0-beta.1");
   assert.equal(
     library.resolvePackageVersion("2026.12.0-beta.1", { NEHA_DESKTOP_UPDATE_CHANNEL: "beta" }),
     "2026.12.0-beta.1",
@@ -395,7 +444,11 @@ test("packages CalVer for Stable and a run-scoped prerelease for Nightly", () =>
     { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42", GITHUB_SHA: "not-a-sha" },
     { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42" },
   ]) {
-    assert.throws(() => library.resolvePackageVersion("2026.12.1", env), undefined, JSON.stringify(env));
+    assert.throws(
+      () => library.resolvePackageVersion("2026.12.1", env),
+      undefined,
+      JSON.stringify(env),
+    );
   }
 });
 
@@ -419,23 +472,29 @@ test("enables notarization only with signing and all Apple API credentials", () 
     }),
     { signed: true, notarize: true },
   );
-  assert.equal(mac.signingConfiguration({
-    ...signing,
-    APPLE_API_KEY: "key.p8",
-    APPLE_API_KEY_ID: "KEY123",
-  }).notarize, false);
+  assert.equal(
+    mac.signingConfiguration({
+      ...signing,
+      APPLE_API_KEY: "key.p8",
+      APPLE_API_KEY_ID: "KEY123",
+    }).notarize,
+    false,
+  );
 });
 
 test("removes empty certificate variables so an unsigned preview stays preview", () => {
-  const environment = mac.packagingEnvironment({
-    PATH: "/usr/bin",
-    CSC_LINK: "",
-    CSC_KEY_PASSWORD: "",
-    APPLE_API_KEY: "key.p8",
-    APPLE_API_KEY_ID: "KEY123",
-    APPLE_API_ISSUER: "issuer",
-    APPLE_ID: "owner@example.com",
-  }, { signed: false, notarize: false });
+  const environment = mac.packagingEnvironment(
+    {
+      PATH: "/usr/bin",
+      CSC_LINK: "",
+      CSC_KEY_PASSWORD: "",
+      APPLE_API_KEY: "key.p8",
+      APPLE_API_KEY_ID: "KEY123",
+      APPLE_API_ISSUER: "issuer",
+      APPLE_ID: "owner@example.com",
+    },
+    { signed: false, notarize: false },
+  );
   assert.equal(Object.hasOwn(environment, "CSC_LINK"), false);
   assert.equal(Object.hasOwn(environment, "CSC_KEY_PASSWORD"), false);
   assert.equal(Object.hasOwn(environment, "APPLE_API_KEY"), false);
@@ -443,15 +502,18 @@ test("removes empty certificate variables so an unsigned preview stays preview",
   assert.equal(environment.CSC_IDENTITY_AUTO_DISCOVERY, "false");
   assert.equal(environment.PATH, "/usr/bin");
 
-  const signed = mac.packagingEnvironment({
-    CSC_LINK: "certificate.p12",
-    CSC_KEY_PASSWORD: "secret",
-    APPLE_API_KEY: "key.p8",
-    APPLE_API_KEY_ID: "KEY123",
-    APPLE_API_ISSUER: "issuer",
-    APPLE_ID: "ambient@example.com",
-    APPLE_KEYCHAIN_PROFILE: "ambient-profile",
-  }, { signed: true, notarize: true });
+  const signed = mac.packagingEnvironment(
+    {
+      CSC_LINK: "certificate.p12",
+      CSC_KEY_PASSWORD: "secret",
+      APPLE_API_KEY: "key.p8",
+      APPLE_API_KEY_ID: "KEY123",
+      APPLE_API_ISSUER: "issuer",
+      APPLE_ID: "ambient@example.com",
+      APPLE_KEYCHAIN_PROFILE: "ambient-profile",
+    },
+    { signed: true, notarize: true },
+  );
   assert.equal(signed.CSC_LINK, "certificate.p12");
   assert.equal(signed.CSC_IDENTITY_AUTO_DISCOVERY, "true");
   assert.equal(signed.APPLE_API_KEY, "key.p8");

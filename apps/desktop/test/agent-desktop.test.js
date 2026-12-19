@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { ensureAgentDesktop, tarPath } = require("../src/agent-desktop");
 
-const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 // Exercise the distribution and filesystem that this runner actually uses.
 async function fixture(t) {
@@ -18,7 +18,9 @@ async function fixture(t) {
   const parent = path.join(home, "agent-desktop");
   const target = path.join(parent, "1.4.0");
   const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-  const osTriple = { win32: "pc-windows-msvc", darwin: "apple-darwin", linux: "unknown-linux-gnu" }[process.platform];
+  const osTriple = { win32: "pc-windows-msvc", darwin: "apple-darwin", linux: "unknown-linux-gnu" }[
+    process.platform
+  ];
   const archive = `agent-desktop-v1.4.0-${arch}-${osTriple}.tar.gz`;
   const files = {
     win32: ["agent-desktop.exe"],
@@ -35,18 +37,25 @@ async function fixture(t) {
     urls.push(req.url);
     res.end(body);
   });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
   const release = `http://127.0.0.1:${server.address().port}`;
-  return { parent, target, files, manifest, archive, urls,
-    install: (options = {}) => ensureAgentDesktop(home, manifest, { release, ...options }) };
+  return {
+    parent,
+    target,
+    files,
+    manifest,
+    archive,
+    urls,
+    install: (options = {}) => ensureAgentDesktop(home, manifest, { release, ...options }),
+  };
 }
 
-test("installs native members and receipt, skips a verified install, repairs a damaged executable", async t => {
+test("installs native members and receipt, skips a verified install, repairs a damaged executable", async (t) => {
   const f = await fixture(t);
   assert.equal(await f.install(), true);
   assert.deepEqual((await fs.readdir(f.target)).sort(), ["SHA256SUMS", ...f.files].sort());
-  const sums = f.files.map(file => `${sha(file)}  ${file}\n`).join("");
+  const sums = f.files.map((file) => `${sha(file)}  ${file}\n`).join("");
   assert.equal(await fs.readFile(path.join(f.target, "SHA256SUMS"), "utf8"), sums);
   assert.equal(await f.install(), false);
   assert.deepEqual(f.urls, [`/${f.archive}`]);
@@ -56,7 +65,7 @@ test("installs native members and receipt, skips a verified install, repairs a d
   assert.deepEqual(await fs.readdir(f.parent), ["1.4.0"]);
 });
 
-test("a bad archive hash or a failed publish preserves the previous target and cleans staging", async t => {
+test("a bad archive hash or a failed publish preserves the previous target and cleans staging", async (t) => {
   const f = await fixture(t);
   const manifest = await fs.readFile(f.manifest);
   await fs.mkdir(f.target, { recursive: true });
@@ -65,29 +74,40 @@ test("a bad archive hash or a failed publish preserves the previous target and c
   await fs.writeFile(f.manifest, `${"0".repeat(64)}  ${f.archive}\n`);
   await assert.rejects(f.install(), /checksum mismatch/i);
   await fs.writeFile(f.manifest, manifest);
-  await assert.rejects(f.install({ rename: (from, to) => {
-    if (path.basename(from) === "stage") throw Object.assign(new Error("disk error"), { code: "EIO" });
-    return fs.rename(from, to);
-  } }), { code: "EIO" });
+  await assert.rejects(
+    f.install({
+      rename: (from, to) => {
+        if (path.basename(from) === "stage")
+          throw Object.assign(new Error("disk error"), { code: "EIO" });
+        return fs.rename(from, to);
+      },
+    }),
+    { code: "EIO" },
+  );
   assert.deepEqual(await fs.readdir(f.parent), ["1.4.0"]);
   assert.equal(await fs.readFile(old, "utf8"), "previous contents");
 });
 
-test("a transient Windows scanner lock during publication is retried", async t => {
+test("a transient Windows scanner lock during publication is retried", async (t) => {
   const f = await fixture(t);
   let locked = true;
-  assert.equal(await f.install({ rename: (from, to) => {
-    if (to === f.target && locked) {
-      locked = false;
-      throw Object.assign(new Error("busy"), { code: "EPERM" });
-    }
-    return fs.rename(from, to);
-  } }), true);
+  assert.equal(
+    await f.install({
+      rename: (from, to) => {
+        if (to === f.target && locked) {
+          locked = false;
+          throw Object.assign(new Error("busy"), { code: "EPERM" });
+        }
+        return fs.rename(from, to);
+      },
+    }),
+    true,
+  );
   assert.equal(locked, false);
   assert.deepEqual(await fs.readdir(f.parent), ["1.4.0"]);
 });
 
-test("a locked backup after publication still reports the new driver for reconnection", async t => {
+test("a locked backup after publication still reports the new driver for reconnection", async (t) => {
   const f = await fixture(t);
   await fs.mkdir(f.target, { recursive: true });
   await fs.writeFile(path.join(f.target, "old"), "previous contents");

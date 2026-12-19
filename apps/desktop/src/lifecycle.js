@@ -2,14 +2,21 @@
 
 // macOS keeps the shell in the Dock and Windows in the status item; Linux has
 // no equivalent keep-alive surface and quits with its last window.
+/** @param {string} platform */
 function keepsRunningPlatform(platform) {
   return platform === "darwin" || platform === "win32";
 }
 
+/**
+ * @param {{ platform: string, quitting?: boolean, quitOnClose?: boolean, capture?: boolean }} options
+ */
 function hidesOnClose({ platform, quitting, quitOnClose, capture }) {
   return keepsRunningPlatform(platform) && !quitting && quitOnClose !== true && !capture;
 }
 
+/**
+ * @param {{ platform: string, quitOnClose?: boolean, quitting?: boolean }} options
+ */
 function quitsWhenAllWindowsClosed({ platform, quitOnClose, quitting }) {
   return !keepsRunningPlatform(platform) || quitOnClose === true || quitting === true;
 }
@@ -20,9 +27,312 @@ function quitsWhenAllWindowsClosed({ platform, quitOnClose, quitting }) {
  * macOS and Windows hide the window instead of quitting with their last
  * window, and the User's Quit when window closes choice wins. Linux always
  * quits with the last window, and the screenshot harness quits too.
+ * @param {{ platform: string, quitOnClose?: boolean, capture?: boolean }} options
  */
 function keepsRunningOnClose({ platform, quitOnClose, capture }) {
   return keepsRunningPlatform(platform) && quitOnClose !== true && capture !== true;
 }
 
-module.exports = { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed };
+const { messages: desktopMessages } = require("./i18n");
+
+/**
+ * The desktop process lifecycle: startup, shutdown, cleanup, and the
+ * screenshot helper the capture harness uses.
+ *
+ * @param {{ ctx: import("./shell-context").ShellContext, electron: Record<string, any>, electronModule: Record<string, any>, lib: Record<string, any> }} deps
+ */
+function createLifecycle({ ctx, electron, electronModule, lib }) {
+  const { app, dialog, shell } = electron;
+  const { fs, path, process, setImmediate, setTimeout, updater, prefetchPairings } = lib;
+
+  function updaterLocalState() {
+    const controllers = [...ctx.computerControllers.values()];
+    return {
+      spaceRunning: Boolean(ctx.server),
+      computerRunning: controllers.some(
+        (controller) =>
+          controller.daemon ||
+          controller.pairing ||
+          controller.watcher ||
+          controller.connect ||
+          controller.pairingRequest,
+      ),
+      remoteSession: controllers.some(
+        (controller) =>
+          controller.status === "Being watched remotely" ||
+          controller.status === "Controlled remotely",
+      ),
+    };
+  }
+
+  /** @param {unknown} error */
+  function fail(error) {
+    ctx.log(/** @type {{ stack?: string }} */ (error)?.stack || String(error));
+    ctx.desktopUpdater?.stop();
+    void ctx.stopAllLocalComputers({ force: true });
+    void ctx.stopSpace();
+    app.exit(1);
+  }
+
+  function hasLocalServices() {
+    return Boolean(
+      ctx.pairingSessions.size > 0 ||
+        ctx.server ||
+        [...ctx.computerControllers.values()].some(
+          (controller) =>
+            controller.daemon ||
+            controller.pairing ||
+            controller.watcher ||
+            controller.connect ||
+            controller.pairingRequest ||
+            controller.driverState === "installing",
+        ) ||
+        ctx.driverTasksRunning > 0 ||
+        ctx.officeTasksRunning > 0 ||
+        ctx.spaceStopTask ||
+        // A start or restart between its stop and start is a live service too;
+        // cleanup must wait for it instead of finishing before it spawns.
+        ctx.localSpaceTransitionsPending?.() === true,
+    );
+  }
+
+  /** A new local service makes every older cleanup completion stale. */
+  function invalidateCleanup() {
+    ctx.cleanupGeneration += 1;
+    ctx.cleanupTask = null;
+    ctx.cleanupDone = false;
+  }
+
+  function markLocalServiceStarted() {
+    ctx.invalidateCleanup();
+  }
+
+  function cleanup() {
+    if (ctx.cleanupDone) return Promise.resolve();
+    if (ctx.cleanupTask !== null) return ctx.cleanupTask;
+    const generation = ++ctx.cleanupGeneration;
+    const running = (async () => {
+      // Stop an in-flight office runtime install (it removes its staging
+      // directory) and wait for it alongside the driver task.
+      ctx.cancelOfficeRuntime?.();
+      await Promise.all([ctx.stopAllLocalComputers(), ctx.driverTask, ctx.officeTask]);
+      // A stopped transaction can still be inside its CLI writer or its
+      // conditional rollback; wait for it before this round is called done.
+      await Promise.all([...ctx.pairingSessions].map((session) => session.done?.catch(() => {})));
+      // A restart between its stop and start would otherwise spawn after this
+      // cleanup already looked at an empty shell.
+      await ctx.waitForLocalSpaceTransitions?.();
+      await ctx.stopSpace();
+      // A transition that raced the first stop may have started something; make
+      // one more pass so quit and update never leave a child behind.
+      await ctx.waitForLocalSpaceTransitions?.();
+      await ctx.stopSpace();
+      // Files opened from Spaces are temporary copies; quit removes them.
+      ctx.clearOpenedFiles?.();
+    })();
+    const task = running
+      .then(() => {
+        if (
+          generation === ctx.cleanupGeneration &&
+          ctx.cleanupTask === task &&
+          !ctx.hasLocalServices()
+        ) {
+          ctx.cleanupDone = true;
+        }
+      })
+      .finally(() => {
+        if (ctx.cleanupTask === task) ctx.cleanupTask = null;
+      });
+    ctx.cleanupTask = task;
+    return task;
+  }
+
+  /** The most cleanup rounds one quiesce waits before it reports failure. */
+
+  /** Wait until the current local services are stopped and cleanup is complete. */
+  async function quiesce() {
+    for (let round = 0; round < ctx.QUIESCE_MAX_ROUNDS; round += 1) {
+      await ctx.cleanup();
+      if (ctx.cleanupDone && !ctx.hasLocalServices()) return;
+      // A child that never emits "close" would otherwise leave this loop in the
+      // microtask queue and starve the "close" event and the installer timeout.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    throw new Error("local services did not stop; quit Neha and try again");
+  }
+
+  // The capture helper stays for the shell's screenshot check.
+  function maybeCapture() {
+    const target = process.env.NEHA_DESKTOP_CAPTURE;
+    if (!target || !ctx.mainWindow) return;
+    setTimeout(async () => {
+      try {
+        const shown = ctx.activeView();
+        if (!shown) return;
+        const image = await shown.webContents.capturePage();
+        fs.writeFileSync(target, image.toPNG());
+        ctx.log(`wrote ${target}`);
+      } catch (error) {
+        ctx.log("cannot capture the client:", /** @type {{ message?: string }} */ (error).message);
+      } finally {
+        app.quit();
+      }
+    }, 1_500);
+  }
+
+  function start() {
+    if (!app.requestSingleInstanceLock()) {
+      app.quit();
+    } else {
+      // A `neha://join` link is how an invitation page hands its invitation to
+      // this app. macOS delivers it as an open-url event; Windows and Linux pass
+      // it to the running instance's argv.
+      ctx.installDeepLinks();
+      app.on("activate", ctx.showMainWindow);
+      app.on("window-all-closed", () => {
+        if (
+          quitsWhenAllWindowsClosed({
+            platform: process.platform,
+            quitOnClose: ctx.model.quitOnClose,
+            quitting: ctx.quitting,
+          })
+        )
+          app.quit();
+      });
+      app.on("before-quit", (/** @type {{ preventDefault(): void }} */ event) => {
+        const libraryQuit = ctx.desktopUpdater?.consumeLibraryQuit();
+        if (libraryQuit?.failed) {
+          // BaseUpdater can schedule app.quit before its spawned installer fails.
+          // The updater has already restored Ready; keep that recovered app open.
+          event.preventDefault();
+          return;
+        }
+        if (ctx.quitting) {
+          // A repeated Quit during teardown must not skip the remaining services.
+          if (!ctx.cleanupDone) event.preventDefault();
+          return;
+        }
+        ctx.quitting = true;
+        ctx.userQuitting = true;
+        event.preventDefault();
+        ctx.desktopUpdater?.stop();
+        void (async () => {
+          try {
+            await ctx.quiesce();
+          } catch (error) {
+            // Never quit over a service that is still running, and never leave the
+            // refusal as an unhandled rejection. Keep the app usable for a retry.
+            ctx.log(
+              "Neha could not stop its local services:",
+              /** @type {{ message?: string }} */ (error)?.message || String(error),
+            );
+            ctx.quitting = false;
+            ctx.userQuitting = false;
+            ctx.resumeComputerControllers();
+            ctx.installMenu();
+            ctx.desktopUpdater?.start();
+            const copy = desktopMessages(ctx.effectiveLocale());
+            dialog.showErrorBox(copy.quitFailedTitle, copy.quitFailedMessage);
+            return;
+          }
+          app.quit();
+        })();
+      });
+      app.on("will-quit", () => {
+        // The shutdown path always releases the sleep blocker, even when a start
+        // or stop already ended the Space unexpectedly.
+        ctx.sleepBlocker.release();
+        ctx.tray?.destroy();
+        ctx.tray = null;
+      });
+
+      if (process.env.NEHA_DESKTOP_HOME) {
+        fs.mkdirSync(process.env.NEHA_DESKTOP_HOME, { recursive: true });
+        app.setPath("userData", path.resolve(process.env.NEHA_DESKTOP_HOME));
+      }
+
+      app
+        .whenReady()
+        .then(async () => {
+          // Unpackaged runs do not have an installer that registered the scheme.
+          if (!app.isPackaged && process.env.NEHA_DESKTOP_PROTOCOL === "1") {
+            app.setAsDefaultProtocolClient("neha");
+          }
+          ctx.installUiProtocol();
+          // Files left from an earlier run are temporary copies; clear them first.
+          ctx.clearOpenedFiles?.();
+          ctx.model = ctx.healSavedModel(ctx.readModel());
+          ctx.lastSystemLocale = ctx.systemLocale();
+          ctx.installTray();
+          ctx.createWindow();
+          ctx.archiveLegacyData();
+          ctx.registerIpc();
+          // The first pairing read happens while a Space opens; a cold binary
+          // would otherwise stall the menu that asks for it.
+          void prefetchPairings(ctx.binaryPath(), ctx.computerConfigFile()).catch(() => {});
+          ctx.desktopUpdater = updater.createDesktopUpdater({
+            app,
+            electron: electronModule,
+            userDataDir: ctx.userDataDir,
+            spaceHome: ctx.spaceHome,
+            quiesce: ctx.quiesce,
+            getQuitState: () => ({
+              quitting: ctx.quitting,
+              cleanupDone: ctx.cleanupDone,
+              userQuitting: ctx.userQuitting,
+            }),
+            setQuitState: (/** @type {{ quitting?: boolean, cleanupDone?: boolean }} */ next) => {
+              ctx.quitting = next.quitting;
+              ctx.cleanupDone = next.cleanupDone;
+            },
+            onInstallAborted: ctx.recoverLocalSpaceAfterAbortedInstall,
+            localState: ctx.updaterLocalState,
+            log: ctx.log,
+            logger: ctx.desktopLog.scope("updater"),
+            openExternal: (/** @type {string} */ url) => shell.openExternal(url),
+          });
+          ctx.desktopUpdater.subscribe(() => {
+            ctx.installMenu();
+            ctx.broadcastUpdaterState();
+          });
+          ctx.desktopUpdater.start();
+          ctx.installMenu();
+          try {
+            await ctx.openSavedSpace();
+          } catch (error) {
+            const failure = /** @type {{ stack?: string, cause?: unknown }} */ (error);
+            ctx.log(failure?.stack || String(error));
+            if (failure?.cause) ctx.log("cause:", failure.cause);
+            // A saved Space may be temporarily offline. Keep the choice so the next
+            // launch retries it.
+            void ctx.stopAllLocalComputers({ force: true });
+            await ctx.stopSpace();
+            await ctx.showLauncher();
+          }
+          // Every saved remote Space this computer was explicitly paired with stays
+          // online in the background, whichever Space is on screen. A Space without
+          // a pairing record is never started or paired here.
+          ctx.startSavedComputerControllers();
+          // Opening the saved Space comes first, so an invitation link that
+          // arrived during startup replaces it instead of racing it.
+          ctx.markDesktopLinkReady();
+          ctx.handleDeepLinkArgv(process.argv);
+        })
+        .catch(ctx.fail);
+    }
+  }
+
+  return {
+    cleanup,
+    fail,
+    hasLocalServices,
+    invalidateCleanup,
+    maybeCapture,
+    markLocalServiceStarted,
+    quiesce,
+    start,
+    updaterLocalState,
+  };
+}
+
+module.exports = { createLifecycle, hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed };

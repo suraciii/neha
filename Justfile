@@ -34,11 +34,12 @@ uninstall prefix='~/.local':
 ci-changed *args:
     @PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_changed.py {{args}}
 
-# Auto-format Rust and browser client sources.
+# Auto-format Rust and client sources (browser UI and desktop shell).
 [group('dev')]
-fix: ui-deps
+fix: ui-deps desktop-deps
     cargo fmt --all
     pnpm --dir ui exec biome check --write .
+    pnpm --dir apps/desktop exec biome check --write .
 
 # Regenerate committed TypeScript wire types and desktop preload channels.
 [group('dev')]
@@ -109,8 +110,9 @@ ui-check: ui-deps
 desktop-deps:
     pnpm --dir apps/desktop install --frozen-lockfile
 
-# Type-check the desktop shell's main process and run its unit checks inside a
-# per-run TMPDIR, failing when any test leaves temporary files behind.
+# Lint, type-check, and generate-check the desktop shell and run its unit
+# checks inside a per-run TMPDIR, failing when any test leaves temporary files
+# behind.
 [group('check')]
 desktop-check: desktop-deps
     #!/usr/bin/env bash

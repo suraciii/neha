@@ -126,6 +126,7 @@ async function bootShell(
       requestSingleInstanceLock: () => true,
       on: () => {},
       whenReady: () => ({
+        // biome-ignore lint/suspicious/noThenProperty: test fake mirrors Electron's thenable whenReady.
         then: (callback) => {
           startup = Promise.resolve().then(callback);
           return startup;
@@ -219,7 +220,11 @@ async function bootShell(
     __dirname: path.join(__dirname, "../src"),
     process: {
       // The shell reads pairing tables through the CLI; CI has no Rust build.
-      env: { NEHA_DESKTOP_HOME: home, NEHA_COMPUTER_HOME: path.join(home, "cli"), NEHA_BIN: FAKE_CLI },
+      env: {
+        NEHA_DESKTOP_HOME: home,
+        NEHA_COMPUTER_HOME: path.join(home, "cli"),
+        NEHA_BIN: FAKE_CLI,
+      },
       platform: process.platform,
       stdout: { write: () => {} },
       stderr: { write: () => {} },
@@ -290,9 +295,12 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
     },
   });
 
-  const bootstrapProbes = () =>
-    shell.requests.filter((req) => req.path === "/api/space/bootstrap");
-  assert.equal(bootstrapProbes().length, 1, "pre-PR5 remote probes /api/space/bootstrap once before loadURL");
+  const bootstrapProbes = () => shell.requests.filter((req) => req.path === "/api/space/bootstrap");
+  assert.equal(
+    bootstrapProbes().length,
+    1,
+    "pre-PR5 remote probes /api/space/bootstrap once before loadURL",
+  );
   assert.equal(bootstrapProbes()[0].origin, SPACE);
 
   const rootView = shell.views.find((view) =>
@@ -336,11 +344,17 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   assert.equal(saved.remotes[0].addressMode, "subdomain");
   assert.equal(saved.remotes[0].rootOrigin, ROOT);
   assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: rootView.webContents }), null);
-  assert.equal(await shell.ipc.get("desktop:local-computer-id")({ sender: rootView.webContents }), null);
+  assert.equal(
+    await shell.ipc.get("desktop:local-computer-id")({ sender: rootView.webContents }),
+    null,
+  );
   for (const sender of [rootView.webContents, spaceView.webContents]) {
     assert.equal(await shell.ipc.get("updater:state")({ sender }), null);
     assert.equal((await shell.ipc.get("updater:check")({ sender })).ok, false);
-    assert.equal((await shell.ipc.get("updater:install")({ sender }, { confirmed: true })).ok, false);
+    assert.equal(
+      (await shell.ipc.get("updater:install")({ sender }, { confirmed: true })).ok,
+      false,
+    );
     assert.equal((await shell.ipc.get("updater:dismiss")({ sender })).ok, false);
     assert.equal((await shell.ipc.get("updater:release-notes")({ sender })).ok, false);
   }
@@ -360,11 +374,7 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   assert.equal(rootList.last, null);
 
   let prevented = false;
-  rootView.webContents.emit(
-    "will-navigate",
-    { preventDefault: () => (prevented = true) },
-    HANDOFF,
-  );
+  rootView.webContents.emit("will-navigate", { preventDefault: () => (prevented = true) }, HANDOFF);
   assert.equal(prevented, true, "the root view must not load the handoff itself");
   await flush();
 
@@ -380,7 +390,8 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   assert.equal(JSON.stringify(saved).includes("one-time"), false);
   assert.equal(shell.fetches.length, 1, "returning from the root syncs the catalog");
   assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: spaceView.webContents }), ROOT);
-  const pairedId = (id) => shell.ipc.get("desktop:local-computer-id")({ sender: spaceView.webContents }, id);
+  const pairedId = (id) =>
+    shell.ipc.get("desktop:local-computer-id")({ sender: spaceView.webContents }, id);
   assert.equal(
     await pairedId("0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"),
     "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
@@ -440,12 +451,18 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
     "a trusted view still cannot use updater IPC from a non-neha frame",
   );
   const updateMenu = shell.menu().find((item) => item.label === "Neha");
-  assert.ok(updateMenu.submenu.some((item) => item.label === "Neha v0.0.0" && item.enabled === false));
+  assert.ok(
+    updateMenu.submenu.some((item) => item.label === "Neha v0.0.0" && item.enabled === false),
+  );
 
   shell.advanceNow(1_000);
   await shell.ipc.get("desktop:spaces-list")({ sender: launcherView.webContents });
   await flush();
-  assert.equal(shell.fetches.length, 2, "ordinary catalog refreshes keep the fifteen-second throttle");
+  assert.equal(
+    shell.fetches.length,
+    2,
+    "ordinary catalog refreshes keep the fifteen-second throttle",
+  );
 
   shell.advanceNow(15_000);
   await shell.ipc.get("desktop:spaces-list")({ sender: launcherView.webContents });
@@ -471,7 +488,11 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
     addressMode: "subdomain",
     rootOrigin: ROOT,
   });
-  assert.equal(bootstrapProbes().length, 1, "root handoff stamps metadata without probing bootstrap");
+  assert.equal(
+    bootstrapProbes().length,
+    1,
+    "root handoff stamps metadata without probing bootstrap",
+  );
 
   await shell.ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents });
   rootView.webContents.emit("will-navigate", { preventDefault: () => {} }, FAILED_HANDOFF);
@@ -519,9 +540,7 @@ test("a 3-label SingleOrigin Space exposes no deployment root and rejects root l
 
   const saved = shell.readSaved();
   assert.equal(selection.savedRootFor(saved, singleSpace), null);
-  assert.deepEqual(saved.remotes, [
-    { url: `${singleSpace}/`, addressMode: "single_origin" },
-  ]);
+  assert.deepEqual(saved.remotes, [{ url: `${singleSpace}/`, addressMode: "single_origin" }]);
   assert.equal(saved.roots, undefined);
 
   const spaceView = shell.views.find((view) =>
@@ -529,7 +548,10 @@ test("a 3-label SingleOrigin Space exposes no deployment root and rejects root l
   );
   assert.ok(spaceView);
   assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: spaceView.webContents }), null);
-  assert.equal(await shell.ipc.get("desktop:spaces-root")({ sender: launcherView.webContents }), null);
+  assert.equal(
+    await shell.ipc.get("desktop:spaces-root")({ sender: launcherView.webContents }),
+    null,
+  );
   assert.equal(
     (await shell.ipc.get("desktop:open-your-spaces")({ sender: spaceView.webContents })).ok,
     false,
@@ -825,19 +847,26 @@ test("spoofed root_origin and N-1 404 bootstrap fail closed without double-probi
     false,
   );
   assert.equal(
-    shell.requests.filter((req) => req.origin === evilSpace && req.path === "/api/space/bootstrap").length,
+    shell.requests.filter((req) => req.origin === evilSpace && req.path === "/api/space/bootstrap")
+      .length,
     1,
   );
 
   // N-1 Space returning 404 falls back cleanly without probing twice or guessing a parent root.
   assert.deepEqual(
-    await shell.ipc.get("desktop:connect-remote")({ sender: launcherView.webContents }, legacySpace),
+    await shell.ipc.get("desktop:connect-remote")(
+      { sender: launcherView.webContents },
+      legacySpace,
+    ),
     { ok: true },
   );
   saved = shell.readSaved();
   assert.equal(selection.savedRootFor(saved, legacySpace), null);
   const legacyView = shell.views.at(-1);
-  assert.equal(await shell.ipc.get("desktop:hosted-root")({ sender: legacyView.webContents }), null);
+  assert.equal(
+    await shell.ipc.get("desktop:hosted-root")({ sender: legacyView.webContents }),
+    null,
+  );
   prevented = false;
   legacyView.webContents.emit(
     "will-redirect",
@@ -847,7 +876,9 @@ test("spoofed root_origin and N-1 404 bootstrap fail closed without double-probi
   await flush();
   assert.equal(prevented, true);
   assert.equal(
-    shell.requests.filter((req) => req.origin === legacySpace && req.path === "/api/space/bootstrap").length,
+    shell.requests.filter(
+      (req) => req.origin === legacySpace && req.path === "/api/space/bootstrap",
+    ).length,
     1,
   );
 });
@@ -888,9 +919,10 @@ test("adding a SingleOrigin Console address saves the Space and opens it bridge-
   const rootView = shell.views.find((view) =>
     view.options.webPreferences.additionalArguments.includes("--neha-root"),
   );
-  const bridgedConsole = shell.views.find((view) =>
-    view.webContents.loads.includes(consoleUrl) &&
-    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  const bridgedConsole = shell.views.find(
+    (view) =>
+      view.webContents.loads.includes(consoleUrl) &&
+      view.options.webPreferences.additionalArguments.includes("--neha-space"),
   );
   assert.ok(rootView, "the Console address opens the bridge-less root view");
   assert.equal(rootView.webContents.url, consoleUrl);
@@ -1471,7 +1503,9 @@ test("an unproven remote Space never loads a Console path in its bridged view", 
   );
   assert.equal(shell.readSaved().remotes[0].addressMode, undefined);
   assert.ok(
-    shell.logLines.some((line) => line.includes("blocked a navigation to https://neha.example.com")),
+    shell.logLines.some((line) =>
+      line.includes("blocked a navigation to https://neha.example.com"),
+    ),
   );
 });
 
@@ -1549,7 +1583,9 @@ test("a Local deployment bootstrap never proves a Hosted SingleOrigin Console wh
     "the probe falls back to the Space bootstrap",
   );
   assert.ok(
-    shell.logLines.some((line) => line.includes("blocked a navigation to https://neha.example.com")),
+    shell.logLines.some((line) =>
+      line.includes("blocked a navigation to https://neha.example.com"),
+    ),
   );
 });
 
@@ -1624,7 +1660,9 @@ test("a stale Local SingleOrigin save heals from its bootstrap and never opens a
   );
   assert.equal(shell.readSaved().remotes[0].addressMode, undefined);
   assert.ok(
-    shell.logLines.some((line) => line.includes("blocked a navigation to https://neha.example.com")),
+    shell.logLines.some((line) =>
+      line.includes("blocked a navigation to https://neha.example.com"),
+    ),
   );
 });
 
@@ -1762,7 +1800,9 @@ test("returning from a SingleOrigin Console keeps a Space already at the target 
   assert.equal(spaceView.webContents.loads.length, loadsBefore);
   assert.equal(spaceView.webContents.url, `${singleSpace}/`);
   assert.ok(
-    shell.logLines.some((line) => line.includes("blocked a navigation to https://neha.example.com")),
+    shell.logLines.some((line) =>
+      line.includes("blocked a navigation to https://neha.example.com"),
+    ),
   );
 
   // The Console's link back to the Space root already shown does not reload.

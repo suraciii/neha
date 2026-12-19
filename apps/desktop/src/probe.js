@@ -8,6 +8,9 @@
 const http = require("node:http");
 const https = require("node:https");
 
+/** @typedef {{ method?: string, path?: string, headers?: Record<string, string>, body?: string | null, timeout?: number, signal?: AbortSignal | null, collect?: boolean }} RequestOptions */
+
+/** @param {string} origin */
 function target(origin) {
   const url = new URL(origin);
   const loopback = url.hostname.endsWith(".localhost");
@@ -28,8 +31,21 @@ function target(origin) {
   };
 }
 
-/** One request to a Space, without following its redirects. */
-function sendWithBody(origin, { method = "GET", path = "/", headers = {}, body = null, timeout = 8_000, signal = null, collect = true } = {}) {
+/**
+ * One request to a Space, without following its redirects.
+ * @param {string} origin
+ * @param {RequestOptions} [options]
+ */
+function sendWithBody(origin, options = {}) {
+  const {
+    method = "GET",
+    path = "/",
+    headers = {},
+    body = null,
+    timeout = 8_000,
+    signal = null,
+    collect = true,
+  } = options;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new Error("aborted"));
@@ -74,7 +90,11 @@ function sendWithBody(origin, { method = "GET", path = "/", headers = {}, body =
         });
         response.on("end", () => {
           signal?.removeEventListener("abort", onAbort);
-          resolve({ status: response.statusCode ?? 0, body: responseBody, headers: response.headers });
+          resolve({
+            status: response.statusCode ?? 0,
+            body: responseBody,
+            headers: response.headers,
+          });
         });
       },
     );
@@ -90,16 +110,28 @@ function sendWithBody(origin, { method = "GET", path = "/", headers = {}, body =
 }
 
 /** One request to a Space, including its bounded text answer and headers. */
+/**
+ * @param {string} origin
+ * @param {RequestOptions} [options]
+ */
 function request(origin, options) {
   return sendWithBody(origin, options);
 }
 
 /** The status one Space answers with, without following its redirects. */
+/**
+ * @param {string} origin
+ * @param {RequestOptions} [options]
+ */
 function send(origin, options) {
   return sendWithBody(origin, { ...options, collect: false }).then(({ status }) => ({ status }));
 }
 
 /** The status one Space answers with, without following its redirects. */
+/**
+ * @param {string} origin
+ * @param {number} [timeout]
+ */
 function probe(origin, timeout = 8_000) {
   return send(origin, { timeout });
 }

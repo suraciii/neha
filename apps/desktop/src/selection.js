@@ -21,6 +21,10 @@ const LOCAL_KEY = "local";
  *
  * @typedef {"relay" | "proxy"} RemoteAccessMode
  * @typedef {{ enabled: boolean, mode: RemoteAccessMode, relayUrl: string, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string }} RemoteAccessConfig
+ * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, catalog?: boolean, localComputer?: boolean }} RemoteEntry
+ * @typedef {{ localComputer?: boolean }} LocalEntry
+ * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, remoteAccess: RemoteAccessConfig }} Model
+ * @typedef {{ activeKey?: string | null, waiting?: Record<string, any>, online?: Record<string, any>, thisComputer?: Record<string, any>, computerOnline?: Record<string, any>, localLabel?: string, localHost?: string }} SpaceListState
  */
 
 /**
@@ -98,6 +102,9 @@ function validTrustedProxies(value) {
   return entries.every((entry) => entry !== "" && isTrustedProxyEntry(entry));
 }
 
+/**
+ * @param {string} hostname
+ */
 function isLoopbackHost(hostname) {
   return (
     hostname === "127.0.0.1" ||
@@ -111,6 +118,7 @@ function isLoopbackHost(hostname) {
 /**
  * Whether an external address names this computer rather than the proxy that
  * fronts it. A public HTTPS address on loopback cannot reach a phone.
+ * @param {unknown} hostname
  */
 function isExternalHost(hostname) {
   // A trailing dot names the same DNS host; IPv4-mapped IPv6 can still be
@@ -135,6 +143,7 @@ function isExternalHost(hostname) {
  *
  * @param {unknown} value
  * @returns {string}
+ * @param {unknown} value
  */
 function normalizeExternalOrigin(value) {
   let url;
@@ -144,13 +153,17 @@ function normalizeExternalOrigin(value) {
     throw new Error("enter a remote address such as https://my-pc.tailnet.ts.net");
   }
   if (url.protocol !== "https:") {
-    throw new Error("Remote Access needs an https:// address; the proxy terminates TLS for this Space");
+    throw new Error(
+      "Remote Access needs an https:// address; the proxy terminates TLS for this Space",
+    );
   }
   if (url.username || url.password) {
     throw new Error("the remote address must not carry credentials");
   }
   if (!isExternalHost(url.hostname)) {
-    throw new Error("the remote address must not name this computer; use the public HTTPS name the proxy serves");
+    throw new Error(
+      "the remote address must not name this computer; use the public HTTPS name the proxy serves",
+    );
   }
   if (url.pathname !== "/" || url.search || url.hash) {
     throw new Error("use only the origin: no path, query, or fragment");
@@ -169,6 +182,7 @@ function normalizeExternalOrigin(value) {
  *
  * @param {unknown} value
  * @returns {string}
+ * @param {unknown} value
  */
 function normalizeRelayUrl(value) {
   const text = String(value).trim();
@@ -199,7 +213,9 @@ function normalizeRelayUrl(value) {
     throw new Error("the relay address must name a DNS host, not an IP address");
   }
   if (!isExternalHost(host)) {
-    throw new Error("the relay address must not name this computer; use your relay's public DNS name");
+    throw new Error(
+      "the relay address must not name this computer; use your relay's public DNS name",
+    );
   }
   const labels = host.split(".");
   if (
@@ -237,11 +253,7 @@ function readRemoteAccess(value) {
   // A record saved before modes existed with Remote Access on was a proxy
   // setting; an off record keeps the new default (relay) for the next enable.
   const mode =
-    saved.mode === "relay" || saved.mode === "proxy"
-      ? saved.mode
-      : enabled
-        ? "proxy"
-        : "relay";
+    saved.mode === "relay" || saved.mode === "proxy" ? saved.mode : enabled ? "proxy" : "relay";
   const port =
     Number.isInteger(saved.port) &&
     saved.port >= REMOTE_ACCESS_PORT_MIN &&
@@ -288,12 +300,16 @@ function readRemoteAccess(value) {
  *
  * @param {{ remoteAccess?: unknown } | null | undefined} model
  * @returns {RemoteAccessConfig}
+ * @param {Model | null | undefined} model
  */
 function remoteAccessConfig(model) {
   return readRemoteAccess(model?.remoteAccess);
 }
 
-/** Whether two Remote Access records ask for the same launch. */
+/** Whether two Remote Access records ask for the same launch.
+ * @param {unknown} left
+ * @param {unknown} right
+ */
 function sameRemoteAccess(left, right) {
   const a = readRemoteAccess(left);
   const b = readRemoteAccess(right);
@@ -408,7 +424,10 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
       try {
         relayUrl = normalizeRelayUrl(candidate);
       } catch (error) {
-        return { ok: false, message: error.message };
+        return {
+          ok: false,
+          message: /** @type {{ message?: string }} */ (error).message ?? String(error),
+        };
       }
     } else {
       relayUrl = prior.relayUrl;
@@ -435,7 +454,10 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
       try {
         externalOrigin = normalizeExternalOrigin(candidate);
       } catch (error) {
-        return { ok: false, message: error.message };
+        return {
+          ok: false,
+          message: /** @type {{ message?: string }} */ (error).message ?? String(error),
+        };
       }
     } else {
       // Keep the last usable address even while a partly typed field is left
@@ -456,11 +478,19 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   };
 }
 
-/** Writes one normalized Remote Access record into the saved model. */
+/** Writes one normalized Remote Access record into the saved model.
+ * @param {Model} model
+ * @param {unknown} config
+ * @returns {Model}
+ */
 function withRemoteAccess(model, config) {
   return { ...model, remoteAccess: readRemoteAccess(config) };
 }
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function normalizeRemoteUrl(value) {
   let url;
   try {
@@ -486,6 +516,7 @@ function normalizeRemoteUrl(value) {
  * Chromium resolves `*.localhost` for the window, but Node's Windows resolver
  * does not. A `.localhost` Space is on this machine, so its probe goes to the
  * same port on 127.0.0.1; the browser still loads the named origin.
+ * @param {string} origin
  */
 function probeUrl(origin) {
   const url = new URL(origin);
@@ -495,7 +526,9 @@ function probeUrl(origin) {
   return url.href;
 }
 
-/** A saved list with nothing in it. */
+/** A saved list with nothing in it.
+ * @returns {Model}
+ */
 function emptyModel() {
   return {
     local: null,
@@ -516,6 +549,7 @@ function emptyModel() {
  *
  * The key is the origin rather than the address so an invitation's exact page
  * and the Space it settles on stay one entry.
+ * @param {unknown} value
  */
 function originKey(value) {
   try {
@@ -531,11 +565,13 @@ function originKey(value) {
  * A local Space serves `127.0.0.1:<port>` and redirects the browser to the
  * hostname stable for its home, `neha-<hash>.localhost:<port>`. Both names reach
  * one Space, so one entry covers them.
+ * @param {unknown} fromOrigin
+ * @param {unknown} nextUrl
  */
 function canonicalLocalRedirect(fromOrigin, nextUrl) {
   try {
-    const current = new URL(fromOrigin);
-    const next = new URL(nextUrl);
+    const current = new URL(/** @type {string | URL} */ (fromOrigin));
+    const next = new URL(/** @type {string | URL} */ (nextUrl));
     if (current.port !== next.port) return false;
     if (
       current.hostname !== "127.0.0.1" &&
@@ -555,6 +591,7 @@ function canonicalLocalRedirect(fromOrigin, nextUrl) {
  *
  * Accepts a clean HTTPS origin or a loopback HTTP origin, with no path, query,
  * fragment, or userinfo.
+ * @param {unknown} value
  */
 function normalizedRoot(value) {
   let url;
@@ -567,9 +604,7 @@ function normalizedRoot(value) {
   if (url.pathname !== "/") return null;
   if (url.protocol === "https:") return url.origin;
   if (url.protocol !== "http:") return null;
-  return isLoopbackHost(url.hostname) && !url.hostname.endsWith(".localhost")
-    ? url.origin
-    : null;
+  return isLoopbackHost(url.hostname) && !url.hostname.endsWith(".localhost") ? url.origin : null;
 }
 
 /**
@@ -579,6 +614,8 @@ function normalizedRoot(value) {
  * Also permits `*.localhost` under `http://localhost[:port]` ONLY when
  * explicitly declared via `rootOrigin`. Never accepts IP roots, credentials,
  * or multi-label descendants.
+ * @param {unknown} spaceUrl
+ * @param {unknown} rootOrigin
  */
 function isDirectSubdomainOf(spaceUrl, rootOrigin) {
   const root = normalizedRoot(rootOrigin);
@@ -711,12 +748,19 @@ function hostedBootstrapFields(topology) {
   return {};
 }
 
-/** Reads and validates optional bootstrap metadata stored on one remote entry. */
+/** Reads and validates optional bootstrap metadata stored on one remote entry.
+ * @param {string} url
+ * @param {unknown} entry
+ * @returns {{ addressMode?: "single_origin" | "subdomain", rootOrigin?: string }}
+ */
 function readBootstrapFields(url, entry) {
   return hostedBootstrapFields(readBootstrapTopology(url, entry));
 }
 
-/** The verified deployment root a saved Space belongs to, or null. */
+/** The verified deployment root a saved Space belongs to, or null.
+ * @param {Model | null | undefined} model
+ * @param {unknown} key
+ */
 function savedRootFor(model, key) {
   if (!model || !Array.isArray(model.remotes) || key === LOCAL_KEY || typeof key !== "string") {
     return null;
@@ -739,6 +783,8 @@ function savedRootFor(model, key) {
  * origin, so the Space's own origin is also the Console's. A Subdomain
  * deployment serves the Console on its root origin instead, never on the
  * Space; those Spaces keep their console-looking paths for themselves.
+ * @param {Model | null | undefined} model
+ * @param {unknown} key
  */
 function singleOriginRootFor(model, key) {
   if (!model || !Array.isArray(model.remotes) || key === LOCAL_KEY || typeof key !== "string") {
@@ -751,7 +797,10 @@ function singleOriginRootFor(model, key) {
   return originKey(entry.url);
 }
 
-/** Whether `root` is the origin of a saved SingleOrigin Hosted Space. */
+/** Whether `root` is the origin of a saved SingleOrigin Hosted Space.
+ * @param {Model | null | undefined} model
+ * @param {unknown} root
+ */
 function isSingleOriginRoot(model, root) {
   if (!model || !Array.isArray(model.remotes)) return false;
   const origin = normalizedRoot(root);
@@ -768,6 +817,8 @@ function isSingleOriginRoot(model, root) {
  * origin, so that origin is never a deployment root and has no subdomain
  * Spaces. Earlier builds remembered it as one; this drops the stale root and
  * any synthesized `default.<host>` row, returning the same model when clean.
+ * @param {Model | null | undefined} model
+ * @returns {Model | null | undefined}
  */
 function healModel(model) {
   if (!model || !Array.isArray(model.remotes) || model.remotes.length === 0) return model;
@@ -807,9 +858,9 @@ function healModel(model) {
     !remotes.some((entry) => originKey(entry.url) === last)
   ) {
     const gone = model.remotes.find((entry) => originKey(entry.url) === last);
-    const root = gone && typeof gone.rootOrigin === "string" ? normalizedRoot(gone.rootOrigin) : null;
-    last =
-      root !== null && remotes.some((entry) => originKey(entry.url) === root) ? root : null;
+    const root =
+      gone && typeof gone.rootOrigin === "string" ? normalizedRoot(gone.rootOrigin) : null;
+    last = root !== null && remotes.some((entry) => originKey(entry.url) === root) ? root : null;
   }
   return { ...model, remotes, roots, last };
 }
@@ -820,6 +871,9 @@ function healModel(model) {
  * A Subdomain Space belongs to the root it was verified against. A
  * SingleOrigin Hosted Space shares its Console's origin, so that root names
  * the Space itself, exactly as the native menu's way back expects.
+ * @param {Model} model
+ * @param {unknown} rootOrigin
+ * @param {unknown} key
  */
 function rootReturnAllowed(model, rootOrigin, key) {
   const root = normalizedRoot(rootOrigin);
@@ -831,7 +885,10 @@ function rootReturnAllowed(model, rootOrigin, key) {
   return singleOriginRootFor(model, key) === root;
 }
 
-/** Whether a root view may stay on `value` without leaving its own origin. */
+/** Whether a root view may stay on `value` without leaving its own origin.
+ * @param {unknown} rootOrigin
+ * @param {unknown} value
+ */
 function rootNavigationAllowed(rootOrigin, value) {
   const root = normalizedRoot(rootOrigin);
   if (root === null) return false;
@@ -856,6 +913,9 @@ function rootNavigationAllowed(rootOrigin, value) {
  * {@code /__auth} page consumes it, so it stays in the returned URL rather
  * than becoming a field of its own. Callers remember the Space's origin, never
  * this URL.
+ * @param {unknown} rootOrigin
+ * @param {unknown} value
+ * @returns {{ key: string, url: string } | null}
  */
 function rootHandoff(rootOrigin, value) {
   const root = normalizedRoot(rootOrigin);
@@ -895,7 +955,9 @@ function rootHandoff(rootOrigin, value) {
   return key === null ? null : { key, url: next.href };
 }
 
-/** The address a model may keep: a handoff code is never saved. */
+/** The address a model may keep: a handoff code is never saved.
+ * @param {unknown} value
+ */
 function rememberedRemoteUrl(value) {
   try {
     const url = new URL(String(value));
@@ -905,7 +967,10 @@ function rememberedRemoteUrl(value) {
   }
 }
 
-/** Whether `nextUrl` is the one root-domain sign-in page for this Space's deployment root. */
+/** Whether `nextUrl` is the one root-domain sign-in page for this Space's deployment root.
+ * @param {unknown} knownRoot
+ * @param {unknown} nextUrl
+ */
 function canonicalRootLogin(knownRoot, nextUrl) {
   if (!knownRoot) return false;
   const root = normalizedRoot(knownRoot);
@@ -936,6 +1001,8 @@ function canonicalRootLogin(knownRoot, nextUrl) {
  * the verified root origin without credentials, and either be the canonical
  * root login or one of the root-owned paths. Console-looking paths on any other
  * origin, including the Space itself, are not root targets.
+ * @param {unknown} spaceRoot
+ * @param {unknown} url
  */
 function isSpaceToRootTarget(spaceRoot, url) {
   const root = normalizedRoot(spaceRoot);
@@ -960,7 +1027,9 @@ function isSpaceToRootTarget(spaceRoot, url) {
   );
 }
 
-/** Whether a cookie is the SingleOrigin Host Session. */
+/** Whether a cookie is the SingleOrigin Host Session.
+ * @param {string} name
+ */
 function isHostCookie(name) {
   return name === "neha_host" || name === "__Host-neha_host";
 }
@@ -973,6 +1042,7 @@ function isHostCookie(name) {
  * strict about segment boundaries, so `/console-other`, `/administrator`, and
  * `/account-extra` stay ordinary Space pages; a trailing slash names the same
  * page. `/space-invite` is a root entry, never a Console page.
+ * @param {unknown} pathname
  */
 function isConsolePath(pathname) {
   const path = String(pathname).replace(/\/+$/, "") || "/";
@@ -988,7 +1058,9 @@ function isConsolePath(pathname) {
   );
 }
 
-/** Whether a URL path is a deployment-root entry rather than a Space page. */
+/** Whether a URL path is a deployment-root entry rather than a Space page.
+ * @param {string} pathname
+ */
 function isRootEntryPath(pathname) {
   return (
     isConsolePath(pathname) ||
@@ -1001,7 +1073,9 @@ function isRootEntryPath(pathname) {
   );
 }
 
-/** Whether a cookie belongs to a Space rather than the deployment root. */
+/** Whether a cookie belongs to a Space rather than the deployment root.
+ * @param {string} name
+ */
 function isSpaceCookie(name) {
   return (
     name.startsWith("neha_session_") ||
@@ -1016,6 +1090,9 @@ function isSpaceCookie(name) {
  * Cookies ignore the port, so two saved loopback Spaces on one hostname can
  * expose each other's cookies to the main process. Such a view's cookie is not
  * safe to send or clear for one Space without a persisted Space id.
+ * @param {Array<{ key?: string, origin?: unknown }>} views
+ * @param {string} key
+ * @param {string} origin
  */
 function hasOtherViewOnHost(views, key, origin) {
   const host = new URL(origin).hostname;
@@ -1026,7 +1103,10 @@ function hasOtherViewOnHost(views, key, origin) {
   });
 }
 
-/** Every saved remote and the Local Space as cookie-ownership views. */
+/** Every saved remote and the Local Space as cookie-ownership views.
+ * @param {Model} model
+ * @param {unknown} localOrigin
+ */
 function savedViews(model, localOrigin) {
   const views = [];
   for (const entry of model.remotes) {
@@ -1039,7 +1119,10 @@ function savedViews(model, localOrigin) {
   return views;
 }
 
-/** The saved entry that `url` belongs to, or -1. */
+/** The saved entry that `url` belongs to, or -1.
+ * @param {Model} model
+ * @param {unknown} url
+ */
 function remoteIndexOf(model, url) {
   const key = originKey(url);
   if (key === null) return -1;
@@ -1049,15 +1132,23 @@ function remoteIndexOf(model, url) {
   });
 }
 
-/** Reads the saved body into the model, or null when it names no list. */
+/** Reads the saved body into the model, or null when it names no list.
+ * @param {unknown} body
+ * @returns {Model | null}
+ */
 function readModel(body) {
   if (typeof body !== "object" || body === null) return null;
-  if (body.version === 3) return readV3(body);
-  if (body.version === 2) return readV2(body);
-  if (body.version === 1) return fromV1(body);
+  const payload = /** @type {Record<string, any>} */ (body);
+  if (payload.version === 3) return readV3(payload);
+  if (payload.version === 2) return readV2(payload);
+  if (payload.version === 1) return fromV1(payload);
   return null;
 }
 
+/**
+ * @param {Record<string, any>} body
+ * @returns {Model | null}
+ */
 function readV3(body) {
   const model = readV2(body);
   if (!model) return null;
@@ -1084,7 +1175,10 @@ function readV3(body) {
   return model;
 }
 
-/** The address a saved remote opens: a SingleOrigin Console becomes its origin. */
+/** The address a saved remote opens: a SingleOrigin Console becomes its origin.
+ * @param {string} url
+ * @param {unknown} addressMode
+ */
 function savedSpaceUrl(url, addressMode) {
   if (addressMode !== "single_origin") return url;
   try {
@@ -1096,6 +1190,10 @@ function savedSpaceUrl(url, addressMode) {
   }
 }
 
+/**
+ * @param {Record<string, any>} body
+ * @returns {Model | null}
+ */
 function readV2(body) {
   const model = emptyModel();
   // A file from before Remote Access existed reads the defaults.
@@ -1154,6 +1252,10 @@ function readV2(body) {
 
 // The Local Space is the one entry whose address the Space itself prints at
 // each start, so a saved list never stores it.
+/**
+ * @param {Record<string, any>} body
+ * @returns {Model | null}
+ */
 function fromV1(body) {
   const model = emptyModel();
   if (body.mode === "local") {
@@ -1165,13 +1267,17 @@ function fromV1(body) {
     const url = rememberedRemoteUrl(body.spaceUrl);
     const key = url === null ? null : originKey(url);
     if (key === null) return null;
-    model.remotes.push({ url });
+    model.remotes.push({ url: /** @type {string} */ (url) });
     model.last = key;
     return model;
   }
   return null;
 }
 
+/**
+ * @param {unknown} value
+ * @param {Model} model
+ */
 function readLast(value, model) {
   if (typeof value !== "string") return null;
   if (value === LOCAL_KEY) return model.local ? LOCAL_KEY : null;
@@ -1180,8 +1286,11 @@ function readLast(value, model) {
   return model.remotes.some((entry) => originKey(entry.url) === key) ? key : null;
 }
 
-/** The body the shell writes: the model with its version named. */
+/** The body the shell writes: the model with its version named.
+ * @param {Model} model
+ */
 function serialize(model) {
+  /** @type {Record<string, any>} */
   const body = { version: 3 };
   if (model.quitOnClose === true) body.quitOnClose = true;
   if (model.keepRunningNoticeSeen === true) body.keepRunningNoticeSeen = true;
@@ -1207,12 +1316,20 @@ function serialize(model) {
   return body;
 }
 
-/** Sets whether closing the last window quits instead of hiding the app. */
+/** Sets whether closing the last window quits instead of hiding the app.
+ * @param {Model} model
+ * @param {unknown} value
+ * @returns {Model}
+ */
 function setQuitOnClose(model, value) {
   return { ...model, quitOnClose: value === true };
 }
 
-/** Records that closing to the tray has already explained how to go offline. */
+/** Records that closing to the tray has already explained how to go offline.
+ * @param {Model} model
+ * @param {unknown} value
+ * @returns {Model}
+ */
 function setKeepRunningNoticeSeen(model, value) {
   return { ...model, keepRunningNoticeSeen: value === true };
 }
@@ -1222,6 +1339,9 @@ function setKeepRunningNoticeSeen(model, value) {
  *
  * A null value clears the preference, so the shell follows the operating
  * system again; any other unsupported value leaves the saved choice untouched.
+ * @param {Model} model
+ * @param {unknown} value
+ * @returns {Model}
  */
 function setLocale(model, value) {
   if (value === null) return { ...model, locale: null };
@@ -1235,6 +1355,9 @@ function setLocale(model, value) {
  *
  * A null value clears it, so the shell reads this computer's time zone again;
  * an invalid name leaves the saved choice untouched.
+ * @param {Model} model
+ * @param {unknown} value
+ * @returns {Model}
  */
 function setTimeZone(model, value) {
   if (value === null) return { ...model, timeZone: null };
@@ -1250,7 +1373,7 @@ function setTimeZone(model, value) {
  * `{ label?, addressMode?, rootOrigin? }` (or `null` when bootstrap probing
  * returned nothing). A fourth argument may also carry `{ addressMode, rootOrigin }`.
  *
- * @param {any} model
+ * @param {Model} model
  * @param {string} url
  * @param {string | { label?: string, addressMode?: string, rootOrigin?: string | null } | null} [labelOrOptions]
  * @param {{ addressMode?: string, rootOrigin?: string | null } | null} [bootstrap]
@@ -1310,7 +1433,12 @@ function withRemote(model, url, labelOrOptions, bootstrap) {
   };
 }
 
-/** Records the verified bootstrap metadata for one saved remote Space. */
+/** Records the verified bootstrap metadata for one saved remote Space.
+ * @param {Model} model
+ * @param {unknown} key
+ * @param {unknown} bootstrap
+ * @returns {Model}
+ */
 function setRemoteBootstrap(model, key, bootstrap) {
   if (key === LOCAL_KEY || !bootstrap || typeof bootstrap !== "object") return model;
   const normalizedKey = originKey(key);
@@ -1344,7 +1472,11 @@ function setRemoteBootstrap(model, key, bootstrap) {
   return changed ? { ...model, remotes } : model;
 }
 
-/** Forgets the remote Space whose origin is `key`. */
+/** Forgets the remote Space whose origin is `key`.
+ * @param {Model} model
+ * @param {string} key
+ * @returns {Model}
+ */
 function withoutRemote(model, key) {
   const remotes = model.remotes.filter((entry) => originKey(entry.url) !== key);
   const last = model.last === key ? null : model.last;
@@ -1352,13 +1484,21 @@ function withoutRemote(model, key) {
   return { ...model, remotes, dismissed, last };
 }
 
-/** Whether one saved Space is also paired as a Local Computer here. */
+/** Whether one saved Space is also paired as a Local Computer here.
+ * @param {Model} model
+ * @param {unknown} key
+ */
 function remoteLocalComputer(model, key) {
   const entry = model.remotes.find((candidate) => originKey(candidate.url) === key);
   return entry?.localComputer === true;
 }
 
-/** Records whether one saved Space is also paired as a Local Computer here. */
+/** Records whether one saved Space is also paired as a Local Computer here.
+ * @param {Model} model
+ * @param {unknown} key
+ * @param {unknown} value
+ * @returns {Model}
+ */
 function setRemoteLocalComputer(model, key, value) {
   const remotes = model.remotes.map((entry) => {
     if (originKey(entry.url) !== key) return entry;
@@ -1382,6 +1522,11 @@ function setRemoteLocalComputer(model, key, value) {
  * default Space, whose address is not a subdomain. `singleOrigin` (or the
  * response's own Space URL, or a saved SingleOrigin Space at `root`) keeps the
  * shell from inventing `default.<host>` and cleans any stale root or row.
+ * @param {Model} model
+ * @param {unknown} root
+ * @param {unknown} spaces
+ * @param {{ keep?: string[], singleOrigin?: boolean }} [options]
+ * @returns {Model}
  */
 function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } = {}) {
   if (!Array.isArray(spaces)) return model;
@@ -1419,7 +1564,7 @@ function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } =
       last = remotes.some((entry) => originKey(entry.url) === canonicalRoot) ? canonicalRoot : null;
     }
     const cleaned = { ...model, remotes, roots, last };
-    const healed = healModel(cleaned);
+    const healed = /** @type {Model} */ (healModel(cleaned));
     const changed =
       healed !== cleaned ||
       remotes.length !== model.remotes.length ||
@@ -1427,8 +1572,9 @@ function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } =
       last !== model.last;
     return changed ? healed : model;
   }
+  /** @type {Map<string, string>} */
   const wanted = new Map();
-  for (const space of spaces) {
+  for (const space of /** @type {Array<Record<string, any>>} */ (spaces)) {
     if (typeof space?.address !== "string" || space.address.trim() === "") return model;
     if (space.status !== undefined && space.status !== "active") continue;
     const address = space.address.trim().toLowerCase();
@@ -1447,7 +1593,9 @@ function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } =
     wanted.set(key, typeof space.name === "string" ? space.name.trim() : "");
   }
   const dismissed = model.dismissed ?? [];
+  /** @type {RemoteEntry[]} */
   const remotes = [];
+  /** @type {Set<string>} */
   const seen = new Set();
   for (const entry of model.remotes) {
     const key = originKey(entry.url);
@@ -1456,7 +1604,11 @@ function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } =
     if (underRoot && entry.catalog === true && !wanted.has(key) && !keep.includes(key)) continue;
     if (wanted.has(key)) {
       seen.add(key);
-      const copy = { ...entry, addressMode: "subdomain", rootOrigin: canonicalRoot };
+      const copy = /** @type {RemoteEntry} */ ({
+        ...entry,
+        addressMode: "subdomain",
+        rootOrigin: canonicalRoot,
+      });
       const name = wanted.get(key);
       if (name) copy.name = name;
       remotes.push(copy);
@@ -1466,13 +1618,15 @@ function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } =
   }
   for (const [key, name] of wanted) {
     if (seen.has(key) || dismissed.includes(key)) continue;
-    remotes.push({
+    /** @type {RemoteEntry} */
+    const added = {
       url: `${key}/`,
       ...(name ? { name } : {}),
       catalog: true,
       addressMode: "subdomain",
       rootOrigin: canonicalRoot,
-    });
+    };
+    remotes.push(added);
   }
   const last =
     model.last === LOCAL_KEY && model.local
@@ -1480,14 +1634,15 @@ function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } =
       : model.last !== null && remotes.some((entry) => originKey(entry.url) === model.last)
         ? model.last
         : null;
-  const roots = model.roots?.includes(canonicalRoot)
-    ? model.roots
-    : [...(model.roots ?? []), canonicalRoot];
+  const roots = model.roots.includes(canonicalRoot) ? model.roots : [...model.roots, canonicalRoot];
   return { ...model, remotes, roots, last };
 }
 
 /**
  * Records the one Local Space, or clears it when `local` is null.
+ * @param {Model} model
+ * @param {{ localComputer?: boolean } | null | undefined} local
+ * @returns {Model}
  */
 function withLocal(model, local) {
   if (!local) {
@@ -1502,7 +1657,12 @@ function withLocal(model, local) {
   };
 }
 
-/** Renames one Space, or restores its host when the label is empty. */
+/** Renames one Space, or restores its host when the label is empty.
+ * @param {Model} model
+ * @param {string} key
+ * @param {unknown} label
+ * @returns {Model}
+ */
 function rename(model, key, label) {
   const trimmed = String(label ?? "").trim();
   if (key === LOCAL_KEY) return model;
@@ -1516,30 +1676,39 @@ function rename(model, key, label) {
   return { ...model, remotes };
 }
 
-/** The address the shell loads for one key, or null when the key names none. */
+/** The address the shell loads for one key, or null when the key names none.
+ * @param {Model} model
+ * @param {string} key
+ */
 function addressOf(model, key) {
   if (key === LOCAL_KEY) return null;
   const entry = model.remotes.find((candidate) => originKey(candidate.url) === key);
   return entry ? entry.url : null;
 }
 
-/** The label a Space shows: this computer's name, the Account name, or its host. */
+/** The label a Space shows: this computer's name, the Account name, or its host.
+ * @param {unknown} url
+ * @param {unknown} label
+ * @param {unknown} [name]
+ */
 function spaceLabel(url, label, name) {
   const local = typeof label === "string" ? label.trim() : "";
   if (local) return local;
   const account = typeof name === "string" ? name.trim() : "";
   if (account) return account;
   try {
-    return new URL(url).host;
+    return new URL(/** @type {string | URL} */ (url)).host;
   } catch {
     return String(url ?? "");
   }
 }
 
-/** The host a Space shows under its label. */
+/** The host a Space shows under its label.
+ * @param {unknown} url
+ */
 function spaceHost(url) {
   try {
-    return new URL(url).host;
+    return new URL(/** @type {string | URL} */ (url)).host;
   } catch {
     return "";
   }
@@ -1553,6 +1722,9 @@ function spaceHost(url) {
  * count, whether a key's session still reaches it, and the shell's Local
  * Computer view: `thisComputer` (this machine is joined to the Space) and
  * `computerOnline` (that Space's daemon is connected) maps keyed like `waiting`.
+ * @param {Model} model
+ * @param {SpaceListState} [state]
+ * @returns {Array<Record<string, any>>}
  */
 function spaceEntries(model, state = {}) {
   const waiting = state.waiting ?? {};
@@ -1595,6 +1767,7 @@ function spaceEntries(model, state = {}) {
 /**
  * The Space to show after one is forgotten: the last choice, and otherwise the
  * first the list still holds. Null means the start page.
+ * @param {Model} model
  */
 function nextAfterRemoval(model) {
   if (model.last) return model.last;
@@ -1607,6 +1780,8 @@ function nextAfterRemoval(model) {
  *
  * The Space on screen and the bundled Local Space stay: one is in use, and the
  * other holds the page its own invitation opened. Null means nothing evicts.
+ * @param {Array<{ key: string, lastUsed: number }>} live
+ * @param {string | null} activeKey
  */
 function evictionVictim(live, activeKey) {
   let victim = null;
@@ -1626,11 +1801,13 @@ function evictionVictim(live, activeKey) {
  * to the canonical `*.localhost` host. Either way one entry names where the
  * Space lives now, so the cookies and the sign-out go to the right origin. The
  * invitation itself is never remembered: it works once.
+ * @param {Model} model
+ * @param {unknown} url
  */
 function settledRemoteUrl(model, url) {
   let next;
   try {
-    next = new URL(url);
+    next = new URL(/** @type {string | URL} */ (url));
   } catch {
     return null;
   }
@@ -1656,6 +1833,7 @@ function settledRemoteUrl(model, url) {
  *
  * Only a root the browser reached is kept. Saved Spaces never imply one,
  * because an inferred origin could receive a Session from another port.
+ * @param {Model} model
  */
 function catalogRoots(model) {
   // Only an origin the browser actually recorded as a deployment root may

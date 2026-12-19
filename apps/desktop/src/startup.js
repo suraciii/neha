@@ -45,6 +45,10 @@ function parseStartupLine(line) {
 }
 
 /** Prefers the one-time Setup URL over a plain browser origin. */
+/**
+ * @param {{ setup?: string, browser?: string }} started
+ * @param {string} origin
+ */
 function startupUrl(started, origin) {
   return started.setup || started.browser || `${origin}/`;
 }

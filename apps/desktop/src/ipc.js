@@ -6,11 +6,7 @@
 
 const { CHANNELS } = require("./ipc-channels");
 const { validLocale } = require("./i18n");
-const {
-  MAX_LIVE_NOTIFICATIONS,
-  allowNotification,
-  notificationFrom,
-} = require("./notifications");
+const { MAX_LIVE_NOTIFICATIONS, allowNotification, notificationFrom } = require("./notifications");
 const nodePath = require("node:path");
 const nodeFs = require("node:fs");
 const { Readable } = require("node:stream");
@@ -21,6 +17,7 @@ const { pipeline } = require("node:stream/promises");
  * state, and the functions the modules call by name. The composition root
  * assembles it from this file and the module exports.
  * @typedef {import("./shell-context").ShellContext} ShellContext
+ * @typedef {import("electron").IpcMainInvokeEvent} IpcInvokeEvent
  */
 
 // ------------------------------------------------------- local folder safety ---
@@ -33,13 +30,34 @@ const { pipeline } = require("node:stream/promises");
 
 const MAX_BOT_FOLDER_BYTES = 128;
 /** Unicode control characters (C0, DEL, and C1), as Rust's `char::is_control`. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: C0/DEL/C1 control characters are the boundary this name validator rejects.
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
 /** The same class with `g` for `replace`; `test` keeps the non-global regex. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the same deliberate upload-name boundary with a global flag.
 const CONTROL_CHARACTERS_GLOBAL = /[\u0000-\u001f\u007f-\u009f]/g;
 const WINDOWS_RESERVED_NAMES = new Set([
-  "con", "prn", "aux", "nul",
-  "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
-  "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+  "con",
+  "prn",
+  "aux",
+  "nul",
+  "com1",
+  "com2",
+  "com3",
+  "com4",
+  "com5",
+  "com6",
+  "com7",
+  "com8",
+  "com9",
+  "lpt1",
+  "lpt2",
+  "lpt3",
+  "lpt4",
+  "lpt5",
+  "lpt6",
+  "lpt7",
+  "lpt8",
+  "lpt9",
 ]);
 /** Windows refuses these characters in a file name component. */
 const WINDOWS_FORBIDDEN_FILE_CHARACTERS = /[<>:"|?*]/;
@@ -61,24 +79,75 @@ const SPACE_EXPORT_DEFAULT_NAME = "neha-space-export.tar.gz";
  */
 const SAFE_OPEN_EXTENSIONS = new Set([
   // Documents and office files.
-  ".pdf", ".txt", ".md", ".markdown", ".rtf", ".csv", ".tsv", ".json", ".yaml", ".yml",
-  ".toml", ".log", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods",
-  ".odp", ".pages", ".numbers", ".key", ".epub",
+  ".pdf",
+  ".txt",
+  ".md",
+  ".markdown",
+  ".rtf",
+  ".csv",
+  ".tsv",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".log",
+  ".doc",
+  ".docx",
+  ".xls",
+  ".xlsx",
+  ".ppt",
+  ".pptx",
+  ".odt",
+  ".ods",
+  ".odp",
+  ".pages",
+  ".numbers",
+  ".key",
+  ".epub",
   // Images (never `.svg`, which can carry active content).
-  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
-  ".avif", ".ico",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".bmp",
+  ".tif",
+  ".tiff",
+  ".heic",
+  ".heif",
+  ".avif",
+  ".ico",
   // Audio and video.
-  ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".mp4", ".mov", ".webm", ".mkv", ".avi",
+  ".mp3",
+  ".wav",
+  ".m4a",
+  ".flac",
+  ".ogg",
+  ".aac",
+  ".mp4",
+  ".mov",
+  ".webm",
+  ".mkv",
+  ".avi",
   // Archives opened only by an extraction tool.
-  ".zip", ".gz", ".tar", ".tgz", ".7z", ".rar",
+  ".zip",
+  ".gz",
+  ".tar",
+  ".tgz",
+  ".7z",
+  ".rar",
 ]);
 
-/** Lowercase only ASCII letters, matching Rust's `eq_ignore_ascii_case`. */
+/** Lowercase only ASCII letters, matching Rust's `eq_ignore_ascii_case`.
+ * @param {string} value
+ */
 function asciiLower(value) {
   return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
-/** The Windows device stem a name would resolve to, before its first dot. */
+/** The Windows device stem a name would resolve to, before its first dot.
+ * @param {string} name
+ */
 function reservedDeviceStem(name) {
   return asciiLower(name.split(".")[0]).replace(/ +$/, "");
 }
@@ -91,6 +160,7 @@ function reservedDeviceStem(name) {
  * characters, not `.` or `..`, does not begin with `.` or end with `.` or a
  * space, is not `shared`, and does not name a Windows reserved device before
  * its first `.` (ignoring spaces before that dot).
+ * @param {unknown} name
  */
 function isSafeBotFolderName(name) {
   if (typeof name !== "string" || name === "") return false;
@@ -113,6 +183,7 @@ function isSafeBotFolderName(name) {
  * reserved device name gets a leading `_`, and a long name is cut to 120
  * UTF-8 bytes while keeping its extension. The cut result is checked for a
  * Windows reserved device name again. The result is always one segment.
+ * @param {unknown} value
  */
 function safeFileName(value) {
   const raw = typeof value === "string" ? value : "";
@@ -132,6 +203,8 @@ function safeFileName(value) {
  *
  * If the escaped name is over `maxBytes`, it is cut again from the end; the
  * leading `_` keeps its stem from being a device name after the cut.
+ * @param {string} name
+ * @param {number} [maxBytes]
  */
 function escapeReservedFileName(name, maxBytes = MAX_FILE_NAME_BYTES) {
   if (!WINDOWS_RESERVED_NAMES.has(reservedDeviceStem(name))) return name;
@@ -146,6 +219,8 @@ function escapeReservedFileName(name, maxBytes = MAX_FILE_NAME_BYTES) {
  *
  * A cut can turn a longer stem into a reserved device name, so the escaped
  * result is verified again after truncation.
+ * @param {string} name
+ * @param {number} [maxBytes]
  */
 function fitSafeFileName(name, maxBytes = MAX_FILE_NAME_BYTES) {
   return escapeReservedFileName(truncateFileName(name, maxBytes), maxBytes);
@@ -156,6 +231,8 @@ function fitSafeFileName(name, maxBytes = MAX_FILE_NAME_BYTES) {
  *
  * The last extension is kept when it is at most 32 bytes; otherwise the whole
  * name is cut. A cut never leaves a trailing dot or space.
+ * @param {string} name
+ * @param {number} maxBytes
  */
 function truncateFileName(name, maxBytes) {
   if (Buffer.byteLength(name, "utf8") <= maxBytes) return name;
@@ -177,7 +254,10 @@ function truncateFileName(name, maxBytes) {
   return `${cut}${extension}`;
 }
 
-/** Whether a renderer-supplied id is a canonical entity id (UUIDv7). */
+/** Whether a renderer-supplied id is a canonical entity id (UUIDv7).
+ * @param {unknown} fileId
+ * @returns {fileId is string}
+ */
 function isValidFileId(fileId) {
   return (
     typeof fileId === "string" &&
@@ -192,6 +272,7 @@ function isValidFileId(fileId) {
  * Both the original `fileName` and the local `safeName` must pass: an
  * extension-only `.pdf` has no stem, and `report.pdf.tool` ends in `.tool`
  * rather than a whitelisted extension.
+ * @param {unknown} name
  */
 function isOpenableFileName(name) {
   if (typeof name !== "string" || name === "") return false;
@@ -205,6 +286,8 @@ function isOpenableFileName(name) {
 /**
  * The drive or mount point a Workspace path depends on, or null when the
  * path lives on an ordinary internal directory whose parents can be recreated.
+ * @param {unknown} workspace
+ * @param {string} platform
  */
 function mountRootFor(workspace, platform) {
   const value = typeof workspace === "string" ? workspace : "";
@@ -223,15 +306,20 @@ function mountRootFor(workspace, platform) {
   return mnt ? `/mnt/${mnt[1]}` : null;
 }
 
-/** Decodes the octal escapes (`\040`, `\011`, `\012`, `\134`) mountinfo uses. */
+/** Decodes the octal escapes (`\040`, `\011`, `\012`, `\134`) mountinfo uses.
+ * @param {string} value
+ */
 function decodeMountInfoField(value) {
   return value.replace(/\\([0-7]{3})/g, (_match, octal) =>
     String.fromCharCode(Number.parseInt(octal, 8)),
   );
 }
 
-/** The mount points the kernel lists in field 5 of `/proc/self/mountinfo`. */
+/** The mount points the kernel lists in field 5 of `/proc/self/mountinfo`.
+ * @param {unknown} text
+ */
 function parseMountInfo(text) {
+  /** @type {Set<string>} */
   const points = new Set();
   for (const line of String(text ?? "").split("\n")) {
     if (line === "") continue;
@@ -253,9 +341,10 @@ function readLinuxMountInfo() {
 }
 
 /** The file-system links behind a path; injectable so tests need no real mount. */
+/** @type {{ lstat(target: string): any, realpath(target: string): any }} */
 const defaultLinkInfo = {
-  lstat: (target) => nodeFs.lstatSync(target),
-  realpath: (target) => nodeFs.realpathSync(target),
+  lstat: (/** @type {string} */ target) => nodeFs.lstatSync(target),
+  realpath: (/** @type {string} */ target) => nodeFs.realpathSync(target),
 };
 
 /**
@@ -266,9 +355,12 @@ const defaultLinkInfo = {
  * may live at the base itself or at any ancestor below it. `label` names the
  * volume a refusal shows — the base plus its first path component — matching
  * the daemon's `linux_volume_anchor`.
+ * @param {unknown} workspace
  */
 function linuxMountArea(workspace) {
-  const parts = String(workspace).split("/").filter((part) => part !== "");
+  const parts = String(workspace)
+    .split("/")
+    .filter((part) => part !== "");
   let base;
   if (parts[0] === "mnt") {
     base = { label: "/mnt", minimum: 1 };
@@ -286,7 +378,12 @@ function linuxMountArea(workspace) {
   };
 }
 
-/** Whether a directory is a real mount: listed in mountinfo or another dev. */
+/** Whether a directory is a real mount: listed in mountinfo or another dev.
+ * @param {string} anchor
+ * @param {(target: string) => any} statDirectory
+ * @param {Set<string>} mountPoints
+ * @param {{ realpath(target: string): string }} linkInfo
+ */
 function mountAttached(anchor, statDirectory, mountPoints, linkInfo) {
   let stats;
   try {
@@ -310,9 +407,11 @@ function mountAttached(anchor, statDirectory, mountPoints, linkInfo) {
   }
   return Boolean(
     parent &&
-    stats.dev !== undefined && stats.dev !== null &&
-    parent.dev !== undefined && parent.dev !== null &&
-    stats.dev !== parent.dev,
+      stats.dev !== undefined &&
+      stats.dev !== null &&
+      parent.dev !== undefined &&
+      parent.dev !== null &&
+      stats.dev !== parent.dev,
   );
 }
 
@@ -329,6 +428,11 @@ function mountAttached(anchor, statDirectory, mountPoints, linkInfo) {
  * one of its ancestors up to the area's mount base is a real mount, so an
  * ordinary empty directory there is refused. `statDirectory`, `readMountInfo`
  * and `linkInfo` are injectable so the rules can be tested on any host.
+ * @param {unknown} workspace
+ * @param {string} platform
+ * @param {(target: string) => any} statDirectory
+ * @param {() => string} [readMountInfo]
+ * @param {{ lstat(target: string): any, realpath(target: string): any }} [linkInfo]
  */
 function mountProblem(
   workspace,
@@ -344,7 +448,9 @@ function mountProblem(
     const refusal = `The drive ${root} is not connected.`;
     try {
       const stats = statDirectory(root);
-      return stats && typeof stats.isDirectory === "function" && stats.isDirectory() ? null : refusal;
+      return stats && typeof stats.isDirectory === "function" && stats.isDirectory()
+        ? null
+        : refusal;
     } catch {
       return refusal;
     }
@@ -364,7 +470,12 @@ function mountProblem(
     // the boot volume rather than an unmounted disk.
     try {
       const link = linkInfo.lstat(anchor);
-      if (link && typeof link.isSymbolicLink === "function" && link.isSymbolicLink() && linkInfo.realpath(anchor) === "/") {
+      if (
+        link &&
+        typeof link.isSymbolicLink === "function" &&
+        link.isSymbolicLink() &&
+        linkInfo.realpath(anchor) === "/"
+      ) {
         return null;
       }
     } catch {
@@ -379,7 +490,9 @@ function mountProblem(
     if (!volumes || typeof volumes.isDirectory !== "function" || !volumes.isDirectory()) {
       return refusal;
     }
-    return stats.dev !== undefined && stats.dev !== null && stats.dev !== volumes.dev ? null : refusal;
+    return stats.dev !== undefined && stats.dev !== null && stats.dev !== volumes.dev
+      ? null
+      : refusal;
   }
   const area = linuxMountArea(value);
   if (area === null) return null;
@@ -393,12 +506,17 @@ function mountProblem(
   return refusal;
 }
 
-/** Whether `child` is `parent` or sits below it once both are resolved. */
+/** Whether `child` is `parent` or sits below it once both are resolved.
+ * @param {string} parent
+ * @param {string} child
+ */
 function isPathInside(parent, child) {
   const relative = nodePath.relative(parent, child);
   return (
     relative === "" ||
-    (relative !== ".." && !relative.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(relative))
+    (relative !== ".." &&
+      !relative.startsWith(`..${nodePath.sep}`) &&
+      !nodePath.isAbsolute(relative))
   );
 }
 
@@ -415,1062 +533,1269 @@ function createIpc({ ctx, electron, lib }) {
   // The last notification each Space asked for; the page supplies the words,
   // so the shell rate limits them.
   const notifiedAt = new Map();
-function keyOf(sender) {
-  for (const entry of ctx.spaces.values()) {
-    if (entry.view.webContents === sender) return entry.key;
+  /**
+   * @param {unknown} sender
+   */
+  function keyOf(sender) {
+    for (const entry of ctx.spaces.values()) {
+      if (entry.view.webContents === sender) return entry.key;
+    }
+    return null;
   }
-  return null;
-}
 
-/**
- * Whether this Space is the Local Space or a Space already paired to this
- * machine. A pairing record names the Space's origin, so every call reads the
- * saved pairing instead of trusting a cached flag.
- */
-function mayPickLocalFolder(key) {
-  if (key === selection.LOCAL_KEY) return true;
-  const origin = ctx.spaceOriginFor(key);
-  if (origin === null || origin === undefined) return false;
-  for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
-    if (!file) continue;
-    if (localComputerId(ctx.binaryPath(), file, origin)) return true;
-  }
-  return false;
-}
-
-/** The deployment root a sender's saved Space owns, never a renderer claim. */
-function rootForSender(sender) {
-  const key = ctx.keyOf(sender);
-  if (key === null) return null;
-  const root = selection.savedRootFor(ctx.model, key) ?? ctx.spaces.get(key)?.handoffRoot ?? null;
-  return root === null ? null : { key, root };
-}
-
-function isTrustedPage(sender) {
-  if (ctx.launcherView && ctx.launcherView.webContents === sender) return true;
-  if (ctx.pickerView && ctx.pickerView.webContents === sender) return true;
-  return false;
-}
-
-/**
- * Whether the event's frame is its webContents' main frame.
- *
- * The frame itself is required: no fallback to the webContents URL (a
- * subframe's message must not borrow its page's identity), and its routing
- * and process must be those of the webContents' main frame. Electron copies
- * the main frame's identity onto a frame that was recreated, so equal ids
- * count as the same frame.
- */
-function isMainFrameSender(event) {
-  const frame = event.senderFrame;
-  if (!frame) return false;
-  if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return false;
-  const mainFrame = event.sender.mainFrame;
-  if (!mainFrame) return false;
-  if (frame !== mainFrame) {
-    const sameProcess =
-      typeof frame.processId === "number" &&
-      typeof mainFrame.processId === "number" &&
-      frame.processId === mainFrame.processId;
-    const sameRouting =
-      typeof frame.routingId === "number" &&
-      typeof mainFrame.routingId === "number" &&
-      frame.routingId === mainFrame.routingId;
-    if (!sameProcess || !sameRouting) return false;
-  }
-  return true;
-}
-
-/**
- * Whether an event comes from the main frame of a trusted `neha:` page.
- *
- * The frame's own URL must be this shell's `neha:` scheme and `ui` host.
- */
-function isTrustedUiSender(event) {
-  if (!ctx.isTrustedPage(event.sender)) return false;
-  if (typeof event.senderFrame?.url !== "string") return false;
-  if (!isMainFrameSender(event)) return false;
-  try {
-    const parsed = new URL(event.senderFrame.url);
-    return parsed.protocol === `${ctx.UI_SCHEME}:` && parsed.hostname === "ui";
-  } catch {
+  /**
+   * Whether this Space is the Local Space or a Space already paired to this
+   * machine. A pairing record names the Space's origin, so every call reads the
+   * saved pairing instead of trusting a cached flag.
+   * @param {string} key
+   */
+  function mayPickLocalFolder(key) {
+    if (key === selection.LOCAL_KEY) return true;
+    const origin = ctx.spaceOriginFor(key);
+    if (origin === null || origin === undefined) return false;
+    for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
+      if (!file) continue;
+      if (localComputerId(ctx.binaryPath(), file, origin)) return true;
+    }
     return false;
   }
-}
 
-/**
- * Whether an event comes from the main frame of one of this shell's Spaces.
- *
- * Fail-closed: the sender must be a Space this shell created, and the event
- * must name that page's own main frame. A missing `senderFrame` or `mainFrame`,
- * a destroyed frame, and a subframe (different routing id) all refuse, so an
- * iframe cannot borrow its page's preferences bridge.
- */
-function isSpaceMainFrameSender(event) {
-  return ctx.keyOf(event.sender) !== null && isMainFrameSender(event);
-}
-
-/**
- * Whether the event's own frame is alive and still shows the origin belonging
- * to `key`.
- *
- * The frame is read from the event rather than from any cached page URL: a
- * page that navigated while a native dialog was open is no longer the page
- * that asked for it.
- */
-function senderFrameBelongsToSpace(event, key) {
-  const frame = event.senderFrame;
-  if (!frame) return false;
-  if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return false;
-  if (typeof frame.url !== "string" || frame.url === "") return false;
-  const origin = ctx.spaceOriginFor(key);
-  if (typeof origin !== "string" || origin === "") return false;
-  return selection.originKey(frame.url) === origin;
-}
-
-/**
- * Whether a Space page may open the native folder picker now: its own main
- * frame is on the Space's origin, the window shows that Space and is visible
- * (not hidden to the tray or Dock), and this machine can pick a folder for it
- * at all.
- */
-function mayOpenFolderPickerNow(event, key) {
-  if (!isSpaceMainFrameSender(event)) return false;
-  const frame = event.senderFrame;
-  if (!frame || (typeof frame.isDestroyed === "function" && frame.isDestroyed())) return false;
-  if (ctx.activeKey !== key || ctx.rootActive) return false;
-  if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible())) return false;
-  if (!senderFrameBelongsToSpace(event, key)) return false;
-  return mayPickLocalFolder(key);
-}
-
-/**
- * Whether an event comes from the active Space's own main frame.
- *
- * File open and Save As belong to the Space the User is looking at: the
- * frame must be that Space's own origin and the window must not show another
- * Space or a deployment root. Pairing this machine is not required: a signed-in
- * Hosted Space's own Files are still its own.
- */
-function mayUseSpaceFilesNow(event, key) {
-  if (key === null || ctx.keyOf(event.sender) !== key) return false;
-  if (!isSpaceMainFrameSender(event)) return false;
-  if (ctx.activeKey !== key || ctx.rootActive) return false;
-  // A page hidden to the tray or Dock must not open or reveal a local File.
-  if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible())) return false;
-  return senderFrameBelongsToSpace(event, key);
-}
-
-/**
- * The Workspace the pairing table saves for one Space.
- *
- * A Local Space opens its default before the first pairing; every other
- * Space must have a saved pairing, which `mayPickLocalFolder` already
- * required. The renderer never names this path.
- */
-function authoritativeWorkspace(key) {
-  const origin = ctx.spaceOriginFor(key);
-  if (typeof origin !== "string" || origin === "") return null;
-  for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
-    if (!file) continue;
-    try {
-      const saved = pairingWorkspace(ctx.binaryPath(), file, origin);
-      if (saved !== null) return saved;
-    } catch (error) {
-      ctx.log("the saved Workspace could not be read:", error?.message || String(error));
-    }
-  }
-  return key === selection.LOCAL_KEY ? ctx.localComputerWorkspace() : null;
-}
-
-/** The private profile directory that holds Files opened from Spaces. */
-function openedFilesRoot() {
-  return path.join(ctx.userDataDir(), "opened-files");
-}
-
-/** Removes Files left from an earlier open; called at startup and quit. */
-function clearOpenedFiles() {
-  try {
-    fs.rmSync(openedFilesRoot(), { recursive: true, force: true });
-  } catch {
-    // A profile that cannot be cleared must not block startup or quit.
-  }
-}
-
-/**
- * The mount-point refusal for one Workspace, or null when reachable.
- *
- * A path and its real target are both checked, as the daemon does: a Workspace
- * named through a link into an unmounted volume is still unreachable.
- */
-function workspaceMountProblem(workspace) {
-  const stat = (value) => fs.statSync(value);
-  const problem = mountProblem(workspace, process.platform, stat);
-  if (problem !== null) return problem;
-  let resolved;
-  try {
-    resolved = fs.realpathSync(workspace);
-  } catch {
-    return null;
-  }
-  if (resolved === workspace) return null;
-  return mountProblem(resolved, process.platform, stat);
-}
-
-/**
- * Creates `directory` as a private 0700 directory, refusing a link or a
- * directory this user cannot secure: the shared temp root is predictable, so
- * another local account could pre-create it.
- */
-function ensurePrivateDirectory(directory) {
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const stats = fs.lstatSync(directory);
-  if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    throw new Error("the opened-File directory is not a directory");
-  }
-  try {
-    fs.chmodSync(directory, 0o700);
-  } catch (error) {
-    if (process.platform !== "win32") throw error;
-  }
-}
-
-/** The body of a download as a Node stream, whether web or iterable. */
-function bodyStream(body) {
-  if (body && typeof body.getReader === "function") return Readable.fromWeb(body);
-  if (body && typeof body[Symbol.asyncIterator] === "function") return body;
-  throw new Error("the download had no body");
-}
-
-/** Streams a download into a new 0600 file, bounded in bytes and time. */
-async function writeDownload(response, target, signal, maxBytes = MAX_DOWNLOAD_BYTES) {
-  const declared = Number(response.headers?.get?.("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    try { await response.body?.cancel?.(); } catch {}
-    throw new Error("the download is larger than the limit");
-  }
-  let bytes = 0;
-  await pipeline(
-    bodyStream(response.body),
-    async function* (chunks) {
-      for await (const chunk of chunks) {
-        bytes += chunk?.byteLength ?? chunk?.length ?? 0;
-        if (bytes > maxBytes) throw new Error("the download is larger than the limit");
-        yield chunk;
-      }
-    },
-    fs.createWriteStream(target, { flags: "wx", mode: 0o600 }),
-    signal ? { signal } : {},
-  );
-}
-
-/**
- * Fetches one resource from the Space's own origin with this page's session.
- *
- * The origin comes from the shell's saved Space, never from the renderer;
- * redirects are refused so the session cookie cannot follow a cross-origin
- * answer. The response body stays a stream for the caller to write to disk.
- */
-async function downloadSpaceResource(event, key, route, accept, timeoutMs) {
-  const origin = ctx.spaceOriginFor(key);
-  if (typeof origin !== "string" || origin === "") throw new Error("this Space has no origin");
-  let parsed;
-  try {
-    parsed = new URL(origin);
-  } catch {
-    throw new Error("the Space origin is not usable");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("the Space origin is not HTTP");
-  }
-  const senderSession = event.sender?.session;
-  const fetcher =
-    senderSession && typeof senderSession.fetch === "function"
-      ? senderSession
-      : session.defaultSession;
-  const signal = AbortSignal.timeout(timeoutMs);
-  const response = await fetcher.fetch(`${parsed.origin}${route}`, {
-    redirect: "error",
-    headers: { accept },
-    signal,
-  });
-  if (!response.ok || !response.body) {
-    throw new Error(`the Space answered ${response.status}`);
-  }
-  return { response, signal };
-}
-
-/**
- * Downloads one File from the Space's own origin with this page's session.
- *
- * The origin comes from the shell's saved Space, never from the renderer;
- * redirects are refused so the session cookie cannot follow a cross-origin
- * answer.
- */
-async function downloadSpaceFile(event, key, fileId) {
-  return downloadSpaceResource(
-    event,
-    key,
-    `/api/files/${fileId}`,
-    "*/*",
-    DOWNLOAD_TIMEOUT_MS,
-  );
-}
-
-/**
- * Downloads this Space's verified export archive from its own origin with
- * this page's session. The archive is a gzip tar stream and can be large, so
- * callers write it to disk instead of buffering it.
- */
-async function downloadSpaceExport(event, key) {
-  return downloadSpaceResource(
-    event,
-    key,
-    "/api/space/export",
-    "application/gzip",
-    SPACE_EXPORT_TIMEOUT_MS,
-  );
-}
-
-/** The archive name the native dialog proposes: one safe `.tar.gz` file name. */
-function spaceExportFileName(value) {
-  const requested =
-    typeof value === "string" && value.trim() !== ""
-      ? value.trim()
-      : SPACE_EXPORT_DEFAULT_NAME;
-  const named = /\.tar\.gz$/i.test(requested) ? requested : `${requested}.tar.gz`;
-  return safeFileName(named);
-}
-
-/** The one check every preference handler applies before reading or writing. */
-function isPreferenceSender(event) {
-  return isTrustedUiSender(event) || isSpaceMainFrameSender(event);
-}
-
-/** Updater IPC is trusted-page-only and still checks the sender frame's scheme. */
-function isUpdaterSender(event) {
-  return isTrustedUiSender(event);
-}
-
-/** The deployment root the picker may open: its current Space first, then a recorded root. */
-function pickerRoot() {
-  const active = ctx.spaceEntries().spaces.find((space) => space.active);
-  if (active) {
-    const root = selection.savedRootFor(ctx.model, active.key);
-    if (root !== null) return { root, key: active.key };
-  }
-  for (const value of [...(ctx.model.roots ?? [])].reverse()) {
-    const root = selection.normalizedRoot(value);
-    if (root !== null) return { root, key: null };
-  }
-  return null;
-}
-
-function registerIpc() {
-  ipcMain.handle(CHANNELS.hostedRoot, async (event) => {
-    return ctx.rootForSender(event.sender)?.root ?? null;
-  });
-
-  ipcMain.handle(CHANNELS.openYourSpaces, async (event) => {
-    const source = ctx.rootForSender(event.sender);
-    if (source === null) return { ok: false, message: "this page has no deployment root" };
-    try {
-      await ctx.openRoot(source.root, `${source.root}/`, source.key);
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, message: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle(CHANNELS.spacesRoot, (event) => {
-    if (!ctx.isTrustedPage(event.sender)) return null;
-    return ctx.pickerRoot()?.root ?? null;
-  });
-
-  ipcMain.handle(CHANNELS.spacesOpenRoot, async (event) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-    const target = ctx.pickerRoot();
-    if (target === null) return { ok: false, message: "this app has no deployment root" };
-    try {
-      await ctx.openRoot(target.root, `${target.root}/`, target.key);
-      ctx.closePicker();
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, message: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle(CHANNELS.chooseLocal, async (event) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-    try {
-      // This machine is the Local Space's execution environment: opening the
-      // Space always starts its Local Computer.
-      await ctx.openLocalSpace();
-      return { ok: true };
-    } catch (error) {
-      ctx.logLoadError("the local Space did not open", selection.LOCAL_KEY, error);
-      void ctx.stopController(ctx.computerController(selection.LOCAL_KEY), { force: true });
-      await ctx.stopSpace();
-      ctx.localUrl = null;
-      ctx.localOrigin = null;
-      await ctx.showLauncher();
-      ctx.showLocalStartFailure(error);
-      return { ok: false, message: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle(CHANNELS.connectRemote, async (event, url) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-    const target = String(url);
-    try {
-      // A Space whose root has no session signs in through the browser: the
-      // shell's own view cannot finish a cross-origin provider redirect.
-      const began = await ctx.beginRemoteConnect(target);
-      if (began.status === "waiting") {
-        return { ok: false, waiting: true, host: began.host };
-      }
-      if (began.status === "failed") {
-        return { ok: false, message: "the browser did not open" };
-      }
-      await ctx.addRemoteSpace(target, began.bootstrap);
-      return { ok: true };
-    } catch (error) {
-      ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
-      return { ok: false, message: error?.message || String(error) };
-    }
-  });
-
-  // The browser approval a remote sign-in waits on. The launcher learns the
-  // outcome so it can explain a refusal; an approval replaces this page.
-  ipcMain.handle(CHANNELS.remoteLoginWait, (event) => {
-    if (!isTrustedUiSender(event)) return { status: "idle" };
-    return ctx.waitRemoteLogin();
-  });
-
-  ipcMain.handle(CHANNELS.remoteLoginCancel, (event) => {
-    if (!isTrustedUiSender(event)) return { status: "idle" };
-    return ctx.cancelRemoteLogin();
-  });
-
-  // Remote Access belongs to the trusted launcher. Its probe runs here, in the
-  // main process, and its configuration never crosses into a Space page.
-  ipcMain.handle(CHANNELS.remoteAccess, (event) => {
-    if (!isTrustedUiSender(event)) return null;
-    return ctx.remoteAccessView();
-  });
-
-  ipcMain.handle(CHANNELS.remoteAccessSet, async (event, config) => {
-    if (!isTrustedUiSender(event)) {
-      return { ok: false, message: "this page cannot change Remote Access" };
-    }
-    try {
-      return await ctx.setRemoteAccess(config);
-    } catch (error) {
-      return { ok: false, message: error?.message || "Remote Access could not be saved" };
-    }
-  });
-
-  ipcMain.handle(CHANNELS.remoteAccessTest, async (event, origin) => {
-    if (!isTrustedUiSender(event)) return { ok: false, reason: "invalid" };
-    return ctx.testRemoteAccess(origin);
-  });
-
-  // A trusted launcher's primary "Show phone pairing QR" action opens the
-  // Local Space's pairing dialog through the same path as the native menu.
-  ipcMain.handle(CHANNELS.remoteAccessShowPairing, async (event) => {
-    if (!isTrustedUiSender(event)) return { ok: false };
-    const result = await ctx.connectPhoneFromMenu();
-    return result && typeof result.ok === "boolean" ? result : { ok: false };
-  });
-
-  // The trusted pages' list. A Space page never reaches these.
-  ipcMain.handle(CHANNELS.spacesList, async (event) => {
-    if (!ctx.isTrustedPage(event.sender)) return { spaces: [], last: null };
-    const answer = ctx.spaceEntries();
-    void ctx.syncCatalog().then((changed) => {
-      if (changed) ctx.refreshSpaceLists();
-    });
-    return answer;
-  });
-
-  ipcMain.handle(CHANNELS.spacesOpen, async (event, key) => {
-    if (!ctx.isTrustedPage(event.sender)) return;
-    ctx.closePicker();
-    const target = String(key);
-    try {
-      await ctx.showSpace(target);
-    } catch (error) {
-      ctx.logLoadError("cannot open that Space", target, error);
-      await ctx.showLauncher();
-    }
-  });
-
-  ipcMain.handle(CHANNELS.spacesAdd, async (event, url) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-    try {
-      await ctx.addRemoteSpace(String(url));
-      ctx.closePicker();
-      ctx.installMenu();
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, message: error?.message || String(error) };
-    }
-  });
-
-  ipcMain.handle(CHANNELS.spacesRemove, async (event, key) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-    const result = await ctx.removeSpace(String(key));
-    ctx.installMenu();
-    return result;
-  });
-
-  ipcMain.handle(CHANNELS.spacesRename, async (event, key, label) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-    const result = ctx.renameSpace(String(key), String(label ?? ""));
-    ctx.installMenu();
-    return result;
-  });
-
-  ipcMain.handle(CHANNELS.spacesSync, async (event) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-    const changed = await ctx.syncCatalog(true);
-    if (changed) ctx.refreshSpaceLists();
-    return { ok: true, changed };
-  });
-
-  ipcMain.handle(CHANNELS.spacesClose, (event) => {
-    if (!ctx.isTrustedPage(event.sender)) return;
-    ctx.closePicker();
-  });
-
-  // The language and time zone are this computer's settings, so only the
-  // trusted pages and a Space's main frame may read or change them. A disk
-  // failure is reported as a refusal instead of an uncaught IPC rejection.
-  ipcMain.handle(CHANNELS.getPreferences, (event) => {
-    if (!isPreferenceSender(event)) return null;
-    return ctx.preferencesView();
-  });
-
-  ipcMain.handle(CHANNELS.setLocale, (event, locale, options) => {
-    if (!isPreferenceSender(event)) return { ok: false };
-    try {
-      return ctx.setLocale(locale, options);
-    } catch (error) {
-      ctx.log("the interface language could not be saved:", error?.message || String(error));
-      return { ok: false };
-    }
-  });
-
-  ipcMain.handle(CHANNELS.setTimeZone, (event, timeZone) => {
-    if (!isPreferenceSender(event)) return { ok: false };
-    try {
-      return ctx.setTimeZone(timeZone);
-    } catch (error) {
-      ctx.log("the time zone could not be saved:", error?.message || String(error));
-      return { ok: false };
-    }
-  });
-
-  // A Space page's own narrow methods.
-  ipcMain.handle(CHANNELS.spaceOpenPicker, (event, rect, locale) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null) return;
-    if (ctx.pickerOpen) {
-      ctx.closePicker();
-      return;
-    }
-    const anchor =
-      rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)
-        ? {
-            x: Math.round(rect.x),
-            y: Math.round(rect.y),
-            height: Number.isFinite(rect.height) ? Math.round(rect.height) : 0,
-          }
-        : null;
-    const safeLocale = validLocale(locale);
-    void ctx.openPicker(anchor, safeLocale);
-  });
-
-  ipcMain.handle(CHANNELS.spaceLabel, (event) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null) return "";
-    return ctx.labelFor(key);
-  });
-
-  // The Local Space page asks the shell to open Remote Access settings. Only
-  // the Local Space's main frame may navigate the launcher; a Hosted Space or
-  // a subframe of the Local Space is refused.
-  ipcMain.handle(CHANNELS.spaceOpenRemoteAccess, (event) => {
-    if (!isSpaceMainFrameSender(event)) return { ok: false };
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return { ok: false };
-    if (ctx.activeKey !== selection.LOCAL_KEY || ctx.rootActive) return { ok: false };
-    if (!ctx.mainWindow || ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible()) {
-      return { ok: false };
-    }
-    if (!senderFrameBelongsToSpace(event, selection.LOCAL_KEY)) return { ok: false };
-    ctx.showRemoteAccessSettings();
-    return { ok: true };
-  });
-
-  // A Space page asks for a native notification about its own Space. The
-  // payload carries a name and what happened, never work content; the page
-  // already applied the User's mutes.
-  ipcMain.handle(CHANNELS.spaceNotify, (event, payload) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null) return;
-    if (typeof Notification !== "function" || !Notification.isSupported()) return;
-    const parsed = notificationFrom(payload);
-    if (parsed === null || !allowNotification(notifiedAt, key, Date.now())) return;
-    const { title, body, chat, message } = parsed;
-    const notification = new Notification({ title, body });
-    liveNotifications.add(notification);
-    while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
-      const oldest = liveNotifications.values().next().value;
-      if (oldest === undefined) break;
-      liveNotifications.delete(oldest);
-    }
-    const forget = () => liveNotifications.delete(notification);
-    notification.on("close", forget);
-    notification.on("failed", forget);
-    notification.on("click", () => {
-      forget();
-      ctx.showMainWindow();
-      const entry = ctx.spaces.get(key);
-      if (entry === undefined || entry === null) return;
-      void ctx.showSpace(key).catch((error) => ctx.logLoadError("cannot open that Space", key, error));
-      if (!entry.view.webContents.isDestroyed()) {
-        entry.view.webContents.send(CHANNELS.notificationOpen, { chat, message });
-      }
-    });
-    // Constructing a Notification only prepares it; the operating system shows
-    // nothing until this call.
-    notification.show();
-  });
-
-  // One-click pairing never takes a URL: the Space is the sender's own view.
-  // The native dialog inside `connectLocalComputer` is the consent gate, so no
-  // renderer can pair this machine without one. Only the one-use code crosses
-  // back; the token and polling secret stay in the main process.
-  ipcMain.handle(CHANNELS.localComputerConnect, async (event) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null) return { ok: false, message: "this page is not a Space" };
-    return ctx.connectLocalComputer(key);
-  });
-
-  // Only the Local Space page retries its own Local Computer: that Space pairs
-  // this machine with the ticket its page session buys, not with a code. The
-  // shell reads the origin and the session cookie itself, so the renderer
-  // names neither and never sees the cookie.
-  ipcMain.handle(CHANNELS.localComputerRetry, async (event) => {
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) {
-      return { ok: false, message: "This page is not the Local Space." };
-    }
-    const origin = ctx.localOrigin;
-    if (typeof origin !== "string" || origin === "") {
-      return { ok: false, message: "The Local Space is not running on this computer." };
-    }
-    let cookieName;
-    let cookies;
-    try {
-      cookieName = ctx.sessionCookieName(origin);
-      cookies = await session.defaultSession.cookies.get({ url: origin });
-    } catch (error) {
-      ctx.log("the Local Space session could not be read:", error?.message || String(error));
-      return { ok: false, message: "This computer could not read the Local Space session." };
-    }
-    const cookie = cookies.find((item) => item.name === cookieName && item.value);
-    if (!cookie) return { ok: false, message: "Sign in to the Local Space first." };
-    // The lookups above cross an await: the view can leave the Local Space and
-    // the shell can follow a new origin while the request is in flight.
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY || ctx.localOrigin !== origin) {
-      return { ok: false, message: "This page is no longer the Local Space." };
-    }
-    return ctx.retryLocalComputer(origin, cookie);
-  });
-
-  // The Local Space page asks whether this machine's own Computer is paired AND
-  // online: a pairing record on disk is not connectivity. Only that page may
-  // ask, and the answer never carries the token or the Computer id.
-  ipcMain.handle(CHANNELS.localComputerStatus, (event) => {
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return null;
-    return ctx.localComputerStatusForPage();
-  });
-
-  // Only a saved Space view may learn which paired Computer is this machine,
-  // and only when the pairing names that same Space. The id lets its page avoid
-  // mirroring the screen back to itself; the credential stays in the main process.
-  ipcMain.handle(CHANNELS.localComputerId, (event, candidateId) => {
-    const key = ctx.keyOf(event.sender);
+  /** The deployment root a sender's saved Space owns, never a renderer claim.
+   * @param {unknown} sender
+   */
+  function rootForSender(sender) {
+    const key = ctx.keyOf(sender);
     if (key === null) return null;
-    const spaceUrl = ctx.spaceOriginFor(key);
-    if (spaceUrl === null) return null;
+    const root = selection.savedRootFor(ctx.model, key) ?? ctx.spaces.get(key)?.handoffRoot ?? null;
+    return root === null ? null : { key, root };
+  }
+
+  /**
+   * @param {unknown} sender
+   */
+  function isTrustedPage(sender) {
+    if (ctx.launcherView && ctx.launcherView.webContents === sender) return true;
+    if (ctx.pickerView && ctx.pickerView.webContents === sender) return true;
+    return false;
+  }
+
+  /**
+   * Whether the event's frame is its webContents' main frame.
+   *
+   * The frame itself is required: no fallback to the webContents URL (a
+   * subframe's message must not borrow its page's identity), and its routing
+   * and process must be those of the webContents' main frame. Electron copies
+   * the main frame's identity onto a frame that was recreated, so equal ids
+   * count as the same frame.
+   * @param {IpcInvokeEvent} event
+   */
+  function isMainFrameSender(event) {
+    const frame = event.senderFrame;
+    if (!frame) return false;
+    if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return false;
+    const mainFrame = event.sender.mainFrame;
+    if (!mainFrame) return false;
+    if (frame !== mainFrame) {
+      const sameProcess =
+        typeof frame.processId === "number" &&
+        typeof mainFrame.processId === "number" &&
+        frame.processId === mainFrame.processId;
+      const sameRouting =
+        typeof frame.routingId === "number" &&
+        typeof mainFrame.routingId === "number" &&
+        frame.routingId === mainFrame.routingId;
+      if (!sameProcess || !sameRouting) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Whether an event comes from the main frame of a trusted `neha:` page.
+   *
+   * The frame's own URL must be this shell's `neha:` scheme and `ui` host.
+   * @param {IpcInvokeEvent} event
+   */
+  function isTrustedUiSender(event) {
+    if (!ctx.isTrustedPage(event.sender)) return false;
+    if (typeof event.senderFrame?.url !== "string") return false;
+    if (!isMainFrameSender(event)) return false;
+    try {
+      const parsed = new URL(event.senderFrame.url);
+      return parsed.protocol === `${ctx.UI_SCHEME}:` && parsed.hostname === "ui";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Whether an event comes from the main frame of one of this shell's Spaces.
+   *
+   * Fail-closed: the sender must be a Space this shell created, and the event
+   * must name that page's own main frame. A missing `senderFrame` or `mainFrame`,
+   * a destroyed frame, and a subframe (different routing id) all refuse, so an
+   * iframe cannot borrow its page's preferences bridge.
+   * @param {IpcInvokeEvent} event
+   */
+  function isSpaceMainFrameSender(event) {
+    return ctx.keyOf(event.sender) !== null && isMainFrameSender(event);
+  }
+
+  /**
+   * Whether the event's own frame is alive and still shows the origin belonging
+   * to `key`.
+   *
+   * The frame is read from the event rather than from any cached page URL: a
+   * page that navigated while a native dialog was open is no longer the page
+   * that asked for it.
+   * @param {IpcInvokeEvent} event
+   * @param {string} key
+   */
+  function senderFrameBelongsToSpace(event, key) {
+    const frame = event.senderFrame;
+    if (!frame) return false;
+    if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return false;
+    if (typeof frame.url !== "string" || frame.url === "") return false;
+    const origin = ctx.spaceOriginFor(key);
+    if (typeof origin !== "string" || origin === "") return false;
+    return selection.originKey(frame.url) === origin;
+  }
+
+  /**
+   * Whether a Space page may open the native folder picker now: its own main
+   * frame is on the Space's origin, the window shows that Space and is visible
+   * (not hidden to the tray or Dock), and this machine can pick a folder for it
+   * at all.
+   * @param {IpcInvokeEvent} event
+   * @param {string} key
+   */
+  function mayOpenFolderPickerNow(event, key) {
+    if (!isSpaceMainFrameSender(event)) return false;
+    const frame = event.senderFrame;
+    if (!frame || (typeof frame.isDestroyed === "function" && frame.isDestroyed())) return false;
+    if (ctx.activeKey !== key || ctx.rootActive) return false;
+    if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible()))
+      return false;
+    if (!senderFrameBelongsToSpace(event, key)) return false;
+    return mayPickLocalFolder(key);
+  }
+
+  /**
+   * Whether an event comes from the active Space's own main frame.
+   *
+   * File open and Save As belong to the Space the User is looking at: the
+   * frame must be that Space's own origin and the window must not show another
+   * Space or a deployment root. Pairing this machine is not required: a signed-in
+   * Hosted Space's own Files are still its own.
+   * @param {IpcInvokeEvent} event
+   * @param {string | null} key
+   */
+  function mayUseSpaceFilesNow(event, key) {
+    if (key === null || ctx.keyOf(event.sender) !== key) return false;
+    if (!isSpaceMainFrameSender(event)) return false;
+    if (ctx.activeKey !== key || ctx.rootActive) return false;
+    // A page hidden to the tray or Dock must not open or reveal a local File.
+    if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible()))
+      return false;
+    return senderFrameBelongsToSpace(event, key);
+  }
+
+  /**
+   * The Workspace the pairing table saves for one Space.
+   *
+   * A Local Space opens its default before the first pairing; every other
+   * Space must have a saved pairing, which `mayPickLocalFolder` already
+   * required. The renderer never names this path.
+   * @param {string} key
+   */
+  function authoritativeWorkspace(key) {
+    const origin = ctx.spaceOriginFor(key);
+    if (typeof origin !== "string" || origin === "") return null;
     for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
-      const id = file && localComputerId(ctx.binaryPath(), file, spaceUrl);
-      if (id && (candidateId === undefined || candidateId === id)) return id;
-    }
-    return null;
-  });
-
-  // A Space page's native folder picker. Only the Local Space and a Space
-  // paired to this machine open the dialog; every other page gets `null`
-  // without one appearing. The page never names a starting folder.
-  let folderPickerOpen = false;
-  ipcMain.handle(CHANNELS.pickLocalFolder, async (event) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null || !mayOpenFolderPickerNow(event, key)) return null;
-    // One native dialog at a time: a second request while the first is open
-    // answers null instead of stacking dialogs over the same window.
-    if (folderPickerOpen) return null;
-    folderPickerOpen = true;
-    try {
-      const options = { properties: ["openDirectory"] };
-      const result = ctx.mainWindow
-        ? await dialog.showOpenDialog(ctx.mainWindow, options)
-        : await dialog.showOpenDialog(options);
-      if (result.canceled) return null;
-      // The window may switch Spaces, the page may navigate to another origin,
-      // and the Native dialog itself takes time: return a path only when the
-      // same sender still holds its authorization.
-      if (!mayOpenFolderPickerNow(event, key)) return null;
-      return result.filePaths?.[0] ?? null;
-    } catch (error) {
-      ctx.log("the folder picker could not open:", error?.message || String(error));
-      return null;
-    } finally {
-      folderPickerOpen = false;
-    }
-  });
-
-  // A Space page's limited access to this computer's folders and its own
-  // Files. The page never names a local path: `openLocalWorkspace` reads the
-  // Space's saved Workspace and only accepts one bot-directory segment;
-  // `verifyDroppedFolder` checks a path the preload resolved from a dropped
-  // File; File open and Save As reach only this page's own origin.
-  ipcMain.handle(CHANNELS.openLocalWorkspace, async (event, botFolder) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null || !mayOpenFolderPickerNow(event, key)) {
-      return { ok: false, error: "This page cannot open folders on this computer." };
-    }
-    const workspace = authoritativeWorkspace(key);
-    if (workspace === null || !path.isAbsolute(workspace)) {
-      return { ok: false, error: "This Space has no working directory on this computer." };
-    }
-    let target = workspace;
-    if (botFolder !== undefined && botFolder !== null) {
-      if (!isSafeBotFolderName(botFolder)) {
-        return { ok: false, error: "That folder name is not allowed." };
+      if (!file) continue;
+      try {
+        const saved = pairingWorkspace(ctx.binaryPath(), file, origin);
+        if (saved !== null) return saved;
+      } catch (error) {
+        ctx.log("the saved Workspace could not be read:", messageOf(error));
       }
-      target = path.join(workspace, botFolder);
     }
-    // Check the drive or mount point before creating anything: an unplugged
-    // drive must not leave an empty directory on the system disk.
-    const missing = workspaceMountProblem(workspace);
-    if (missing !== null) return { ok: false, error: missing };
-    let realWorkspace;
-    let realTarget;
-    try {
-      fs.mkdirSync(target, { recursive: true });
-      realWorkspace = fs.realpathSync(workspace);
-      realTarget = fs.realpathSync(target);
-    } catch (error) {
-      ctx.log("the working directory could not be opened:", error?.message || String(error));
-      return { ok: false, error: "That folder could not be opened." };
-    }
-    // A link inside the Workspace that points elsewhere would open a folder
-    // the pairing never gave this Space. Resolve both and compare.
-    if (!isPathInside(realWorkspace, realTarget)) {
-      return { ok: false, error: "That folder is outside the working directory." };
-    }
-    let stats;
-    try {
-      stats = fs.statSync(realTarget);
-    } catch (error) {
-      ctx.log("the working directory could not be read:", error?.message || String(error));
-      return { ok: false, error: "That folder could not be opened." };
-    }
-    if (!stats.isDirectory()) {
-      return { ok: false, error: "That folder could not be opened." };
-    }
-    let openError;
-    try {
-      openError = await shell.openPath(realTarget);
-    } catch (error) {
-      ctx.log("the working directory could not be shown:", error?.message || String(error));
-      return { ok: false, error: "That folder could not be opened." };
-    }
-    if (typeof openError === "string" && openError !== "") {
-      ctx.log("the working directory could not be shown:", openError);
-      return { ok: false, error: "That folder could not be opened." };
-    }
-    return { ok: true };
-  });
+    return key === selection.LOCAL_KEY ? ctx.localComputerWorkspace() : null;
+  }
 
-  // The preload resolves a dropped File's path with `webUtils` and sends it
-  // here for verification. The answer is the path only when it is a directory
-  // this Space's page may see; every refusal is null.
-  ipcMain.handle(CHANNELS.verifyDroppedFolder, (event, candidate) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null || !mayOpenFolderPickerNow(event, key)) return null;
-    if (typeof candidate !== "string" || candidate === "") return null;
-    if (!path.isAbsolute(candidate) || CONTROL_CHARACTERS.test(candidate)) return null;
+  /** The private profile directory that holds Files opened from Spaces. */
+  function openedFilesRoot() {
+    return path.join(ctx.userDataDir(), "opened-files");
+  }
+
+  /** Removes Files left from an earlier open; called at startup and quit. */
+  function clearOpenedFiles() {
     try {
-      return fs.statSync(candidate).isDirectory() ? candidate : null;
+      fs.rmSync(openedFilesRoot(), { recursive: true, force: true });
+    } catch {
+      // A profile that cannot be cleared must not block startup or quit.
+    }
+  }
+
+  /**
+   * The mount-point refusal for one Workspace, or null when reachable.
+   *
+   * A path and its real target are both checked, as the daemon does: a Workspace
+   * named through a link into an unmounted volume is still unreachable.
+   * @param {unknown} workspace
+   */
+  function workspaceMountProblem(workspace) {
+    const stat = (/** @type {string} */ value) => fs.statSync(value);
+    const problem = mountProblem(workspace, process.platform, stat);
+    if (problem !== null) return problem;
+    let resolved;
+    try {
+      resolved = fs.realpathSync(workspace);
     } catch {
       return null;
     }
-  });
+    if (resolved === workspace) return null;
+    return mountProblem(resolved, process.platform, stat);
+  }
 
-  // A File the Space's own session may read: `fileId` is a canonical entity id
-  // and `fileName` is only a display name. Only whitelisted document/media
-  // names are handed to the system; everything else is revealed in the file
-  // manager. One open runs at a time.
-  let openFileOpen = false;
-  ipcMain.handle(CHANNELS.openSpaceFile, async (event, fileId, fileName) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null || !mayUseSpaceFilesNow(event, key)) {
-      return { ok: false, error: "This page cannot open files from this Space." };
+  /**
+   * Creates `directory` as a private 0700 directory, refusing a link or a
+   * directory this user cannot secure: the shared temp root is predictable, so
+   * another local account could pre-create it.
+   * @param {string} directory
+   */
+  function ensurePrivateDirectory(directory) {
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const stats = fs.lstatSync(directory);
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error("the opened-File directory is not a directory");
     }
-    if (!isValidFileId(fileId)) {
-      return { ok: false, error: "That file is not available." };
-    }
-    if (openFileOpen) {
-      return { ok: false, error: "Another file is already opening." };
-    }
-    openFileOpen = true;
     try {
-      const displayName = typeof fileName === "string" ? fileName : "";
-      const safeName = safeFileName(displayName);
-      const openable = isOpenableFileName(displayName) && isOpenableFileName(safeName);
-      let downloaded;
+      fs.chmodSync(directory, 0o700);
+    } catch (error) {
+      if (process.platform !== "win32") throw error;
+    }
+  }
+
+  /** The body of a download as a Node stream, whether web or iterable.
+   * @param {unknown} body
+   * @returns {any}
+   */
+  function bodyStream(body) {
+    const candidate = /** @type {any} */ (body);
+    if (candidate && typeof candidate.getReader === "function") return Readable.fromWeb(candidate);
+    if (candidate && typeof candidate[Symbol.asyncIterator] === "function") return candidate;
+    throw new Error("the download had no body");
+  }
+
+  /** Streams a download into a new 0600 file, bounded in bytes and time.
+   * @param {Response} response
+   * @param {string} target
+   * @param {AbortSignal} signal
+   * @param {number} [maxBytes]
+   */
+  async function writeDownload(response, target, signal, maxBytes = MAX_DOWNLOAD_BYTES) {
+    const declared = Number(response.headers?.get?.("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > maxBytes) {
       try {
-        downloaded = await downloadSpaceFile(event, key, fileId);
+        await response.body?.cancel?.();
+      } catch {}
+      throw new Error("the download is larger than the limit");
+    }
+    let bytes = 0;
+    await pipeline(
+      bodyStream(response.body),
+      /** @param {AsyncIterable<any>} chunks */
+      async function* (chunks) {
+        for await (const chunk of chunks) {
+          bytes += chunk?.byteLength ?? chunk?.length ?? 0;
+          if (bytes > maxBytes) throw new Error("the download is larger than the limit");
+          yield chunk;
+        }
+      },
+      fs.createWriteStream(target, { flags: "wx", mode: 0o600 }),
+      signal ? { signal } : {},
+    );
+  }
+
+  /**
+   * Fetches one resource from the Space's own origin with this page's session.
+   *
+   * The origin comes from the shell's saved Space, never from the renderer;
+   * redirects are refused so the session cookie cannot follow a cross-origin
+   * answer. The response body stays a stream for the caller to write to disk.
+   * @param {IpcInvokeEvent} event
+   * @param {string} key
+   * @param {string} route
+   * @param {string} accept
+   * @param {number} timeoutMs
+   */
+  async function downloadSpaceResource(event, key, route, accept, timeoutMs) {
+    const origin = ctx.spaceOriginFor(key);
+    if (typeof origin !== "string" || origin === "") throw new Error("this Space has no origin");
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      throw new Error("the Space origin is not usable");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("the Space origin is not HTTP");
+    }
+    const senderSession = event.sender?.session;
+    const fetcher =
+      senderSession && typeof senderSession.fetch === "function"
+        ? senderSession
+        : session.defaultSession;
+    const signal = AbortSignal.timeout(timeoutMs);
+    const response = await fetcher.fetch(`${parsed.origin}${route}`, {
+      redirect: "error",
+      headers: { accept },
+      signal,
+    });
+    if (!response.ok || !response.body) {
+      throw new Error(`the Space answered ${response.status}`);
+    }
+    return { response, signal };
+  }
+
+  /**
+   * Downloads one File from the Space's own origin with this page's session.
+   *
+   * The origin comes from the shell's saved Space, never from the renderer;
+   * redirects are refused so the session cookie cannot follow a cross-origin
+   * answer.
+   * @param {IpcInvokeEvent} event
+   * @param {string} key
+   * @param {string} fileId
+   */
+  async function downloadSpaceFile(event, key, fileId) {
+    return downloadSpaceResource(event, key, `/api/files/${fileId}`, "*/*", DOWNLOAD_TIMEOUT_MS);
+  }
+
+  /**
+   * Downloads this Space's verified export archive from its own origin with
+   * this page's session. The archive is a gzip tar stream and can be large, so
+   * callers write it to disk instead of buffering it.
+   * @param {IpcInvokeEvent} event
+   * @param {string} key
+   */
+  async function downloadSpaceExport(event, key) {
+    return downloadSpaceResource(
+      event,
+      key,
+      "/api/space/export",
+      "application/gzip",
+      SPACE_EXPORT_TIMEOUT_MS,
+    );
+  }
+
+  /** The archive name the native dialog proposes: one safe `.tar.gz` file name.
+   * @param {unknown} value
+   */
+  function spaceExportFileName(value) {
+    const requested =
+      typeof value === "string" && value.trim() !== "" ? value.trim() : SPACE_EXPORT_DEFAULT_NAME;
+    const named = /\.tar\.gz$/i.test(requested) ? requested : `${requested}.tar.gz`;
+    return safeFileName(named);
+  }
+
+  /** The one check every preference handler applies before reading or writing.
+   * @param {IpcInvokeEvent} event
+   */
+  function isPreferenceSender(event) {
+    return isTrustedUiSender(event) || isSpaceMainFrameSender(event);
+  }
+
+  /** Updater IPC is trusted-page-only and still checks the sender frame's scheme.
+   * @param {IpcInvokeEvent} event
+   */
+  function isUpdaterSender(event) {
+    return isTrustedUiSender(event);
+  }
+
+  /** The deployment root the picker may open: its current Space first, then a recorded root. */
+  function pickerRoot() {
+    const active = ctx
+      .spaceEntries()
+      .spaces.find((/** @type {{ active?: boolean, key: string }} */ space) => space.active);
+    if (active) {
+      const root = selection.savedRootFor(ctx.model, active.key);
+      if (root !== null) return { root, key: active.key };
+    }
+    for (const value of [...(ctx.model.roots ?? [])].reverse()) {
+      const root = selection.normalizedRoot(value);
+      if (root !== null) return { root, key: null };
+    }
+    return null;
+  }
+
+  /** @param {unknown} error */
+  function messageOf(error) {
+    return /** @type {{ message?: string }} */ (error)?.message || String(error);
+  }
+
+  function registerIpc() {
+    ipcMain.handle(CHANNELS.hostedRoot, async (/** @type {IpcInvokeEvent} */ event) => {
+      return ctx.rootForSender(event.sender)?.root ?? null;
+    });
+
+    ipcMain.handle(CHANNELS.openYourSpaces, async (/** @type {IpcInvokeEvent} */ event) => {
+      const source = ctx.rootForSender(event.sender);
+      if (source === null) return { ok: false, message: "this page has no deployment root" };
+      try {
+        await ctx.openRoot(source.root, `${source.root}/`, source.key);
+        return { ok: true };
       } catch (error) {
-        ctx.log("a Space File could not be downloaded:", error?.message || String(error));
-        return { ok: false, error: "That file could not be downloaded." };
+        return { ok: false, message: messageOf(error) };
       }
-      let localPath;
-      let attemptDirectory;
+    });
+
+    ipcMain.handle(CHANNELS.spacesRoot, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isTrustedPage(event.sender)) return null;
+      return ctx.pickerRoot()?.root ?? null;
+    });
+
+    ipcMain.handle(CHANNELS.spacesOpenRoot, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+      const target = ctx.pickerRoot();
+      if (target === null) return { ok: false, message: "this app has no deployment root" };
       try {
-        const root = openedFilesRoot();
-        ensurePrivateDirectory(root);
-        const fileDirectory = path.join(root, fileId);
-        ensurePrivateDirectory(fileDirectory);
-        // Each open gets its own attempt directory. Earlier copies may still
-        // be open in another app (Windows refuses to replace them) and stay
-        // untouched; only this attempt is removed on failure.
-        attemptDirectory = path.join(fileDirectory, randomBytes(8).toString("hex"));
-        ensurePrivateDirectory(attemptDirectory);
-        localPath = path.join(attemptDirectory, safeName);
-        const temporary = path.join(attemptDirectory, `.neha-${randomBytes(8).toString("hex")}.tmp`);
-        await writeDownload(downloaded.response, temporary, downloaded.signal);
-        // The download can take a while: the page may have switched Space or
-        // navigated, and its frame may be gone. Re-check before the file
-        // becomes visible; a refusal removes only this attempt's directory.
-        if (ctx.keyOf(event.sender) !== key || !mayUseSpaceFilesNow(event, key)) {
-          try { fs.rmSync(attemptDirectory, { recursive: true, force: true }); } catch {}
+        await ctx.openRoot(target.root, `${target.root}/`, target.key);
+        ctx.closePicker();
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, message: messageOf(error) };
+      }
+    });
+
+    ipcMain.handle(CHANNELS.chooseLocal, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+      try {
+        // This machine is the Local Space's execution environment: opening the
+        // Space always starts its Local Computer.
+        await ctx.openLocalSpace();
+        return { ok: true };
+      } catch (error) {
+        ctx.logLoadError("the local Space did not open", selection.LOCAL_KEY, error);
+        void ctx.stopController(ctx.computerController(selection.LOCAL_KEY), { force: true });
+        await ctx.stopSpace();
+        ctx.localUrl = null;
+        ctx.localOrigin = null;
+        await ctx.showLauncher();
+        ctx.showLocalStartFailure(error);
+        return { ok: false, message: messageOf(error) };
+      }
+    });
+
+    ipcMain.handle(
+      CHANNELS.connectRemote,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
+        if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+        const target = String(url);
+        try {
+          // A Space whose root has no session signs in through the browser: the
+          // shell's own view cannot finish a cross-origin provider redirect.
+          const began = await ctx.beginRemoteConnect(target);
+          if (began.status === "waiting") {
+            return { ok: false, waiting: true, host: began.host };
+          }
+          if (began.status === "failed") {
+            return { ok: false, message: "the browser did not open" };
+          }
+          await ctx.addRemoteSpace(target, began.bootstrap);
+          return { ok: true };
+        } catch (error) {
+          ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
+          return { ok: false, message: messageOf(error) };
+        }
+      },
+    );
+
+    // The browser approval a remote sign-in waits on. The launcher learns the
+    // outcome so it can explain a refusal; an approval replaces this page.
+    ipcMain.handle(CHANNELS.remoteLoginWait, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { status: "idle" };
+      return ctx.waitRemoteLogin();
+    });
+
+    ipcMain.handle(CHANNELS.remoteLoginCancel, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { status: "idle" };
+      return ctx.cancelRemoteLogin();
+    });
+
+    // Remote Access belongs to the trusted launcher. Its probe runs here, in the
+    // main process, and its configuration never crosses into a Space page.
+    ipcMain.handle(CHANNELS.remoteAccess, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return null;
+      return ctx.remoteAccessView();
+    });
+
+    ipcMain.handle(
+      CHANNELS.remoteAccessSet,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ config) => {
+        if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) {
+          return { ok: false, message: "this page cannot change Remote Access" };
+        }
+        try {
+          return await ctx.setRemoteAccess(config);
+        } catch (error) {
+          return {
+            ok: false,
+            message:
+              /** @type {{ message?: string }} */ (error)?.message ||
+              "Remote Access could not be saved",
+          };
+        }
+      },
+    );
+
+    ipcMain.handle(
+      CHANNELS.remoteAccessTest,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ origin) => {
+        if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event))
+          return { ok: false, reason: "invalid" };
+        return ctx.testRemoteAccess(origin);
+      },
+    );
+
+    // A trusted launcher's primary "Show phone pairing QR" action opens the
+    // Local Space's pairing dialog through the same path as the native menu.
+    ipcMain.handle(
+      CHANNELS.remoteAccessShowPairing,
+      async (/** @type {IpcInvokeEvent} */ event) => {
+        if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+        const result = await ctx.connectPhoneFromMenu();
+        return result && typeof result.ok === "boolean" ? result : { ok: false };
+      },
+    );
+
+    // The trusted pages' list. A Space page never reaches these.
+    ipcMain.handle(CHANNELS.spacesList, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isTrustedPage(event.sender)) return { spaces: [], last: null };
+      const answer = ctx.spaceEntries();
+      void ctx.syncCatalog().then((/** @type {boolean} */ changed) => {
+        if (changed) ctx.refreshSpaceLists();
+      });
+      return answer;
+    });
+
+    ipcMain.handle(
+      CHANNELS.spacesOpen,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ key) => {
+        if (!ctx.isTrustedPage(event.sender)) return;
+        ctx.closePicker();
+        const target = String(key);
+        try {
+          await ctx.showSpace(target);
+        } catch (error) {
+          ctx.logLoadError("cannot open that Space", target, error);
+          await ctx.showLauncher();
+        }
+      },
+    );
+
+    ipcMain.handle(
+      CHANNELS.spacesAdd,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ url) => {
+        if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+        try {
+          await ctx.addRemoteSpace(String(url));
+          ctx.closePicker();
+          ctx.installMenu();
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, message: messageOf(error) };
+        }
+      },
+    );
+
+    ipcMain.handle(
+      CHANNELS.spacesRemove,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ key) => {
+        if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+        const result = await ctx.removeSpace(String(key));
+        ctx.installMenu();
+        return result;
+      },
+    );
+
+    ipcMain.handle(
+      CHANNELS.spacesRename,
+      async (
+        /** @type {IpcInvokeEvent} */ event,
+        /** @type {unknown} */ key,
+        /** @type {unknown} */ label,
+      ) => {
+        if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+        const result = ctx.renameSpace(String(key), String(label ?? ""));
+        ctx.installMenu();
+        return result;
+      },
+    );
+
+    ipcMain.handle(CHANNELS.spacesSync, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isTrustedPage(event.sender)) return { ok: false };
+      const changed = await ctx.syncCatalog(true);
+      if (changed) ctx.refreshSpaceLists();
+      return { ok: true, changed };
+    });
+
+    ipcMain.handle(CHANNELS.spacesClose, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isTrustedPage(event.sender)) return;
+      ctx.closePicker();
+    });
+
+    // The language and time zone are this computer's settings, so only the
+    // trusted pages and a Space's main frame may read or change them. A disk
+    // failure is reported as a refusal instead of an uncaught IPC rejection.
+    ipcMain.handle(CHANNELS.getPreferences, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isPreferenceSender(/** @type {IpcInvokeEvent} */ event)) return null;
+      return ctx.preferencesView();
+    });
+
+    ipcMain.handle(
+      CHANNELS.setLocale,
+      (
+        /** @type {IpcInvokeEvent} */ event,
+        /** @type {unknown} */ locale,
+        /** @type {unknown} */ options,
+      ) => {
+        if (!isPreferenceSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+        try {
+          return ctx.setLocale(locale, options);
+        } catch (error) {
+          ctx.log("the interface language could not be saved:", messageOf(error));
+          return { ok: false };
+        }
+      },
+    );
+
+    ipcMain.handle(
+      CHANNELS.setTimeZone,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ timeZone) => {
+        if (!isPreferenceSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+        try {
+          return ctx.setTimeZone(timeZone);
+        } catch (error) {
+          ctx.log("the time zone could not be saved:", messageOf(error));
+          return { ok: false };
+        }
+      },
+    );
+
+    // A Space page's own narrow methods.
+    ipcMain.handle(
+      CHANNELS.spaceOpenPicker,
+      (
+        /** @type {IpcInvokeEvent} */ event,
+        /** @type {{ x: number, y: number, height?: number } | null | undefined} */ rect,
+        /** @type {unknown} */ locale,
+      ) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null) return;
+        if (ctx.pickerOpen) {
+          ctx.closePicker();
+          return;
+        }
+        const anchor =
+          rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)
+            ? {
+                x: Math.round(rect.x),
+                y: Math.round(rect.y),
+                height:
+                  typeof rect.height === "number" && Number.isFinite(rect.height)
+                    ? Math.round(rect.height)
+                    : 0,
+              }
+            : null;
+        const safeLocale = validLocale(locale);
+        void ctx.openPicker(anchor, safeLocale);
+      },
+    );
+
+    ipcMain.handle(CHANNELS.spaceLabel, (/** @type {IpcInvokeEvent} */ event) => {
+      const key = ctx.keyOf(event.sender);
+      if (key === null) return "";
+      return ctx.labelFor(key);
+    });
+
+    // The Local Space page asks the shell to open Remote Access settings. Only
+    // the Local Space's main frame may navigate the launcher; a Hosted Space or
+    // a subframe of the Local Space is refused.
+    ipcMain.handle(CHANNELS.spaceOpenRemoteAccess, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isSpaceMainFrameSender(/** @type {IpcInvokeEvent} */ event)) return { ok: false };
+      if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return { ok: false };
+      if (ctx.activeKey !== selection.LOCAL_KEY || ctx.rootActive) return { ok: false };
+      if (!ctx.mainWindow || ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible()) {
+        return { ok: false };
+      }
+      if (!senderFrameBelongsToSpace(/** @type {IpcInvokeEvent} */ event, selection.LOCAL_KEY))
+        return { ok: false };
+      ctx.showRemoteAccessSettings();
+      return { ok: true };
+    });
+
+    // A Space page asks for a native notification about its own Space. The
+    // payload carries a name and what happened, never work content; the page
+    // already applied the User's mutes.
+    ipcMain.handle(
+      CHANNELS.spaceNotify,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ payload) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null) return;
+        if (typeof Notification !== "function" || !Notification.isSupported()) return;
+        const parsed = notificationFrom(payload);
+        if (parsed === null || !allowNotification(notifiedAt, key, Date.now())) return;
+        const { title, body, chat, message } = parsed;
+        const notification = new Notification({ title, body });
+        liveNotifications.add(notification);
+        while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
+          const oldest = liveNotifications.values().next().value;
+          if (oldest === undefined) break;
+          liveNotifications.delete(oldest);
+        }
+        const forget = () => liveNotifications.delete(notification);
+        notification.on("close", forget);
+        notification.on("failed", forget);
+        notification.on("click", () => {
+          forget();
+          ctx.showMainWindow();
+          const entry = ctx.spaces.get(key);
+          if (entry === undefined || entry === null) return;
+          void ctx
+            .showSpace(key)
+            .catch((error) => ctx.logLoadError("cannot open that Space", key, error));
+          if (!entry.view.webContents.isDestroyed()) {
+            entry.view.webContents.send(CHANNELS.notificationOpen, { chat, message });
+          }
+        });
+        // Constructing a Notification only prepares it; the operating system shows
+        // nothing until this call.
+        notification.show();
+      },
+    );
+
+    // One-click pairing never takes a URL: the Space is the sender's own view.
+    // The native dialog inside `connectLocalComputer` is the consent gate, so no
+    // renderer can pair this machine without one. Only the one-use code crosses
+    // back; the token and polling secret stay in the main process.
+    ipcMain.handle(CHANNELS.localComputerConnect, async (/** @type {IpcInvokeEvent} */ event) => {
+      const key = ctx.keyOf(event.sender);
+      if (key === null) return { ok: false, message: "this page is not a Space" };
+      return ctx.connectLocalComputer(key);
+    });
+
+    // Only the Local Space page retries its own Local Computer: that Space pairs
+    // this machine with the ticket its page session buys, not with a code. The
+    // shell reads the origin and the session cookie itself, so the renderer
+    // names neither and never sees the cookie.
+    ipcMain.handle(CHANNELS.localComputerRetry, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) {
+        return { ok: false, message: "This page is not the Local Space." };
+      }
+      const origin = ctx.localOrigin;
+      if (typeof origin !== "string" || origin === "") {
+        return { ok: false, message: "The Local Space is not running on this computer." };
+      }
+      let cookieName;
+      let cookies;
+      try {
+        cookieName = ctx.sessionCookieName(origin);
+        cookies = await session.defaultSession.cookies.get({ url: origin });
+      } catch (error) {
+        ctx.log("the Local Space session could not be read:", messageOf(error));
+        return { ok: false, message: "This computer could not read the Local Space session." };
+      }
+      const cookie = cookies.find(
+        (/** @type {{ name?: string, value?: string }} */ item) =>
+          item.name === cookieName && item.value,
+      );
+      if (!cookie) return { ok: false, message: "Sign in to the Local Space first." };
+      // The lookups above cross an await: the view can leave the Local Space and
+      // the shell can follow a new origin while the request is in flight.
+      if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY || ctx.localOrigin !== origin) {
+        return { ok: false, message: "This page is no longer the Local Space." };
+      }
+      return ctx.retryLocalComputer(origin, cookie);
+    });
+
+    // The Local Space page asks whether this machine's own Computer is paired AND
+    // online: a pairing record on disk is not connectivity. Only that page may
+    // ask, and the answer never carries the token or the Computer id.
+    ipcMain.handle(CHANNELS.localComputerStatus, (/** @type {IpcInvokeEvent} */ event) => {
+      if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return null;
+      return ctx.localComputerStatusForPage();
+    });
+
+    // Only a saved Space view may learn which paired Computer is this machine,
+    // and only when the pairing names that same Space. The id lets its page avoid
+    // mirroring the screen back to itself; the credential stays in the main process.
+    ipcMain.handle(
+      CHANNELS.localComputerId,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ candidateId) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null) return null;
+        const spaceUrl = ctx.spaceOriginFor(key);
+        if (spaceUrl === null) return null;
+        for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
+          const id = file && localComputerId(ctx.binaryPath(), file, spaceUrl);
+          if (id && (candidateId === undefined || candidateId === id)) return id;
+        }
+        return null;
+      },
+    );
+
+    // A Space page's native folder picker. Only the Local Space and a Space
+    // paired to this machine open the dialog; every other page gets `null`
+    // without one appearing. The page never names a starting folder.
+    let folderPickerOpen = false;
+    ipcMain.handle(CHANNELS.pickLocalFolder, async (/** @type {IpcInvokeEvent} */ event) => {
+      const key = ctx.keyOf(event.sender);
+      if (key === null || !mayOpenFolderPickerNow(/** @type {IpcInvokeEvent} */ event, key))
+        return null;
+      // One native dialog at a time: a second request while the first is open
+      // answers null instead of stacking dialogs over the same window.
+      if (folderPickerOpen) return null;
+      folderPickerOpen = true;
+      try {
+        const options = { properties: ["openDirectory"] };
+        const result = ctx.mainWindow
+          ? await dialog.showOpenDialog(ctx.mainWindow, options)
+          : await dialog.showOpenDialog(options);
+        if (result.canceled) return null;
+        // The window may switch Spaces, the page may navigate to another origin,
+        // and the Native dialog itself takes time: return a path only when the
+        // same sender still holds its authorization.
+        if (!mayOpenFolderPickerNow(/** @type {IpcInvokeEvent} */ event, key)) return null;
+        return result.filePaths?.[0] ?? null;
+      } catch (error) {
+        ctx.log("the folder picker could not open:", messageOf(error));
+        return null;
+      } finally {
+        folderPickerOpen = false;
+      }
+    });
+
+    // A Space page's limited access to this computer's folders and its own
+    // Files. The page never names a local path: `openLocalWorkspace` reads the
+    // Space's saved Workspace and only accepts one bot-directory segment;
+    // `verifyDroppedFolder` checks a path the preload resolved from a dropped
+    // File; File open and Save As reach only this page's own origin.
+    ipcMain.handle(
+      CHANNELS.openLocalWorkspace,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ botFolder) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null || !mayOpenFolderPickerNow(/** @type {IpcInvokeEvent} */ event, key)) {
+          return { ok: false, error: "This page cannot open folders on this computer." };
+        }
+        const workspace = authoritativeWorkspace(key);
+        if (workspace === null || !path.isAbsolute(workspace)) {
+          return { ok: false, error: "This Space has no working directory on this computer." };
+        }
+        let target = workspace;
+        if (botFolder !== undefined && botFolder !== null) {
+          if (!isSafeBotFolderName(botFolder)) {
+            return { ok: false, error: "That folder name is not allowed." };
+          }
+          target = path.join(workspace, botFolder);
+        }
+        // Check the drive or mount point before creating anything: an unplugged
+        // drive must not leave an empty directory on the system disk.
+        const missing = workspaceMountProblem(workspace);
+        if (missing !== null) return { ok: false, error: missing };
+        let realWorkspace;
+        let realTarget;
+        try {
+          fs.mkdirSync(target, { recursive: true });
+          realWorkspace = fs.realpathSync(workspace);
+          realTarget = fs.realpathSync(target);
+        } catch (error) {
+          ctx.log("the working directory could not be opened:", messageOf(error));
+          return { ok: false, error: "That folder could not be opened." };
+        }
+        // A link inside the Workspace that points elsewhere would open a folder
+        // the pairing never gave this Space. Resolve both and compare.
+        if (!isPathInside(realWorkspace, realTarget)) {
+          return { ok: false, error: "That folder is outside the working directory." };
+        }
+        let stats;
+        try {
+          stats = fs.statSync(realTarget);
+        } catch (error) {
+          ctx.log("the working directory could not be read:", messageOf(error));
+          return { ok: false, error: "That folder could not be opened." };
+        }
+        if (!stats.isDirectory()) {
+          return { ok: false, error: "That folder could not be opened." };
+        }
+        let openError;
+        try {
+          openError = await shell.openPath(realTarget);
+        } catch (error) {
+          ctx.log("the working directory could not be shown:", messageOf(error));
+          return { ok: false, error: "That folder could not be opened." };
+        }
+        if (typeof openError === "string" && openError !== "") {
+          ctx.log("the working directory could not be shown:", openError);
+          return { ok: false, error: "That folder could not be opened." };
+        }
+        return { ok: true };
+      },
+    );
+
+    // The preload resolves a dropped File's path with `webUtils` and sends it
+    // here for verification. The answer is the path only when it is a directory
+    // this Space's page may see; every refusal is null.
+    ipcMain.handle(
+      CHANNELS.verifyDroppedFolder,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ candidate) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null || !mayOpenFolderPickerNow(/** @type {IpcInvokeEvent} */ event, key))
+          return null;
+        if (typeof candidate !== "string" || candidate === "") return null;
+        if (!path.isAbsolute(candidate) || CONTROL_CHARACTERS.test(candidate)) return null;
+        try {
+          return fs.statSync(candidate).isDirectory() ? candidate : null;
+        } catch {
+          return null;
+        }
+      },
+    );
+
+    // A File the Space's own session may read: `fileId` is a canonical entity id
+    // and `fileName` is only a display name. Only whitelisted document/media
+    // names are handed to the system; everything else is revealed in the file
+    // manager. One open runs at a time.
+    let openFileOpen = false;
+    ipcMain.handle(
+      CHANNELS.openSpaceFile,
+      async (
+        /** @type {IpcInvokeEvent} */ event,
+        /** @type {unknown} */ fileId,
+        /** @type {unknown} */ fileName,
+      ) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null || !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)) {
           return { ok: false, error: "This page cannot open files from this Space." };
         }
-        fs.renameSync(temporary, localPath);
-      } catch (error) {
-        try { if (attemptDirectory) fs.rmSync(attemptDirectory, { recursive: true, force: true }); } catch {}
-        ctx.log("a Space File could not be saved for opening:", error?.message || String(error));
-        return { ok: false, error: "That file could not be opened." };
-      }
-      // Re-check before opening or revealing: the page can lose its Space
-      // while the download is written.
-      if (ctx.keyOf(event.sender) !== key || !mayUseSpaceFilesNow(event, key)) {
-        try { fs.rmSync(attemptDirectory, { recursive: true, force: true }); } catch {}
-        return { ok: false, error: "This page cannot open files from this Space." };
-      }
-      if (!openable) {
+        if (!isValidFileId(fileId)) {
+          return { ok: false, error: "That file is not available." };
+        }
+        if (openFileOpen) {
+          return { ok: false, error: "Another file is already opening." };
+        }
+        openFileOpen = true;
         try {
-          shell.showItemInFolder(localPath);
+          const displayName = typeof fileName === "string" ? fileName : "";
+          const safeName = safeFileName(displayName);
+          const openable = isOpenableFileName(displayName) && isOpenableFileName(safeName);
+          let downloaded;
+          try {
+            downloaded = await downloadSpaceFile(/** @type {IpcInvokeEvent} */ event, key, fileId);
+          } catch (error) {
+            ctx.log("a Space File could not be downloaded:", messageOf(error));
+            return { ok: false, error: "That file could not be downloaded." };
+          }
+          let localPath;
+          let attemptDirectory;
+          try {
+            const root = openedFilesRoot();
+            ensurePrivateDirectory(root);
+            const fileDirectory = path.join(root, fileId);
+            ensurePrivateDirectory(fileDirectory);
+            // Each open gets its own attempt directory. Earlier copies may still
+            // be open in another app (Windows refuses to replace them) and stay
+            // untouched; only this attempt is removed on failure.
+            attemptDirectory = path.join(fileDirectory, randomBytes(8).toString("hex"));
+            ensurePrivateDirectory(attemptDirectory);
+            localPath = path.join(attemptDirectory, safeName);
+            const temporary = path.join(
+              attemptDirectory,
+              `.neha-${randomBytes(8).toString("hex")}.tmp`,
+            );
+            await writeDownload(downloaded.response, temporary, downloaded.signal);
+            // The download can take a while: the page may have switched Space or
+            // navigated, and its frame may be gone. Re-check before the file
+            // becomes visible; a refusal removes only this attempt's directory.
+            if (
+              ctx.keyOf(event.sender) !== key ||
+              !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)
+            ) {
+              try {
+                fs.rmSync(attemptDirectory, { recursive: true, force: true });
+              } catch {}
+              return { ok: false, error: "This page cannot open files from this Space." };
+            }
+            fs.renameSync(temporary, localPath);
+          } catch (error) {
+            try {
+              if (attemptDirectory) fs.rmSync(attemptDirectory, { recursive: true, force: true });
+            } catch {}
+            ctx.log("a Space File could not be saved for opening:", messageOf(error));
+            return { ok: false, error: "That file could not be opened." };
+          }
+          // Re-check before opening or revealing: the page can lose its Space
+          // while the download is written.
+          if (
+            ctx.keyOf(event.sender) !== key ||
+            !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)
+          ) {
+            try {
+              fs.rmSync(attemptDirectory, { recursive: true, force: true });
+            } catch {}
+            return { ok: false, error: "This page cannot open files from this Space." };
+          }
+          if (!openable) {
+            try {
+              shell.showItemInFolder(localPath);
+            } catch (error) {
+              ctx.log("a Space File could not be revealed:", messageOf(error));
+              return { ok: false, error: "That file could not be opened." };
+            }
+            return { ok: true, revealed: true };
+          }
+          let openError;
+          try {
+            openError = await shell.openPath(localPath);
+          } catch (error) {
+            ctx.log("a Space File could not be opened:", messageOf(error));
+            return { ok: false, error: "That file could not be opened." };
+          }
+          if (typeof openError === "string" && openError !== "") {
+            ctx.log("a Space File could not be opened:", openError);
+            return { ok: false, error: "That file could not be opened." };
+          }
+          return { ok: true };
+        } finally {
+          openFileOpen = false;
+        }
+      },
+    );
+
+    // The same File written where the User chooses. One save dialog at a time;
+    // authorization and the id are checked again after the dialog, and the
+    // download lands in a sibling `.tmp` file that is renamed only when whole.
+    let saveDialogOpen = false;
+    ipcMain.handle(
+      CHANNELS.saveSpaceFileAs,
+      async (
+        /** @type {IpcInvokeEvent} */ event,
+        /** @type {unknown} */ fileId,
+        /** @type {unknown} */ fileName,
+      ) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null || !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)) {
+          return { ok: false, error: "This page cannot save files from this Space." };
+        }
+        if (!isValidFileId(fileId)) {
+          return { ok: false, error: "That file is not available." };
+        }
+        if (saveDialogOpen) {
+          return { ok: false, error: "Another save is already in progress." };
+        }
+        saveDialogOpen = true;
+        try {
+          const options = { defaultPath: safeFileName(fileName) };
+          const result = ctx.mainWindow
+            ? await dialog.showSaveDialog(ctx.mainWindow, options)
+            : await dialog.showSaveDialog(options);
+          if (
+            !result ||
+            result.canceled ||
+            typeof result.filePath !== "string" ||
+            result.filePath === ""
+          ) {
+            return { ok: true, canceled: true };
+          }
+          // The dialog is a long await: the page may have switched Space or
+          // navigated while it was open. Check the same sender again before a
+          // byte crosses.
+          if (
+            !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key) ||
+            !isValidFileId(fileId)
+          ) {
+            return { ok: false, error: "This page can no longer save that file." };
+          }
+          const target = result.filePath;
+          const temporary = path.join(
+            path.dirname(target),
+            `.neha-${randomBytes(8).toString("hex")}.tmp`,
+          );
+          try {
+            const downloaded = await downloadSpaceFile(
+              /** @type {IpcInvokeEvent} */ event,
+              key,
+              fileId,
+            );
+            await writeDownload(downloaded.response, temporary, downloaded.signal);
+            // The download can take a while: re-check the same sender again before
+            // the finished file replaces the chosen target.
+            if (
+              ctx.keyOf(event.sender) !== key ||
+              !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)
+            ) {
+              try {
+                fs.rmSync(temporary, { force: true });
+              } catch {}
+              return { ok: false, error: "This page can no longer save that file." };
+            }
+            fs.renameSync(temporary, target);
+          } catch (error) {
+            try {
+              fs.rmSync(temporary, { force: true });
+            } catch {}
+            ctx.log("a Space File could not be saved:", messageOf(error));
+            return { ok: false, error: "That file could not be saved." };
+          }
+          return { ok: true };
         } catch (error) {
-          ctx.log("a Space File could not be revealed:", error?.message || String(error));
-          return { ok: false, error: "That file could not be opened." };
+          ctx.log("the Save As dialog could not open:", messageOf(error));
+          return { ok: false, error: "That file could not be saved." };
+        } finally {
+          saveDialogOpen = false;
         }
-        return { ok: true, revealed: true };
-      }
-      let openError;
-      try {
-        openError = await shell.openPath(localPath);
-      } catch (error) {
-        ctx.log("a Space File could not be opened:", error?.message || String(error));
-        return { ok: false, error: "That file could not be opened." };
-      }
-      if (typeof openError === "string" && openError !== "") {
-        ctx.log("a Space File could not be opened:", openError);
-        return { ok: false, error: "That file could not be opened." };
-      }
-      return { ok: true };
-    } finally {
-      openFileOpen = false;
-    }
-  });
+      },
+    );
 
-  // The same File written where the User chooses. One save dialog at a time;
-  // authorization and the id are checked again after the dialog, and the
-  // download lands in a sibling `.tmp` file that is renamed only when whole.
-  let saveDialogOpen = false;
-  ipcMain.handle(CHANNELS.saveSpaceFileAs, async (event, fileId, fileName) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null || !mayUseSpaceFilesNow(event, key)) {
-      return { ok: false, error: "This page cannot save files from this Space." };
-    }
-    if (!isValidFileId(fileId)) {
-      return { ok: false, error: "That file is not available." };
-    }
-    if (saveDialogOpen) {
-      return { ok: false, error: "Another save is already in progress." };
-    }
-    saveDialogOpen = true;
-    try {
-      const options = { defaultPath: safeFileName(fileName) };
-      const result = ctx.mainWindow
-        ? await dialog.showSaveDialog(ctx.mainWindow, options)
-        : await dialog.showSaveDialog(options);
-      if (!result || result.canceled || typeof result.filePath !== "string" || result.filePath === "") {
-        return { ok: true, canceled: true };
-      }
-      // The dialog is a long await: the page may have switched Space or
-      // navigated while it was open. Check the same sender again before a
-      // byte crosses.
-      if (!mayUseSpaceFilesNow(event, key) || !isValidFileId(fileId)) {
-        return { ok: false, error: "This page can no longer save that file." };
-      }
-      const target = result.filePath;
-      const temporary = path.join(
-        path.dirname(target),
-        `.neha-${randomBytes(8).toString("hex")}.tmp`,
-      );
-      try {
-        const downloaded = await downloadSpaceFile(event, key, fileId);
-        await writeDownload(downloaded.response, temporary, downloaded.signal);
-        // The download can take a while: re-check the same sender again before
-        // the finished file replaces the chosen target.
-        if (ctx.keyOf(event.sender) !== key || !mayUseSpaceFilesNow(event, key)) {
-          try { fs.rmSync(temporary, { force: true }); } catch {}
-          return { ok: false, error: "This page can no longer save that file." };
+    // Exports this Space as a verified archive written where the User chooses.
+    // One dialog and download at a time; the archive lands in a sibling `.tmp`
+    // file and is renamed only when complete, so a failed or cancelled export
+    // leaves no half-written file behind.
+    let exportDialogOpen = false;
+    ipcMain.handle(
+      CHANNELS.saveSpaceExportAs,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ fileName) => {
+        const key = ctx.keyOf(event.sender);
+        if (key === null || !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)) {
+          return { ok: false, error: "This page cannot export data from this Space." };
         }
-        fs.renameSync(temporary, target);
-      } catch (error) {
-        try { fs.rmSync(temporary, { force: true }); } catch {}
-        ctx.log("a Space File could not be saved:", error?.message || String(error));
-        return { ok: false, error: "That file could not be saved." };
-      }
-      return { ok: true };
-    } catch (error) {
-      ctx.log("the Save As dialog could not open:", error?.message || String(error));
-      return { ok: false, error: "That file could not be saved." };
-    } finally {
-      saveDialogOpen = false;
-    }
-  });
-
-  // Exports this Space as a verified archive written where the User chooses.
-  // One dialog and download at a time; the archive lands in a sibling `.tmp`
-  // file and is renamed only when complete, so a failed or cancelled export
-  // leaves no half-written file behind.
-  let exportDialogOpen = false;
-  ipcMain.handle(CHANNELS.saveSpaceExportAs, async (event, fileName) => {
-    const key = ctx.keyOf(event.sender);
-    if (key === null || !mayUseSpaceFilesNow(event, key)) {
-      return { ok: false, error: "This page cannot export data from this Space." };
-    }
-    if (exportDialogOpen) {
-      return { ok: false, error: "Another export is already in progress." };
-    }
-    exportDialogOpen = true;
-    try {
-      const options = {
-        defaultPath: spaceExportFileName(fileName),
-        filters: [{ name: "Neha Space export", extensions: ["tar.gz"] }],
-      };
-      const result = ctx.mainWindow
-        ? await dialog.showSaveDialog(ctx.mainWindow, options)
-        : await dialog.showSaveDialog(options);
-      if (!result || result.canceled || typeof result.filePath !== "string" || result.filePath === "") {
-        return { ok: true, canceled: true };
-      }
-      // The dialog is a long await: the page may have switched Space or
-      // navigated while it was open. Check the same sender again before a
-      // byte crosses.
-      if (!mayUseSpaceFilesNow(event, key)) {
-        return { ok: false, error: "This page can no longer export this Space." };
-      }
-      const target = result.filePath;
-      const temporary = path.join(
-        path.dirname(target),
-        `.neha-${randomBytes(8).toString("hex")}.tmp`,
-      );
-      try {
-        const downloaded = await downloadSpaceExport(event, key);
-        await writeDownload(downloaded.response, temporary, downloaded.signal, MAX_SPACE_EXPORT_BYTES);
-        // The download can take a while: re-check the same sender again
-        // before the finished archive replaces the chosen target.
-        if (ctx.keyOf(event.sender) !== key || !mayUseSpaceFilesNow(event, key)) {
-          try { fs.rmSync(temporary, { force: true }); } catch {}
-          return { ok: false, error: "This page can no longer export this Space." };
+        if (exportDialogOpen) {
+          return { ok: false, error: "Another export is already in progress." };
         }
-        fs.renameSync(temporary, target);
+        exportDialogOpen = true;
+        try {
+          const options = {
+            defaultPath: spaceExportFileName(fileName),
+            filters: [{ name: "Neha Space export", extensions: ["tar.gz"] }],
+          };
+          const result = ctx.mainWindow
+            ? await dialog.showSaveDialog(ctx.mainWindow, options)
+            : await dialog.showSaveDialog(options);
+          if (
+            !result ||
+            result.canceled ||
+            typeof result.filePath !== "string" ||
+            result.filePath === ""
+          ) {
+            return { ok: true, canceled: true };
+          }
+          // The dialog is a long await: the page may have switched Space or
+          // navigated while it was open. Check the same sender again before a
+          // byte crosses.
+          if (!mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)) {
+            return { ok: false, error: "This page can no longer export this Space." };
+          }
+          const target = result.filePath;
+          const temporary = path.join(
+            path.dirname(target),
+            `.neha-${randomBytes(8).toString("hex")}.tmp`,
+          );
+          try {
+            const downloaded = await downloadSpaceExport(/** @type {IpcInvokeEvent} */ event, key);
+            await writeDownload(
+              downloaded.response,
+              temporary,
+              downloaded.signal,
+              MAX_SPACE_EXPORT_BYTES,
+            );
+            // The download can take a while: re-check the same sender again
+            // before the finished archive replaces the chosen target.
+            if (
+              ctx.keyOf(event.sender) !== key ||
+              !mayUseSpaceFilesNow(/** @type {IpcInvokeEvent} */ event, key)
+            ) {
+              try {
+                fs.rmSync(temporary, { force: true });
+              } catch {}
+              return { ok: false, error: "This page can no longer export this Space." };
+            }
+            fs.renameSync(temporary, target);
+          } catch (error) {
+            try {
+              fs.rmSync(temporary, { force: true });
+            } catch {}
+            ctx.log("the Space data could not be exported:", messageOf(error));
+            return { ok: false, error: "The Space data could not be exported." };
+          }
+          return { ok: true, path: target };
+        } catch (error) {
+          ctx.log("the export save dialog could not open:", messageOf(error));
+          return { ok: false, error: "The Space data could not be exported." };
+        } finally {
+          exportDialogOpen = false;
+        }
+      },
+    );
+
+    // The shell update never crosses into a Space or deployment-root page.
+    ipcMain.handle(CHANNELS.updaterState, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isUpdaterSender(/** @type {IpcInvokeEvent} */ event)) return null;
+      return ctx.desktopUpdater?.getState() ?? null;
+    });
+
+    ipcMain.handle(CHANNELS.updaterCheck, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isUpdaterSender(/** @type {IpcInvokeEvent} */ event) || !ctx.desktopUpdater)
+        return { ok: false };
+      return ctx.desktopUpdater.check({ manual: true });
+    });
+
+    ipcMain.handle(CHANNELS.updaterDownload, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isUpdaterSender(/** @type {IpcInvokeEvent} */ event) || !ctx.desktopUpdater)
+        return { ok: false };
+      return ctx.desktopUpdater.download();
+    });
+
+    ipcMain.handle(
+      CHANNELS.updaterSetReceiveBeta,
+      (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ enabled) => {
+        if (!ctx.isUpdaterSender(/** @type {IpcInvokeEvent} */ event) || !ctx.desktopUpdater)
+          return { ok: false };
+        return ctx.desktopUpdater.setReceiveBeta(enabled === true);
+      },
+    );
+
+    ipcMain.handle(
+      CHANNELS.updaterInstall,
+      async (
+        /** @type {IpcInvokeEvent} */ event,
+        /** @type {{ confirmed?: unknown } | null | undefined} */ options,
+      ) => {
+        if (!ctx.isUpdaterSender(/** @type {IpcInvokeEvent} */ event) || !ctx.desktopUpdater)
+          return { ok: false };
+        return ctx.desktopUpdater.install({ confirmed: options?.confirmed === true });
+      },
+    );
+
+    ipcMain.handle(CHANNELS.updaterDismiss, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isUpdaterSender(/** @type {IpcInvokeEvent} */ event) || !ctx.desktopUpdater)
+        return { ok: false };
+      return ctx.desktopUpdater.dismiss();
+    });
+
+    ipcMain.handle(CHANNELS.updaterReleaseNotes, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!ctx.isUpdaterSender(/** @type {IpcInvokeEvent} */ event) || !ctx.desktopUpdater)
+        return { ok: false };
+      try {
+        return await ctx.desktopUpdater.openReleaseNotes();
       } catch (error) {
-        try { fs.rmSync(temporary, { force: true }); } catch {}
-        ctx.log("the Space data could not be exported:", error?.message || String(error));
-        return { ok: false, error: "The Space data could not be exported." };
+        return { ok: false, message: messageOf(error) };
       }
-      return { ok: true, path: target };
-    } catch (error) {
-      ctx.log("the export save dialog could not open:", error?.message || String(error));
-      return { ok: false, error: "The Space data could not be exported." };
-    } finally {
-      exportDialogOpen = false;
-    }
-  });
+    });
+  }
 
-  // The shell update never crosses into a Space or deployment-root page.
-  ipcMain.handle(CHANNELS.updaterState, (event) => {
-    if (!ctx.isUpdaterSender(event)) return null;
-    return ctx.desktopUpdater?.getState() ?? null;
-  });
+  // ------------------------------------------------------------------ lifecycle ---
 
-  ipcMain.handle(CHANNELS.updaterCheck, async (event) => {
-    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
-    return ctx.desktopUpdater.check({ manual: true });
-  });
-
-  ipcMain.handle(CHANNELS.updaterDownload, async (event) => {
-    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
-    return ctx.desktopUpdater.download();
-  });
-
-  ipcMain.handle(CHANNELS.updaterSetReceiveBeta, (event, enabled) => {
-    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
-    return ctx.desktopUpdater.setReceiveBeta(enabled === true);
-  });
-
-  ipcMain.handle(CHANNELS.updaterInstall, async (event, options) => {
-    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
-    return ctx.desktopUpdater.install({ confirmed: options?.confirmed === true });
-  });
-
-  ipcMain.handle(CHANNELS.updaterDismiss, (event) => {
-    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
-    return ctx.desktopUpdater.dismiss();
-  });
-
-  ipcMain.handle(CHANNELS.updaterReleaseNotes, async (event) => {
-    if (!ctx.isUpdaterSender(event) || !ctx.desktopUpdater) return { ok: false };
-    try {
-      return await ctx.desktopUpdater.openReleaseNotes();
-    } catch (error) {
-      return { ok: false, message: error?.message || String(error) };
-    }
-  });
-}
-
-// ------------------------------------------------------------------ lifecycle ---
-
-/** What the updater must stop and what its consent dialog may warn about. */
+  /** What the updater must stop and what its consent dialog may warn about. */
 
   return {
     clearOpenedFiles,

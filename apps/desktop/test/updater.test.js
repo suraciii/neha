@@ -26,13 +26,17 @@ function fakeClock() {
       tasks.set(id, { callback, at: now + delay, interval: 0 });
       return id;
     },
-    clearTimeout(id) { tasks.delete(id); },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
     setInterval(callback, delay) {
       const id = nextId++;
       tasks.set(id, { callback, at: now + delay, interval: delay });
       return id;
     },
-    clearInterval(id) { tasks.delete(id); },
+    clearInterval(id) {
+      tasks.delete(id);
+    },
     advance(milliseconds) {
       const end = now + milliseconds;
       for (;;) {
@@ -48,7 +52,9 @@ function fakeClock() {
       }
       now = end;
     },
-    pending() { return [...tasks.values()].map((task) => task.at - now); },
+    pending() {
+      return [...tasks.values()].map((task) => task.at - now);
+    },
   };
 }
 
@@ -119,10 +125,12 @@ function harness(t, options = {}) {
     userDataDir: () => userData,
     spaceHome: () => spaceHome,
     currentVersion,
-    cleanup: options.cleanup ?? (async () => {
-      events.push("cleanup");
-      flags.cleanupDone = true;
-    }),
+    cleanup:
+      options.cleanup ??
+      (async () => {
+        events.push("cleanup");
+        flags.cleanupDone = true;
+      }),
     getQuitState: () => ({ ...flags, userQuitting }),
     setQuitState: (next) => {
       flags.quitting = next.quitting;
@@ -158,7 +166,10 @@ function harness(t, options = {}) {
     events,
     logs,
     make,
-    startUserQuit() { userQuitting = true; flags.quitting = true; },
+    startUserQuit() {
+      userQuitting = true;
+      flags.quitting = true;
+    },
   };
 }
 
@@ -237,7 +248,9 @@ test("a remote version that is equal, older, or prerelease never downloads", asy
 test("concurrent checks reuse one task and a manual press makes its result visible", async (t) => {
   const h = harness(t);
   let releaseCheck;
-  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  const gate = new Promise((resolve) => {
+    releaseCheck = resolve;
+  });
   const fake = fakeUpdater("0.2.1");
   fake.api.checkForUpdates = async () => {
     fake.calls.push("check");
@@ -407,7 +420,9 @@ test("a Beta download owns the update slot against checks and the Beta switch", 
   assert.equal(updater.getState().status, STATUS.AVAILABLE);
 
   let finishDownload;
-  const gate = new Promise((resolve) => { finishDownload = resolve; });
+  const gate = new Promise((resolve) => {
+    finishDownload = resolve;
+  });
   fake.api.downloadUpdate = async () => {
     fake.calls.push("download");
     await gate;
@@ -502,10 +517,11 @@ test("install waits for cleanup, backs up only the three database files, then qu
     "copy:neha.sqlite3-shm",
     ["quitAndInstall", true, true],
   ]);
-  assert.deepEqual(
-    fs.readdirSync(path.join(h.userData, "space-db-backup")).sort(),
-    ["neha.sqlite3", "neha.sqlite3-shm", "neha.sqlite3-wal"],
-  );
+  assert.deepEqual(fs.readdirSync(path.join(h.userData, "space-db-backup")).sort(), [
+    "neha.sqlite3",
+    "neha.sqlite3-shm",
+    "neha.sqlite3-wal",
+  ]);
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
   assert.deepEqual(h.flags, { quitting: true, cleanupDone: true });
   assert.equal(fake.calls.at(-1)[0], "quitAndInstall");
@@ -519,7 +535,10 @@ test("update backup follows the unified host and Space database layout", async (
   fs.mkdirSync(path.dirname(space), { recursive: true });
   fs.writeFileSync(host, "host database");
   fs.writeFileSync(space, "space database");
-  fs.writeFileSync(path.join(h.spaceHome, "spaces", "space-1", "db", "unrelated.bin"), "never copy");
+  fs.writeFileSync(
+    path.join(h.spaceHome, "spaces", "space-1", "db", "unrelated.bin"),
+    "never copy",
+  );
   const { updater, fake } = h.make("0.2.1");
   await updater.check({ manual: true });
   const answer = await updater.install();
@@ -546,7 +565,10 @@ test("running local services require confirmation and name a remote session", as
   assert.equal(answer.remoteSession, true);
   assert.deepEqual(h.events, []);
   assert.equal(fake.calls.includes("check"), true);
-  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
   assert.equal(updater.getState().status, STATUS.READY);
 
   assert.equal((await updater.install({ confirmed: true })).ok, true);
@@ -556,7 +578,7 @@ test("running local services require confirmation and name a remote session", as
 test("an asynchronous installer error aborts the transaction and allows a retry", async (t) => {
   let exited = false;
   const h = harness(t, {
-    waitForInstallExit: () => exited ? Promise.resolve() : new Promise(() => {}),
+    waitForInstallExit: () => (exited ? Promise.resolve() : new Promise(() => {})),
   });
   const { updater, fake } = h.make();
   await updater.check({ manual: true });
@@ -609,10 +631,14 @@ test("a user quit during cleanup wins over the update transaction", async (t) =>
   let finishCleanup;
   let recoveries = 0;
   const h = harness(t, {
-    onInstallAborted: () => { recoveries += 1; },
+    onInstallAborted: () => {
+      recoveries += 1;
+    },
     cleanup: () => {
       h.flags.cleanupDone = true;
-      return new Promise((resolve) => { finishCleanup = resolve; });
+      return new Promise((resolve) => {
+        finishCleanup = resolve;
+      });
     },
   });
   const { updater, fake } = h.make();
@@ -624,7 +650,10 @@ test("a user quit during cleanup wins over the update transaction", async (t) =>
   const answer = await installing;
   assert.equal(answer.ok, false);
   assert.match(answer.message, /quitting/i);
-  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
   assert.equal(recoveries, 0);
   assert.deepEqual(h.flags, { quitting: true, cleanupDone: true });
 });
@@ -636,9 +665,15 @@ test("a failed newer download invalidates the old Ready installer", async (t) =>
   assert.equal(updater.getState().status, STATUS.READY);
   assert.equal(updater.getState().availableVersion, "0.2.1");
 
-  fake.api.checkForUpdates = async () => { throw new Error("metadata offline"); };
+  fake.api.checkForUpdates = async () => {
+    throw new Error("metadata offline");
+  };
   await updater.check({ manual: true });
-  assert.equal(updater.getState().status, STATUS.READY, "a check failure keeps the downloaded update");
+  assert.equal(
+    updater.getState().status,
+    STATUS.READY,
+    "a check failure keeps the downloaded update",
+  );
 
   fake.api.checkForUpdates = async () => {
     fake.api.emit("checking-for-update");
@@ -656,7 +691,10 @@ test("a failed newer download invalidates the old Ready installer", async (t) =>
   assert.equal(updater.getState().availableVersion, null);
   assert.equal(updater.getState().reason, "download-failed");
   assert.match((await updater.install({ confirmed: true })).message, /No update is ready/);
-  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
   await updater.check({ manual: false });
   assert.equal(updater.getState().status, STATUS.IDLE);
   assert.equal(updater.getState().availableVersion, null);
@@ -668,7 +706,9 @@ test("a cleanup timeout aborts installation and restores the quit flags", async 
     cleanup: () => {
       h.events.push("cleanup");
       h.flags.cleanupDone = true;
-      return new Promise((resolve) => { finishCleanup = resolve; });
+      return new Promise((resolve) => {
+        finishCleanup = resolve;
+      });
     },
   });
   const { updater, fake } = h.make();
@@ -686,7 +726,10 @@ test("a cleanup timeout aborts installation and restores the quit flags", async 
   assert.equal(updater.getState().status, STATUS.READY);
   assert.deepEqual(h.flags, { quitting: false, cleanupDone: false });
   assert.deepEqual(h.clock.pending(), [FIRST_CHECK_MS]);
-  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
   finishCleanup();
 });
 
@@ -700,7 +743,9 @@ test("a background check keeps a ready update and never reports checking", async
   const statuses = [];
   const stop = updater.subscribe((state) => statuses.push(state.status));
   let release;
-  const gate = new Promise((resolve) => { release = resolve; });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
   fake.api.checkForUpdates = async () => {
     fake.calls.push("check");
     fake.api.emit("checking-for-update");
@@ -816,10 +861,7 @@ test("retries a Windows-locked backup rename before publishing", async (t) => {
   assert.equal(answer.ok, true);
   assert.deepEqual(sleeps, [40, 80]);
   assert.equal(renames, 3);
-  assert.deepEqual(
-    fs.readdirSync(path.join(h.userData, "space-db-backup")),
-    ["neha.sqlite3"],
-  );
+  assert.deepEqual(fs.readdirSync(path.join(h.userData, "space-db-backup")), ["neha.sqlite3"]);
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
 });
 
@@ -847,7 +889,10 @@ test("a backup rename that stays locked fails the install and leaves no temporar
   assert.deepEqual(sleeps, [40, 80, 160, 320]);
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup")), false);
-  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
 });
 
 test("wires the injected logger into the production updater", () => {
@@ -956,7 +1001,9 @@ test("an install that starts during a check owns the state", async (t) => {
   const stagedDownloads = downloads();
 
   let releaseCheck;
-  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  const gate = new Promise((resolve) => {
+    releaseCheck = resolve;
+  });
   fake.api.checkForUpdates = async () => {
     fake.calls.push("check");
     await gate;
@@ -973,7 +1020,11 @@ test("an install that starts during a check owns the state", async (t) => {
   const answer = await background;
   assert.equal(answer.ok, false);
   assert.match(answer.message, /already being installed/i);
-  assert.equal(updater.getState().status, STATUS.INSTALLING, "the check does not overwrite the install");
+  assert.equal(
+    updater.getState().status,
+    STATUS.INSTALLING,
+    "the check does not overwrite the install",
+  );
   assert.equal(downloads(), stagedDownloads, "the abandoned check does not download");
   await installing;
   assert.equal(updater.getState().status, STATUS.INSTALLING);
@@ -1015,7 +1066,10 @@ test("restores the previous backup with the rename retry policy", async (t) => {
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.old")), false);
   assert.deepEqual(fs.readdirSync(backup), ["old.sqlite3"]);
-  assert.equal(fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
 });
 
 test("keeps the last recoverable backup when the rollback also stays locked", async (t) => {
@@ -1051,17 +1105,16 @@ test("keeps the last recoverable backup when the rollback also stays locked", as
   assert.equal(sleeps.length, 8);
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
   assert.equal(fs.existsSync(backup), false);
-  assert.deepEqual(
-    fs.readdirSync(path.join(h.userData, "space-db-backup.old")),
-    ["old.sqlite3"],
-  );
+  assert.deepEqual(fs.readdirSync(path.join(h.userData, "space-db-backup.old")), ["old.sqlite3"]);
   assert.match(h.logs.join("\n"), /could not restore the previous Space database backup/);
 });
 
 test("a check error cannot abort an install that started after it", async (t) => {
   const h = harness(t);
   let releaseExit;
-  const exited = new Promise((resolve) => { releaseExit = resolve; });
+  const exited = new Promise((resolve) => {
+    releaseExit = resolve;
+  });
   const { updater, fake } = h.make("2026.12.3", {
     deps: { waitForInstallExit: () => exited },
   });
@@ -1069,7 +1122,9 @@ test("a check error cannot abort an install that started after it", async (t) =>
   assert.equal(updater.getState().status, STATUS.READY);
 
   let releaseCheck;
-  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  const gate = new Promise((resolve) => {
+    releaseCheck = resolve;
+  });
   fake.api.checkForUpdates = async () => {
     fake.calls.push("check");
     await gate;
@@ -1087,7 +1142,11 @@ test("a check error cannot abort an install that started after it", async (t) =>
   releaseCheck();
   const answer = await background;
   assert.equal(answer.ok, false);
-  assert.equal(updater.getState().status, STATUS.INSTALLING, "the check error does not abort the install");
+  assert.equal(
+    updater.getState().status,
+    STATUS.INSTALLING,
+    "the check error does not abort the install",
+  );
   assert.equal(updater.getState().error, null);
 
   releaseExit();
@@ -1103,7 +1162,9 @@ test("a stale check cannot revive a missing installer as Ready", async (t) => {
   fake.api.installerPath = path.join(h.root, "missing-installer.exe");
 
   let releaseCheck;
-  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  const gate = new Promise((resolve) => {
+    releaseCheck = resolve;
+  });
   fake.api.checkForUpdates = async () => {
     fake.calls.push("check");
     await gate;
@@ -1121,7 +1182,11 @@ test("a stale check cannot revive a missing installer as Ready", async (t) => {
   releaseCheck();
   const stale = await background;
   assert.equal(stale.ok, false);
-  assert.equal(updater.getState().status, STATUS.ERROR, "the stale check does not show a Ready update");
+  assert.equal(
+    updater.getState().status,
+    STATUS.ERROR,
+    "the stale check does not show a Ready update",
+  );
   assert.equal(updater.getState().reason, "installer-missing");
   assert.equal(updater.getState().availableVersion, null);
 });
@@ -1172,7 +1237,9 @@ test("an installer error is not swallowed by an in-flight check", async (t) => {
   assert.equal(updater.getState().status, STATUS.READY);
 
   let releaseCheck;
-  const gate = new Promise((resolve) => { releaseCheck = resolve; });
+  const gate = new Promise((resolve) => {
+    releaseCheck = resolve;
+  });
   fake.api.checkForUpdates = async () => {
     fake.calls.push("check");
     await gate;
@@ -1206,7 +1273,9 @@ test("a manual retry after installer-missing starts a fresh check", async (t) =>
   fake.api.installerPath = path.join(h.root, "missing-installer.exe");
 
   let releaseStale;
-  const staleGate = new Promise((resolve) => { releaseStale = resolve; });
+  const staleGate = new Promise((resolve) => {
+    releaseStale = resolve;
+  });
   let checks = 0;
   fake.api.checkForUpdates = async () => {
     checks += 1;
@@ -1254,7 +1323,9 @@ test("a cleanup exception and a backup failure both leave the app quit-safe", as
   fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
   const failingFs = {
     ...fs,
-    copyFileSync() { throw new Error("disk full"); },
+    copyFileSync() {
+      throw new Error("disk full");
+    },
   };
   const second = h.make("0.2.1", { deps: { fs: failingFs } });
   await second.updater.check({ manual: true });
@@ -1266,5 +1337,8 @@ test("a cleanup exception and a backup failure both leave the app quit-safe", as
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0].message, "disk full");
-  assert.equal(second.fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"), false);
+  assert.equal(
+    second.fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
 });

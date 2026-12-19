@@ -7,6 +7,10 @@ const selection = require("./selection");
 const { messages: desktopMessages } = require("./i18n");
 const { startPagePreviews } = require("./page-preview");
 
+/** @typedef {{ exitCode?: number | null, signalCode?: string | null, pid?: number, kill(signal?: string): void, once(event: string, listener: (...args: any[]) => void): void, stdout?: any, stderr?: any }} SpaceChild */
+/** @typedef {{ name: string, value: string, secure?: boolean, maxAge?: number | null, [key: string]: any }} SessionCookie */
+/** @typedef {{ status?: number, headers?: any }} SpaceResponse */
+
 /** How much of the child's stderr a start keeps to recognize a bind refusal. */
 const STDERR_LIMIT = 16_384;
 /**
@@ -74,7 +78,7 @@ function spaceLaunch(remoteAccess, uiDir, relayTokenFile) {
     };
   }
   const port = remoteAccess.port;
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) {
     throw new Error("Remote Access needs a port between 1024 and 65535");
   }
   const origin = selection.normalizeExternalOrigin(remoteAccess.externalOrigin);
@@ -239,14 +243,34 @@ function parseSessionCookie(header) {
 /**
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
-module.exports = function createLocalSpace({ ctx, electron, lib }) {
-  const { AbortSignal, URL, clearTimeout, cliInvocation, fetch, fs, os, parseStartupLine, path, process, readline, selection, setTimeout, spawn, spawnSync, startupUrl } = lib;
+function createLocalSpace({ ctx, electron, lib }) {
+  const {
+    AbortSignal,
+    URL,
+    clearTimeout,
+    cliInvocation,
+    fetch,
+    fs,
+    os,
+    parseStartupLine,
+    path,
+    process,
+    readline,
+    selection,
+    setTimeout,
+    spawn,
+    spawnSync,
+    startupUrl,
+  } = lib;
   const { session } = electron;
   /** The one Local Space start in flight, shared by every caller. */
+  /** @type {Promise<any> | null} */
   let startTask = null;
   /** The Remote Access restart barrier; starts and stops run one at a time. */
+  /** @type {Promise<any> | null} */
   let restartTask = null;
   /** The restart a caller is waiting for, cleared when it settles. */
+  /** @type {Promise<any> | null} */
   let pendingRestart = null;
   /** Whether the one local 401 recovery hook is registered on this session. */
   let sessionRecoveryInstalled = false;
@@ -255,1100 +279,1215 @@ module.exports = function createLocalSpace({ ctx, electron, lib }) {
   /** Origins where the User deliberately signed out during this child. */
   const explicitlySignedOutOrigins = new Set();
   /** In-flight Local Session ensure calls, one promise per origin. */
+  /** @type {Map<string, Promise<boolean>>} */
   const pendingSessionEnsures = new Map();
   /** In-flight one-use ticket exchanges, one promise per origin. */
+  /** @type {Map<string, Promise<boolean>>} */
   const pendingTicketExchanges = new Map();
   /** The Page preview poller for the running Local Space origin. */
+  /** @type {{ stop(): void } | null} */
   let pagePreviews = null;
   /** Whether the Local Space child was stopped; a stale address must not revive polling. */
   let localSpaceStopped = false;
 
-/** Whether a start or restart is still in flight. */
-function localSpaceTransitionsPending() {
-  return startTask !== null || pendingRestart !== null;
-}
-
-/**
- * Waits for every in-flight Local Space start and restart to settle.
- *
- * Cleanup uses this before it stops anything: a restart that is between its
- * stop and start could otherwise spawn a child after cleanup already looked.
- * The loop covers a transition queued by one that was running when the wait
- * began.
- */
-async function waitForLocalSpaceTransitions() {
-  for (;;) {
-    const pending = [startTask, pendingRestart].filter((task) => task !== null);
-    if (pending.length === 0) return;
-    await Promise.all(pending.map((task) => task.catch(() => {})));
+  /** Whether a start or restart is still in flight. */
+  function localSpaceTransitionsPending() {
+    return startTask !== null || pendingRestart !== null;
   }
-}
 
-/** Stops the Local Space Page preview poller, if one runs. */
-function stopPagePreviews() {
-  if (pagePreviews) {
-    pagePreviews.stop();
-    pagePreviews = null;
-  }
-}
-
-/** Starts Page preview polling for one Local Space origin. */
-function startLocalPagePreviews(origin) {
-  stopPagePreviews();
-  if (!origin) return;
-  try {
-    pagePreviews = startPagePreviews(origin, {
-      session: electron?.session,
-      BrowserWindow: electron?.BrowserWindow,
-      log: (message) => ctx.log(message),
-    });
-  } catch (error) {
-    ctx.log("Page previews could not start:", error?.message ?? error);
-  }
-}
-
-/**
- * Starts Page previews for the signed-in Local Space when none is running.
- *
- * A password-protected or multi-member Local Space cold-starts on the
- * sign-in page with no Host Session, so its start leaves no preview poller
- * behind. A later sign-in or a renewed session starts the poller once; a
- * stopped, stopping, or replaced Local Space is never polled.
- */
-function ensureLocalPagePreviews(origin) {
-  if (pagePreviews !== null) return;
-  if (origin !== ctx.localOrigin) return;
-  if (ctx.quitting || ctx.spaceStopTask !== null || localSpaceStopped) return;
-  startLocalPagePreviews(origin);
-}
-
-/** Forgets the address of a Local Space that is no longer answering. */
-function forgetLocalSpaceAddress() {
-  stopPagePreviews();
-  ctx.localUrl = null;
-  ctx.localOrigin = null;
-  ctx.localListening = undefined;
-  const entry = ctx.spaces.get(selection.LOCAL_KEY);
-  if (entry) entry.online = false;
-}
-
-/**
- * Points the saved Local Space view at the origin a start just printed.
- *
- * A view's navigation guard is closed over the origin it was created for, so
- * a start on a new port must replace it. Called after every successful start,
- * which also covers the retry path: a failed rebind on the new port leaves the
- * old entry, and Try again must not keep showing the address that stopped
- * answering.
- */
-function reconcileLocalSpaceEntry() {
-  const entry = ctx.spaces.get(selection.LOCAL_KEY);
-  if (!entry) return;
-  const url = ctx.localUrl;
-  const origin = selection.originKey(url);
-  if (entry.url !== url || entry.origin !== origin) {
-    if (ctx.liveView(entry.view)) {
-      ctx.removeView?.(entry.view);
-      entry.view.webContents.close();
+  /**
+   * Waits for every in-flight Local Space start and restart to settle.
+   *
+   * Cleanup uses this before it stops anything: a restart that is between its
+   * stop and start could otherwise spawn a child after cleanup already looked.
+   * The loop covers a transition queued by one that was running when the wait
+   * began.
+   */
+  async function waitForLocalSpaceTransitions() {
+    for (;;) {
+      const pending = [startTask, pendingRestart].filter((task) => task !== null);
+      if (pending.length === 0) return;
+      await Promise.all(pending.map((task) => task.catch(() => {})));
     }
-    entry.url = url;
-    entry.origin = origin;
-    entry.view = ctx.createView(url, entry);
-    if (entry.view) ctx.watchTitle(entry);
   }
-  // The child is new even when the address did not change; a page pointed at
-  // the old child must load again before the next show.
-  entry.online = false;
-}
 
-function computerEnv() {
-  const env = {
-    ...process.env,
-    // Name both Neha data roots so the daemon can refuse them as working
-    // folders or workspaces; the desktop process usually has no NEHA_HOME.
-    NEHA_HOME: ctx.spaceHome(),
-    NEHA_COMPUTER_HOME: ctx.computerHome(),
-  };
-  if (process.platform !== "win32") {
-    // A desktop-launched daemon inherits the shell's minimal Finder/systemd
-    // PATH. Add the login-shell locations tools are installed under so
-    // `#!/usr/bin/env node` scripts (npx, dsh, local MCP servers) resolve.
-    env.PATH = desktopPath(env.PATH);
-  }
-  delete env.NEHA_PUBLIC_URL;
-  // The Local Computer daemon runs the User's commands; inherited relay
-  // settings must not leak into them either.
-  delete env.NEHA_RELAY_URL;
-  delete env.NEHA_RELAY_TOKEN;
-  // The desktop-hosted sign-in channels belong to the Local Space child only.
-  delete env.NEHA_DESKTOP_LOCAL_AUTH;
-  return env;
-}
-
-function desktopPath(current = process.env.PATH) {
-  const home = process.env.HOME || require("node:os").homedir();
-  const candidates = [];
-  if (process.platform === "darwin") {
-    candidates.push("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin");
-  } else {
-    candidates.push("/usr/local/bin");
-  }
-  if (home) {
-    for (const relative of [".local/bin", ".cargo/bin", ".volta/bin", ".bun/bin", ".deno/bin"]) {
-      candidates.push(path.join(home, relative));
+  /** Stops the Local Space Page preview poller, if one runs. */
+  function stopPagePreviews() {
+    if (pagePreviews) {
+      pagePreviews.stop();
+      pagePreviews = null;
     }
+  }
+
+  /** Starts Page preview polling for one Local Space origin.
+   * @param {string | null | undefined} origin
+   */
+  function startLocalPagePreviews(origin) {
+    stopPagePreviews();
+    if (!origin) return;
     try {
-      const versions = path.join(home, ".nvm", "versions", "node");
-      for (const version of fs.readdirSync(versions).sort().reverse()) {
-        candidates.push(path.join(versions, version, "bin"));
-      }
-    } catch {}
-  }
-  const parts = String(current || "").split(":").filter(Boolean);
-  for (const directory of candidates) {
-    if (directory && !parts.includes(directory)) parts.push(directory);
-  }
-  return parts.join(":");
-}
-
-function spaceEnv() {
-  const env = {
-    ...process.env,
-    NEHA_HOME: ctx.spaceHome(),
-    // The bundled Space's `stdio` sandbox denies this directory. The CLI's
-    // Computer resolver reads the same variable.
-    NEHA_COMPUTER_HOME: ctx.computerHome(),
-    // Only the bundled Local Space child may use the desktop sign-in
-    // channels; an inherited shell value must not decide that for the child.
-    NEHA_DESKTOP_LOCAL_AUTH: "1",
-  };
-  // The bundled Space is private. A shell configured for a public proxy must
-  // not change its origin or cookie host.
-  delete env.NEHA_PUBLIC_URL;
-  // Remote Access decides both; a stale value in the shell's environment must
-  // not leak into a Space that started without it.
-  delete env.NEHA_TRUSTED_PROXIES;
-  // The CLI reads NEHA_DOMAIN as another way to ask for an external origin,
-  // and NEHA_MULTI_SPACE would make this Local Space multi-Space and disable
-  // its dual origin. A shell that exports either cannot turn Remote Access on
-  // behind the shell's back.
-  delete env.NEHA_DOMAIN;
-  delete env.NEHA_MULTI_SPACE;
-  // Relay settings travel only through the launch arguments and token file;
-  // a stale relay variable in the shell's environment never reaches a child.
-  delete env.NEHA_RELAY_URL;
-  delete env.NEHA_RELAY_TOKEN;
-  return env;
-}
-
-// ---------------------------------------------------------------- selection ---
-
-function startSpace() {
-  return new Promise((resolve, reject) => {
-    const binary = ctx.binaryPath();
-    if (!fs.existsSync(binary)) {
-      reject(new Error(`the Space binary was not found at ${binary}`));
-      return;
+      pagePreviews = startPagePreviews(origin, {
+        session: electron?.session,
+        BrowserWindow: electron?.BrowserWindow,
+        log: (/** @type {string} */ message) => ctx.log(message),
+      });
+    } catch (error) {
+      ctx.log(
+        "Page previews could not start:",
+        /** @type {{ message?: string }} */ (error)?.message ?? error,
+      );
     }
-    const ui = ctx.uiDir();
-    for (const file of ["index.html", "desktop.html", "spaces.html"]) {
-      if (!fs.existsSync(path.join(ui, file))) {
-        reject(new Error(`the client build is missing ${file} at ${ui}`));
+  }
+
+  /**
+   * Starts Page previews for the signed-in Local Space when none is running.
+   *
+   * A password-protected or multi-member Local Space cold-starts on the
+   * sign-in page with no Host Session, so its start leaves no preview poller
+   * behind. A later sign-in or a renewed session starts the poller once; a
+   * stopped, stopping, or replaced Local Space is never polled.
+   * @param {string} origin
+   */
+  function ensureLocalPagePreviews(origin) {
+    if (pagePreviews !== null) return;
+    if (origin !== ctx.localOrigin) return;
+    if (ctx.quitting || ctx.spaceStopTask !== null || localSpaceStopped) return;
+    startLocalPagePreviews(origin);
+  }
+
+  /** Forgets the address of a Local Space that is no longer answering. */
+  function forgetLocalSpaceAddress() {
+    stopPagePreviews();
+    ctx.localUrl = null;
+    ctx.localOrigin = null;
+    ctx.localListening = undefined;
+    const entry = ctx.spaces.get(selection.LOCAL_KEY);
+    if (entry) entry.online = false;
+  }
+
+  /**
+   * Points the saved Local Space view at the origin a start just printed.
+   *
+   * A view's navigation guard is closed over the origin it was created for, so
+   * a start on a new port must replace it. Called after every successful start,
+   * which also covers the retry path: a failed rebind on the new port leaves the
+   * old entry, and Try again must not keep showing the address that stopped
+   * answering.
+   */
+  function reconcileLocalSpaceEntry() {
+    const entry = ctx.spaces.get(selection.LOCAL_KEY);
+    if (!entry) return;
+    const url = ctx.localUrl;
+    const origin = selection.originKey(url);
+    if (entry.url !== url || entry.origin !== origin) {
+      if (ctx.liveView(entry.view)) {
+        ctx.removeView?.(entry.view);
+        entry.view.webContents.close();
+      }
+      entry.url = url;
+      entry.origin = origin;
+      entry.view = ctx.createView(url, entry);
+      if (entry.view) ctx.watchTitle(entry);
+    }
+    // The child is new even when the address did not change; a page pointed at
+    // the old child must load again before the next show.
+    entry.online = false;
+  }
+
+  function computerEnv() {
+    const env = {
+      ...process.env,
+      // Name both Neha data roots so the daemon can refuse them as working
+      // folders or workspaces; the desktop process usually has no NEHA_HOME.
+      NEHA_HOME: ctx.spaceHome(),
+      NEHA_COMPUTER_HOME: ctx.computerHome(),
+    };
+    if (process.platform !== "win32") {
+      // A desktop-launched daemon inherits the shell's minimal Finder/systemd
+      // PATH. Add the login-shell locations tools are installed under so
+      // `#!/usr/bin/env node` scripts (npx, dsh, local MCP servers) resolve.
+      env.PATH = desktopPath(env.PATH);
+    }
+    delete env.NEHA_PUBLIC_URL;
+    // The Local Computer daemon runs the User's commands; inherited relay
+    // settings must not leak into them either.
+    delete env.NEHA_RELAY_URL;
+    delete env.NEHA_RELAY_TOKEN;
+    // The desktop-hosted sign-in channels belong to the Local Space child only.
+    delete env.NEHA_DESKTOP_LOCAL_AUTH;
+    return env;
+  }
+
+  function desktopPath(current = process.env.PATH) {
+    const home = process.env.HOME || require("node:os").homedir();
+    const candidates = [];
+    if (process.platform === "darwin") {
+      candidates.push("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin");
+    } else {
+      candidates.push("/usr/local/bin");
+    }
+    if (home) {
+      for (const relative of [".local/bin", ".cargo/bin", ".volta/bin", ".bun/bin", ".deno/bin"]) {
+        candidates.push(path.join(home, relative));
+      }
+      try {
+        const versions = path.join(home, ".nvm", "versions", "node");
+        for (const version of fs.readdirSync(versions).sort().reverse()) {
+          candidates.push(path.join(versions, version, "bin"));
+        }
+      } catch {}
+    }
+    const parts = String(current || "")
+      .split(":")
+      .filter(Boolean);
+    for (const directory of candidates) {
+      if (directory && !parts.includes(directory)) parts.push(directory);
+    }
+    return parts.join(":");
+  }
+
+  function spaceEnv() {
+    const env = {
+      ...process.env,
+      NEHA_HOME: ctx.spaceHome(),
+      // The bundled Space's `stdio` sandbox denies this directory. The CLI's
+      // Computer resolver reads the same variable.
+      NEHA_COMPUTER_HOME: ctx.computerHome(),
+      // Only the bundled Local Space child may use the desktop sign-in
+      // channels; an inherited shell value must not decide that for the child.
+      NEHA_DESKTOP_LOCAL_AUTH: "1",
+    };
+    // The bundled Space is private. A shell configured for a public proxy must
+    // not change its origin or cookie host.
+    delete env.NEHA_PUBLIC_URL;
+    // Remote Access decides both; a stale value in the shell's environment must
+    // not leak into a Space that started without it.
+    delete env.NEHA_TRUSTED_PROXIES;
+    // The CLI reads NEHA_DOMAIN as another way to ask for an external origin,
+    // and NEHA_MULTI_SPACE would make this Local Space multi-Space and disable
+    // its dual origin. A shell that exports either cannot turn Remote Access on
+    // behind the shell's back.
+    delete env.NEHA_DOMAIN;
+    delete env.NEHA_MULTI_SPACE;
+    // Relay settings travel only through the launch arguments and token file;
+    // a stale relay variable in the shell's environment never reaches a child.
+    delete env.NEHA_RELAY_URL;
+    delete env.NEHA_RELAY_TOKEN;
+    return env;
+  }
+
+  // ---------------------------------------------------------------- selection ---
+
+  /**
+   * @returns {Promise<{ child: any, listening: string | undefined, setup: string | undefined, browser: string | undefined }>}
+   */
+  function startSpace() {
+    return new Promise((resolve, reject) => {
+      const binary = ctx.binaryPath();
+      if (!fs.existsSync(binary)) {
+        reject(new Error(`the Space binary was not found at ${binary}`));
         return;
       }
-    }
-
-    const remoteAccess = selection.remoteAccessConfig(ctx.model);
-    const mode = remoteAccessMode(remoteAccess);
-    const isRelay = remoteAccess.enabled && mode === "relay";
-    const relayTokenFile =
-      typeof ctx.relayTokenFile === "function"
-        ? ctx.relayTokenFile()
-        : path.join(
-            typeof ctx.spaceHome === "function"
-              ? ctx.spaceHome()
-              : path.join(ctx.userDataDir(), "space"),
-            "host",
-            "relay-token",
-          );
-    let launch;
-    try {
-      launch = spaceLaunch(remoteAccess, ui, relayTokenFile);
-      if (isRelay) {
-        // A cold start launches a saved relay Space before any Remote Access
-        // view or save runs. Prepare the token first so a legacy file is
-        // migrated into the fence before the CLI reads the new path, and
-        // never start the child with a token path that does not exist.
-        const prepared =
-          typeof ctx.prepareRelayToken === "function"
-            ? ctx.prepareRelayToken()
-            : typeof ctx.hasRelayToken === "function"
-              ? { ok: ctx.hasRelayToken() === true }
-              : { ok: false };
-        if (prepared?.ok !== true) {
-          throw new Error(
-            prepared?.message || "Relay Remote Access needs a saved relay invite token.",
-          );
+      const ui = ctx.uiDir();
+      for (const file of ["index.html", "desktop.html", "spaces.html"]) {
+        if (!fs.existsSync(path.join(ui, file))) {
+          reject(new Error(`the client build is missing ${file} at ${ui}`));
+          return;
         }
+      }
+
+      const remoteAccess = selection.remoteAccessConfig(ctx.model);
+      const mode = remoteAccessMode(remoteAccess);
+      const isRelay = remoteAccess.enabled && mode === "relay";
+      const relayTokenFile =
+        typeof ctx.relayTokenFile === "function"
+          ? ctx.relayTokenFile()
+          : path.join(
+              typeof ctx.spaceHome === "function"
+                ? ctx.spaceHome()
+                : path.join(ctx.userDataDir(), "space"),
+              "host",
+              "relay-token",
+            );
+      let launch;
+      try {
+        launch = spaceLaunch(remoteAccess, ui, relayTokenFile);
+        if (isRelay) {
+          // A cold start launches a saved relay Space before any Remote Access
+          // view or save runs. Prepare the token first so a legacy file is
+          // migrated into the fence before the CLI reads the new path, and
+          // never start the child with a token path that does not exist.
+          const prepared =
+            typeof ctx.prepareRelayToken === "function"
+              ? ctx.prepareRelayToken()
+              : typeof ctx.hasRelayToken === "function"
+                ? { ok: ctx.hasRelayToken() === true }
+                : { ok: false };
+          if (prepared?.ok !== true) {
+            throw new Error(
+              prepared?.message || "Relay Remote Access needs a saved relay invite token.",
+            );
+          }
+        }
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      /** @type {string | undefined} */
+      let listening;
+      /** @type {string | undefined} */
+      let setup;
+      /** @type {string | undefined} */
+      let browser;
+      let settled = false;
+      let ready = false;
+      let stderrText = "";
+      let relayReset = false;
+      /** The exit status, once Node reports it; `close` carries the same pair. */
+      /** @type {{ code?: number | null, signal?: string | null } | null} */
+      let exitStatus = null;
+      /** Clears the child's relay state once, without touching a replacement. */
+      const resetRelay = () => {
+        if (!isRelay || relayReset) return;
+        relayReset = true;
+        ctx.relayReporter?.reset();
+      };
+      const invocation = cliInvocation(binary, launch.args);
+      const child = spawn(invocation.command, invocation.args, {
+        env: { ...ctx.spaceEnv(), ...invocation.env, ...launch.env },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      ctx.server = child;
+      ctx.markLocalServiceStarted();
+      if (isRelay) ctx.relayReporter?.connecting();
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        ready = true;
+        clearTimeout(timer);
+        resolve({ child, listening, setup, browser });
+      };
+      /** Rejects a start whose child is gone, leaving classification to the caller. */
+      /** @param {unknown} error */
+      const rejectStart = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (ctx.server === child) ctx.server = undefined;
+        resetRelay();
+        ctx.killTree(child);
+        ctx.updateSleepPrevention?.();
+        reject(error);
+      };
+      /**
+       * Rejects only once `close` proves stderr finished draining.
+       *
+       * Node may emit `exit` before the last stderr bytes are readable, so the
+       * complete diagnostic decides the class. Only a real port collision on a
+       * pinned Remote Access port gets the actionable settings dialog; a
+       * permission or unavailable-address failure stays a normal start failure.
+       */
+      /** @param {unknown} error */
+      const failWhenClosed = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (ctx.server === child) ctx.server = undefined;
+        resetRelay();
+        ctx.killTree(child);
+        const code = exitStatus?.code ?? /** @type {{ code?: string }} */ (error)?.code;
+        if (remoteAccess.enabled && mode === "proxy" && portConflict(stderrText, code)) {
+          /** @type {{ portConflict?: boolean }} */ (error).portConflict = true;
+          reportPortConflict(remoteAccess.port);
+        }
+        ctx.updateSleepPrevention?.();
+        reject(error);
+      };
+      const timer = setTimeout(
+        () => rejectStart(new Error("the Space did not start in time")),
+        ctx.START_TIMEOUT_MS,
+      );
+
+      readline.createInterface({ input: child.stdout }).on("line", (/** @type {string} */ line) => {
+        process.stdout.write(`[space] ${redactSetupLine(line)}\n`);
+        // A replaced child can still drain stdout after exit; only the child the
+        // shell currently owns may move the startup or relay state.
+        if (ctx.server !== child) return;
+        const parsed = parseStartupLine(line);
+        if (!parsed) return;
+        // Only a relay child's own status line moves the relay state; another
+        // mode's output that happens to mention the phrase is ignored.
+        if (isRelay && parsed.relay) {
+          if (parsed.relay === "connected") {
+            ctx.relayReporter?.connected(parsed.relayOrigin);
+          } else if (parsed.relay === "disconnected") {
+            ctx.relayReporter?.disconnected();
+          } else if (parsed.relay === "auth_failed") {
+            ctx.relayReporter?.authFailed();
+          }
+          return;
+        }
+        if (parsed.listening) {
+          listening = parsed.listening;
+          setTimeout(finish, ctx.READY_GRACE_MS);
+        }
+        if (parsed.setup) setup = parsed.setup;
+        if (parsed.browser) browser = parsed.browser;
+      });
+      child.stderr.on("data", (/** @type {Buffer | string} */ chunk) => {
+        process.stderr.write(`[space] ${chunk}`);
+        ctx.desktopLog.scope("space").error(String(chunk).trimEnd());
+        stderrText = (stderrText + String(chunk)).slice(-STDERR_LIMIT);
+      });
+      child.once("error", (/** @type {unknown} */ error) => rejectStart(error));
+      child.once(
+        "exit",
+        (/** @type {number | null} */ code, /** @type {string | null} */ signal) => {
+          // Do not fail here: stderr may still be draining into the shell.
+          exitStatus = { code, signal };
+        },
+      );
+      child.once(
+        "close",
+        (/** @type {number | null} */ code, /** @type {string | null} */ signal) => {
+          if (!settled) {
+            const status = exitStatus ?? { code, signal };
+            failWhenClosed(
+              new Error(`the Space exited before it was ready (${status.code ?? status.signal})`),
+            );
+            return;
+          }
+          const owned = ctx.server === child;
+          if (owned) ctx.server = undefined;
+          if (ctx.server === undefined) resetRelay();
+          // A child the shell did not stop took its address with it. Clearing the
+          // cache makes the next open (or Remote Access retry) start a process
+          // instead of returning a URL that no longer answers. A replacement child
+          // already owning `ctx.server` keeps its own address.
+          if (ready && ctx.spaceStopTask === null && ctx.server === undefined) {
+            forgetLocalSpaceAddress();
+            ctx.log(`the local Space exited unexpectedly (${code ?? signal})`);
+            ctx.installMenu?.();
+          }
+          ctx.updateSleepPrevention?.();
+        },
+      );
+    });
+  }
+
+  /** Tells the User why a pinned port failed and offers the settings that fix it.
+   * @param {number} port
+   */
+  function reportPortConflict(port) {
+    const copy = desktopMessages(ctx.effectiveLocale());
+    void ctx
+      .showMessageDialog({
+        type: "error",
+        buttons: [copy.portConflictDismiss, copy.portConflictOpenSettings],
+        defaultId: 1,
+        cancelId: 0,
+        noLink: true,
+        message: copy.portConflictMessage(port),
+        detail: copy.portConflictDetail,
+      })
+      .then((answer) => {
+        if (answer.response === 1) ctx.showRemoteAccessSettings();
+      })
+      .catch(() => {});
+  }
+
+  /**
+   * @param {string} loopback
+   */
+  async function discoverOrigin(loopback) {
+    const response = await fetch(`${loopback}/`, { redirect: "manual" });
+    if (!response.ok && !(response.status >= 300 && response.status < 400)) {
+      throw new Error(`the Space did not answer at ${loopback} (${response.status})`);
+    }
+    const location = response.headers.get("location");
+    if (location) return new URL(location, loopback).origin;
+    return new URL(loopback).origin;
+  }
+
+  // ------------------------------------------------------------ desktop sign-in ---
+
+  /** Every Set-Cookie value in one response, whether or not getSetCookie exists.
+   * @param {SpaceResponse | null | undefined} response
+   */
+  function responseSetCookies(response) {
+    const headers = response?.headers;
+    if (!headers) return [];
+    if (typeof headers.getSetCookie === "function") {
+      const list = headers.getSetCookie();
+      if (Array.isArray(list) && list.length > 0) return list;
+    }
+    if (Array.isArray(headers["set-cookie"])) return headers["set-cookie"];
+    const combined =
+      typeof headers.get === "function"
+        ? headers.get("set-cookie")
+        : (headers["set-cookie"] ?? null);
+    if (typeof combined !== "string" || combined === "") return [];
+    // A combined header separates cookies with a comma that starts the next
+    // `Name=value` pair; an Expires date's comma never does.
+    return combined.split(/,\s*(?=[^;,\s=]+=)/);
+  }
+
+  /**
+   * Sends one Desktop sign-in request through the probe transport.
+   *
+   * Probe connects to loopback while preserving the `*.localhost` Host, so the
+   * Desktop auth path works where Node's resolver cannot resolve that name.
+   * @param {string} origin
+   * @param {string} path
+   * @param {Record<string, unknown>} payload
+   */
+  async function desktopAuthRequest(origin, path, payload) {
+    if (typeof lib.sendSpaceRequest !== "function") {
+      throw new Error("the Space request transport is unavailable");
+    }
+    return lib.sendSpaceRequest(origin, {
+      method: "POST",
+      path,
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      timeout: DESKTOP_AUTH_TIMEOUT_MS,
+    });
+  }
+
+  /** The Host Session cookie a desktop sign-in response sets, or null.
+   * @param {SpaceResponse | null | undefined} response
+   */
+  function hostSessionCookieFromResponse(response) {
+    for (const header of responseSetCookies(response)) {
+      const cookie = parseSessionCookie(header);
+      if (cookie !== null && selection.isHostCookie(cookie.name)) return cookie;
+    }
+    return null;
+  }
+
+  /**
+   * Writes the Host Session cookie into the Local Space's Electron session.
+   *
+   * The cookie keeps its server-issued name, value, security attributes, and
+   * lifetime; the shell always marks it HttpOnly and SameSite=Strict.
+   * @param {string} origin
+   * @param {SessionCookie | null} cookie
+   */
+  async function writeHostSessionCookie(origin, cookie) {
+    if (cookie === null || !selection.isHostCookie(cookie.name)) return false;
+    // A `__Host-` cookie is only valid over HTTPS; never downgrade it.
+    if (cookie.name.startsWith("__Host-") && cookie.secure !== true) return false;
+    const store = session?.defaultSession?.cookies;
+    if (!store || typeof store.set !== "function") return false;
+    /** @type {Record<string, any>} */
+    const details = {
+      url: origin,
+      name: cookie.name,
+      value: cookie.value,
+      path: "/",
+      httpOnly: true,
+      secure: cookie.secure === true,
+      sameSite: "strict",
+    };
+    if (typeof cookie.maxAge === "number" && Number.isFinite(cookie.maxAge) && cookie.maxAge > 0) {
+      details.expirationDate = Math.floor(Date.now() / 1000) + cookie.maxAge;
+    }
+    await store.set(details);
+    return true;
+  }
+
+  /** Whether this Local Space already holds a Host Session cookie.
+   * @param {string} origin
+   */
+  async function hasHostSessionCookie(origin) {
+    const store = session?.defaultSession?.cookies;
+    if (!store || typeof store.get !== "function") return false;
+    const cookies = await store.get({ url: origin });
+    return (
+      Array.isArray(cookies) &&
+      cookies.some((cookie) => selection.isHostCookie(cookie.name) && Boolean(cookie.value))
+    );
+  }
+
+  /** Reads and validates the one-use desktop Session ticket for this origin.
+   * @param {string} origin
+   */
+  function readDesktopSessionTicket(origin) {
+    const file =
+      typeof ctx.desktopSessionTicketFileFor === "function"
+        ? ctx.desktopSessionTicketFileFor(origin)
+        : null;
+    if (typeof file !== "string" || file === "") return null;
+    let body;
+    try {
+      body = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (error) {
+      if (/** @type {{ code?: string }} */ (error)?.code === "ENOENT") {
+        ctx.log("the Local Space has no desktop session ticket");
+      } else {
+        ctx.log(
+          "the desktop session ticket could not be read:",
+          /** @type {{ code?: string }} */ (error)?.code || "I/O error",
+        );
+      }
+      return null;
+    }
+    if (!body || typeof body.ticket !== "string" || body.ticket === "") {
+      ctx.log("the desktop session ticket is unreadable");
+      return null;
+    }
+    let ticketOrigin = null;
+    try {
+      ticketOrigin = new URL(body.url).origin;
+    } catch {
+      ticketOrigin = null;
+    }
+    if (ticketOrigin !== origin) {
+      ctx.log("the desktop session ticket belongs to another origin");
+      return null;
+    }
+    return body.ticket;
+  }
+
+  /** Whether the User deliberately signed out of this origin during this child.
+   * @param {string} origin
+   */
+  function explicitlySignedOut(origin) {
+    return explicitlySignedOutOrigins.has(origin);
+  }
+
+  /** Exchanges the one-use desktop Session ticket for a Host Session cookie.
+   * @param {unknown} origin
+   */
+  function exchangeDesktopSessionTicket(origin) {
+    if (typeof origin !== "string" || origin === "" || explicitlySignedOut(origin)) {
+      return Promise.resolve(false);
+    }
+    const pending = pendingTicketExchanges.get(origin);
+    if (pending) return pending;
+    const task = exchangeDesktopSessionTicketOnce(origin).finally(() => {
+      if (pendingTicketExchanges.get(origin) === task) pendingTicketExchanges.delete(origin);
+    });
+    pendingTicketExchanges.set(origin, task);
+    return task;
+  }
+
+  /** One ticket exchange; callers share it through `exchangeDesktopSessionTicket`.
+   * @param {string} origin
+   */
+  async function exchangeDesktopSessionTicketOnce(origin) {
+    const ticket = readDesktopSessionTicket(origin);
+    if (ticket === null) return false;
+    let response;
+    try {
+      response = await desktopAuthRequest(origin, "/api/host/session/desktop", { ticket });
+    } catch (error) {
+      ctx.log(
+        "the Local Space desktop session could not be restored:",
+        /** @type {{ name?: string }} */ (error)?.name || "request failed",
+      );
+      return false;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      ctx.log(`the Local Space refused the desktop session ticket (${response.status})`);
+      return false;
+    }
+    const cookie = hostSessionCookieFromResponse(response);
+    if (cookie === null) {
+      ctx.log("the Local Space desktop session returned no Host Session cookie");
+      return false;
+    }
+    try {
+      if (!(await writeHostSessionCookie(origin, cookie))) {
+        ctx.log("the Local Space desktop session returned no usable Host Session cookie");
+        return false;
       }
     } catch (error) {
-      reject(error);
+      ctx.log(
+        "the Local Space Host Session cookie could not be saved:",
+        /** @type {{ name?: string }} */ (error)?.name || "cookie error",
+      );
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Ensures the running Local Space has a Host Session cookie.
+   *
+   * An existing cookie is reused. When it is missing, the one-use desktop
+   * Session ticket is exchanged once. Returns whether a cookie is now present.
+   * @param {unknown} origin
+   */
+  function ensureLocalSession(origin) {
+    if (typeof origin !== "string" || origin === "" || explicitlySignedOut(origin)) {
+      return Promise.resolve(false);
+    }
+    const pending = pendingSessionEnsures.get(origin);
+    if (pending) return pending;
+    const task = ensureLocalSessionOnce(origin).finally(() => {
+      if (pendingSessionEnsures.get(origin) === task) pendingSessionEnsures.delete(origin);
+    });
+    pendingSessionEnsures.set(origin, task);
+    return task;
+  }
+
+  /** Checks for the cookie and, only when it is missing, exchanges the ticket.
+   * @param {string} origin
+   */
+  async function ensureLocalSessionOnce(origin) {
+    try {
+      if (await hasHostSessionCookie(origin)) return true;
+    } catch (error) {
+      ctx.log(
+        "the Local Space cookies could not be read:",
+        /** @type {{ name?: string }} */ (error)?.name || "cookie error",
+      );
+    }
+    return exchangeDesktopSessionTicket(origin);
+  }
+
+  /**
+   * Creates the passwordless local owner from a fresh Space's Setup link.
+   *
+   * The Setup token stays in the request body; it never reaches a URL or a log
+   * line. On success the Host Session cookie is written and the view can open
+   * the app at `/`; on failure the caller keeps the normal Setup page.
+   * @param {string} origin
+   * @param {string} setupUrl
+   */
+  async function setupLocalDesktopAccount(origin, setupUrl) {
+    const token = setupTokenFromUrl(setupUrl);
+    if (token === null) {
+      ctx.log("the Local Space Setup link carries no desktop setup token");
+      return false;
+    }
+    let userInfo = null;
+    try {
+      userInfo = os.userInfo();
+    } catch {
+      userInfo = null;
+    }
+    const identity = desktopOwnerIdentity(userInfo);
+    let response;
+    try {
+      response = await desktopAuthRequest(origin, "/api/host/setup/desktop", {
+        token,
+        username: identity.username,
+        display_name: identity.displayName,
+      });
+    } catch (error) {
+      ctx.log(
+        "the Local Space desktop account could not be set up:",
+        /** @type {{ name?: string }} */ (error)?.name || "request failed",
+      );
+      return false;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      ctx.log(`the Local Space refused the desktop account setup (${response.status})`);
+      return false;
+    }
+    const cookie = hostSessionCookieFromResponse(response);
+    if (cookie === null) {
+      ctx.log("the Local Space desktop account setup returned no Host Session cookie");
+      return false;
+    }
+    try {
+      if (!(await writeHostSessionCookie(origin, cookie))) {
+        ctx.log("the Local Space desktop account setup returned no usable Host Session cookie");
+        return false;
+      }
+    } catch (error) {
+      ctx.log(
+        "the Local Space Host Session cookie could not be saved:",
+        /** @type {{ name?: string }} */ (error)?.name || "cookie error",
+      );
+      return false;
+    }
+    ctx.log("the Local Space desktop account is ready");
+    return true;
+  }
+
+  /**
+   * Restores a refused Local Space session once from the desktop ticket, then
+   * reloads the Local view. The guard keeps a rejected ticket from looping.
+   * @param {string} origin
+   */
+  async function recoverLocalSession(origin) {
+    if (unauthorizedRecoveryAttempts.has(origin) || explicitlySignedOut(origin)) return;
+    unauthorizedRecoveryAttempts.add(origin);
+    ctx.log("the Local Space session was refused; restoring it from the desktop ticket");
+    const restored = await exchangeDesktopSessionTicket(origin);
+    if (!restored) {
+      ctx.log("the Local Space session could not be restored from its ticket");
       return;
     }
-    let listening;
-    let setup;
-    let browser;
-    let settled = false;
-    let ready = false;
-    let stderrText = "";
-    let relayReset = false;
-    /** The exit status, once Node reports it; `close` carries the same pair. */
-    let exitStatus = null;
-    /** Clears the child's relay state once, without touching a replacement. */
-    const resetRelay = () => {
-      if (!isRelay || relayReset) return;
-      relayReset = true;
-      ctx.relayReporter?.reset();
-    };
-    const invocation = cliInvocation(binary, launch.args);
-    const child = spawn(invocation.command, invocation.args, {
-      env: { ...ctx.spaceEnv(), ...invocation.env, ...launch.env },
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    ctx.server = child;
-    ctx.markLocalServiceStarted();
-    if (isRelay) ctx.relayReporter?.connecting();
-
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      ready = true;
-      clearTimeout(timer);
-      resolve({ child, listening, setup, browser });
-    };
-    /** Rejects a start whose child is gone, leaving classification to the caller. */
-    const rejectStart = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (ctx.server === child) ctx.server = undefined;
-      resetRelay();
-      ctx.killTree(child);
-      ctx.updateSleepPrevention?.();
-      reject(error);
-    };
-    /**
-     * Rejects only once `close` proves stderr finished draining.
-     *
-     * Node may emit `exit` before the last stderr bytes are readable, so the
-     * complete diagnostic decides the class. Only a real port collision on a
-     * pinned Remote Access port gets the actionable settings dialog; a
-     * permission or unavailable-address failure stays a normal start failure.
-     */
-    const failWhenClosed = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (ctx.server === child) ctx.server = undefined;
-      resetRelay();
-      ctx.killTree(child);
-      const code = exitStatus?.code ?? error?.code;
-      if (remoteAccess.enabled && mode === "proxy" && portConflict(stderrText, code)) {
-        error.portConflict = true;
-        reportPortConflict(remoteAccess.port);
-      }
-      ctx.updateSleepPrevention?.();
-      reject(error);
-    };
-    const timer = setTimeout(
-      () => rejectStart(new Error("the Space did not start in time")),
-      ctx.START_TIMEOUT_MS,
-    );
-
-    readline.createInterface({ input: child.stdout }).on("line", (line) => {
-      process.stdout.write(`[space] ${redactSetupLine(line)}\n`);
-      // A replaced child can still drain stdout after exit; only the child the
-      // shell currently owns may move the startup or relay state.
-      if (ctx.server !== child) return;
-      const parsed = parseStartupLine(line);
-      if (!parsed) return;
-      // Only a relay child's own status line moves the relay state; another
-      // mode's output that happens to mention the phrase is ignored.
-      if (isRelay && parsed.relay) {
-        if (parsed.relay === "connected") {
-          ctx.relayReporter?.connected(parsed.relayOrigin);
-        } else if (parsed.relay === "disconnected") {
-          ctx.relayReporter?.disconnected();
-        } else if (parsed.relay === "auth_failed") {
-          ctx.relayReporter?.authFailed();
-        }
-        return;
-      }
-      if (parsed.listening) {
-        listening = parsed.listening;
-        setTimeout(finish, ctx.READY_GRACE_MS);
-      }
-      if (parsed.setup) setup = parsed.setup;
-      if (parsed.browser) browser = parsed.browser;
-    });
-    child.stderr.on("data", (chunk) => {
-      process.stderr.write(`[space] ${chunk}`);
-      ctx.desktopLog.scope("space").error(String(chunk).trimEnd());
-      stderrText = (stderrText + String(chunk)).slice(-STDERR_LIMIT);
-    });
-    child.once("error", (error) => rejectStart(error));
-    child.once("exit", (code, signal) => {
-      // Do not fail here: stderr may still be draining into the shell.
-      exitStatus = { code, signal };
-    });
-    child.once("close", (code, signal) => {
-      if (!settled) {
-        const status = exitStatus ?? { code, signal };
-        failWhenClosed(
-          new Error(`the Space exited before it was ready (${status.code ?? status.signal})`),
-        );
-        return;
-      }
-      const owned = ctx.server === child;
-      if (owned) ctx.server = undefined;
-      if (ctx.server === undefined) resetRelay();
-      // A child the shell did not stop took its address with it. Clearing the
-      // cache makes the next open (or Remote Access retry) start a process
-      // instead of returning a URL that no longer answers. A replacement child
-      // already owning `ctx.server` keeps its own address.
-      if (ready && ctx.spaceStopTask === null && ctx.server === undefined) {
-        forgetLocalSpaceAddress();
-        ctx.log(`the local Space exited unexpectedly (${code ?? signal})`);
-        ctx.installMenu?.();
-      }
-      ctx.updateSleepPrevention?.();
-    });
-  });
-}
-
-/** Tells the User why a pinned port failed and offers the settings that fix it. */
-function reportPortConflict(port) {
-  const copy = desktopMessages(ctx.effectiveLocale());
-  void ctx
-    .showMessageDialog({
-      type: "error",
-      buttons: [copy.portConflictDismiss, copy.portConflictOpenSettings],
-      defaultId: 1,
-      cancelId: 0,
-      noLink: true,
-      message: copy.portConflictMessage(port),
-      detail: copy.portConflictDetail,
-    })
-    .then((answer) => {
-      if (answer.response === 1) ctx.showRemoteAccessSettings();
-    })
-    .catch(() => {});
-}
-
-async function discoverOrigin(loopback) {
-  const response = await fetch(`${loopback}/`, { redirect: "manual" });
-  if (!response.ok && !(response.status >= 300 && response.status < 400)) {
-    throw new Error(`the Space did not answer at ${loopback} (${response.status})`);
-  }
-  const location = response.headers.get("location");
-  if (location) return new URL(location, loopback).origin;
-  return new URL(loopback).origin;
-}
-
-// ------------------------------------------------------------ desktop sign-in ---
-
-/** Every Set-Cookie value in one response, whether or not getSetCookie exists. */
-function responseSetCookies(response) {
-  const headers = response?.headers;
-  if (!headers) return [];
-  if (typeof headers.getSetCookie === "function") {
-    const list = headers.getSetCookie();
-    if (Array.isArray(list) && list.length > 0) return list;
-  }
-  if (Array.isArray(headers["set-cookie"])) return headers["set-cookie"];
-  const combined =
-    typeof headers.get === "function" ? headers.get("set-cookie") : (headers["set-cookie"] ?? null);
-  if (typeof combined !== "string" || combined === "") return [];
-  // A combined header separates cookies with a comma that starts the next
-  // `Name=value` pair; an Expires date's comma never does.
-  return combined.split(/,\s*(?=[^;,\s=]+=)/);
-}
-
-/**
- * Sends one Desktop sign-in request through the probe transport.
- *
- * Probe connects to loopback while preserving the `*.localhost` Host, so the
- * Desktop auth path works where Node's resolver cannot resolve that name.
- */
-async function desktopAuthRequest(origin, path, payload) {
-  if (typeof lib.sendSpaceRequest !== "function") {
-    throw new Error("the Space request transport is unavailable");
-  }
-  return lib.sendSpaceRequest(origin, {
-    method: "POST",
-    path,
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify(payload),
-    timeout: DESKTOP_AUTH_TIMEOUT_MS,
-  });
-}
-
-/** The Host Session cookie a desktop sign-in response sets, or null. */
-function hostSessionCookieFromResponse(response) {
-  for (const header of responseSetCookies(response)) {
-    const cookie = parseSessionCookie(header);
-    if (cookie !== null && selection.isHostCookie(cookie.name)) return cookie;
-  }
-  return null;
-}
-
-/**
- * Writes the Host Session cookie into the Local Space's Electron session.
- *
- * The cookie keeps its server-issued name, value, security attributes, and
- * lifetime; the shell always marks it HttpOnly and SameSite=Strict.
- */
-async function writeHostSessionCookie(origin, cookie) {
-  if (cookie === null || !selection.isHostCookie(cookie.name)) return false;
-  // A `__Host-` cookie is only valid over HTTPS; never downgrade it.
-  if (cookie.name.startsWith("__Host-") && cookie.secure !== true) return false;
-  const store = session?.defaultSession?.cookies;
-  if (!store || typeof store.set !== "function") return false;
-  /** @type {Record<string, any>} */
-  const details = {
-    url: origin,
-    name: cookie.name,
-    value: cookie.value,
-    path: "/",
-    httpOnly: true,
-    secure: cookie.secure === true,
-    sameSite: "strict",
-  };
-  if (Number.isFinite(cookie.maxAge) && cookie.maxAge > 0) {
-    details.expirationDate = Math.floor(Date.now() / 1000) + cookie.maxAge;
-  }
-  await store.set(details);
-  return true;
-}
-
-/** Whether this Local Space already holds a Host Session cookie. */
-async function hasHostSessionCookie(origin) {
-  const store = session?.defaultSession?.cookies;
-  if (!store || typeof store.get !== "function") return false;
-  const cookies = await store.get({ url: origin });
-  return (
-    Array.isArray(cookies) &&
-    cookies.some((cookie) => selection.isHostCookie(cookie.name) && Boolean(cookie.value))
-  );
-}
-
-/** Reads and validates the one-use desktop Session ticket for this origin. */
-function readDesktopSessionTicket(origin) {
-  const file =
-    typeof ctx.desktopSessionTicketFileFor === "function"
-      ? ctx.desktopSessionTicketFileFor(origin)
-      : null;
-  if (typeof file !== "string" || file === "") return null;
-  let body;
-  try {
-    body = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (error) {
-    if (error?.code === "ENOENT") {
-      ctx.log("the Local Space has no desktop session ticket");
-    } else {
-      ctx.log("the desktop session ticket could not be read:", error?.code || "I/O error");
-    }
-    return null;
-  }
-  if (!body || typeof body.ticket !== "string" || body.ticket === "") {
-    ctx.log("the desktop session ticket is unreadable");
-    return null;
-  }
-  let ticketOrigin = null;
-  try {
-    ticketOrigin = new URL(body.url).origin;
-  } catch {
-    ticketOrigin = null;
-  }
-  if (ticketOrigin !== origin) {
-    ctx.log("the desktop session ticket belongs to another origin");
-    return null;
-  }
-  return body.ticket;
-}
-
-/** Whether the User deliberately signed out of this origin during this child. */
-function explicitlySignedOut(origin) {
-  return explicitlySignedOutOrigins.has(origin);
-}
-
-/** Exchanges the one-use desktop Session ticket for a Host Session cookie. */
-function exchangeDesktopSessionTicket(origin) {
-  if (typeof origin !== "string" || origin === "" || explicitlySignedOut(origin)) {
-    return Promise.resolve(false);
-  }
-  const pending = pendingTicketExchanges.get(origin);
-  if (pending) return pending;
-  const task = exchangeDesktopSessionTicketOnce(origin).finally(() => {
-    if (pendingTicketExchanges.get(origin) === task) pendingTicketExchanges.delete(origin);
-  });
-  pendingTicketExchanges.set(origin, task);
-  return task;
-}
-
-/** One ticket exchange; callers share it through `exchangeDesktopSessionTicket`. */
-async function exchangeDesktopSessionTicketOnce(origin) {
-  const ticket = readDesktopSessionTicket(origin);
-  if (ticket === null) return false;
-  let response;
-  try {
-    response = await desktopAuthRequest(origin, "/api/host/session/desktop", { ticket });
-  } catch (error) {
-    ctx.log(
-      "the Local Space desktop session could not be restored:",
-      error?.name || "request failed",
-    );
-    return false;
-  }
-  if (response.status < 200 || response.status >= 300) {
-    ctx.log(`the Local Space refused the desktop session ticket (${response.status})`);
-    return false;
-  }
-  const cookie = hostSessionCookieFromResponse(response);
-  if (cookie === null) {
-    ctx.log("the Local Space desktop session returned no Host Session cookie");
-    return false;
-  }
-  try {
-    if (!(await writeHostSessionCookie(origin, cookie))) {
-      ctx.log("the Local Space desktop session returned no usable Host Session cookie");
-      return false;
-    }
-  } catch (error) {
-    ctx.log(
-      "the Local Space Host Session cookie could not be saved:",
-      error?.name || "cookie error",
-    );
-    return false;
-  }
-  return true;
-}
-
-/**
- * Ensures the running Local Space has a Host Session cookie.
- *
- * An existing cookie is reused. When it is missing, the one-use desktop
- * Session ticket is exchanged once. Returns whether a cookie is now present.
- */
-function ensureLocalSession(origin) {
-  if (typeof origin !== "string" || origin === "" || explicitlySignedOut(origin)) {
-    return Promise.resolve(false);
-  }
-  const pending = pendingSessionEnsures.get(origin);
-  if (pending) return pending;
-  const task = ensureLocalSessionOnce(origin).finally(() => {
-    if (pendingSessionEnsures.get(origin) === task) pendingSessionEnsures.delete(origin);
-  });
-  pendingSessionEnsures.set(origin, task);
-  return task;
-}
-
-/** Checks for the cookie and, only when it is missing, exchanges the ticket. */
-async function ensureLocalSessionOnce(origin) {
-  try {
-    if (await hasHostSessionCookie(origin)) return true;
-  } catch (error) {
-    ctx.log("the Local Space cookies could not be read:", error?.name || "cookie error");
-  }
-  return exchangeDesktopSessionTicket(origin);
-}
-
-/**
- * Creates the passwordless local owner from a fresh Space's Setup link.
- *
- * The Setup token stays in the request body; it never reaches a URL or a log
- * line. On success the Host Session cookie is written and the view can open
- * the app at `/`; on failure the caller keeps the normal Setup page.
- */
-async function setupLocalDesktopAccount(origin, setupUrl) {
-  const token = setupTokenFromUrl(setupUrl);
-  if (token === null) {
-    ctx.log("the Local Space Setup link carries no desktop setup token");
-    return false;
-  }
-  let userInfo = null;
-  try {
-    userInfo = os.userInfo();
-  } catch {
-    userInfo = null;
-  }
-  const identity = desktopOwnerIdentity(userInfo);
-  let response;
-  try {
-    response = await desktopAuthRequest(origin, "/api/host/setup/desktop", {
-      token,
-      username: identity.username,
-      display_name: identity.displayName,
-    });
-  } catch (error) {
-    ctx.log(
-      "the Local Space desktop account could not be set up:",
-      error?.name || "request failed",
-    );
-    return false;
-  }
-  if (response.status < 200 || response.status >= 300) {
-    ctx.log(`the Local Space refused the desktop account setup (${response.status})`);
-    return false;
-  }
-  const cookie = hostSessionCookieFromResponse(response);
-  if (cookie === null) {
-    ctx.log("the Local Space desktop account setup returned no Host Session cookie");
-    return false;
-  }
-  try {
-    if (!(await writeHostSessionCookie(origin, cookie))) {
-      ctx.log("the Local Space desktop account setup returned no usable Host Session cookie");
-      return false;
-    }
-  } catch (error) {
-    ctx.log(
-      "the Local Space Host Session cookie could not be saved:",
-      error?.name || "cookie error",
-    );
-    return false;
-  }
-  ctx.log("the Local Space desktop account is ready");
-  return true;
-}
-
-/**
- * Restores a refused Local Space session once from the desktop ticket, then
- * reloads the Local view. The guard keeps a rejected ticket from looping.
- */
-async function recoverLocalSession(origin) {
-  if (unauthorizedRecoveryAttempts.has(origin) || explicitlySignedOut(origin)) return;
-  unauthorizedRecoveryAttempts.add(origin);
-  ctx.log("the Local Space session was refused; restoring it from the desktop ticket");
-  const restored = await exchangeDesktopSessionTicket(origin);
-  if (!restored) {
-    ctx.log("the Local Space session could not be restored from its ticket");
-    return;
-  }
-  // A restart or reconnect may have replaced the Local origin while the
-  // ticket exchange ran; never reload a view for the old one.
-  if (origin !== ctx.localOrigin) return;
-  ensureLocalPagePreviews(origin);
-  const entry = ctx.spaces.get(selection.LOCAL_KEY);
-  const contents = entry?.view?.webContents;
-  if (!contents || contents.isDestroyed?.() || typeof contents.reload !== "function") return;
-  try {
-    await contents.reload();
-  } catch {}
-}
-
-/** The session-probe routes whose 401 may mean the Local Host Session expired. */
-const SESSION_PROBE_PATHS = new Set(["/api/me", "/api/host/me", "/api/space/bootstrap"]);
-
-/** The Local sign-in routes whose 2xx response may establish a Host Session. */
-const SIGN_IN_PATHS = new Set([
-  "/api/host/login",
-  "/api/host/login/totp",
-  "/api/host/setup",
-  "/api/host/passkeys/login/finish",
-]);
-
-/** The pathname of one request URL, or null when it cannot be parsed. */
-function requestPathname(url) {
-  try {
-    return new URL(String(url)).pathname;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Whether one response sets a live Host Session cookie.
- *
- * A sign-in that still needs a second factor answers 2xx without a Host
- * Session, so the response headers, not the route alone, prove the session
- * exists.
- */
-function responseSetsHostSession(responseHeaders) {
-  if (!responseHeaders || typeof responseHeaders !== "object") return false;
-  for (const [name, raw] of Object.entries(responseHeaders)) {
-    if (name.toLowerCase() !== "set-cookie") continue;
-    const values = Array.isArray(raw) ? raw : [raw];
-    for (const value of values) {
-      if (typeof value !== "string") continue;
-      for (const header of value.split(/,\s*(?=[^;,\s=]+=)/)) {
-        const cookie = parseSessionCookie(header);
-        if (cookie !== null && selection.isHostCookie(cookie.name)) return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * Watches Local Space responses for a sign-in, a refused session probe, or a
- * sign-out.
- *
- * Only a GET 401 on a session-probe route can restore the session. A 2xx
- * `POST /api/host/logout` marks the origin as explicitly signed out so later
- * 401s never silently sign the User back in. A 2xx sign-in that establishes
- * the Host Session starts Page previews when the cold start left them off.
- */
-function observeLocalSessionResponse(details) {
-  const status = details?.statusCode;
-  const origin = selection.originKey(details?.url);
-  if (origin === null || origin !== ctx.localOrigin) return;
-  const pathname = requestPathname(details?.url);
-  if (pathname === null) return;
-  const method = String(details?.method ?? "").toUpperCase();
-  if (
-    method === "POST" &&
-    pathname === "/api/host/logout" &&
-    typeof status === "number" &&
-    status >= 200 &&
-    status < 300
-  ) {
-    explicitlySignedOutOrigins.add(origin);
-    return;
-  }
-  if (
-    method === "POST" &&
-    typeof status === "number" &&
-    status >= 200 &&
-    status < 300 &&
-    SIGN_IN_PATHS.has(pathname) &&
-    responseSetsHostSession(details?.responseHeaders)
-  ) {
+    // A restart or reconnect may have replaced the Local origin while the
+    // ticket exchange ran; never reload a view for the old one.
+    if (origin !== ctx.localOrigin) return;
     ensureLocalPagePreviews(origin);
-    return;
+    const entry = ctx.spaces.get(selection.LOCAL_KEY);
+    const contents = entry?.view?.webContents;
+    if (!contents || contents.isDestroyed?.() || typeof contents.reload !== "function") return;
+    try {
+      await contents.reload();
+    } catch {}
   }
-  if (status !== 401 || method !== "GET") return;
-  if (!SESSION_PROBE_PATHS.has(pathname)) return;
-  if (explicitlySignedOut(origin)) return;
-  void recoverLocalSession(origin);
-}
 
-/**
- * Watches Local Space responses for sign-ins, sign-outs, and refused sessions.
- *
- * Registered on the first Local Space start rather than at module load, when
- * Electron's default session does not exist yet.
- */
-function installLocalSessionRecovery() {
-  if (sessionRecoveryInstalled) return;
-  const webRequest = session?.defaultSession?.webRequest;
-  if (typeof webRequest?.onHeadersReceived !== "function") return;
-  sessionRecoveryInstalled = true;
-  webRequest.onHeadersReceived((details, callback) => {
-    if (details?.responseHeaders) callback({ responseHeaders: details.responseHeaders });
-    else callback({});
-    observeLocalSessionResponse(details);
-  });
-}
+  /** The session-probe routes whose 401 may mean the Local Host Session expired. */
+  const SESSION_PROBE_PATHS = new Set(["/api/me", "/api/host/me", "/api/space/bootstrap"]);
 
-function killTree(child, signal = "SIGTERM") {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  if (process.platform === "win32" && child.pid) {
-    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    return;
-  }
-  child.kill(signal);
-}
-
-function waitForChildClose(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  return new Promise((resolve) => child.once("close", resolve));
-}
-
-async function closeSpace(child) {
-  const closed = ctx.waitForChildClose(child);
-  ctx.killTree(child);
-  let timer;
-  const stopped = await Promise.race([
-    closed.then(() => true),
-    new Promise((resolve) => {
-      timer = setTimeout(() => resolve(false), ctx.SPACE_STOP_TIMEOUT_MS);
-    }),
+  /** The Local sign-in routes whose 2xx response may establish a Host Session. */
+  const SIGN_IN_PATHS = new Set([
+    "/api/host/login",
+    "/api/host/login/totp",
+    "/api/host/setup",
+    "/api/host/passkeys/login/finish",
   ]);
-  clearTimeout(timer);
-  if (stopped) return;
-  ctx.log("the local Space did not stop in time; killing it");
-  ctx.killTree(child, "SIGKILL");
-  await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1_000))]);
-}
 
-function stopSpace() {
-  stopPagePreviews();
-  // A stale origin stays readable after the child is gone; remember the stop
-  // so a late sign-in or ticket response can never restart preview polling.
-  localSpaceStopped = true;
-  if (ctx.spaceStopTask !== null) return ctx.spaceStopTask;
-  const child = ctx.server;
-  if (!child || child.exitCode !== null || child.signalCode !== null) {
-    ctx.server = undefined;
-    ctx.relayReporter?.reset();
-    // A user stop (or quit) is not a failed restart waiting to retry.
-    ctx.localSpaceNeedsStart = false;
-    ctx.updateSleepPrevention?.();
-    return Promise.resolve();
+  /** The pathname of one request URL, or null when it cannot be parsed.
+   * @param {unknown} url
+   */
+  function requestPathname(url) {
+    try {
+      return new URL(String(url)).pathname;
+    } catch {
+      return null;
+    }
   }
-  const task = ctx.closeSpace(child).finally(() => {
-    if (ctx.server === child) ctx.server = undefined;
-    // A reset before `ctx.server` is gone would report a running Space with no
-    // relay state, which the launcher renders as a pending pause.
-    if (ctx.server === undefined) ctx.relayReporter?.reset();
-    if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
-    ctx.localSpaceNeedsStart = false;
-    ctx.updateSleepPrevention?.();
-  });
-  ctx.spaceStopTask = task;
-  return task;
-}
 
-/**
- * Shares the one Local Space start in flight.
- *
- * Two callers that both find no address (a menu open and a Remote Access
- * restart, say) must not each spawn a child: the second waits on the first's
- * promise, and only that promise writes `ctx.server` and the cached origin.
- */
-async function ensureLocalSpace({ fromRestart = false } = {}) {
-  if (ctx.quitting) throw new Error("Neha is quitting");
-  if (ctx.localRecoveryTask !== null) await ctx.localRecoveryTask;
-  // A restart replaces the address; an open that arrives while it is between
-  // stop and start must wait for the new origin instead of resuming the old one.
-  if (restartTask !== null && !fromRestart) {
-    await restartTask;
+  /**
+   * Whether one response sets a live Host Session cookie.
+   *
+   * A sign-in that still needs a second factor answers 2xx without a Host
+   * Session, so the response headers, not the route alone, prove the session
+   * exists.
+   * @param {unknown} responseHeaders
+   */
+  function responseSetsHostSession(responseHeaders) {
+    if (!responseHeaders || typeof responseHeaders !== "object") return false;
+    for (const [name, raw] of Object.entries(
+      /** @type {Record<string, unknown>} */ (responseHeaders),
+    )) {
+      if (name.toLowerCase() !== "set-cookie") continue;
+      const values = Array.isArray(raw) ? raw : [raw];
+      for (const value of values) {
+        if (typeof value !== "string") continue;
+        for (const header of value.split(/,\s*(?=[^;,\s=]+=)/)) {
+          const cookie = parseSessionCookie(header);
+          if (cookie !== null && selection.isHostCookie(cookie.name)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Watches Local Space responses for a sign-in, a refused session probe, or a
+   * sign-out.
+   *
+   * Only a GET 401 on a session-probe route can restore the session. A 2xx
+   * `POST /api/host/logout` marks the origin as explicitly signed out so later
+   * 401s never silently sign the User back in. A 2xx sign-in that establishes
+   * the Host Session starts Page previews when the cold start left them off.
+   * @param {{ statusCode?: unknown, url?: unknown, method?: unknown, responseHeaders?: unknown } | null | undefined} details
+   */
+  function observeLocalSessionResponse(details) {
+    const status = details?.statusCode;
+    const origin = selection.originKey(details?.url);
+    if (origin === null || origin !== ctx.localOrigin) return;
+    const pathname = requestPathname(details?.url);
+    if (pathname === null) return;
+    const method = String(details?.method ?? "").toUpperCase();
+    if (
+      method === "POST" &&
+      pathname === "/api/host/logout" &&
+      typeof status === "number" &&
+      status >= 200 &&
+      status < 300
+    ) {
+      explicitlySignedOutOrigins.add(origin);
+      return;
+    }
+    if (
+      method === "POST" &&
+      typeof status === "number" &&
+      status >= 200 &&
+      status < 300 &&
+      SIGN_IN_PATHS.has(pathname) &&
+      responseSetsHostSession(details?.responseHeaders)
+    ) {
+      ensureLocalPagePreviews(origin);
+      return;
+    }
+    if (status !== 401 || method !== "GET") return;
+    if (!SESSION_PROBE_PATHS.has(pathname)) return;
+    if (explicitlySignedOut(origin)) return;
+    void recoverLocalSession(origin);
+  }
+
+  /**
+   * Watches Local Space responses for sign-ins, sign-outs, and refused sessions.
+   *
+   * Registered on the first Local Space start rather than at module load, when
+   * Electron's default session does not exist yet.
+   */
+  function installLocalSessionRecovery() {
+    if (sessionRecoveryInstalled) return;
+    const webRequest = session?.defaultSession?.webRequest;
+    if (typeof webRequest?.onHeadersReceived !== "function") return;
+    sessionRecoveryInstalled = true;
+    webRequest.onHeadersReceived(
+      (
+        /** @type {{ responseHeaders?: unknown } | null | undefined} */ details,
+        /** @type {(response: { responseHeaders?: unknown }) => void} */ callback,
+      ) => {
+        if (details?.responseHeaders) callback({ responseHeaders: details.responseHeaders });
+        else callback({});
+        observeLocalSessionResponse(details);
+      },
+    );
+  }
+
+  /**
+   * @param {SpaceChild | null | undefined} child
+   * @param {string} [signal]
+   */
+  function killTree(child, signal = "SIGTERM") {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    if (process.platform === "win32" && child.pid) {
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      return;
+    }
+    child.kill(signal);
+  }
+
+  /**
+   * @param {SpaceChild | null | undefined} child
+   */
+  function waitForChildClose(child) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => child.once("close", resolve));
+  }
+
+  /**
+   * @param {SpaceChild | null | undefined} child
+   */
+  async function closeSpace(child) {
+    const closed = ctx.waitForChildClose(child);
+    ctx.killTree(child);
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const stopped = await Promise.race([
+      closed.then(() => true),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(false), ctx.SPACE_STOP_TIMEOUT_MS);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (stopped) return;
+    ctx.log("the local Space did not stop in time; killing it");
+    ctx.killTree(child, "SIGKILL");
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1_000))]);
+  }
+
+  function stopSpace() {
+    stopPagePreviews();
+    // A stale origin stays readable after the child is gone; remember the stop
+    // so a late sign-in or ticket response can never restart preview polling.
+    localSpaceStopped = true;
+    if (ctx.spaceStopTask !== null) return ctx.spaceStopTask;
+    const child = ctx.server;
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      ctx.server = undefined;
+      ctx.relayReporter?.reset();
+      // A user stop (or quit) is not a failed restart waiting to retry.
+      ctx.localSpaceNeedsStart = false;
+      ctx.updateSleepPrevention?.();
+      return Promise.resolve();
+    }
+    const task = ctx.closeSpace(child).finally(() => {
+      if (ctx.server === child) ctx.server = undefined;
+      // A reset before `ctx.server` is gone would report a running Space with no
+      // relay state, which the launcher renders as a pending pause.
+      if (ctx.server === undefined) ctx.relayReporter?.reset();
+      if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
+      ctx.localSpaceNeedsStart = false;
+      ctx.updateSleepPrevention?.();
+    });
+    ctx.spaceStopTask = task;
+    return task;
+  }
+
+  /**
+   * Shares the one Local Space start in flight.
+   *
+   * Two callers that both find no address (a menu open and a Remote Access
+   * restart, say) must not each spawn a child: the second waits on the first's
+   * promise, and only that promise writes `ctx.server` and the cached origin.
+   */
+  async function ensureLocalSpace({ fromRestart = false } = {}) {
+    if (ctx.quitting) throw new Error("Neha is quitting");
+    if (ctx.localRecoveryTask !== null) await ctx.localRecoveryTask;
+    // A restart replaces the address; an open that arrives while it is between
+    // stop and start must wait for the new origin instead of resuming the old one.
+    if (restartTask !== null && !fromRestart) {
+      await restartTask;
+      if (ctx.localUrl) {
+        await ensureLocalSession(ctx.localOrigin);
+        ctx.resumeLocalComputer();
+        return ctx.localUrl;
+      }
+      if (startTask !== null) return startTask;
+    }
     if (ctx.localUrl) {
+      // A page opened after the cookie was cleared (or a fresh app profile)
+      // restores the Host Session from the one-use ticket before it loads.
       await ensureLocalSession(ctx.localOrigin);
+      // A Local Space that is already running still owns this computer: a
+      // daemon that dropped while another Space was shown must come back.
       ctx.resumeLocalComputer();
       return ctx.localUrl;
     }
     if (startTask !== null) return startTask;
+    const start = startLocalSpaceOnce();
+    const guarded = start.finally(() => {
+      if (startTask === guarded) startTask = null;
+    });
+    startTask = guarded;
+    return guarded;
   }
-  if (ctx.localUrl) {
-    // A page opened after the cookie was cleared (or a fresh app profile)
-    // restores the Host Session from the one-use ticket before it loads.
-    await ensureLocalSession(ctx.localOrigin);
-    // A Local Space that is already running still owns this computer: a
-    // daemon that dropped while another Space was shown must come back.
+
+  /** Stops the child a half-finished start left up, then reports the quit.
+   * @param {{ child?: SpaceChild | null } | null | undefined} started
+   */
+  async function abortStart(started) {
+    stopPagePreviews();
+    if (started?.child) {
+      if (ctx.server === started.child) ctx.server = undefined;
+      await closeSpace(started.child);
+    }
+    throw new Error("Neha is quitting");
+  }
+
+  /** Starts the bundled Local Space once and remembers the page it serves. */
+  async function startLocalSpaceOnce() {
+    if (ctx.quitting) throw new Error("Neha is quitting");
+    localSpaceStopped = false;
+    ctx.log("starting the local Space");
+    const started = await ctx.startSpace();
+    if (ctx.quitting) await abortStart(started);
+    ctx.log(`the Space is ready at ${started.listening}`);
+    const origin = await ctx.discoverOrigin(started.listening);
+    if (ctx.quitting) await abortStart(started);
+    ctx.log(`the browser origin is ${origin}`);
+    ctx.localOrigin = origin;
+    ctx.localListening = started.listening;
+    // A fresh child prints a one-time Setup link: the desktop exchanges its
+    // token for the passwordless local owner and a Host Session so the view
+    // opens the app instead of Setup. An already initialized Space restores a
+    // missing Host Session from the one-use desktop ticket. A failure leaves
+    // the normal page (Setup or the signed-out page) for the User.
+    unauthorizedRecoveryAttempts.clear();
+    explicitlySignedOutOrigins.clear();
+    installLocalSessionRecovery();
+    let localUrl;
+    let sessionReady;
+    if (started.setup) {
+      const ready = await setupLocalDesktopAccount(origin, started.setup);
+      if (ctx.quitting) await abortStart(started);
+      sessionReady = ready;
+      localUrl = ready ? `${origin}/` : startupUrl(started, origin);
+    } else {
+      sessionReady = await ensureLocalSession(origin);
+      if (ctx.quitting) await abortStart(started);
+      localUrl = `${origin}/`;
+    }
+    // A child that exited while the session exchange ran took its origin with
+    // it; never point the shell at an address that no longer answers.
+    if (ctx.localOrigin !== origin) {
+      throw new Error("the Space closed before its session was ready");
+    }
+    ctx.localUrl = localUrl;
+    // Page previews authenticate with the Host Session; start polling only once
+    // the setup or ticket exchange has established it.
+    if (sessionReady) startLocalPagePreviews(origin);
+    // A start on a new port must replace a view whose guard still names the old
+    // one; this also reconciles the entry after a failed rebind is retried.
+    reconcileLocalSpaceEntry();
     ctx.resumeLocalComputer();
+    ctx.markLocalServiceStarted();
+    ctx.localSpaceNeedsStart = false;
+    ctx.updateSleepPrevention?.();
     return ctx.localUrl;
   }
-  if (startTask !== null) return startTask;
-  const start = startLocalSpaceOnce();
-  const guarded = start.finally(() => {
-    if (startTask === guarded) startTask = null;
-  });
-  startTask = guarded;
-  return guarded;
-}
 
-/** Stops the child a half-finished start left up, then reports the quit. */
-async function abortStart(started) {
-  stopPagePreviews();
-  if (started?.child) {
-    if (ctx.server === started.child) ctx.server = undefined;
-    await closeSpace(started.child);
+  /**
+   * Applies changed Remote Access settings to a running Local Space, one at a
+   * time.
+   *
+   * The port and the injected environment are fixed when the child starts, so a
+   * saved change means one stop and one start, in that order. Nothing is
+   * restarted when the Space is stopped: the next ordinary start reads the
+   * saved settings. The Local Space page reloads at the address the new start
+   * prints, and the Local Computer consent resumes through `ensureLocalSpace`.
+   */
+  function restartLocalSpace() {
+    // A save and the menu's Turn off may overlap; each queued restart runs
+    // after the previous one finishes, so only one child is ever started at a
+    // time and the last one is the child the shell owns.
+    const task = (restartTask ?? Promise.resolve()).then(
+      runRestartLocalSpace,
+      runRestartLocalSpace,
+    );
+    restartTask = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    pendingRestart = task;
+    void task
+      .finally(() => {
+        if (pendingRestart === task) pendingRestart = null;
+      })
+      .catch(() => {});
+    return task;
   }
-  throw new Error("Neha is quitting");
-}
 
-/** Starts the bundled Local Space once and remembers the page it serves. */
-async function startLocalSpaceOnce() {
-  if (ctx.quitting) throw new Error("Neha is quitting");
-  localSpaceStopped = false;
-  ctx.log("starting the local Space");
-  const started = await ctx.startSpace();
-  if (ctx.quitting) await abortStart(started);
-  ctx.log(`the Space is ready at ${started.listening}`);
-  const origin = await ctx.discoverOrigin(started.listening);
-  if (ctx.quitting) await abortStart(started);
-  ctx.log(`the browser origin is ${origin}`);
-  ctx.localOrigin = origin;
-  ctx.localListening = started.listening;
-  // A fresh child prints a one-time Setup link: the desktop exchanges its
-  // token for the passwordless local owner and a Host Session so the view
-  // opens the app instead of Setup. An already initialized Space restores a
-  // missing Host Session from the one-use desktop ticket. A failure leaves
-  // the normal page (Setup or the signed-out page) for the User.
-  unauthorizedRecoveryAttempts.clear();
-  explicitlySignedOutOrigins.clear();
-  installLocalSessionRecovery();
-  let localUrl;
-  let sessionReady;
-  if (started.setup) {
-    const ready = await setupLocalDesktopAccount(origin, started.setup);
-    if (ctx.quitting) await abortStart(started);
-    sessionReady = ready;
-    localUrl = ready ? `${origin}/` : startupUrl(started, origin);
-  } else {
-    sessionReady = await ensureLocalSession(origin);
-    if (ctx.quitting) await abortStart(started);
-    localUrl = `${origin}/`;
-  }
-  // A child that exited while the session exchange ran took its origin with
-  // it; never point the shell at an address that no longer answers.
-  if (ctx.localOrigin !== origin) {
-    throw new Error("the Space closed before its session was ready");
-  }
-  ctx.localUrl = localUrl;
-  // Page previews authenticate with the Host Session; start polling only once
-  // the setup or ticket exchange has established it.
-  if (sessionReady) startLocalPagePreviews(origin);
-  // A start on a new port must replace a view whose guard still names the old
-  // one; this also reconciles the entry after a failed rebind is retried.
-  reconcileLocalSpaceEntry();
-  ctx.resumeLocalComputer();
-  ctx.markLocalServiceStarted();
-  ctx.localSpaceNeedsStart = false;
-  ctx.updateSleepPrevention?.();
-  return ctx.localUrl;
-}
-
-/**
- * Applies changed Remote Access settings to a running Local Space, one at a
- * time.
- *
- * The port and the injected environment are fixed when the child starts, so a
- * saved change means one stop and one start, in that order. Nothing is
- * restarted when the Space is stopped: the next ordinary start reads the
- * saved settings. The Local Space page reloads at the address the new start
- * prints, and the Local Computer consent resumes through `ensureLocalSpace`.
- */
-function restartLocalSpace() {
-  // A save and the menu's Turn off may overlap; each queued restart runs
-  // after the previous one finishes, so only one child is ever started at a
-  // time and the last one is the child the shell owns.
-  const task = (restartTask ?? Promise.resolve()).then(runRestartLocalSpace, runRestartLocalSpace);
-  restartTask = task.then(() => undefined, () => undefined);
-  pendingRestart = task;
-  void task
-    .finally(() => {
-      if (pendingRestart === task) pendingRestart = null;
-    })
-    .catch(() => {});
-  return task;
-}
-
-async function runRestartLocalSpace() {
-  // Never stop a child another caller is still starting: wait for that
-  // caller's start to finish (or fail) first, then take ownership.
-  if (startTask !== null) await startTask.catch(() => {});
-  // Quitting or updating wins over a settings change: cleanup stops what is
-  // running instead of this restart replacing it.
-  if (ctx.quitting) return false;
-  if (!ctx.server) {
-    ctx.updateSleepPrevention?.();
-    return false;
-  }
-  ctx.log("restarting the local Space to apply Remote Access settings");
-  // The Local Computer daemon talks to the Space this restart ends. Its
-  // watcher would otherwise hold a cookie for an origin that no longer runs.
-  const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
-  if (controller) await ctx.stopController(controller);
-  if (ctx.quitting) return false;
-  await ctx.stopSpace();
-  if (ctx.quitting) return false;
-  forgetLocalSpaceAddress();
-  try {
-    // The start reconciles the saved entry and its view with the origin it
-    // printed, so a retry on a new port never keeps the address it lost.
-    await ctx.ensureLocalSpace({ fromRestart: true });
-  } catch (error) {
-    // During quit/update cleanup already has (or is about to have) the
-    // child; remembering a retry would only resurrect it later.
-    if (ctx.quitting) throw error;
-    // The Space is stopped because a restart failed; the next save of any
-    // Remote Access state (a new port, or Off) must start it again.
-    ctx.localSpaceNeedsStart = true;
+  async function runRestartLocalSpace() {
+    // Never stop a child another caller is still starting: wait for that
+    // caller's start to finish (or fail) first, then take ownership.
+    if (startTask !== null) await startTask.catch(() => {});
+    // Quitting or updating wins over a settings change: cleanup stops what is
+    // running instead of this restart replacing it.
+    if (ctx.quitting) return false;
+    if (!ctx.server) {
+      ctx.updateSleepPrevention?.();
+      return false;
+    }
+    ctx.log("restarting the local Space to apply Remote Access settings");
+    // The Local Computer daemon talks to the Space this restart ends. Its
+    // watcher would otherwise hold a cookie for an origin that no longer runs.
+    const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
+    if (controller) await ctx.stopController(controller);
+    if (ctx.quitting) return false;
+    await ctx.stopSpace();
+    if (ctx.quitting) return false;
     forgetLocalSpaceAddress();
+    try {
+      // The start reconciles the saved entry and its view with the origin it
+      // printed, so a retry on a new port never keeps the address it lost.
+      await ctx.ensureLocalSpace({ fromRestart: true });
+    } catch (error) {
+      // During quit/update cleanup already has (or is about to have) the
+      // child; remembering a retry would only resurrect it later.
+      if (ctx.quitting) throw error;
+      // The Space is stopped because a restart failed; the next save of any
+      // Remote Access state (a new port, or Off) must start it again.
+      ctx.localSpaceNeedsStart = true;
+      forgetLocalSpaceAddress();
+      if (ctx.activeKey === selection.LOCAL_KEY) {
+        ctx.activeKey = null;
+        await ctx.showLauncher();
+      }
+      throw error;
+    }
+    if (ctx.quitting) return false;
+    if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
+      // The replacement view loads its first page at the reconciled origin.
+      await ctx.showSpace(selection.LOCAL_KEY, null, false, { fromRestart: true });
+    }
+    ctx.installMenu();
+    ctx.applyWindowTitle?.();
+    ctx.updateSleepPrevention?.();
+    return true;
+  }
+
+  /** A stopped Local Space must be started again after an aborted install. */
+  function recoverLocalSpaceAfterAbortedInstall() {
+    const pendingCleanup = ctx.cleanupTask;
+    ctx.invalidateCleanup();
+    void ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
+    stopPagePreviews();
+    ctx.localUrl = null;
+    ctx.localOrigin = null;
+    ctx.localListening = null;
+    // An aborted update leaves the Local Space stopped on purpose; a Remote
+    // Access save must not treat that as a failed restart waiting to retry.
+    ctx.localSpaceNeedsStart = false;
+    const entry = ctx.spaces.get(selection.LOCAL_KEY);
+    if (entry) {
+      ctx.spaces.delete(selection.LOCAL_KEY);
+      entry.view.webContents.close();
+    }
     if (ctx.activeKey === selection.LOCAL_KEY) {
       ctx.activeKey = null;
-      await ctx.showLauncher();
+      if (ctx.mainWindow) ctx.showLauncher();
+      else ctx.installMenu();
     }
-    throw error;
-  }
-  if (ctx.quitting) return false;
-  if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
-    // The replacement view loads its first page at the reconciled origin.
-    await ctx.showSpace(selection.LOCAL_KEY, null, false, { fromRestart: true });
-  }
-  ctx.installMenu();
-  ctx.applyWindowTitle?.();
-  ctx.updateSleepPrevention?.();
-  return true;
-}
-
-/** A stopped Local Space must be started again after an aborted install. */
-function recoverLocalSpaceAfterAbortedInstall() {
-  const pendingCleanup = ctx.cleanupTask;
-  ctx.invalidateCleanup();
-  void ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
-  stopPagePreviews();
-  ctx.localUrl = null;
-  ctx.localOrigin = null;
-  ctx.localListening = null;
-  // An aborted update leaves the Local Space stopped on purpose; a Remote
-  // Access save must not treat that as a failed restart waiting to retry.
-  ctx.localSpaceNeedsStart = false;
-  const entry = ctx.spaces.get(selection.LOCAL_KEY);
-  if (entry) {
-    ctx.spaces.delete(selection.LOCAL_KEY);
-    entry.view.webContents.close();
-  }
-  if (ctx.activeKey === selection.LOCAL_KEY) {
-    ctx.activeKey = null;
-    if (ctx.mainWindow) ctx.showLauncher();
-    else ctx.installMenu();
-  }
-  if (ctx.localRecoveryTask === null && pendingCleanup !== null) {
-    const recovery = pendingCleanup.then(() => {}, () => {}).finally(() => {
-      if (ctx.localRecoveryTask === recovery) ctx.localRecoveryTask = null;
+    if (ctx.localRecoveryTask === null && pendingCleanup !== null) {
+      const recovery = pendingCleanup
+        .then(
+          () => {},
+          () => {},
+        )
+        .finally(() => {
+          if (ctx.localRecoveryTask === recovery) ctx.localRecoveryTask = null;
+          ctx.resumeComputerControllers();
+        });
+      ctx.localRecoveryTask = recovery;
+    } else {
       ctx.resumeComputerControllers();
-    });
-    ctx.localRecoveryTask = recovery;
-  } else {
-    ctx.resumeComputerControllers();
+    }
   }
-}
 
-/**
- * Opens the Local Space.
- *
- * This machine is the Local Space's execution environment, not an optional
- * device: opening the Space always starts its Local Computer. The old saved
- * preference is written true once so older shells read a consistent model, but
- * nothing gates the daemon on it any more.
- */
-async function openLocalSpace() {
-  const fresh = ctx.localUrl === null;
-  if (fresh) {
-    // The start below resumes this computer only after the old daemon is
-    // gone; resuming while its close is still in flight would no-op.
-    await ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
-    ctx.writeModel(selection.withLocal(ctx.model, { localComputer: true }));
+  /**
+   * Opens the Local Space.
+   *
+   * This machine is the Local Space's execution environment, not an optional
+   * device: opening the Space always starts its Local Computer. The old saved
+   * preference is written true once so older shells read a consistent model, but
+   * nothing gates the daemon on it any more.
+   */
+  async function openLocalSpace() {
+    const fresh = ctx.localUrl === null;
+    if (fresh) {
+      // The start below resumes this computer only after the old daemon is
+      // gone; resuming while its close is still in flight would no-op.
+      await ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
+      ctx.writeModel(selection.withLocal(ctx.model, { localComputer: true }));
+    }
+    await ctx.showSpace(selection.LOCAL_KEY);
+    ctx.log(`opened the local Space at ${ctx.localOrigin}`);
   }
-  await ctx.showSpace(selection.LOCAL_KEY);
-  ctx.log(`opened the local Space at ${ctx.localOrigin}`);
+
+  return {
+    closeSpace,
+    computerEnv,
+    discoverOrigin,
+    ensureLocalSession,
+    ensureLocalSpace,
+    exchangeDesktopSessionTicket,
+    killTree,
+    localSpaceTransitionsPending,
+    openLocalSpace,
+    recoverLocalSpaceAfterAbortedInstall,
+    restartLocalSpace,
+    spaceEnv,
+    startSpace,
+    stopSpace,
+    waitForChildClose,
+    waitForLocalSpaceTransitions,
+  };
 }
-
-
-  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSession, ensureLocalSpace, exchangeDesktopSessionTicket, killTree, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
-};
 
 // The launch rules stay callable without an Electron shell: the tests exercise
 // the exact arguments and environment a pinned Remote Access start uses.
-module.exports = Object.assign(module.exports, {
+module.exports = Object.assign(createLocalSpace, {
   desktopOwnerIdentity,
   parseSessionCookie,
   portConflict,

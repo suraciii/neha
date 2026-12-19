@@ -73,7 +73,7 @@ function exposeMain(context) {
     });
   }
   for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(scope))) {
-    if (Object.prototype.hasOwnProperty.call(context, name)) continue;
+    if (Object.hasOwn(context, name)) continue;
     Object.defineProperty(context, name, { configurable: true, enumerable: true, ...descriptor });
   }
 }
@@ -257,6 +257,7 @@ function loadMain(t, options = {}) {
       once: () => {},
       removeListener: () => {},
       whenReady: () => ({
+        // biome-ignore lint/suspicious/noThenProperty: test fake mirrors Electron's thenable whenReady.
         then: (callback) => {
           options.onReady?.(callback);
           return { catch: () => {} };
@@ -266,7 +267,11 @@ function loadMain(t, options = {}) {
       setPath: () => {},
       quit: () => {
         let prevented = false;
-        handlers.get("before-quit")?.({ preventDefault: () => { prevented = true; } });
+        handlers.get("before-quit")?.({
+          preventDefault: () => {
+            prevented = true;
+          },
+        });
         if (!prevented) quitCalls += 1;
       },
       exit: () => {},
@@ -309,7 +314,9 @@ function loadMain(t, options = {}) {
     ipcMain: { handle: (name, handler) => ipc.set(name, handler) },
     Menu: {
       buildFromTemplate: (value) => value,
-      setApplicationMenu: (value) => { menu = value; },
+      setApplicationMenu: (value) => {
+        menu = value;
+      },
     },
     net: { fetch: async () => new Response("Not found", { status: 404 }) },
     powerSaveBlocker: options.powerSaveBlocker,
@@ -514,7 +521,9 @@ function fakeComputerChild({ pid, exitCode = null, spawn = true } = {}) {
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
-  child.kill = () => { child.killed = true; };
+  child.kill = () => {
+    child.killed = true;
+  };
   // A real child emits `spawn` after a successful launch; the shell waits for
   // that event before it calls a pairing transaction connected.
   if (spawn) setImmediate(() => child.emit("spawn"));

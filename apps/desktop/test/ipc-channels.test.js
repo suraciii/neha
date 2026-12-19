@@ -53,5 +53,10 @@ test("the main process registers and sends only declared channels", () => {
     }
   }
   assert.deepEqual([...used], [], "main-process code names channels through CHANNELS");
-  assert.ok([...declared].every((channel) => CHANNELS[Object.keys(CHANNELS).find((key) => CHANNELS[key] === channel)] === channel));
+  assert.ok(
+    [...declared].every(
+      (channel) =>
+        CHANNELS[Object.keys(CHANNELS).find((key) => CHANNELS[key] === channel)] === channel,
+    ),
+  );
 });

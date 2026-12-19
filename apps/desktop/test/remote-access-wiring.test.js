@@ -110,10 +110,7 @@ test("the menu labels Remote Access from the saved settings", (t) => {
     ],
   );
 
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED));
   assert.deepEqual(
     remoteAccessMenu(main).submenu.map((item) => [item.label ?? item.type, item.enabled]),
     [
@@ -138,9 +135,7 @@ test("the menu's Turn off Remote Access persists, restarts, and updates the menu
   const result = await vm.runInContext("turnOffRemoteAccess()", main.context);
   assert.equal(JSON.parse(JSON.stringify(result)).ok, true);
   assert.equal(restarts, 1);
-  const body = JSON.parse(
-    fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
-  );
+  const body = JSON.parse(fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"));
   assert.equal(body.remoteAccess.enabled, false);
   assert.equal(body.remoteAccess.externalOrigin, ENABLED.externalOrigin);
   assert.equal(remoteAccessMenu(main).submenu[0].label, "Remote Access: Off");
@@ -223,7 +218,10 @@ test("sleep prevention follows the three Remote Access rules and releases on qui
   assert.deepEqual(calls, [["start", "prevent-app-suspension"]]);
 
   vm.runInContext("server = undefined; updateSleepPrevention();", main.context);
-  assert.deepEqual(calls, [["start", "prevent-app-suspension"], ["stop", 3]]);
+  assert.deepEqual(calls, [
+    ["start", "prevent-app-suspension"],
+    ["stop", 3],
+  ]);
 
   // Quitting releases even if a Space start is still recorded as running.
   vm.runInContext("server = {}; updateSleepPrevention();", main.context);
@@ -288,9 +286,7 @@ test("a failed apply keeps the settings and reports a warning with a stopped vie
   assert.equal(result.view.enabled, true);
   assert.equal(result.view.running, false);
   assert.match(result.warning, /could not listen/);
-  const body = JSON.parse(
-    fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
-  );
+  const body = JSON.parse(fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"));
   assert.equal(body.remoteAccess.enabled, true, "the settings are still saved");
 
   // The action-taken port class names the port in the warning the page shows.
@@ -412,7 +408,10 @@ test("a menu disable queued behind a save leaves one owned child and a consisten
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(
     JSON.parse(JSON.stringify(events)),
-    [["stop", 0], ["start", 1]],
+    [
+      ["stop", 0],
+      ["start", 1],
+    ],
     "the queued disable waits for the save",
   );
 
@@ -427,9 +426,7 @@ test("a menu disable queued behind a save leaves one owned child and a consisten
     ["start", 2],
   ]);
   assert.equal(vm.runInContext("server.id", main.context), 2, "exactly the last child is owned");
-  const model = JSON.parse(
-    fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
-  );
+  const model = JSON.parse(fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"));
   assert.equal(model.remoteAccess.enabled, false);
   const view = JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
   assert.equal(view.enabled, false);
@@ -496,7 +493,10 @@ test("the Windows status item uses the development .ico and mirrors Remote Acces
   };
   try {
     setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED));
-    vm.runInContext("showMainWindow = () => __shown(); installTray(); installMenu();", main.context);
+    vm.runInContext(
+      "showMainWindow = () => __shown(); installTray(); installMenu();",
+      main.context,
+    );
   } finally {
     main.context.process.platform = platform;
   }
@@ -592,15 +592,12 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
 
     // Reject root views, unknown senders, and non-allowlisted locales.
     assert.deepEqual(
-      JSON.parse(
-        JSON.stringify(handler({ sender: rootSender, senderFrame: rootFrame }, "zh-CN")),
-      ),
+      JSON.parse(JSON.stringify(handler({ sender: rootSender, senderFrame: rootFrame }, "zh-CN"))),
       { ok: false },
     );
-    assert.deepEqual(
-      JSON.parse(JSON.stringify(handler({ sender: unknownSender }, "zh-CN"))),
-      { ok: false },
-    );
+    assert.deepEqual(JSON.parse(JSON.stringify(handler({ sender: unknownSender }, "zh-CN"))), {
+      ok: false,
+    });
     assert.deepEqual(
       JSON.parse(
         JSON.stringify(handler({ sender: spaceSender, senderFrame: spaceFrame }, "fr-FR")),
@@ -615,9 +612,7 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
       ),
       { ok: true, locale: "zh-CN" },
     );
-    const saved = JSON.parse(
-      fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
-    );
+    const saved = JSON.parse(fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"));
     assert.equal(saved.locale, "zh-CN");
     assert.equal(trays[0].tooltip, "Neha — 本地电脑：离线");
     assert.deepEqual(
@@ -927,10 +922,7 @@ test("without a saved Local Space, saves and Connect phone never start one", asy
 
 test("a menu turn-off tells the open trusted launcher and never a Space", async (t) => {
   const main = loadMain(t);
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED));
   const launcherSent = [];
   const spaceSent = [];
   main.context.__launcherSent = launcherSent;
@@ -977,10 +969,7 @@ test("a menu turn-off tells the open trusted launcher and never a Space", async 
 
 test("the Quit when window closes menu item refreshes the trusted launcher both ways", (t) => {
   const main = loadMain(t);
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED));
   const launcherSent = [];
   const spaceSent = [];
   main.context.__launcherSent = launcherSent;
@@ -1116,10 +1105,7 @@ test("Connect phone reports refusals and open failures instead of swallowing the
   assert.equal(launcherOpened.length, 1);
 
   // A relay that cannot serve a QR is refused before opening the Space.
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY));
   vm.runInContext("server = {}; relayReporter.authFailed();", main.context);
   const blocked = JSON.parse(
     JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context)),
@@ -1187,10 +1173,7 @@ test("relay state transitions automatically refresh the menu and tray, block fai
   const platform = main.context.process.platform;
   main.context.process.platform = "win32";
   try {
-    setModel(
-      main,
-      withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY),
-    );
+    setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY));
     vm.runInContext(
       `
         server = {};
@@ -1204,8 +1187,9 @@ test("relay state transitions automatically refresh the menu and tray, block fai
     // Read the live menu and tray WITHOUT calling installMenu():
     // relayReporter transitions must refresh both surfaces by themselves.
     const phoneItems = () => {
-      const menuPhone = findRemoteAccessMenu(main)
-        .submenu.find((item) => item.label === "Connect Phone…");
+      const menuPhone = findRemoteAccessMenu(main).submenu.find(
+        (item) => item.label === "Connect Phone…",
+      );
       const trayRemote = trays[0].menu.find((item) => item.label?.startsWith("Remote Access:"));
       const trayPhone = trayRemote.submenu.find((item) => item.label === "Connect Phone…");
       return { menuPhone, trayPhone };
@@ -1222,19 +1206,13 @@ test("relay state transitions automatically refresh the menu and tray, block fai
       assert.equal(status.relayUrl, RELAY.relayUrl);
       assert.equal(status.mode, "relay");
       assert.equal(status.enabled, true);
-      assert.equal(
-        status.relayStatus,
-        state === "authFailed" ? "auth_failed" : "disconnected",
-      );
+      assert.equal(status.relayStatus, state === "authFailed" ? "auth_failed" : "disconnected");
     }
 
     // A connected tunnel whose 15-second probe fails must disable Connect Phone
     // in both menu and tray and refuse connectPhoneFromMenu().
     probeOutcome = { status: 404, body: "not found" };
-    vm.runInContext(
-      "relayReporter.connected('https://abc.relay.example.com');",
-      main.context,
-    );
+    vm.runInContext("relayReporter.connected('https://abc.relay.example.com');", main.context);
     await flush();
     await flush();
     const failed = phoneItems();
@@ -1254,8 +1232,16 @@ test("relay state transitions automatically refresh the menu and tray, block fai
     );
     assert.equal(rechecked.ok, true);
     const connected = phoneItems();
-    assert.equal(connected.menuPhone.enabled, undefined, "a healthy probe re-enables the menu action");
-    assert.equal(connected.trayPhone.enabled, undefined, "a healthy probe re-enables the tray action");
+    assert.equal(
+      connected.menuPhone.enabled,
+      undefined,
+      "a healthy probe re-enables the menu action",
+    );
+    assert.equal(
+      connected.trayPhone.enabled,
+      undefined,
+      "a healthy probe re-enables the tray action",
+    );
     const status = JSON.parse(
       JSON.stringify(vm.runInContext("remoteAccessStatus()", main.context)),
     );
@@ -1291,7 +1277,9 @@ test("relay state transitions automatically refresh the menu and tray, block fai
     // A malformed fenced relay-token file is refused instead of treated as usable.
     const tokenPath = vm.runInContext("relayTokenFile()", main.context);
     fs.writeFileSync(tokenPath, "bad token with spaces\n", "utf8");
-    const prepared = JSON.parse(JSON.stringify(vm.runInContext("prepareRelayToken()", main.context)));
+    const prepared = JSON.parse(
+      JSON.stringify(vm.runInContext("prepareRelayToken()", main.context)),
+    );
     assert.equal(prepared.ok, false);
     assert.equal(vm.runInContext("hasRelayToken()", main.context), false);
   } finally {
@@ -1322,8 +1310,7 @@ test("the Windows tray's Quit when window closes checkbox syncs the saved prefer
       `,
       main.context,
     );
-    const checkbox = () =>
-      trays[0].menu.find((item) => item.label === "Quit when window closes");
+    const checkbox = () => trays[0].menu.find((item) => item.label === "Quit when window closes");
     assert.equal(checkbox().type, "checkbox");
     assert.equal(checkbox().checked, false);
 
@@ -1358,13 +1345,8 @@ test("a packaged Windows tray uses icon.ico and the package ships it", (t) => {
   }
   assert.equal(icon.endsWith(path.join("resources", "icon.ico")), true, icon);
 
-  const pkg = JSON.parse(
-    fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"),
-  );
-  const resources = [
-    ...(pkg.build.extraResources ?? []),
-    ...(pkg.build.win?.extraResources ?? []),
-  ];
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+  const resources = [...(pkg.build.extraResources ?? []), ...(pkg.build.win?.extraResources ?? [])];
   const icons = resources.filter((entry) => entry.to === "icon.ico");
   assert.equal(icons.length, 1, "icon.ico is listed once");
   assert.equal(icons[0].from, "build/icon.ico");
@@ -1377,10 +1359,7 @@ test("a packaged Windows tray uses icon.ico and the package ships it", (t) => {
 
 test("clearing the token while turning Remote Access off restarts a running relay Space", async (t) => {
   const main = loadMain(t);
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY));
   const token = path.join(main.home, "space", "host", "relay-token");
   fs.mkdirSync(path.dirname(token), { recursive: true });
   fs.writeFileSync(token, "saved-token\n", { mode: 0o600 });

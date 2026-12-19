@@ -123,13 +123,7 @@ test("Relay Remote Access keeps the random port, passes the relay and token file
     preventSleep: true,
     trustedProxies: "127.0.0.1,::1",
   };
-  assert.deepEqual(spaceLaunch(legacy, "/ui").args, [
-    "serve",
-    "--port",
-    "7443",
-    "--ui",
-    "/ui",
-  ]);
+  assert.deepEqual(spaceLaunch(legacy, "/ui").args, ["serve", "--port", "7443", "--ui", "/ui"]);
 });
 
 test("Relay Remote Access needs a valid relay origin and a token file path", () => {
@@ -152,7 +146,11 @@ test("Relay Remote Access needs a valid relay origin and a token file path", () 
 });
 
 test("Remote Access off keeps the random port and injects nothing", () => {
-  for (const remoteAccess of [undefined, emptyRemoteAccess(), { ...emptyRemoteAccess(), enabled: false }]) {
+  for (const remoteAccess of [
+    undefined,
+    emptyRemoteAccess(),
+    { ...emptyRemoteAccess(), enabled: false },
+  ]) {
     assert.deepEqual(spaceLaunch(remoteAccess, "/ui"), {
       args: ["serve", "--port", "0", "--ui", "/ui"],
       env: {},
@@ -386,10 +384,7 @@ test("a Remote Access off start asks for a random port and clears every inherite
 
 test("a relay start passes the saved token file path and reports connecting on spawn", async (t) => {
   const { child, main, spawns } = spawningShell(t);
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   Object.assign(main.context.process.env, {
     NEHA_PUBLIC_URL: "https://stale.example",
@@ -422,9 +417,7 @@ test("a relay start passes the saved token file path and reports connecting on s
   const computer = vm.runInContext("computerEnv()", main.context);
   assert.equal(computer.NEHA_RELAY_URL, undefined, "the daemon does not inherit the relay URL");
   assert.equal(computer.NEHA_RELAY_TOKEN, undefined, "the daemon does not inherit the relay token");
-  const view = JSON.parse(
-    JSON.stringify(vm.runInContext("remoteAccessView()", main.context)),
-  );
+  const view = JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
   assert.equal(view.running, true);
   assert.equal(view.relayStatus, "connecting");
   assert.equal(view.relayOrigin, null);
@@ -459,10 +452,7 @@ test("a cold start migrates a legacy token before launching a saved relay Space"
       },
     },
   });
-  const model = withRemoteAccess(
-    withLocal(emptyModel(), { localComputer: false }),
-    relay(),
-  );
+  const model = withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay());
   fs.writeFileSync(
     path.join(home, "desktop-space.json"),
     JSON.stringify(serialize(model), null, 2),
@@ -490,14 +480,15 @@ test("a cold start migrates a legacy token before launching a saved relay Space"
   }
   child.stdout.write("Neha is listening on http://127.0.0.1:7336\n");
   await starting;
-  const view = JSON.parse(
-    JSON.stringify(vm.runInContext("remoteAccessView()", main.context)),
-  );
+  const view = JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
   assert.equal(view.running, true);
   assert.equal(view.relayStatus, "connecting");
   assert.equal(view.hasRelayToken, true);
   assert.equal(JSON.stringify(view).includes("legacy-invite-token"), false);
-  assert.equal(main.logLines.some((line) => line.includes("legacy-invite-token")), false);
+  assert.equal(
+    main.logLines.some((line) => line.includes("legacy-invite-token")),
+    false,
+  );
   child.exitCode = 1;
   child.emit("exit", 1, null);
   child.emit("close", 1, null);
@@ -506,10 +497,7 @@ test("a cold start migrates a legacy token before launching a saved relay Space"
 
 test("a relay start without a saved token fails clearly instead of using a missing file", async (t) => {
   const { main, spawns } = spawningShell(t);
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   const error = await vm.runInContext("startSpace()", main.context).then(
     () => {
       throw new Error("the start should have failed");
@@ -547,10 +535,7 @@ test("a relay start fails clearly when the legacy token cannot be migrated", asy
       },
     },
   });
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   const legacy = path.join(main.home, "relay-token");
   fs.writeFileSync(legacy, "legacy-invite-token\n", { mode: 0o600 });
   const error = await vm.runInContext("startSpace()", main.context).then(
@@ -562,11 +547,11 @@ test("a relay start fails clearly when the legacy token cannot be migrated", asy
   assert.match(error.message, /invite token/i);
   assert.equal(spawns.length, 0, "no relay child starts from a failed migration");
   assert.equal(fs.existsSync(legacy), true, "the old token survives the failed migration");
+  assert.equal(fs.existsSync(path.join(main.home, "space", "host", "relay-token")), false);
   assert.equal(
-    fs.existsSync(path.join(main.home, "space", "host", "relay-token")),
+    main.logLines.some((line) => line.includes("legacy-invite-token")),
     false,
   );
-  assert.equal(main.logLines.some((line) => line.includes("legacy-invite-token")), false);
 });
 
 test("a relay start refuses while the legacy token cannot be removed and succeeds once fixed", async (t) => {
@@ -601,10 +586,7 @@ test("a relay start refuses while the legacy token cannot be removed and succeed
       },
     },
   });
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   fs.writeFileSync(legacy, "legacy-invite-token\n", { mode: 0o600 });
   const error = await vm.runInContext("startSpace()", main.context).then(
     () => {
@@ -649,10 +631,7 @@ test("relay stdout connects, probes health, broadcasts latency, and resets on cl
     return new Response("ok", { status: 200 });
   };
   const { child, main } = spawningShell(t, { fetch });
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   const launcherSent = [];
   main.context.__launcherSent = launcherSent;
@@ -740,10 +719,7 @@ test("relay status changes discard a stale probe, keep auth_failed visible, and 
     return new Response("ok", { status: 200 });
   };
   const { child, main } = spawningShell(t, { fetch });
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   vm.runInContext("READY_GRACE_MS = 0;", main.context);
   const starting = vm.runInContext("startSpace()", main.context);
@@ -813,10 +789,7 @@ test("relay status changes discard a stale probe, keep auth_failed visible, and 
 
 test("a relay child that prints a port collision is never classified as a pinned-port conflict", async (t) => {
   const { child, main } = spawningShell(t);
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   const starting = vm.runInContext("startSpace()", main.context);
   child.stderr.write("Error: Address already in use (os error 98)\n");
@@ -1030,10 +1003,19 @@ test("an active restart recreates the view at the new origin and navigates there
   assert.equal(oldPage.destroyed, true, "the old view is disposed");
   assert.ok(events.includes("remove-old"));
   assert.ok(
-    events.some((event) => Array.isArray(event) && event[0] === "create" && event[1] === "http://neha-abc.localhost:7443/"),
+    events.some(
+      (event) =>
+        Array.isArray(event) &&
+        event[0] === "create" &&
+        event[1] === "http://neha-abc.localhost:7443/",
+    ),
     "the replacement view is created at the new origin",
   );
-  assert.deepEqual(loads, ["http://neha-abc.localhost:7443/"], "the active view loads the new origin");
+  assert.deepEqual(
+    loads,
+    ["http://neha-abc.localhost:7443/"],
+    "the active view loads the new origin",
+  );
   const entry = vm.runInContext('spaces.get("local")', main.context);
   assert.equal(entry.origin, "http://neha-abc.localhost:7443");
   assert.equal(entry.view.webContents.isDestroyed(), false);
@@ -1146,7 +1128,7 @@ test("Connect phone leaves a fresh /setup URL and its token alone", async (t) =>
 
 test("changing Remote Access with the Local Space stopped only persists", async (t) => {
   const main = loadMain(t);
-  let starts = 0;
+  const starts = 0;
   main.context.__starts = () => starts;
   vm.runInContext(
     `
@@ -1163,10 +1145,7 @@ test("changing Remote Access with the Local Space stopped only persists", async 
 
 test("an unexpected child exit clears the cached address and a re-save starts a process", async (t) => {
   const { child, main } = spawningShell(t);
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), enabled()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), enabled()));
   vm.runInContext(
     `
       READY_GRACE_MS = 0;
@@ -1359,7 +1338,10 @@ test("a failed rebind on the new port is reconciled by the next successful start
   // Connect phone then loads B, never the retained A.
   await vm.runInContext("connectPhoneFromMenu()", main.context);
   assert.equal(loads.at(-1), "http://neha-abc.localhost:7443/#connect-phone");
-  assert.equal(loads.some((url) => url.includes(":7337")), false);
+  assert.equal(
+    loads.some((url) => url.includes(":7337")),
+    false,
+  );
 });
 
 test("a failed start releases the sleep blocker", async (t) => {
@@ -1439,10 +1421,7 @@ test("a restart racing quit leaves no child behind and no later start", async (t
 
 test("a replaced child's late relay line cannot overwrite the new relay state", async (t) => {
   const { child, main } = spawningShell(t);
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   vm.runInContext("READY_GRACE_MS = 0;", main.context);
   const starting = vm.runInContext("startSpace()", main.context);
@@ -1481,10 +1460,7 @@ test("a failed relay health probe reports its reason class and broadcasts it", a
     return new Response("not this Space", { status: 404 });
   };
   const { child, main } = spawningShell(t, { fetch });
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   const launcherSent = [];
   main.context.__launcherSent = launcherSent;
@@ -1536,10 +1512,7 @@ test("a probe failure for an invalid origin folds into unreachable", async (t) =
   const { child, main } = spawningShell(t, {
     fetch: async () => new Response("ok", { status: 200 }),
   });
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   vm.runInContext("READY_GRACE_MS = 0;", main.context);
   const starting = vm.runInContext("startSpace()", main.context);
@@ -1548,9 +1521,7 @@ test("a probe failure for an invalid origin folds into unreachable", async (t) =
   child.stdout.write("Relay status: connected not-a-valid-origin\n");
   await flush();
   await flush();
-  const view = JSON.parse(
-    JSON.stringify(vm.runInContext("remoteAccessView()", main.context)),
-  );
+  const view = JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
   assert.equal(view.relayStatus, "connected");
   assert.equal(view.relayProbeStatus, "failed");
   assert.equal(view.relayProbeReason, "unreachable");
@@ -1574,10 +1545,7 @@ test("a stale probe failure landing after disconnect is dropped", async (t) => {
     throw Object.assign(new Error("connect failed"), { code: "ETIMEDOUT" });
   };
   const { child, main } = spawningShell(t, { fetch });
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   vm.runInContext("READY_GRACE_MS = 0;", main.context);
   const starting = vm.runInContext("startSpace()", main.context);
@@ -1590,9 +1558,7 @@ test("a stale probe failure landing after disconnect is dropped", async (t) => {
   releaseProbe();
   await flush();
   await flush();
-  const view = JSON.parse(
-    JSON.stringify(vm.runInContext("remoteAccessView()", main.context)),
-  );
+  const view = JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
   assert.equal(view.relayStatus, "disconnected");
   assert.equal(view.relayProbeStatus, null);
   assert.equal(view.relayProbeReason, null);
@@ -1635,9 +1601,7 @@ test("a non-relay Space's relay status line never moves relay state", async (t) 
     `model = selection.withRemoteAccess(model, ${JSON.stringify(relay())});`,
     main.context,
   );
-  const view = JSON.parse(
-    JSON.stringify(vm.runInContext("remoteAccessView()", main.context)),
-  );
+  const view = JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
   assert.equal(view.mode, "relay");
   assert.equal(view.relayStatus, null);
   assert.equal(view.relayProbeStatus, null);
@@ -1650,10 +1614,7 @@ test("a non-relay Space's relay status line never moves relay state", async (t) 
 test("stopping a relay child clears ctx.server before resetting relay state", async (t) => {
   const fetch = () => new Promise(() => {});
   const { child, main } = spawningShell(t, { fetch });
-  setModel(
-    main,
-    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
-  );
+  setModel(main, withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()));
   writeRelayTokenFile(main);
   const launcherSent = [];
   main.context.__launcherSent = launcherSent;
