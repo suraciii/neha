@@ -2,9 +2,9 @@ import { createSignal } from "solid-js";
 
 export type GroupView = "stream" | "threads" | "canvas";
 
-// The views that share the conversation surface. Canvas is a view of its own,
-// but on a wide viewport it opens beside one of these rather than replacing it,
-// so the client remembers both.
+// The views that own the conversation surface. Canvas is opened as a dialog
+// over whichever one is active, so it is retained in the request type without
+// becoming a group view preference.
 export type GroupMainView = Exclude<GroupView, "canvas">;
 
 /** A view another surface asked one Group to show. */
@@ -33,9 +33,10 @@ export function clearGroupViewRequest(): void {
   setRequest(null);
 }
 
-// Opens a Group at one of its views from another surface, such as a search
-// result. A Group always starts in its message stream; only an explicit request
-// opens the Canvas or Thread directory, so a prior visit never hides the chat.
+// Opens a Group view or its Canvas from another surface, such as a search
+// result. A Group always starts in its message stream; only an explicit
+// request opens the Thread directory or the Canvas dialog, so a prior visit
+// never hides the chat.
 export function requestGroupView(group: string, view: GroupView): void {
   setRequest({ group, view });
 }

@@ -833,8 +833,8 @@ export function createRoute(deps: RouteDeps) {
     const found = chatState.chats.find((known) => known.id === result.place);
     const group = chatState.groups.find((known) => known.id === result.place);
     if (group && (kind === "group" || kind === "message" || kind === "file" || kind === "canvas")) {
-      // The Canvas is the Group's fourth view rather than a Message or Thread
-      // to focus, so the stored view is what opens it when the Chat mounts.
+      // The Canvas is a modal document rather than a Message or Thread to
+      // focus, so the request opens it when the Chat mounts.
       if (kind === "canvas") requestGroupView(group.id, "canvas");
       leaveSearchForChat(group.id);
       void chat().selectGroup(group, null, result.message);

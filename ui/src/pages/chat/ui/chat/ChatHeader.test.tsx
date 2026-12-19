@@ -98,6 +98,8 @@ function header(
     group?: Group;
     groupView?: HeaderProps["groupView"];
     onGroupView?: HeaderProps["onGroupView"];
+    canvasOpen?: boolean;
+    onCanvasToggle?: HeaderProps["onCanvasToggle"];
     computer?: Computer | null;
     localComputerId?: string | null;
     processes?: CommandResultMap["process_session_list"]["sessions"];
@@ -134,6 +136,7 @@ function header(
   const viewer = options.account ?? account;
   const shownChat = { ...chat, background: options.background ?? chat.background };
   const onGroupView = options.onGroupView ?? vi.fn();
+  const onCanvasToggle = options.onCanvasToggle ?? vi.fn();
   const base = {
     account: viewer,
     users: [],
@@ -158,6 +161,8 @@ function header(
     onGroupAction: vi.fn(),
     groupView: options.groupView ?? ("stream" as const),
     onGroupView,
+    canvasOpen: options.canvasOpen ?? false,
+    onCanvasToggle,
     messages: [],
     commands,
     threadRequest: null,
@@ -193,10 +198,12 @@ function header(
         onGroupAction={base.onGroupAction}
         groupView={base.groupView}
         onGroupView={base.onGroupView}
+        canvasOpen={base.canvasOpen}
+        onCanvasToggle={base.onCanvasToggle}
       />
     );
   };
-  return { ...render(Harness), command, setConversationId, onGroupView };
+  return { ...render(Harness), command, setConversationId, onGroupView, onCanvasToggle };
 }
 
 afterEach(() => {
@@ -456,11 +463,12 @@ describe("ChatHeader Group surface controls", () => {
     ...(present === undefined ? {} : { canvas_present: present }),
   });
 
-  it("offers Canvas as a toggle with aria-pressed and a dot only for a present Canvas", () => {
+  it("opens Canvas as a dialog and marks only a present Canvas", () => {
     const plain = header({ group: group() });
     const control = element<HTMLButtonElement>(plain.container, "#group-view-canvas");
     expect(control.getAttribute("role")).toBeNull();
-    expect(control.getAttribute("aria-pressed")).toBe("false");
+    expect(control.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(control.getAttribute("aria-expanded")).toBe("false");
     expect(control.textContent).toBe("Canvas");
     expect(control.querySelector(".chat__group-view-dot")).toBeNull();
 
@@ -487,19 +495,20 @@ describe("ChatHeader Group surface controls", () => {
 
     const selected = header({
       group: group("# Notes", true),
-      groupView: "canvas",
-      onGroupView: vi.fn(),
+      canvasOpen: true,
+      onCanvasToggle: vi.fn(),
     });
     const chosen = element<HTMLButtonElement>(selected.container, "#group-view-canvas");
-    expect(chosen.getAttribute("aria-pressed")).toBe("true");
+    expect(chosen.getAttribute("aria-expanded")).toBe("true");
+    expect(chosen.classList.contains("chat__canvas-entry--open")).toBe(true);
     flush(() => fireEvent.click(chosen));
-    expect(selected.onGroupView).toHaveBeenCalledWith("stream");
+    expect(selected.onCanvasToggle).toHaveBeenCalledTimes(1);
 
-    const closed = header({ group: group(), groupView: "stream", onGroupView: vi.fn() });
+    const closed = header({ group: group(), onCanvasToggle: vi.fn() });
     flush(() =>
       fireEvent.click(element<HTMLButtonElement>(closed.container, "#group-view-canvas")),
     );
-    expect(closed.onGroupView).toHaveBeenCalledWith("canvas");
+    expect(closed.onCanvasToggle).toHaveBeenCalledTimes(1);
   });
 
   it("opens the Thread directory from the Group menu", async () => {

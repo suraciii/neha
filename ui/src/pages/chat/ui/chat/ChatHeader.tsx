@@ -70,6 +70,8 @@ type ChatHeaderProps = Pick<
   onGroupAction: (action: GroupAction) => void;
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
+  canvasOpen: boolean;
+  onCanvasToggle: () => void;
 };
 
 function subagentStatus(status: RunStatus): string {
@@ -645,13 +647,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
       <div class="chat__tools">
         <Show when={available() && props.group}>
           <button
-            class={`chat__canvas-entry${props.groupView === "canvas" ? " chat__canvas-entry--open" : ""}`}
+            class={`chat__canvas-entry${props.canvasOpen ? " chat__canvas-entry--open" : ""}`}
             id="group-view-canvas"
             type="button"
-            aria-pressed={props.groupView === "canvas" ? "true" : "false"}
+            aria-haspopup="dialog"
+            aria-expanded={props.canvasOpen ? "true" : "false"}
             aria-label={t("group.view.canvas")}
             title={t("group.view.canvas")}
-            onClick={() => props.onGroupView(props.groupView === "canvas" ? "stream" : "canvas")}
+            onClick={props.onCanvasToggle}
           >
             <Icon name="book" size="sm" />
             <span class="chat__canvas-entry-label">{t("group.view.canvas")}</span>
