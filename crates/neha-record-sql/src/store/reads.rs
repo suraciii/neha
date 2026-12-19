@@ -727,9 +727,15 @@ pub async fn read_projection_snapshot(
         ReadRequest::SearchPages {
             needle_folded,
             chat,
+            bot,
             since,
             until,
+            limit,
         } => {
+            if limit == 0 {
+                return Ok(ReadResponse::Pages(Vec::new()));
+            }
+            let sql_limit = read_limit(Some(limit))?.ok_or_else(|| corrupt("page search limit"))?;
             let pattern = search_like_pattern(&needle_folded);
             let mut q = exec.sql();
             q.push("SELECT ")
@@ -739,7 +745,8 @@ pub async fn read_projection_snapshot(
             // SQLite's lower() and PG's ILIKE do not both guarantee the
             // shared Unicode fold on every store. ASCII and uncased (CJK)
             // needles use the SQL prefilter; only a cased non-ASCII needle
-            // falls back to the caller's fold check over the chat/time window.
+            // falls back to the caller's fold check over the chat/bot/time
+            // window.
             let sql_fold = needle_folded
                 .chars()
                 .all(|c| c.is_ascii() || c.to_lowercase().eq(c.to_uppercase()));
@@ -763,13 +770,17 @@ pub async fn read_projection_snapshot(
             if let Some(chat) = chat {
                 q.push(" AND chat_id = ").bind(chat);
             }
+            if let Some(bot) = bot {
+                q.push(" AND bot_id = ").bind(bot);
+            }
             if let Some(since) = since {
                 q.push(" AND updated >= ").bind(since);
             }
             if let Some(until) = until {
                 q.push(" AND updated <= ").bind(until);
             }
-            q.push(" ORDER BY updated DESC, page_id DESC");
+            q.push(" ORDER BY updated DESC, page_id ASC LIMIT ")
+                .bind(sql_limit);
             let pages = exec
                 .fetch_all(q)
                 .await?

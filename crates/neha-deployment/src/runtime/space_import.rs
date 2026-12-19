@@ -7,6 +7,7 @@
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
@@ -20,7 +21,6 @@ use neha::id::Id;
 use neha_host_api::routes::ImportedSpace;
 #[cfg(feature = "postgres")]
 use neha_space::blobs::Blobs;
-use neha_space::config::Storage;
 use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
 
@@ -29,6 +29,10 @@ use super::*;
 
 /// The name an imported Space takes when the Operator did not supply one.
 const DEFAULT_IMPORTED_SPACE_NAME: &str = "Imported Space";
+
+/// Refresh cadence for an in-flight import's `host_spaces.created_at`
+/// heartbeat (well inside `ORPHAN_CREATING_SPACE_AGE = 10 min`).
+const IMPORT_TOUCH_INTERVAL: Duration = Duration::from_secs(120);
 
 /// The query an Operator names the owner and optional details with.
 #[derive(Debug, Default, Deserialize)]
@@ -176,6 +180,7 @@ impl IntoResponse for ImportError {
 }
 
 /// Where one import writes its Space data.
+#[derive(Clone)]
 struct ImportTarget {
     space_path: std::path::PathBuf,
     #[cfg(feature = "postgres")]
@@ -188,17 +193,6 @@ impl ImportTarget {
             space_path: hosting.space_path(space_id),
             #[cfg(feature = "postgres")]
             postgres_pool: hosting.cp.cluster_pool.clone(),
-        }
-    }
-
-    fn is_postgres(&self) -> bool {
-        #[cfg(feature = "postgres")]
-        {
-            self.postgres_pool.is_some()
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            false
         }
     }
 
@@ -255,48 +249,10 @@ impl ImportTarget {
     /// Removes every trace of a failed import and reports whether all cleanup
     /// steps succeeded.
     async fn cleanup(&self, hosting: &Arc<DeploymentRuntime>, space_id: Id) -> bool {
-        let mut cleaned = true;
-        if self.is_postgres() {
-            #[cfg(feature = "postgres")]
-            if let Some(pool) = self.postgres_pool.as_ref()
-                && let Err(error) =
-                    neha_space::transfer::cleanup_postgres_space_rows(pool, space_id).await
-            {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.import.row_cleanup_failed",
-                    space = %space_id,
-                    error = %error,
-                    "an imported Space's database rows could not be removed"
-                );
-                cleaned = false;
-            }
-            match &hosting.cp.storage {
-                Storage::S3(base) => {
-                    if let Err(error) = neha_space::blobs::purge_s3_space(base, space_id).await {
-                        tracing::warn!(
-                            target: "neha::hosting",
-                            event = "hosting.space.import.blob_cleanup_failed",
-                            space = %space_id,
-                            error_kind = error.kind(),
-                            "an imported Space's File store objects could not be purged"
-                        );
-                        cleaned = false;
-                    }
-                }
-                Storage::Local => {
-                    if hosting.remove_space_directory(space_id).await.is_err() {
-                        cleaned = false;
-                    }
-                }
-            }
-        } else {
-            neha_space::transfer::cleanup_sqlite_space_dir(&self.space_path);
-        }
-        if hosting.remove_space_directory(space_id).await.is_err() {
-            cleaned = false;
-        }
-        if let Err(error) = hosting.cp.store.forget_space(space_id).await {
+        let mut cleaned = hosting.cleanup_creating_space_artifacts(space_id).await;
+        // Keep the `creating` row when artifact cleanup failed transiently so
+        // `forget_orphaned_creating_spaces` can retry purging leaked PG/S3 state.
+        if cleaned && let Err(error) = hosting.cp.store.forget_space(space_id).await {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.import.host_cleanup_failed",
@@ -307,6 +263,132 @@ impl ImportTarget {
             cleaned = false;
         }
         cleaned
+    }
+}
+
+/// Ensures a reserved import Space is kept alive in `in_flight_imports` and
+/// `host_spaces.created_at` while running, and cleaned up on either normal
+/// failure or client-disconnect future cancellation.
+struct ImportCleanupGuard {
+    hosting: Arc<DeploymentRuntime>,
+    space_id: Id,
+    target: ImportTarget,
+    heartbeat: Option<JoinHandle<()>>,
+    armed: bool,
+}
+
+impl ImportCleanupGuard {
+    fn new(hosting: Arc<DeploymentRuntime>, space_id: Id, target: ImportTarget) -> Self {
+        hosting
+            .in_flight_imports
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(space_id);
+        let heartbeat_hosting = Arc::clone(&hosting);
+        let heartbeat = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(IMPORT_TOUCH_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let now = Timestamp::now().as_microseconds();
+                if let Err(error) = heartbeat_hosting
+                    .cp
+                    .store
+                    .touch_creating_space(space_id, now)
+                    .await
+                {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.import.touch_failed",
+                        space = %space_id,
+                        error = %error,
+                        "could not refresh an in-flight import's reservation timestamp"
+                    );
+                }
+            }
+        });
+        Self {
+            hosting,
+            space_id,
+            target,
+            heartbeat: Some(heartbeat),
+            armed: true,
+        }
+    }
+
+    fn disarm_success(&mut self) {
+        self.armed = false;
+        if let Some(handle) = self.heartbeat.take() {
+            handle.abort();
+        }
+        self.hosting
+            .in_flight_imports
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.space_id);
+    }
+
+    async fn cleanup_inline(mut self) -> bool {
+        self.armed = false;
+        if let Some(handle) = self.heartbeat.take() {
+            handle.abort();
+        }
+        let cleaned = self.target.cleanup(&self.hosting, self.space_id).await;
+        self.hosting
+            .in_flight_imports
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.space_id);
+        cleaned
+    }
+}
+
+impl Drop for ImportCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.heartbeat.take() {
+            handle.abort();
+        }
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let hosting = Arc::clone(&self.hosting);
+        let space_id = self.space_id;
+        let target = self.target.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                // Fail closed: only purge artifacts when the Host row is
+                // confirmed to still be `creating`, so a transient lookup error
+                // after `activate_space` committed can never wipe an active Space.
+                match hosting.cp.store.space(space_id).await {
+                    Ok(Some(row)) if row.status == "creating" => {
+                        let _ = target.cleanup(&hosting, space_id).await;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.space.import.cancel_status_check_failed",
+                            space = %space_id,
+                            error = %error,
+                            "could not confirm cancelled import status; leaving cleanup to orphan sweep"
+                        );
+                    }
+                }
+                hosting
+                    .in_flight_imports
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&space_id);
+            });
+        } else {
+            hosting
+                .in_flight_imports
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&space_id);
+        }
     }
 }
 
@@ -441,19 +523,21 @@ async fn import_space_inner(
             other => ImportError::from(HostingError::Host(other)),
         })?;
     let target = ImportTarget::for_space(&hosting, space_id);
+    let mut cleanup_guard = ImportCleanupGuard::new(Arc::clone(&hosting), space_id, target.clone());
     let subject = hosting.cp.subject(space_id, owner.id);
     let reader = BodyReader::new(body);
     if let Err(error) = target
         .import(&hosting, reader, space_id, &subject, &owner.display_name)
         .await
     {
-        let cleaned = target.cleanup(&hosting, space_id).await;
+        let cleaned = cleanup_guard.cleanup_inline().await;
         return Err(error.after_cleanup(cleaned));
     }
     if let Err(error) = activate_imported_space(&hosting, &space).await {
-        let cleaned = target.cleanup(&hosting, space_id).await;
+        let cleaned = cleanup_guard.cleanup_inline().await;
         return Err(error.after_cleanup(cleaned));
     }
+    cleanup_guard.disarm_success();
     Ok(ImportedSpace {
         space_id,
         address: space.address,

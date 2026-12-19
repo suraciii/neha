@@ -2,7 +2,7 @@
 
 A Board is a standalone place for Tasks, Threads, one shared Canvas, and a Library of Pages and Files. You can start with just your own Bots and invite people later. A Board has its own Grants. Reading a Group does not give anyone access to a Board.
 
-The web client and the CLI read the same record: use whichever fits the work. The browser path is shown first, and the CLI examples below use `BOARD`, `TASK`, and `THREAD` for the identifiers the CLI prints. Both reach a Space at [protocol version 32](building.md).
+The web client and the CLI read the same record: use whichever fits the work. The browser path is shown first, and the CLI examples below use `BOARD`, `TASK`, and `THREAD` for the identifiers the CLI prints. Both reach a Space at [protocol version 43](building.md).
 
 ## Use Boards in the browser
 

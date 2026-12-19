@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-#[cfg(feature = "postgres")]
 use std::time::Instant;
 
 use axum::Json;
@@ -223,8 +222,7 @@ pub struct SpaceServer {
     closed: Arc<AtomicBool>,
     /// Connected browser WebSockets, for the metrics gauge.
     pub(crate) ws_clients: AtomicU64,
-    #[cfg(feature = "postgres")]
-    /// When this Cluster Space first had no clients, Runs, or Computers.
+    /// When this Space first had no clients, Runs, or Computers.
     idle_since: Mutex<Option<Instant>>,
     /// Accepted sockets whose upgrade task has not finished, for the stop wait.
     ///
@@ -255,6 +253,8 @@ pub struct SpaceServer {
     pub(crate) page_previews: Arc<crate::page_preview::PagePreviews>,
     /// Serializes delegated Membership creation and its join-event repair.
     provisioning: tokio::sync::Mutex<()>,
+    /// Caps concurrent `GET /api/space/export` streams to one at a time per Space.
+    pub(crate) export_gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl Deref for SpaceServer {
@@ -1533,7 +1533,6 @@ pub mod test_support {
     }
 
     /// Evaluates the four passivity conditions with an injected idle window.
-    #[cfg(feature = "postgres")]
     pub fn passivation_due_for_test(
         server: &SpaceServer,
         idle_window: std::time::Duration,
@@ -1601,7 +1600,6 @@ pub mod test_support {
     }
 
     /// Starts due work as the internal wake HTTP handler does.
-    #[cfg(feature = "postgres")]
     pub fn wake_runtime_for_test(server: &SpaceServer) {
         server.wake();
     }

@@ -92,7 +92,7 @@ impl ProcessTasks {
     ///
     /// Only a test uses this: production teardown aborts the tasks instead of
     /// waiting for a read that may sit out its five-minute bound.
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, unix, feature = "test-support"))]
     pub(super) async fn join_all(&self) {
         let handles: Vec<JoinHandle<()>> = {
             let mut handles = self

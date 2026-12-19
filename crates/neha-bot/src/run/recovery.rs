@@ -349,9 +349,41 @@ pub fn a_write_can_be_verified(action: &neha_record::state::ActionView) -> bool 
 }
 
 /// Appends one completed step's assistant Message and tool results to a replay.
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn append_replay(
     state: &State,
+    snapshot: &HistorySnapshot,
+    run: Id,
+    history: &mut Vec<neha_loop::Message>,
+    step: u32,
+    reply: &neha::record::RunReply,
+    actions: &[&neha_record::state::ActionView],
+    skipped: &[neha::record::SkippedCall],
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<(), String> {
+    append_replay_with(
+        state,
+        &state.approvals,
+        snapshot,
+        run,
+        history,
+        step,
+        reply,
+        actions,
+        skipped,
+        mcp,
+        pictures,
+    )
+}
+
+/// Appends one completed step's assistant Message and tool results to a replay,
+/// using SQL-loaded Approval rows for `run` instead of Hot `State::approvals`.
+#[allow(clippy::too_many_arguments)]
+pub fn append_replay_with(
+    state: &State,
+    run_approvals: &[neha_record::state::ApprovalView],
     snapshot: &HistorySnapshot,
     run: Id,
     history: &mut Vec<neha_loop::Message>,
@@ -378,6 +410,7 @@ pub fn append_replay(
     ));
     append_results(
         state,
+        run_approvals,
         snapshot,
         run,
         history,
@@ -451,6 +484,7 @@ fn append_deliveries(
 #[allow(clippy::too_many_arguments)]
 fn append_results(
     state: &State,
+    run_approvals: &[neha_record::state::ApprovalView],
     snapshot: &HistorySnapshot,
     run: Id,
     history: &mut Vec<neha_loop::Message>,
@@ -462,7 +496,16 @@ fn append_results(
     pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
     let results = step_results(
-        state, snapshot, run, step, calls, actions, skipped, mcp, pictures,
+        state,
+        run_approvals,
+        snapshot,
+        run,
+        step,
+        calls,
+        actions,
+        skipped,
+        mcp,
+        pictures,
     )?;
     for (index, call) in calls.iter().enumerate() {
         history.push(neha_loop::Message::tool_result_with_picture(
@@ -492,8 +535,21 @@ pub struct RecordedCallResult {
 /// an action answers from its result. Only the calls before the requested one
 /// need evidence, so a call this step has not reached yet does not hide an
 /// earlier result. A call the record does not hold yields `None`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn recorded_call_result(
     state: &State,
+    run: Id,
+    mcp: &McpCatalog,
+    call: &str,
+) -> Result<Option<RecordedCallResult>, String> {
+    recorded_call_result_with(state, &state.approvals, run, mcp, call)
+}
+
+/// Returns the original result of one recorded tool call in a Run, using
+/// SQL-loaded Approval rows for `run` instead of Hot `State::approvals`.
+pub fn recorded_call_result_with(
+    state: &State,
+    run_approvals: &[neha_record::state::ApprovalView],
     run: Id,
     mcp: &McpCatalog,
     call: &str,
@@ -540,6 +596,7 @@ pub fn recorded_call_result(
             let position = u32::try_from(index).unwrap_or(u32::MAX);
             let result = call_result(
                 state,
+                run_approvals,
                 None,
                 run,
                 reply.step,
@@ -567,6 +624,7 @@ pub fn recorded_call_result(
 #[allow(clippy::too_many_arguments)]
 fn step_results(
     state: &State,
+    run_approvals: &[neha_record::state::ApprovalView],
     snapshot: &HistorySnapshot,
     run: Id,
     step: u32,
@@ -583,6 +641,7 @@ fn step_results(
         let position = u32::try_from(index).unwrap_or(u32::MAX);
         let Some(result) = call_result(
             state,
+            run_approvals,
             Some(snapshot),
             run,
             step,
@@ -618,6 +677,7 @@ fn step_results(
 #[allow(clippy::too_many_arguments)]
 fn call_result(
     state: &State,
+    run_approvals: &[neha_record::state::ApprovalView],
     snapshot: Option<&HistorySnapshot>,
     run: Id,
     step: u32,
@@ -650,7 +710,7 @@ fn call_result(
         // Computer action: the record keeps its refusal and the failed Action
         // the loop started. Consume that action so the step's results still
         // line up; the answer stays the failure.
-        if let Some(text) = historical_refusal(state, call, actions, mcp) {
+        if let Some(text) = historical_refusal(run_approvals, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -673,7 +733,7 @@ fn call_result(
         }));
     }
     if is_plan_call(call) {
-        if let Some(text) = historical_refusal(state, call, actions, mcp) {
+        if let Some(text) = historical_refusal(run_approvals, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -700,7 +760,7 @@ fn call_result(
     // A Vault call that finished has its recorded answer; a call without one
     // is the call the resumed step continues at.
     if is_vault_call(call) {
-        if let Some(text) = historical_refusal(state, call, actions, mcp) {
+        if let Some(text) = historical_refusal(run_approvals, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -723,7 +783,7 @@ fn call_result(
         }));
     }
     if is_question_call(call) {
-        if let Some(text) = historical_refusal(state, call, actions, mcp) {
+        if let Some(text) = historical_refusal(run_approvals, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = question_answer(state, snapshot, run, step, &call.call)
@@ -744,7 +804,7 @@ fn call_result(
         }));
     }
     if is_subagent_call(call) {
-        if let Some(text) = historical_refusal(state, call, actions, mcp) {
+        if let Some(text) = historical_refusal(run_approvals, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -776,7 +836,7 @@ fn call_result(
     }
     if is_load_tools_call(call) {
         // A refused load kept the failed Action the loop ran for it.
-        if let Some(text) = historical_refusal(state, call, actions, mcp) {
+        if let Some(text) = historical_refusal(run_approvals, call, actions, mcp) {
             return Ok(Some(text));
         }
         let answer = state
@@ -792,7 +852,7 @@ fn call_result(
     let Some(action) = actions.next() else {
         return Ok(None);
     };
-    if !call_matches_action(state, action, call, mcp) {
+    if !call_matches_action(run_approvals, action, call, mcp) {
         return Err(format!("step {step}'s calls do not match its results"));
     }
     if probe && !action.finished {
@@ -818,14 +878,14 @@ fn call_result(
 /// Consumes the failed Action an old record kept for a record-operation call
 /// it did not know, and returns the text the Model read.
 fn historical_refusal(
-    state: &State,
+    run_approvals: &[neha_record::state::ApprovalView],
     call: &neha::record::RecordedCall,
     actions: &mut std::slice::Iter<'_, &neha_record::state::ActionView>,
     mcp: &McpCatalog,
 ) -> Option<RecordedCallResult> {
     let historical = call.refused.is_some()
         && actions.as_slice().first().is_some_and(|action| {
-            call_matches_action(state, action, call, mcp)
+            call_matches_action(run_approvals, action, call, mcp)
                 && action.finished
                 && action.status == RecordedActionStatus::Failed
         });
@@ -891,7 +951,7 @@ pub fn recorded_model_name(mcp: &McpCatalog, call: &neha::record::RecordedCall) 
 /// A call that ran names the server and the tool's original name; a call that
 /// never ran names the tool the Model used.
 fn call_matches_action(
-    state: &State,
+    run_approvals: &[neha_record::state::ApprovalView],
     action: &neha_record::state::ActionView,
     call: &neha::record::RecordedCall,
     mcp: &McpCatalog,
@@ -908,8 +968,7 @@ fn call_matches_action(
         // crash and resume, so the edited arguments still pair with the
         // original recorded call when applying its final approval draft
         // reproduces the action's identity.
-        state
-            .approvals
+        run_approvals
             .iter()
             .find(|approval| approval.action == action.id)
             .and_then(|approval| {
@@ -1028,8 +1087,9 @@ pub fn prepare_resume_with(
             if completed.tool_calls as usize != recorded.calls.len() {
                 return Err(BotError::internal("a step's calls do not match its result"));
             }
-            append_replay(
+            append_replay_with(
                 state,
+                run_approvals,
                 &snapshot,
                 run.id,
                 &mut messages,
@@ -1106,7 +1166,7 @@ pub fn prepare_resume_with(
                 // up with its results.
                 let historical = call.refused.is_some()
                     && remaining_actions.as_slice().first().is_some_and(|action| {
-                        call_matches_action(state, action, call, mcp)
+                        call_matches_action(run_approvals, action, call, mcp)
                             && action.finished
                             && action.status == RecordedActionStatus::Failed
                     });
@@ -1202,7 +1262,7 @@ pub fn prepare_resume_with(
                 // consume that action so the step's calls still line up.
                 let historical = call.refused.is_some()
                     && remaining_actions.as_slice().first().is_some_and(|action| {
-                        call_matches_action(state, action, call, mcp)
+                        call_matches_action(run_approvals, action, call, mcp)
                             && action.finished
                             && action.status == RecordedActionStatus::Failed
                     });
@@ -1223,7 +1283,7 @@ pub fn prepare_resume_with(
                 from = index;
                 break;
             } else if let Some(action) = remaining_actions.next() {
-                if !call_matches_action(state, action, call, mcp) {
+                if !call_matches_action(run_approvals, action, call, mcp) {
                     return Err(BotError::internal(
                         "a step's calls do not match its results",
                     ));
@@ -1348,6 +1408,7 @@ pub fn prepare_resume_with(
     .map_err(BotError::internal)?;
     append_results(
         state,
+        run_approvals,
         &snapshot,
         run.id,
         &mut messages,
@@ -1394,9 +1455,22 @@ pub fn prepare_resume_with(
 /// flight becomes a `Resume` whose finished calls already have their results.
 /// An action that started and never returned is *not* run again: a write can
 /// be verified from its file, and anything else is refused as unresumable.
+#[cfg(any(test, feature = "test-support"))]
 pub fn prepare_recovery(
     state: &State,
     run: &neha_record::state::RunView,
+    input: RecoveryInput<'_>,
+    pictures: &HashMap<String, Picture>,
+) -> Result<RecoveryPlan, String> {
+    prepare_recovery_with(state, run, &state.approvals, input, pictures)
+}
+
+/// Plans how one run this Space start found interrupted continues, using
+/// SQL-loaded Approval rows for `run` instead of Hot `State::approvals`.
+pub fn prepare_recovery_with(
+    state: &State,
+    run: &neha_record::state::RunView,
+    run_approvals: &[neha_record::state::ApprovalView],
     input: RecoveryInput<'_>,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
@@ -1442,8 +1516,9 @@ pub fn prepare_recovery(
             .iter()
             .filter(|action| action.step == step.index)
             .collect();
-        append_replay(
+        append_replay_with(
             state,
+            run_approvals,
             &snapshot,
             run.id,
             &mut history,
@@ -1618,7 +1693,7 @@ pub fn prepare_recovery(
             // up, and the refusal it kept answers the call.
             let historical = call.refused.is_some()
                 && action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(state, action, call, mcp)
+                    call_matches_action(run_approvals, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1642,7 +1717,7 @@ pub fn prepare_recovery(
                 // Action it ran as. Consume that action when the record holds
                 // it, so the step's calls still line up with its results.
                 let historical = action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(state, action, call, mcp)
+                    call_matches_action(run_approvals, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1669,7 +1744,7 @@ pub fn prepare_recovery(
                 // failed Action it ran as. Consume that action when the record
                 // holds it, so the step's calls still line up with its results.
                 let historical = action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(state, action, call, mcp)
+                    call_matches_action(run_approvals, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1689,7 +1764,7 @@ pub fn prepare_recovery(
         if is_question_call(call) {
             if call.refused.is_some() {
                 let historical = action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(state, action, call, mcp)
+                    call_matches_action(run_approvals, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1719,7 +1794,7 @@ pub fn prepare_recovery(
             // consume that action so the step's calls still line up.
             let historical = call.refused.is_some()
                 && action_iter.as_slice().first().is_some_and(|action| {
-                    call_matches_action(state, action, call, mcp)
+                    call_matches_action(run_approvals, action, call, mcp)
                         && action.finished
                         && action.status == RecordedActionStatus::Failed
                 });
@@ -1739,7 +1814,7 @@ pub fn prepare_recovery(
             from = index;
             break;
         };
-        if !call_matches_action(state, action, call, mcp) {
+        if !call_matches_action(run_approvals, action, call, mcp) {
             return Err(format!(
                 "step {next_step}'s actions do not line up with its calls"
             ));
@@ -1818,6 +1893,7 @@ pub fn prepare_recovery(
     )?;
     append_results(
         state,
+        run_approvals,
         &snapshot,
         run.id,
         &mut history,
@@ -1878,6 +1954,11 @@ pub async fn prepare_recovery_snapshot(
 ) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =
         super::prompt::load_prerequisite_evidence(store, state, run.id).await;
+    let run_approvals = store
+        .reader()
+        .approvals_for_run(run.id)
+        .await
+        .map_err(|error| error.to_string())?;
     let (snapshot, state) = super::prompt::load_history_snapshot(store, state, run.id)
         .await
         .map_err(|error| error.to_string())?;
@@ -1908,7 +1989,7 @@ pub async fn prepare_recovery_snapshot(
         snapshot,
         mcp,
     };
-    prepare_recovery(&state, &run, input, pictures)
+    prepare_recovery_with(&state, &run, &run_approvals, input, pictures)
 }
 
 #[cfg(test)]
@@ -2286,40 +2367,20 @@ mod tests {
         let mut call = recorded_call("call-0", "shell", None);
         call.arguments = serde_json::json!({"command": "pwd"});
         assert!(
-            call_matches_action(
-                &neha_record::state::State::default(),
-                &shell_action,
-                &call,
-                &mcp
-            ),
+            call_matches_action(&[], &shell_action, &call, &mcp),
             "a summary dropped from one event copy still names the same call"
         );
         call.arguments = serde_json::json!({"command": "pwd", "summary": "another"});
-        assert!(call_matches_action(
-            &neha_record::state::State::default(),
-            &shell_action,
-            &call,
-            &mcp
-        ));
+        assert!(call_matches_action(&[], &shell_action, &call, &mcp));
         call.arguments = serde_json::json!({"command": "ls", "summary": "checking"});
-        assert!(!call_matches_action(
-            &neha_record::state::State::default(),
-            &shell_action,
-            &call,
-            &mcp
-        ));
+        assert!(!call_matches_action(&[], &shell_action, &call, &mcp));
 
         // process_start's label is display-only like a summary.
         let mut start_action = action("process_start", true, ActionStatusRecorded::Succeeded, "ok");
         start_action.arguments = serde_json::json!({"command": "sleep 1", "label": "waiting"});
         let mut call = recorded_call("call-0", "process_start", None);
         call.arguments = serde_json::json!({"command": "sleep 1"});
-        assert!(call_matches_action(
-            &neha_record::state::State::default(),
-            &start_action,
-            &call,
-            &mcp
-        ));
+        assert!(call_matches_action(&[], &start_action, &call, &mcp));
 
         // An MCP server's summary is a semantic argument, not display text.
         let server = Id::new();
@@ -2329,19 +2390,9 @@ mod tests {
         call.server = Some(server);
         call.tool = "search".to_owned();
         call.arguments = serde_json::json!({"query": "docs", "summary": "two"});
-        assert!(!call_matches_action(
-            &neha_record::state::State::default(),
-            &start_action,
-            &call,
-            &mcp
-        ));
+        assert!(!call_matches_action(&[], &start_action, &call, &mcp));
         call.arguments = serde_json::json!({"query": "docs", "summary": "one"});
-        assert!(call_matches_action(
-            &neha_record::state::State::default(),
-            &start_action,
-            &call,
-            &mcp
-        ));
+        assert!(call_matches_action(&[], &start_action, &call, &mcp));
     }
 
     #[test]
@@ -2541,10 +2592,9 @@ mod tests {
                 "seq": "0",
             }))
             .expect("a decided outgoing draft approval");
-        let mut state = neha_record::state::State::default();
-        state.approvals.push(approval);
+        let approvals = vec![approval];
         assert!(
-            call_matches_action(&state, &edited, &call, &mcp),
+            call_matches_action(&approvals, &edited, &call, &mcp),
             "the edited action matches its original call through the final draft"
         );
         // Any argument the binding did not declare still keeps strict matching.
@@ -2552,7 +2602,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!("--unexpected"));
-        assert!(!call_matches_action(&state, &edited, &call, &mcp));
+        assert!(!call_matches_action(&approvals, &edited, &call, &mcp));
         let mut unedited = action(
             "run_skill_script",
             true,
@@ -2562,7 +2612,263 @@ mod tests {
         unedited.skill = edited.skill;
         unedited.script = edited.script.clone();
         unedited.arguments = call.arguments.clone();
-        assert!(call_matches_action(&state, &unedited, &call, &mcp));
+        assert!(call_matches_action(&approvals, &unedited, &call, &mcp));
+    }
+
+    #[test]
+    fn edited_outgoing_draft_recovers_resumes_and_reads_when_hot_approvals_are_evicted() {
+        let mcp = McpCatalog::build(Vec::new());
+        let skill = Id::new();
+        let edited_action_id = Id::new();
+        let waiting_action_id = Id::new();
+
+        let mut edited_action = action(
+            "run_skill_script",
+            true,
+            ActionStatusRecorded::Succeeded,
+            "sent edited draft",
+        );
+        edited_action.id = edited_action_id;
+        edited_action.step = 1;
+        edited_action.skill = Some(skill);
+        edited_action.script = Some("mail-send.sh".to_owned());
+        edited_action.script_sha256 = Some("a".repeat(64));
+        edited_action.arguments = serde_json::json!({
+            "skill": "email",
+            "script": "mail-send.sh",
+            "arguments": [
+                "--reply-to", "message-1",
+                "--to", "new@example.com",
+                "--subject", "New",
+                "--body", "Edited body",
+            ],
+        });
+
+        let mut original_call = recorded_call("call-draft", "run_skill_script", None);
+        original_call.arguments = serde_json::json!({
+            "skill": "email",
+            "script": "mail-send.sh",
+            "arguments": [
+                "--to", "old@example.com",
+                "--subject", "Old",
+                "--body", "Old body",
+                "--reply-to", "message-1",
+            ],
+        });
+        let second_call = recorded_call("call-shell", "shell", None);
+
+        let mut base_run = run();
+        base_run.actions = vec![edited_action.clone()];
+        let run_id = base_run.id;
+
+        let edited_approval: neha_record::state::ApprovalView =
+            serde_json::from_value(serde_json::json!({
+                "approval": Id::new(),
+                "run": run_id,
+                "bot": base_run.bot,
+                "computer": Id::new(),
+                "chat": base_run.chat,
+                "acting": base_run.acting,
+                "action": edited_action_id,
+                "index": 0,
+                "step": 1,
+                "call": "call-draft",
+                "tool": "run_skill_script",
+                "arguments": original_call.arguments,
+                "summary": "email: mail-send.sh",
+                "reason": "rule",
+                "ambiguous": false,
+                "rule": null,
+                "lasting_scope": null,
+                "server": null,
+                "skill": skill,
+                "script": "mail-send.sh",
+                "script_sha256": "a".repeat(64),
+                "grant_folder": null,
+                "cwd": null,
+                "cautions": [],
+                "decided": true,
+                "expires_at": null,
+                "outgoing_draft": {
+                    "source": "email",
+                    "kind": "email",
+                    "values": {
+                        "to": "old@example.com",
+                        "subject": "Old",
+                        "body": "Old body",
+                    },
+                    "binding": {
+                        "flags": {
+                            "to": "--to",
+                            "subject": "--subject",
+                            "body": "--body",
+                        }
+                    }
+                },
+                "decided_outgoing_draft": {
+                    "to": "new@example.com",
+                    "subject": "New",
+                    "body": "Edited body",
+                },
+                "seq": "0",
+            }))
+            .expect("a decided outgoing draft approval");
+
+        let waiting_approval: neha_record::state::ApprovalView =
+            serde_json::from_value(serde_json::json!({
+                "approval": Id::new(),
+                "run": run_id,
+                "bot": base_run.bot,
+                "computer": Id::new(),
+                "chat": base_run.chat,
+                "acting": base_run.acting,
+                "action": waiting_action_id,
+                "index": 1,
+                "step": 1,
+                "call": "call-shell",
+                "tool": "shell",
+                "arguments": second_call.arguments,
+                "summary": "shell: pwd",
+                "reason": "rule",
+                "ambiguous": false,
+                "rule": null,
+                "lasting_scope": null,
+                "server": null,
+                "skill": null,
+                "script": null,
+                "script_sha256": null,
+                "grant_folder": null,
+                "cwd": null,
+                "cautions": [],
+                "decided": true,
+                "expires_at": null,
+                "seq": "1",
+            }))
+            .expect("a decided second approval");
+
+        let state = state_with(
+            base_run.clone(),
+            vec![reply(
+                run_id,
+                1,
+                vec![original_call.clone(), second_call.clone()],
+            )],
+        );
+        assert!(
+            state.approvals.is_empty(),
+            "Hot state.approvals is intentionally empty to simulate eviction"
+        );
+
+        let build_input = || {
+            let snapshot = HistorySnapshot::from_state(
+                neha_record::store::read::HistoryRequest {
+                    run: run_id,
+                    chat: base_run.chat,
+                    thread: None,
+                    group: false,
+                    bot: base_run.bot,
+                    acting: base_run.acting,
+                    after: Seq::ZERO,
+                    cutoff: base_run.seq,
+                    run_seq: base_run.seq,
+                    subagent: None,
+                    message_ids: Vec::new(),
+                    run_ids: Vec::new(),
+                    include_subagent_catalog: false,
+                },
+                &state,
+            );
+            RecoveryInput {
+                history: Vec::new(),
+                history_cursors: Vec::new(),
+                snapshot,
+                mcp: &mcp,
+            }
+        };
+
+        let sql_approvals = vec![edited_approval.clone(), waiting_approval];
+
+        // 1. prepare_resume_with replays the edited call from SQL approvals even with empty state.approvals.
+        let (messages, _, resume, _) = prepare_resume_with(
+            &state,
+            &base_run,
+            &sql_approvals,
+            &[],
+            build_input(),
+            &HashMap::new(),
+        )
+        .expect("prepare_resume_with matches edited outgoing draft via SQL approvals");
+        assert_eq!(resume.from, 1);
+        assert_eq!(resume.approved_action, Some(waiting_action_id));
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content.as_deref(), Some("sent edited draft"));
+
+        // 2. prepare_recovery_with replays the edited call from SQL approvals even with empty state.approvals.
+        let RecoveryPlan::Continue(plan) = prepare_recovery_with(
+            &state,
+            &base_run,
+            &sql_approvals,
+            build_input(),
+            &HashMap::new(),
+        )
+        .expect("prepare_recovery_with matches edited outgoing draft via SQL approvals") else {
+            panic!("expected Continue plan");
+        };
+        let rec_resume = plan.resume.expect("recovery builds a Resume");
+        assert_eq!(rec_resume.from, 1);
+        assert_eq!(plan.history.len(), 1);
+        assert_eq!(
+            plan.history[0].content.as_deref(),
+            Some("sent edited draft")
+        );
+
+        // 3. recorded_call_result_with reads back the edited call's result with empty state.approvals.
+        let live = recorded_call_result_with(&state, &sql_approvals, run_id, &mcp, "call-draft")
+            .expect("recorded_call_result_with succeeds via SQL approvals")
+            .expect("the edited call result is found");
+        assert_eq!(live.text, "sent edited draft");
+
+        // 4. Negative mismatch: without the matching SQL approval (or when the action carries
+        //    an undeclared extra argument), all three entry points fail closed.
+        assert!(
+            prepare_resume_with(&state, &base_run, &[], &[], build_input(), &HashMap::new())
+                .is_err(),
+            "missing approval fails closed on resume"
+        );
+        assert!(
+            prepare_recovery_with(&state, &base_run, &[], build_input(), &HashMap::new()).is_err(),
+            "missing approval fails closed on recovery"
+        );
+        assert!(
+            recorded_call_result_with(&state, &[], run_id, &mcp, "call-draft").is_err(),
+            "missing approval fails closed on live result read"
+        );
+
+        let mut tampered_run = base_run.clone();
+        tampered_run.actions[0].arguments["arguments"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("--unexpected"));
+        let tampered_state = state_with(
+            tampered_run.clone(),
+            vec![reply(run_id, 1, vec![original_call, second_call])],
+        );
+        assert!(
+            prepare_recovery_with(
+                &tampered_state,
+                &tampered_run,
+                &sql_approvals,
+                build_input(),
+                &HashMap::new(),
+            )
+            .is_err(),
+            "tampered arguments outside the draft binding must still fail closed"
+        );
+        assert!(
+            recorded_call_result_with(&tampered_state, &sql_approvals, run_id, &mcp, "call-draft")
+                .is_err(),
+            "tampered arguments must also fail closed on live result read"
+        );
     }
     #[test]
     fn recovery_continues_a_steered_step_after_a_zero_tool_call_step() {

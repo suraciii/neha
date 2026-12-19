@@ -176,6 +176,35 @@ impl HostStore {
             .map_err(Into::into)
     }
 
+    /// Refreshes a `creating` Space's reservation timestamp so long-running
+    /// imports are not mistaken for abandoned creates by another Pod's sweep.
+    pub async fn touch_creating_space(&self, id: Id, now: i64) -> Result<(), HostError> {
+        let mut tx = self.begin_write().await?;
+        let result = async {
+            let mut exec = tx.exec();
+            let mut update = exec.sql();
+            update
+                .push("UPDATE host_spaces SET created_at = ")
+                .bind(now)
+                .push(" WHERE id = ")
+                .bind(id)
+                .push(" AND status = 'creating'");
+            exec.execute(update).await?;
+            Ok::<(), HostError>(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                tx.commit().await?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
     /// Forgets a Space row a failed create reserved.
     pub async fn forget_space(&self, id: Id) -> Result<(), HostError> {
         let mut tx = self.begin_write().await?;
@@ -3778,5 +3807,46 @@ impl HostStore {
         exec.execute(q).await?;
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod touch_creating_tests {
+    use neha::id::Id;
+    use tempfile::tempdir;
+
+    use crate::store::HostStore;
+
+    #[tokio::test]
+    async fn touch_creating_space_updates_creating_rows_only() {
+        let dir = tempdir().unwrap();
+        let store = HostStore::open(dir.path()).await.unwrap();
+        let owner = store
+            .create_account("owner@example.com", "Owner", "hash", true, 4)
+            .await
+            .unwrap();
+        let space_id = Id::new();
+        let reserved = store
+            .reserve_space(space_id, "touch-test", "Touch Test", owner.id, 4, None)
+            .await
+            .unwrap();
+        let refreshed_at = reserved.created_at + 60_000_000;
+        store
+            .touch_creating_space(space_id, refreshed_at)
+            .await
+            .unwrap();
+        let after_touch = store.space(space_id).await.unwrap().unwrap();
+        assert_eq!(after_touch.created_at, refreshed_at);
+
+        store.activate_space(space_id).await.unwrap();
+        store
+            .touch_creating_space(space_id, refreshed_at + 60_000_000)
+            .await
+            .unwrap();
+        let after_activate = store.space(space_id).await.unwrap().unwrap();
+        assert_eq!(
+            after_activate.created_at, refreshed_at,
+            "touch_creating_space must not mutate an active Space's created_at"
+        );
     }
 }

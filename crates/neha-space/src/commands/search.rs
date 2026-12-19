@@ -18,6 +18,8 @@ use super::{CommandContext, store_error};
 const SEARCH_RECENT_MATCHES: usize = 20;
 /// The matches one kind's group carries when the caller widens to older ones.
 const SEARCH_WIDENED_MATCHES: usize = 100;
+/// The most candidate Pages read from SQL before applying the Page ACL and fold.
+const MAX_SEARCH_PAGE_CANDIDATES: usize = 2_000;
 /// The longest words a search looks for.
 const MAX_SEARCH_QUERY_BYTES: usize = 256;
 /// How much of a Message a snippet shows, around the words that matched.
@@ -67,7 +69,7 @@ pub(super) async fn search(
         arguments.since.is_none_or(|since| at >= since)
             && arguments.until.is_none_or(|until| at <= until)
     };
-    let readable_chats = {
+    let (readable_chats, initial_scoped_bot) = {
         let state = context
             .state
             .read()
@@ -82,7 +84,10 @@ pub(super) async fn search(
             .collect::<Vec<_>>();
         chats.sort_unstable();
         chats.dedup();
-        chats
+        let scoped_bot = arguments
+            .bot
+            .map(|bot| state.can_use_bot(bot, viewer).map(|bot| bot.id));
+        (chats, scoped_bot)
     };
     let candidate_limit = limit + 1;
     let messages = context
@@ -115,13 +120,20 @@ pub(super) async fn search(
     // list: a Space-shared or archived Page stays searchable after a reader
     // loses, or never had, access to its source Chat. A File narrowing holds
     // Messages and Files alone, so it names no Page.
-    let pages = if arguments.file {
+    let pages = if arguments.file || initial_scoped_bot == Some(None) {
         Vec::new()
     } else {
         context
             .store
             .reader()
-            .search_pages(&needle, arguments.chat, arguments.since, arguments.until)
+            .search_pages(
+                &needle,
+                arguments.chat,
+                initial_scoped_bot.flatten(),
+                arguments.since,
+                arguments.until,
+                MAX_SEARCH_PAGE_CANDIDATES,
+            )
             .await
             .map_err(store_error)?
     };
@@ -194,9 +206,10 @@ pub(super) async fn search(
         });
     }
 
-    // The store returns every Page whose title matched, newest first; the
-    // Page ACL, the time range, and the Bot narrowing decide what the caller
-    // sees, so the page size and `more` are derived after those filters.
+    // The store returns up to MAX_SEARCH_PAGE_CANDIDATES matching Pages, newest
+    // first; the Page ACL, the time range, and the Bot narrowing decide what
+    // the caller sees, so the page size and `more` are derived after those
+    // filters.
     // A Bot narrowing keeps the Pages that Bot authored, which is the set
     // its Library lists for the caller, rather than the caller's Chat with
     // it: a Page's audience never follows its source Chat.

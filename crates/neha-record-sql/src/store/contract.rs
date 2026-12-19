@@ -4455,14 +4455,21 @@ async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
     let fixture = F::open().await;
     let owner = Id::new();
     let computer = Id::new();
+    let other_computer = Id::new();
     let bot = Id::new();
+    let other_bot = Id::new();
     let chat = Id::new();
+    let other_chat = Id::new();
     let group = Id::new();
     let report = Id::new();
     let notes = Id::new();
     let wild = Id::new();
     let umlaut = Id::new();
     let other_chat_page = Id::new();
+    let other_bot_page = Id::new();
+    let mut tie_ids = [Id::new(), Id::new()];
+    tie_ids.sort();
+    let [tie_low, tie_high] = tie_ids;
     let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
     fixture
         .store
@@ -4491,6 +4498,16 @@ async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
                     }),
                 ),
                 EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": other_computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace-2",
+                    }),
+                ),
+                EventDraft::new(
                     EventKind::BotCreated,
                     Author::User(owner),
                     json!({
@@ -4506,16 +4523,35 @@ async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
                     Author::User(owner),
                     json!({"chat": chat, "owner": owner, "bot": bot}),
                 ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": other_bot,
+                        "owner": owner,
+                        "name": "Rover",
+                        "computer": other_computer,
+                        "chat": other_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": other_chat, "owner": owner, "bot": other_bot}),
+                ),
             ],
         ))
         .await
         .unwrap();
-    for (page, source_chat, title, seconds) in [
-        (report, group, "Quarterly Report", 10),
-        (notes, group, "quarterly notes", 20),
-        (wild, group, "100%_done checklist", 30),
-        (umlaut, group, "Übersicht Plan", 50),
-        (other_chat_page, chat, "Quarterly private", 40),
+    for (page, page_bot, source_chat, title, seconds) in [
+        (report, bot, group, "Quarterly Report", 10),
+        (notes, bot, group, "quarterly notes", 20),
+        (wild, bot, group, "100%_done checklist", 30),
+        (umlaut, bot, group, "Übersicht Plan", 50),
+        (other_chat_page, bot, chat, "Quarterly private", 40),
+        (other_bot_page, other_bot, group, "Quarterly Rover", 25),
+        (tie_high, bot, group, "Tiebreak item B", 60),
+        (tie_low, bot, group, "Tiebreak item A", 60),
     ] {
         fixture
             .store
@@ -4526,11 +4562,11 @@ async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
                     vec![
                         EventDraft::new(
                             EventKind::PageCreated,
-                            Author::Bot(bot),
+                            Author::Bot(page_bot),
                             json!({
                                 "page": page,
                                 "owner": owner,
-                                "bot": bot,
+                                "bot": page_bot,
                                 "source_chat": source_chat,
                                 "title": title,
                             }),
@@ -4551,47 +4587,106 @@ async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
 
     assert_eq!(
         ids(reader
-            .search_pages("quarterly", None, None, None)
+            .search_pages("quarterly", None, None, None, None, 100)
             .await
             .unwrap()),
-        vec![other_chat_page, notes, report],
+        vec![other_chat_page, other_bot_page, notes, report],
         "case-insensitive substring, newest update first"
     );
     assert_eq!(
         ids(reader
-            .search_pages("quarterly", Some(group), None, None)
+            .search_pages("quarterly", Some(group), None, None, None, 100)
             .await
             .unwrap()),
-        vec![notes, report],
+        vec![other_bot_page, notes, report],
         "the Conversation filter narrows the read"
     );
     assert_eq!(
         ids(reader
-            .search_pages("quarterly", None, Some(at(15)), Some(at(35)))
+            .search_pages("quarterly", None, Some(bot), None, None, 100)
+            .await
+            .unwrap()),
+        vec![other_chat_page, notes, report],
+        "the Bot filter pushes down to bot_id"
+    );
+    assert_eq!(
+        ids(reader
+            .search_pages("quarterly", None, Some(other_bot), None, None, 100)
+            .await
+            .unwrap()),
+        vec![other_bot_page],
+        "the Bot filter isolates the named Bot's Pages"
+    );
+    assert_eq!(
+        ids(reader
+            .search_pages(
+                "quarterly",
+                None,
+                Some(bot),
+                Some(at(15)),
+                Some(at(35)),
+                100
+            )
             .await
             .unwrap()),
         vec![notes],
         "the update window is inclusive on both ends"
     );
     assert_eq!(
-        ids(reader.search_pages("%_", None, None, None).await.unwrap()),
+        ids(reader
+            .search_pages("%_", None, None, None, None, 100)
+            .await
+            .unwrap()),
         vec![wild],
         "a LIKE wildcard in the needle is matched literally"
     );
     assert!(
         reader
-            .search_pages("missing", None, None, None)
+            .search_pages("missing", None, None, None, None, 100)
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
+        reader
+            .search_pages("quarterly", None, None, None, None, 0)
+            .await
+            .unwrap()
+            .is_empty(),
+        "limit == 0 returns empty without querying"
+    );
+    assert_eq!(
         ids(reader
-            .search_pages("übersicht", None, None, None)
+            .search_pages("quarterly", None, None, None, None, 2)
+            .await
+            .unwrap()),
+        vec![other_chat_page, other_bot_page],
+        "limit caps matching rows newest-first"
+    );
+    assert_eq!(
+        ids(reader
+            .search_pages("tiebreak", None, None, None, None, 100)
+            .await
+            .unwrap()),
+        vec![tie_low, tie_high],
+        "equal updated timestamps break ties by page_id ASC"
+    );
+    assert!(
+        ids(reader
+            .search_pages("übersicht", None, None, None, None, 100)
             .await
             .unwrap())
         .contains(&umlaut),
         "the store never misses a non-ASCII title; the caller's fold decides"
+    );
+    assert_eq!(
+        reader
+            .search_pages("übersicht", None, None, None, None, 2)
+            .await
+            .unwrap()
+            .len(),
+        2,
+        "limit caps candidate rows even for cased non-ASCII fallback queries"
     );
 }
 

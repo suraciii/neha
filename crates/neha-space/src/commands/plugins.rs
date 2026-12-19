@@ -2124,7 +2124,7 @@ pub(super) async fn install_read(
     let published = publish_package(context, &prepared, &plan).await?;
     let mcp_outgoing_drafts_declared = !prepared.package.mcp_outgoing_drafts.is_empty()
         || prepared.package.mcp_outgoing_drafts_forced;
-    let components = component_events(&plan, &published, account.id, mcp_outgoing_drafts_declared);
+    let components = component_events(&plan, &published, account.id, mcp_outgoing_drafts_declared)?;
     let secret_writes = components
         .removed_server_ids
         .iter()
@@ -2458,7 +2458,7 @@ fn component_events(
     published: &PublishedPackage,
     account: Id,
     mcp_outgoing_drafts_declared: bool,
-) -> ComponentEvents {
+) -> Result<ComponentEvents, ApiError> {
     let InstallPlan {
         plugin,
         align_components,
@@ -2566,6 +2566,34 @@ fn component_events(
                 &old.script_safety_history,
                 &mut scripts,
             );
+            let next_history_len = neha_record::state::skills::script_safety_history_len_after(
+                &old.script_safety_history,
+                &old.scripts,
+                &scripts,
+            );
+            if next_history_len > neha_record::state::skills::MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+                && next_history_len > old.script_safety_history.len()
+            {
+                return Err(ApiError::invalid_argument(format!(
+                    "skill '{}' exceeds the maximum of {} protected script safety history entries",
+                    skill.name,
+                    neha_record::state::skills::MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+                )));
+            }
+        } else {
+            let empty_history = std::collections::BTreeMap::new();
+            let next_history_len = neha_record::state::skills::script_safety_history_len_after(
+                &empty_history,
+                &[],
+                &scripts,
+            );
+            if next_history_len > neha_record::state::skills::MAX_SCRIPT_SAFETY_HISTORY_ENTRIES {
+                return Err(ApiError::invalid_argument(format!(
+                    "skill '{}' exceeds the maximum of {} protected script safety history entries",
+                    skill.name,
+                    neha_record::state::skills::MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+                )));
+            }
         }
         let safety_metadata = scripts.iter().any(|script| {
             script.external_read || script.always_ask || script.outgoing_draft.is_some()
@@ -2610,14 +2638,14 @@ fn component_events(
     }
     drafts.extend(skill_drafts);
 
-    ComponentEvents {
+    Ok(ComponentEvents {
         server_ids,
         skill_ids,
         drafts,
         removed_server_ids,
         removed_server_rule_ids,
         removed_skill_rule_ids,
-    }
+    })
 }
 
 /// The rules that name a component the install removes, as removals.

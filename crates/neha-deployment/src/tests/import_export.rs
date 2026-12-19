@@ -1489,3 +1489,230 @@ async fn postgres_s3_import_export_round_trip_and_blob_cleanup() {
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn import_cancellation_cleans_up_reserved_space_and_directory() {
+    let fixture = local_multi_fixture().await;
+    let root = fixture.set_up().await;
+    let (operator, _) = fixture.root_account(&root).await.expect("the Operator");
+    let hosting = &fixture._running.hosting;
+    let dirs_before = listed_space_dirs(fixture._directory.path());
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(4);
+    // Send valid gzip header bytes so the handler reserves the Space, arms
+    // `ImportCleanupGuard`, and enters `import_sqlite_archive` waiting for more
+    // body bytes while the client remains connected.
+    tx.send(Ok(vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]))
+        .await
+        .unwrap();
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    let client = fixture.client.clone();
+    let url = format!(
+        "{}/api/host/admin/spaces/import?owner={}&name=Cancelled&address=cancelled-import",
+        fixture.base, operator.id
+    );
+    let cookie = root.clone();
+    let request_task = tokio::spawn(async move {
+        let _ = client
+            .post(url)
+            .header(reqwest::header::HOST, DOMAIN)
+            .header(reqwest::header::ORIGIN, ORIGIN)
+            .header(reqwest::header::COOKIE, cookie)
+            .header(reqwest::header::CONTENT_TYPE, "application/gzip")
+            .body(reqwest::Body::wrap_stream(stream))
+            .send()
+            .await;
+    });
+
+    // Wait until the import has reserved its `creating` Space and registered
+    // itself in `in_flight_imports`.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let reserved_id = loop {
+        let creating = hosting.cp.store.spaces_by_status("creating").await.unwrap();
+        if let Some(space) = creating.iter().find(|s| s.address == "cancelled-import")
+            && hosting
+                .in_flight_imports
+                .lock()
+                .unwrap()
+                .contains(&space.id)
+        {
+            break space.id;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for import to reserve space"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    // Simulate client disconnect by aborting the HTTP request and dropping the sender.
+    request_task.abort();
+    drop(tx);
+
+    // ImportCleanupGuard::drop must clean up the reserved Host row, local dirs,
+    // and in_flight_imports entry.
+    let cleanup_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let creating_empty = hosting
+            .cp
+            .store
+            .spaces_by_status("creating")
+            .await
+            .unwrap()
+            .is_empty();
+        let in_flight_empty = !hosting
+            .in_flight_imports
+            .lock()
+            .unwrap()
+            .contains(&reserved_id);
+        let address_free = hosting
+            .cp
+            .store
+            .space_by_address("cancelled-import")
+            .await
+            .unwrap()
+            .is_none();
+        let dirs_clean = listed_space_dirs(fixture._directory.path()) == dirs_before;
+        if creating_empty && in_flight_empty && address_free && dirs_clean {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < cleanup_deadline,
+            "timed out waiting for cancellation cleanup: creating_empty={creating_empty}, in_flight_empty={in_flight_empty}, address_free={address_free}, dirs_clean={dirs_clean}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn orphan_creating_sweep_purges_artifacts_and_skips_in_flight_imports() {
+    let fixture = local_multi_fixture().await;
+    let root = fixture.set_up().await;
+    let (operator, _) = fixture.root_account(&root).await.expect("the Operator");
+    let hosting = &fixture._running.hosting;
+
+    let orphan_id = Id::new();
+    hosting
+        .cp
+        .store
+        .reserve_space(orphan_id, "orphan-sweep", "Orphan", operator.id, 10, None)
+        .await
+        .unwrap();
+    let in_flight_id = Id::new();
+    hosting
+        .cp
+        .store
+        .reserve_space(
+            in_flight_id,
+            "inflight-sweep",
+            "InFlight",
+            operator.id,
+            10,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let orphan_dir = hosting.space_path(orphan_id);
+    let orphan_staging = fixture
+        ._directory
+        .path()
+        .join("spaces")
+        .join(format!("{orphan_id}.import-staging"));
+    let in_flight_dir = hosting.space_path(in_flight_id);
+    std::fs::create_dir_all(&orphan_dir).unwrap();
+    std::fs::write(orphan_dir.join("marker"), b"orphan").unwrap();
+    std::fs::create_dir_all(&orphan_staging).unwrap();
+    std::fs::write(orphan_staging.join("marker"), b"staging").unwrap();
+    std::fs::create_dir_all(&in_flight_dir).unwrap();
+    std::fs::write(in_flight_dir.join("marker"), b"inflight").unwrap();
+
+    // Age both rows past the 10-minute orphan window using `touch_creating_space`.
+    let stale_ts = neha::time::Timestamp::now().as_microseconds() - 15 * 60 * 1_000_000;
+    hosting
+        .cp
+        .store
+        .touch_creating_space(orphan_id, stale_ts)
+        .await
+        .unwrap();
+    hosting
+        .cp
+        .store
+        .touch_creating_space(in_flight_id, stale_ts)
+        .await
+        .unwrap();
+
+    // Mark `in_flight_id` as an active local import.
+    hosting
+        .in_flight_imports
+        .lock()
+        .unwrap()
+        .insert(in_flight_id);
+    hosting.forget_orphaned_creating_spaces().await.unwrap();
+
+    // The orphan row and all of its local/staging directories must be purged.
+    assert!(hosting.cp.store.space(orphan_id).await.unwrap().is_none());
+    assert!(!orphan_dir.exists(), "orphan Space dir must be removed");
+    assert!(
+        !orphan_staging.exists(),
+        "orphan SQLite .import-* staging dir must be removed"
+    );
+
+    // The in-flight import must be skipped and keep both its Host row and directory.
+    assert!(
+        hosting
+            .cp
+            .store
+            .space(in_flight_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(in_flight_dir.exists());
+
+    // Refreshing created_at via touch_creating_space keeps the row alive even
+    // after it is no longer in local `in_flight_imports` (simulating another Pod).
+    hosting
+        .in_flight_imports
+        .lock()
+        .unwrap()
+        .remove(&in_flight_id);
+    hosting
+        .cp
+        .store
+        .touch_creating_space(in_flight_id, neha::time::Timestamp::now().as_microseconds())
+        .await
+        .unwrap();
+    hosting.forget_orphaned_creating_spaces().await.unwrap();
+    assert!(
+        hosting
+            .cp
+            .store
+            .space(in_flight_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(in_flight_dir.exists());
+
+    // Once stale again and no longer in-flight, the sweep cleans it up completely.
+    hosting
+        .cp
+        .store
+        .touch_creating_space(in_flight_id, stale_ts)
+        .await
+        .unwrap();
+    hosting.forget_orphaned_creating_spaces().await.unwrap();
+    assert!(
+        hosting
+            .cp
+            .store
+            .space(in_flight_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!in_flight_dir.exists());
+}

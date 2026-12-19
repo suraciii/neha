@@ -861,6 +861,30 @@ impl Hosting {
         }
     }
 
+    async fn provision_cluster_member_or_pending(
+        self: &Arc<Self>,
+        space_id: Id,
+        account_id: Id,
+        display_name: &str,
+        invitation: Option<InvitationEntry<'_>>,
+    ) -> Result<(), HostingError> {
+        let provision = self
+            .provision_cluster_member(space_id, account_id, display_name, invitation)
+            .await;
+        match provision {
+            Ok(control::ControlDelivery::Completed) => Ok(()),
+            Ok(control::ControlDelivery::Cold) => Err(HostingError::MemberProvisionPending),
+            Err(HostingError::SpaceNameTaken) => Err(HostingError::SpaceNameTaken),
+            // The Owner is still opening or moving: the documented
+            // retryable answer. A deterministic failure is surfaced
+            // instead of being reported as a pending Owner.
+            Err(HostingError::Unavailable(_) | HostingError::OwnerMoved) => {
+                Err(HostingError::MemberProvisionPending)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Makes a one-time handoff URL for one Space.
     pub async fn enter_space(
         self: &Arc<Self>,
@@ -1005,43 +1029,40 @@ impl Hosting {
                             .map_err(invitation_landing_error)?;
                     }
                 } else {
-                    let provision = self
-                        .provision_cluster_member(space.id, account.id, display_name, invitation)
-                        .await;
-                    match provision {
-                        Ok(control::ControlDelivery::Completed) => {}
-                        Ok(control::ControlDelivery::Cold) => {
-                            return Err(HostingError::MemberProvisionPending);
-                        }
-                        Err(HostingError::SpaceNameTaken) => {
-                            return Err(HostingError::SpaceNameTaken);
-                        }
-                        // The Owner is still opening or moving: the documented
-                        // retryable answer. A deterministic failure is surfaced
-                        // instead of being reported as a pending Owner.
-                        Err(HostingError::Unavailable(_) | HostingError::OwnerMoved) => {
-                            return Err(HostingError::MemberProvisionPending);
-                        }
-                        Err(error) => return Err(error),
-                    }
+                    self.provision_cluster_member_or_pending(
+                        space.id,
+                        account.id,
+                        display_name,
+                        invitation,
+                    )
+                    .await?;
                 }
-            } else if let (Some(runtime), Some(entry), Some((kind, landing_id))) =
-                (local_runtime, invitation, landing)
+            } else if let (Some(entry), Some((kind, landing_id))) = (invitation, landing)
                 && let (Some(invitation_id), Some(inviter_subject)) =
                     (entry.invitation_id, entry.inviter_subject)
             {
-                let invitee_subject = self.cp.subject(space.id, account.id);
-                runtime
-                    .server
-                    .apply_invitation_landing(
-                        invitation_id,
-                        inviter_subject,
-                        &invitee_subject,
-                        kind,
-                        landing_id,
+                if let Some(runtime) = local_runtime {
+                    let invitee_subject = self.cp.subject(space.id, account.id);
+                    runtime
+                        .server
+                        .apply_invitation_landing(
+                            invitation_id,
+                            inviter_subject,
+                            &invitee_subject,
+                            kind,
+                            landing_id,
+                        )
+                        .await
+                        .map_err(invitation_landing_error)?;
+                } else {
+                    self.provision_cluster_member_or_pending(
+                        space.id,
+                        account.id,
+                        display_name,
+                        invitation,
                     )
-                    .await
-                    .map_err(invitation_landing_error)?;
+                    .await?;
+                }
             }
         } else {
             let runtime = self.space(&space.address).await.map_err(|status| {

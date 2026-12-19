@@ -484,6 +484,12 @@ async fn delete_one(
             exec.execute(q).await?;
         }
         ProjectionMutation::PageDelete(page) => {
+            let mut pins = exec.sql();
+            pins.push("DELETE FROM library_pins WHERE ")
+                .where_space()
+                .push("item_kind = 'page' AND item_id = ")
+                .bind(*page);
+            exec.execute(pins).await?;
             let mut links = exec.sql();
             links
                 .push("DELETE FROM page_public_links WHERE ")
@@ -511,8 +517,22 @@ async fn delete_one(
             keep_page_ids,
         } => {
             let keep: Vec<String> = keep_page_ids.iter().map(Id::to_string).collect();
-            // The link rows go first: they find their Pages through the rows
+            // Pin and link rows go first: they find their Pages through the rows
             // the last statement removes.
+            let mut pins = exec.sql();
+            pins.push("DELETE FROM library_pins WHERE ")
+                .where_space()
+                .push("item_kind = 'page' AND item_id IN (SELECT page_id FROM pages WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(*bot_id)
+                .push(" AND read_only = 0");
+            if !keep.is_empty() {
+                pins.push(" AND NOT (page_id ").in_strings(&keep).push(")");
+            }
+            pins.push(")");
+            exec.execute(pins).await?;
+
             let mut links = exec.sql();
             links
                 .push("DELETE FROM page_public_links WHERE ")
@@ -757,35 +777,90 @@ async fn delete_one(
                 exec.execute(runs).await?;
             }
         }
+        ProjectionMutation::FileDelete(file_id) => {
+            let mut pins = exec.sql();
+            pins.push("DELETE FROM library_pins WHERE ")
+                .where_space()
+                .push("item_kind = 'file' AND item_id = ")
+                .bind(*file_id);
+            exec.execute(pins).await?;
+            delete_by_primary_key(exec, mutation).await?;
+        }
+        ProjectionMutation::FileScopeDelete { chat_id, file_id } => {
+            let mut pins = exec.sql();
+            pins.push("DELETE FROM library_pins WHERE ")
+                .where_space()
+                .push("scope_id = ")
+                .bind(*chat_id)
+                .push(" AND item_kind = 'file' AND item_id = ")
+                .bind(*file_id);
+            exec.execute(pins).await?;
+            delete_by_primary_key(exec, mutation).await?;
+        }
+        ProjectionMutation::BoardDelete(board_id) => {
+            let mut pins = exec.sql();
+            pins.push("DELETE FROM library_pins WHERE ")
+                .where_space()
+                .push("scope_id = ")
+                .bind(*board_id);
+            exec.execute(pins).await?;
+            delete_by_primary_key(exec, mutation).await?;
+        }
+        ProjectionMutation::BotDelete(bot_id) => {
+            let mut pins = exec.sql();
+            pins.push("DELETE FROM library_pins WHERE ")
+                .where_space()
+                .push("scope_id = ")
+                .bind(*bot_id);
+            exec.execute(pins).await?;
+            delete_by_primary_key(exec, mutation).await?;
+        }
+        ProjectionMutation::SpaceUserDelete(user_id) => {
+            let mut pins = exec.sql();
+            pins.push("DELETE FROM library_pins WHERE ")
+                .where_space()
+                .push("user_id = ")
+                .bind(*user_id);
+            exec.execute(pins).await?;
+            delete_by_primary_key(exec, mutation).await?;
+        }
         _ => {
-            let key = mutation.key();
-            let primary_key = key.table.primary_key();
-            debug_assert_eq!(primary_key.len(), key.parts.len());
-            let mut q = exec.sql();
-            q.push("DELETE FROM ")
-                .push(key.table.name())
-                .push(" WHERE ")
-                .where_space();
-            for (index, (column, part)) in primary_key.iter().zip(key.parts).enumerate() {
-                if index > 0 {
-                    q.push(" AND ");
-                }
-                q.push(column).push(" = ");
-                match part {
-                    ProjectionKey::Text(value) => {
-                        q.bind(value);
-                    }
-                    ProjectionKey::Integer(value) => {
-                        q.bind(value);
-                    }
-                    ProjectionKey::Reconcile(_) => {
-                        unreachable!("reconcile keys have dedicated delete statements")
-                    }
-                }
-            }
-            exec.execute(q).await?;
+            delete_by_primary_key(exec, mutation).await?;
         }
     }
+    Ok(())
+}
+
+async fn delete_by_primary_key(
+    exec: &mut DbExec<'_>,
+    mutation: &ProjectionMutation,
+) -> Result<(), StoreError> {
+    let key = mutation.key();
+    let primary_key = key.table.primary_key();
+    debug_assert_eq!(primary_key.len(), key.parts.len());
+    let mut q = exec.sql();
+    q.push("DELETE FROM ")
+        .push(key.table.name())
+        .push(" WHERE ")
+        .where_space();
+    for (index, (column, part)) in primary_key.iter().zip(key.parts).enumerate() {
+        if index > 0 {
+            q.push(" AND ");
+        }
+        q.push(column).push(" = ");
+        match part {
+            ProjectionKey::Text(value) => {
+                q.bind(value);
+            }
+            ProjectionKey::Integer(value) => {
+                q.bind(value);
+            }
+            ProjectionKey::Reconcile(_) => {
+                unreachable!("reconcile keys have dedicated delete statements")
+            }
+        }
+    }
+    exec.execute(q).await?;
     Ok(())
 }
 

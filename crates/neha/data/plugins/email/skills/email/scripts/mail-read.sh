@@ -647,6 +647,328 @@ cmd_read() {
   fi
 }
 
+# Parses himalaya's JSON attachment list strictly and prints one top-level
+# attachment "id" string per line. Fails closed on invalid JSON, a non-array
+# "attachments" field, or any empty or control-character ID.
+parse_attachment_ids() {
+  LC_ALL=C awk '
+  function fail() {
+    failed = 1
+    exit 1
+  }
+  function skip_ws(    c) {
+    while (pos <= len) {
+      c = substr(buf, pos, 1)
+      if (c == " " || c == "\t" || c == "\n" || c == "\r") {
+        pos++
+      } else {
+        break
+      }
+    }
+  }
+  function hex_digit(c,    i) {
+    i = index("0123456789abcdefABCDEF", c)
+    if (i == 0) fail()
+    if (i > 16) return i - 7
+    return i - 1
+  }
+  function parse_string(    c, esc, out, code, h1, h2, h3, h4, b1, b2, b3) {
+    skip_ws()
+    if (pos > len || substr(buf, pos, 1) != "\"") fail()
+    pos++
+    out = ""
+    str_has_ctrl = 0
+    while (pos <= len) {
+      c = substr(buf, pos, 1)
+      pos++
+      if (c == "\"") {
+        str_val = out
+        return
+      }
+      if (c == "\\") {
+        if (pos > len) fail()
+        esc = substr(buf, pos, 1)
+        pos++
+        if (esc == "\"") {
+          out = out "\""
+        } else if (esc == "\\") {
+          out = out "\\"
+        } else if (esc == "/") {
+          out = out "/"
+        } else if (esc == "b") {
+          str_has_ctrl = 1
+          out = out "\b"
+        } else if (esc == "f") {
+          str_has_ctrl = 1
+          out = out "\f"
+        } else if (esc == "n") {
+          str_has_ctrl = 1
+          out = out "\n"
+        } else if (esc == "r") {
+          str_has_ctrl = 1
+          out = out "\r"
+        } else if (esc == "t") {
+          str_has_ctrl = 1
+          out = out "\t"
+        } else if (esc == "u") {
+          if (pos + 3 > len) fail()
+          h1 = hex_digit(substr(buf, pos, 1))
+          h2 = hex_digit(substr(buf, pos + 1, 1))
+          h3 = hex_digit(substr(buf, pos + 2, 1))
+          h4 = hex_digit(substr(buf, pos + 3, 1))
+          pos += 4
+          code = ((h1 * 16 + h2) * 16 + h3) * 16 + h4
+          if (code < 32 || code == 127) {
+            str_has_ctrl = 1
+          } else if (code < 128) {
+            out = out sprintf("%c", code)
+          } else if (code < 2048) {
+            b1 = 192 + int(code / 64)
+            b2 = 128 + (code % 64)
+            out = out sprintf("%c%c", b1, b2)
+          } else {
+            b1 = 224 + int(code / 4096)
+            b2 = 128 + (int(code / 64) % 64)
+            b3 = 128 + (code % 64)
+            out = out sprintf("%c%c%c", b1, b2, b3)
+          }
+        } else {
+          fail()
+        }
+      } else {
+        if (c ~ /^[\001-\037]$/) fail()
+        if (c == "\177") str_has_ctrl = 1
+        out = out c
+      }
+    }
+    fail()
+  }
+  function skip_number(    c, start) {
+    skip_ws()
+    if (pos <= len && substr(buf, pos, 1) == "-") pos++
+    if (pos > len) fail()
+    c = substr(buf, pos, 1)
+    if (c == "0") {
+      pos++
+    } else if (c >= "1" && c <= "9") {
+      pos++
+      while (pos <= len) {
+        c = substr(buf, pos, 1)
+        if (c >= "0" && c <= "9") pos++
+        else break
+      }
+    } else {
+      fail()
+    }
+    if (pos <= len && substr(buf, pos, 1) == ".") {
+      pos++
+      start = pos
+      while (pos <= len) {
+        c = substr(buf, pos, 1)
+        if (c >= "0" && c <= "9") pos++
+        else break
+      }
+      if (pos == start) fail()
+    }
+    if (pos <= len) {
+      c = substr(buf, pos, 1)
+      if (c == "e" || c == "E") {
+        pos++
+        if (pos <= len) {
+          c = substr(buf, pos, 1)
+          if (c == "+" || c == "-") pos++
+        }
+        start = pos
+        while (pos <= len) {
+          c = substr(buf, pos, 1)
+          if (c >= "0" && c <= "9") pos++
+          else break
+        }
+        if (pos == start) fail()
+      }
+    }
+  }
+  function skip_value(depth,    c) {
+    if (depth > 64) fail()
+    skip_ws()
+    if (pos > len) fail()
+    c = substr(buf, pos, 1)
+    if (c == "\"") {
+      parse_string()
+    } else if (c == "{") {
+      pos++
+      skip_ws()
+      if (pos <= len && substr(buf, pos, 1) == "}") {
+        pos++
+        return
+      }
+      while (1) {
+        parse_string()
+        skip_ws()
+        if (pos > len || substr(buf, pos, 1) != ":") fail()
+        pos++
+        skip_value(depth + 1)
+        skip_ws()
+        if (pos > len) fail()
+        c = substr(buf, pos, 1)
+        if (c == ",") {
+          pos++
+        } else if (c == "}") {
+          pos++
+          return
+        } else {
+          fail()
+        }
+      }
+    } else if (c == "[") {
+      pos++
+      skip_ws()
+      if (pos <= len && substr(buf, pos, 1) == "]") {
+        pos++
+        return
+      }
+      while (1) {
+        skip_value(depth + 1)
+        skip_ws()
+        if (pos > len) fail()
+        c = substr(buf, pos, 1)
+        if (c == ",") {
+          pos++
+        } else if (c == "]") {
+          pos++
+          return
+        } else {
+          fail()
+        }
+      }
+    } else if (substr(buf, pos, 4) == "true") {
+      pos += 4
+    } else if (substr(buf, pos, 5) == "false") {
+      pos += 5
+    } else if (substr(buf, pos, 4) == "null") {
+      pos += 4
+    } else if (c == "-" || (c >= "0" && c <= "9")) {
+      skip_number()
+    } else {
+      fail()
+    }
+  }
+  function parse_attachment_object(    c, key, has_id, att_id) {
+    skip_ws()
+    if (pos > len || substr(buf, pos, 1) != "{") fail()
+    pos++
+    skip_ws()
+    if (pos <= len && substr(buf, pos, 1) == "}") fail()
+    has_id = 0
+    att_id = ""
+    while (1) {
+      parse_string()
+      key = str_val
+      skip_ws()
+      if (pos > len || substr(buf, pos, 1) != ":") fail()
+      pos++
+      if (key == "id") {
+        if (has_id) fail()
+        parse_string()
+        if (str_val == "" || str_has_ctrl) fail()
+        att_id = str_val
+        has_id = 1
+      } else {
+        skip_value(2)
+      }
+      skip_ws()
+      if (pos > len) fail()
+      c = substr(buf, pos, 1)
+      if (c == ",") {
+        pos++
+      } else if (c == "}") {
+        pos++
+        break
+      } else {
+        fail()
+      }
+    }
+    if (!has_id) fail()
+    ids[++n_ids] = att_id
+  }
+  function parse_attachments_array(    c) {
+    skip_ws()
+    if (pos > len || substr(buf, pos, 1) != "[") fail()
+    pos++
+    skip_ws()
+    if (pos <= len && substr(buf, pos, 1) == "]") {
+      pos++
+      return
+    }
+    while (1) {
+      parse_attachment_object()
+      skip_ws()
+      if (pos > len) fail()
+      c = substr(buf, pos, 1)
+      if (c == ",") {
+        pos++
+      } else if (c == "]") {
+        pos++
+        return
+      } else {
+        fail()
+      }
+    }
+  }
+  function parse_root(    c, key) {
+    skip_ws()
+    if (pos > len || substr(buf, pos, 1) != "{") fail()
+    pos++
+    skip_ws()
+    if (pos <= len && substr(buf, pos, 1) == "}") {
+      pos++
+      return
+    }
+    while (1) {
+      parse_string()
+      key = str_val
+      skip_ws()
+      if (pos > len || substr(buf, pos, 1) != ":") fail()
+      pos++
+      if (key == "attachments") {
+        if (found_attachments) fail()
+        found_attachments = 1
+        parse_attachments_array()
+      } else {
+        skip_value(1)
+      }
+      skip_ws()
+      if (pos > len) fail()
+      c = substr(buf, pos, 1)
+      if (c == ",") {
+        pos++
+      } else if (c == "}") {
+        pos++
+        return
+      } else {
+        fail()
+      }
+    }
+  }
+  {
+    buf = buf $0 "\n"
+  }
+  END {
+    if (failed) exit 1
+    len = length(buf)
+    pos = 1
+    n_ids = 0
+    found_attachments = 0
+    parse_root()
+    skip_ws()
+    if (pos <= len || !found_attachments) fail()
+    for (i = 1; i <= n_ids; i++) {
+      print ids[i]
+    }
+  }
+  ' < "$1"
+}
+
 cmd_attachments() {
   [ $# -ge 1 ] || die "attachments needs a message id"
   id=$1
@@ -688,7 +1010,7 @@ cmd_attachments() {
     cat "$tmpfile"
     exit "$status"
   fi
-  ids=$(grep -o '"id":"[^"]*"' "$tmpfile" | sed 's/^"id":"//; s/"$//')
+  ids=$(parse_attachment_ids "$tmpfile") || die "cannot read the attachment list; refusing to download"
   if [ -z "$ids" ]; then
     count=0
   else
@@ -697,14 +1019,15 @@ cmd_attachments() {
   if [ "$count" -gt 32 ]; then
     die "message has $count attachments; download is capped at 32"
   fi
-  if [ "$count" -eq 0 ]; then
-    grep -q '"attachments":\[\]' "$tmpfile" || die "cannot read the attachment list; refusing to download"
-  fi
   set -- attachment download --dir="./$dir"
   if [ "$inline_flag" -eq 1 ]; then
     set -- "$@" --inline
   fi
   set -- "$@" -- "$id"
+  case "$-" in
+    *f*) had_noglob=1 ;;
+    *) had_noglob=0; set -f ;;
+  esac
   old_ifs=$IFS
   IFS='
 '
@@ -714,6 +1037,9 @@ cmd_attachments() {
     fi
   done
   IFS=$old_ifs
+  if [ "$had_noglob" -eq 0 ]; then
+    set +f
+  fi
   run_himalaya "$@"
 }
 

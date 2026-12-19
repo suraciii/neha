@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-#[cfg(feature = "postgres")]
 use std::time::Instant;
 
 use axum::body::Body;
@@ -61,7 +60,7 @@ type DatabaseSelection = Option<crate::postgres::Database>;
 #[cfg(not(feature = "postgres"))]
 type DatabaseSelection = Option<()>;
 
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "postgres", feature = "test-support"))]
 static FAIL_NEXT_OPEN: std::sync::LazyLock<Mutex<std::collections::HashSet<Id>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
@@ -163,6 +162,44 @@ pub(super) fn migrate_legacy_hosted_workspaces(
     }
 
     Ok(workspaces)
+}
+
+/// Removes stale Space export artifacts left under `<home>/tmp` by a prior crash.
+///
+/// Only touches entries matching `export-*.tar.gz` or `.export-staging-*` inside a
+/// real (non-symlink) `tmp` directory, leaving every other scratch path untouched.
+fn sweep_stale_export_tmp(home: &Home) {
+    let tmp_dir = home.root().join("tmp");
+    if !is_real_directory(&tmp_dir) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&tmp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        if name.starts_with("export-") && name.ends_with(".tar.gz") {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_file() || meta.file_type().is_symlink() {
+                let _ = std::fs::remove_file(&path);
+            }
+        } else if name.starts_with(".export-staging-") {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
 }
 
 /// Returns whether `path` is a directory and not a symlink.
@@ -1100,6 +1137,7 @@ impl SpaceServer {
             .with_worker_runtime(Arc::downgrade(worker))
         });
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
+        sweep_stale_export_tmp(&home);
         // The Worker manager and the meter observe each other through the
         // channel table: a drain change and a pending wake must reach clients
         // and viewers without the manager owning the server.
@@ -1201,7 +1239,6 @@ impl SpaceServer {
             start_ticket: Mutex::new(None),
             closed,
             ws_clients: AtomicU64::new(0),
-            #[cfg(feature = "postgres")]
             idle_since: Mutex::new(None),
             live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
@@ -1215,6 +1252,7 @@ impl SpaceServer {
             channels,
             page_previews: Arc::new(crate::page_preview::PagePreviews::new()),
             provisioning: tokio::sync::Mutex::new(()),
+            export_gate: Arc::new(tokio::sync::Semaphore::new(1)),
         };
         server
             .plane
@@ -1351,21 +1389,29 @@ impl SpaceServer {
     }
 
     /// Returns whether all passivity conditions held for the idle window.
-    #[cfg(feature = "postgres")]
     pub(crate) fn passivation_due(&self, idle_window: Duration) -> bool {
         let now = self.expiry.clock().now();
         let busy_runs = self
             .store
             .has_passivation_blocking_runs(now)
             .unwrap_or(true);
+        let worker_transfer_busy = {
+            #[cfg(any(test, feature = "postgres"))]
+            {
+                self.worker_runtime
+                    .as_ref()
+                    .is_some_and(|workers| workers.workspace_transfer_blocks_passivation())
+            }
+            #[cfg(not(any(test, feature = "postgres")))]
+            {
+                false
+            }
+        };
         let busy = self.ws_clients.load(Ordering::SeqCst) > 0
             || busy_runs
             || self.workers_running.load(Ordering::SeqCst) > 0
             || self.links.connected() > 0
-            || self
-                .worker_runtime
-                .as_ref()
-                .is_some_and(|workers| workers.workspace_transfer_blocks_passivation());
+            || worker_transfer_busy;
         let mut since = self.idle_since.lock().expect("passivation clock");
         if busy {
             *since = None;

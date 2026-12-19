@@ -445,8 +445,7 @@ fn record_mcp_task_reaped() {
     MCP_TASKS_REAPED.fetch_add(1, Ordering::SeqCst);
 }
 
-#[cfg(test)]
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(all(test, unix, feature = "test-support"))]
 pub(super) fn mcp_task_counts_for_test() -> (usize, usize) {
     (
         MCP_TASKS_SPAWNED.load(Ordering::SeqCst),
@@ -454,8 +453,7 @@ pub(super) fn mcp_task_counts_for_test() -> (usize, usize) {
     )
 }
 
-#[cfg(test)]
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(all(test, unix, feature = "test-support"))]
 pub(super) fn reset_mcp_task_counts_for_test() {
     MCP_TASKS_SPAWNED.store(0, Ordering::SeqCst);
     MCP_TASKS_REAPED.store(0, Ordering::SeqCst);

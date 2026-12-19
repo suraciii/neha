@@ -30,7 +30,7 @@ use neha_loop::tools::{
 use serde::Serialize;
 
 use crate::run::McpCatalog;
-use crate::run::recovery::recorded_call_result;
+use crate::run::recovery::recorded_call_result_with;
 use neha_record::state::{FileView, MessageView, PageView, State};
 use neha_record::store::read::{
     HistoryAuthor as StoreAuthor, HistorySearchRequest, HistoryWindowRequest, ThreadActivityRequest,
@@ -997,7 +997,7 @@ async fn read(
             call,
             offset,
             limit,
-        } => recorded_result_output(state, scope, mcp, call, *offset, *limit),
+        } => recorded_result_output(store, state, scope, mcp, call, *offset, *limit).await,
     }
 }
 
@@ -1273,7 +1273,8 @@ fn fit_partial_entry(
 }
 
 /// Reads one recorded tool result and slices it on character boundaries.
-fn recorded_result_output(
+async fn recorded_result_output(
+    store: &dyn neha_record::store::RecordBackend,
     state: neha_record::state::StateRef<'_>,
     scope: &HistoryScope,
     mcp: &McpCatalog,
@@ -1281,11 +1282,17 @@ fn recorded_result_output(
     offset: usize,
     limit: usize,
 ) -> Result<String, LoopError> {
+    let run_approvals = store
+        .reader()
+        .approvals_for_run(scope.run)
+        .await
+        .map_err(|error| LoopError::Record(format!("history result approvals: {error}")))?;
     let found = {
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        recorded_call_result(&state, scope.run, mcp, call).map_err(LoopError::Record)?
+        recorded_call_result_with(&state, &run_approvals, scope.run, mcp, call)
+            .map_err(LoopError::Record)?
     };
     let Some(result) = found else {
         return Ok(missing_result(call));
