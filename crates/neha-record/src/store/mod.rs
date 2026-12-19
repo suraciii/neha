@@ -1736,19 +1736,14 @@ impl StoreReader {
     }
 
     /// Reads every Thread of a Group, most recently active first.
+    ///
+    /// The SQL read pages through every Thread in bounded keyset batches and
+    /// never truncates the result.
     pub async fn threads_for_group(&self, group: Id) -> Result<Vec<ThreadSnapshot>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::Threads { group })
             .await?
             .threads()
-    }
-
-    /// Reads a Conversation's Files after a cursor, oldest first.
-    pub async fn files_after(&self, chat: Id, after: Seq) -> Result<Vec<FileView>, StoreError> {
-        self.backend
-            .projection_read(read::ReadRequest::Files { chat, after })
-            .await?
-            .files()
     }
 
     /// Reads up to `limit` newest Files in a Conversation (strictly before `before` when set),

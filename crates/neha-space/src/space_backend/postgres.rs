@@ -674,49 +674,93 @@ impl PgSpaceBackend {
                     });
                 }
             }
-            let pages = sqlx::query(
-                "SELECT owner_id, chat_id, access, read_only FROM pages \
-                 WHERE space_id = $1 AND owner_id = $2",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(account.to_string())
-            .fetch_all(tx.conn_mut())
-            .await
-            .map_err(crate::space_backend::database)?;
-            let mut page_rows = Vec::with_capacity(pages.len());
-            for page in pages {
-                let owner: String = page
-                    .try_get("owner_id")
+            let solo_boards: HashSet<Id> = boards
+                .iter()
+                .filter(|board| {
+                    board.standalone
+                        && board.owner == account
+                        && !super::departure_board_is_shared(
+                            board.owner,
+                            board.everyone,
+                            &board.members,
+                        )
+                })
+                .map(|board| board.board)
+                .collect();
+            let mut page_tally = super::DeparturePageTally::from_solo_boards(account, solo_boards);
+            let page_batch =
+                i64::try_from(neha_record::store::read::READ_BATCH_ROWS).unwrap_or(i64::MAX);
+            let mut after: Option<(i64, String)> = None;
+            loop {
+                let sql = if after.is_some() {
+                    "SELECT owner_id, chat_id, access, read_only, updated, page_id FROM pages \
+                     WHERE space_id = $1 AND owner_id = $2 \
+                       AND (updated < $3 OR (updated = $3 AND page_id < $4)) \
+                     ORDER BY updated DESC, page_id DESC LIMIT $5"
+                } else {
+                    "SELECT owner_id, chat_id, access, read_only, updated, page_id FROM pages \
+                     WHERE space_id = $1 AND owner_id = $2 \
+                     ORDER BY updated DESC, page_id DESC LIMIT $3"
+                };
+                let mut query = sqlx::query(sql)
+                    .bind(*space_id.as_uuid())
+                    .bind(account.to_string());
+                query = match &after {
+                    Some((updated, page_id)) => {
+                        query.bind(*updated).bind(page_id.clone()).bind(page_batch)
+                    }
+                    None => query.bind(page_batch),
+                };
+                let rows = query
+                    .fetch_all(tx.conn_mut())
+                    .await
                     .map_err(crate::space_backend::database)?;
-                if owner.parse::<Id>().ok() != Some(account) {
-                    return Ok(None);
-                }
-                let source_chat: Id = match page
-                    .try_get::<String, _>("chat_id")
-                    .map_err(crate::space_backend::database)?
-                    .parse()
-                {
-                    Ok(chat) => chat,
-                    Err(_) => return Ok(None),
-                };
-                let access: PageAccess = match page.try_get::<String, _>("access") {
-                    Ok(text) => match serde_json::from_str(&text) {
-                        Ok(access) => access,
+                let count = rows.len();
+                for page in &rows {
+                    let owner: String = page
+                        .try_get("owner_id")
+                        .map_err(crate::space_backend::database)?;
+                    if owner.parse::<Id>().ok() != Some(account) {
+                        return Ok(None);
+                    }
+                    let source_chat: Id = match page
+                        .try_get::<String, _>("chat_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse()
+                    {
+                        Ok(chat) => chat,
                         Err(_) => return Ok(None),
-                    },
-                    Err(_) => return Ok(None),
-                };
-                let read_only = match page
-                    .try_get::<i32, _>("read_only")
-                    .map_err(crate::space_backend::database)?
-                {
-                    0 => false,
-                    1 => true,
-                    _ => return Ok(None),
-                };
-                page_rows.push((source_chat, access, read_only));
+                    };
+                    let access: PageAccess = match page.try_get::<String, _>("access") {
+                        Ok(text) => match serde_json::from_str(&text) {
+                            Ok(access) => access,
+                            Err(_) => return Ok(None),
+                        },
+                        Err(_) => return Ok(None),
+                    };
+                    let read_only = match page
+                        .try_get::<i32, _>("read_only")
+                        .map_err(crate::space_backend::database)?
+                    {
+                        0 => false,
+                        1 => true,
+                        _ => return Ok(None),
+                    };
+                    page_tally.add_page(account, &access, source_chat, read_only);
+                }
+                if let Some(last) = rows.last() {
+                    after = Some((
+                        last.try_get::<i64, _>("updated")
+                            .map_err(crate::space_backend::database)?,
+                        last.try_get::<String, _>("page_id")
+                            .map_err(crate::space_backend::database)?,
+                    ));
+                }
+                if count < neha_record::store::read::READ_BATCH_ROWS {
+                    break;
+                }
             }
-            Ok(Some(super::departure_impact_for_rows(
+            let impact = super::departure_impact_for_rows(
                 bots.iter().map(|(id, owner, access)| DepartureBotRow {
                     id: *id,
                     owner: *owner,
@@ -739,16 +783,10 @@ impl PgSpaceBackend {
                     members: &row.members,
                     everyone: row.everyone,
                 }),
-                page_rows
-                    .iter()
-                    .map(|(source_chat, access, read_only)| DeparturePageRow {
-                        owner: account,
-                        access,
-                        source_chat: *source_chat,
-                        read_only: *read_only,
-                    }),
+                std::iter::empty::<DeparturePageRow<'_>>(),
                 account,
-            )))
+            );
+            Ok(Some(page_tally.finish_with(impact)))
         }
         .await;
         tx.commit().await.map_err(crate::space_backend::database)?;
@@ -1793,18 +1831,20 @@ mod tests {
             private_pages_deleted: 1,
             groups_needing_successor: 1,
         };
-        let owned_pages = fixture
-            .projected
-            .reader()
-            .pages_by_owner(fixture.member)
-            .await
-            .unwrap();
+        let mut tally = {
+            let shared_state = fixture.projected.shared_state();
+            let state = shared_state.read().unwrap();
+            crate::space_backend::DeparturePageTally::new(&state, fixture.member)
+        };
+        crate::space_backend::tally_owned_departure_pages(
+            &fixture.projected.reader(),
+            fixture.member,
+            &mut tally,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            crate::space_backend::departure_impact_for_state_and_pages(
-                &fixture.projected.shared_state().read().unwrap(),
-                &owned_pages,
-                fixture.member,
-            ),
+            tally.finish(&fixture.projected.shared_state().read().unwrap()),
             expected
         );
         break_history_before_marker(&fixture.admin, fixture.space).await;

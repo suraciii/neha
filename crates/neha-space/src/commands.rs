@@ -70,7 +70,7 @@ pub(crate) use board::{
     board_grant, board_grant_landing, board_update, create_from_bot, list_from_bot,
     schedule_container, settle_from_bot, task_create,
 };
-pub(crate) use page::board_library;
+pub(crate) use page::{board_library, read_library_pages};
 
 use neha_computer::LocalRuntime;
 

@@ -65,6 +65,31 @@ const RUNTIME_MAX_LIFETIME: Duration = Duration::from_secs(600);
 /// pooling, which rejects the `options` startup parameter.
 pub(crate) const SPACE_STATEMENT_TIMEOUT_MS: u32 = 30_000;
 
+/// The default per-Space fairness permit count for a pool size.
+///
+/// Half the pool stays available to other Spaces and bookkeeping, and even a
+/// two-connection pool keeps one permit for the Space.
+fn default_space_semaphore_permits(max_connections: u32) -> usize {
+    (max_connections / 2).max(1) as usize
+}
+
+/// The largest a Space's permit count may be, keeping one connection for the
+/// rest of the process.
+fn max_space_semaphore_permits(max_connections: u32) -> usize {
+    max_connections.saturating_sub(1).max(1) as usize
+}
+
+/// Reads the optional `NEHA_PG_SPACE_MAX_CONCURRENCY` override with the same
+/// lenient parsing as `pool_max_connections()` and clamps it to the pool.
+fn space_semaphore_permits_for(max_connections: u32, configured: Option<&str>) -> usize {
+    let ceiling = max_space_semaphore_permits(max_connections);
+    configured
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|permits| *permits > 0)
+        .map(|permits| permits.clamp(1, ceiling))
+        .unwrap_or_else(|| default_space_semaphore_permits(max_connections).min(ceiling))
+}
+
 fn space_semaphore_permits() -> usize {
     let configured = CONFIGURED_POOL_MAX_CONNECTIONS.load(Ordering::Relaxed);
     let max_connections = if configured > 0 {
@@ -72,7 +97,8 @@ fn space_semaphore_permits() -> usize {
     } else {
         pool_max_connections()
     };
-    max_connections.saturating_sub(2).max(1) as usize
+    let override_value = std::env::var("NEHA_PG_SPACE_MAX_CONCURRENCY").ok();
+    space_semaphore_permits_for(max_connections, override_value.as_deref())
 }
 
 /// Returns the process-wide fairness permit for one Space id.
@@ -631,7 +657,7 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&first, &second));
         assert_eq!(
             first.available_permits(),
-            super::pool_max_connections().saturating_sub(2).max(1) as usize
+            (super::pool_max_connections() / 2).max(1) as usize
         );
     }
 
@@ -664,11 +690,82 @@ mod tests {
         guard.set(20);
         let space = neha::id::Id::new();
         let semaphore = super::space_semaphore(space);
-        assert_eq!(semaphore.available_permits(), 18);
+        assert_eq!(semaphore.available_permits(), 10);
+
+        guard.set(4);
+        let half = super::space_semaphore(neha::id::Id::new());
+        assert_eq!(half.available_permits(), 2);
 
         guard.set(2);
         let minimum = super::space_semaphore(neha::id::Id::new());
         assert_eq!(minimum.available_permits(), 1);
+
+        guard.set(3);
+        let odd = super::space_semaphore(neha::id::Id::new());
+        assert_eq!(odd.available_permits(), 1);
+    }
+
+    #[test]
+    fn space_semaphore_permits_are_half_the_pool_with_a_one_permit_floor() {
+        for (max_connections, expected) in [(2, 1), (3, 1), (4, 2), (5, 2), (10, 5), (20, 10)] {
+            assert_eq!(
+                super::space_semaphore_permits_for(max_connections, None),
+                expected,
+                "pool size {max_connections}"
+            );
+        }
+    }
+
+    #[test]
+    fn space_semaphore_permits_clamp_and_ignore_invalid_overrides() {
+        assert_eq!(super::space_semaphore_permits_for(10, Some(" 7 ")), 7);
+        assert_eq!(super::space_semaphore_permits_for(10, Some("99")), 9);
+        assert_eq!(super::space_semaphore_permits_for(2, Some("9")), 1);
+        assert_eq!(super::space_semaphore_permits_for(10, Some("0")), 5);
+        assert_eq!(super::space_semaphore_permits_for(10, Some("abc")), 5);
+        assert_eq!(super::space_semaphore_permits_for(10, Some("-3")), 5);
+        assert_eq!(super::space_semaphore_permits_for(10, Some("")), 5);
+    }
+
+    #[test]
+    fn space_semaphore_permits_read_and_clamp_the_environment() {
+        const CHILD_ENV: &str = "NEHA_SPACE_SEMAPHORE_CHILD";
+        const EXPECTED_ENV: &str = "NEHA_SPACE_SEMAPHORE_EXPECTED";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let run = |max: &str, space: Option<&str>, expected: usize| {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "space_semaphore_permits_read_and_clamp_the_environment",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_ENV, "1")
+                    .env(EXPECTED_ENV, expected.to_string())
+                    .env("NEHA_PG_MAX_CONNECTIONS", max);
+                match space {
+                    Some(value) => {
+                        command.env("NEHA_PG_SPACE_MAX_CONCURRENCY", value);
+                    }
+                    None => {
+                        command.env_remove("NEHA_PG_SPACE_MAX_CONCURRENCY");
+                    }
+                }
+                let output = command.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "child Space permit check failed for max={max}, space={space:?}, expected={expected}:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            };
+            run("6", Some("99"), 5);
+            run("6", Some("2"), 2);
+            run("6", Some("invalid"), 3);
+            run("2", None, 1);
+            return;
+        }
+        let expected: usize = std::env::var(EXPECTED_ENV).unwrap().parse().unwrap();
+        let permits = super::space_semaphore(neha::id::Id::new()).available_permits();
+        assert_eq!(permits, expected);
     }
 
     #[tokio::test]

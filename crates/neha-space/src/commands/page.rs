@@ -656,6 +656,48 @@ pub(super) async fn page_show(
     })
 }
 
+/// Reads up to `MAX_LIBRARY_ITEMS` Pages of one Conversation the viewer may
+/// read right now in bounded keyset windows.
+///
+/// The live ACL is applied to each SQL window, so newer unreadable Pages never
+/// starve an older readable Page; the scan stops as soon as it collects
+/// `MAX_LIBRARY_ITEMS` readable Pages or exhausts the Conversation.
+pub(crate) async fn read_library_pages(
+    reader: &crate::store::StoreReader,
+    state: crate::state::StateRef<'_>,
+    chat: Id,
+    viewer: Id,
+) -> Result<Vec<PageView>, crate::store::StoreError> {
+    let mut pages = Vec::new();
+    let mut after = None;
+    loop {
+        let window = reader
+            .pages_by_chat_page(chat, after, neha_record::store::read::READ_BATCH_ROWS)
+            .await?;
+        let remaining = neha::surface::MAX_LIBRARY_ITEMS.saturating_sub(pages.len());
+        if remaining > 0 && !window.pages.is_empty() {
+            let guard = state.read().map_err(|_| {
+                crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
+            })?;
+            pages.extend(
+                window
+                    .pages
+                    .into_iter()
+                    .filter(|page| guard.can_read_page(&page.access, page.owner, page.chat, viewer))
+                    .take(remaining),
+            );
+        }
+        if pages.len() >= neha::surface::MAX_LIBRARY_ITEMS {
+            break;
+        }
+        match window.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    Ok(pages)
+}
+
 /// SQL supplies the Board's Pages and Files, and the final read fences
 /// membership and access rules while those reads ran.
 pub(crate) async fn board_library(
@@ -673,8 +715,7 @@ pub(crate) async fn board_library(
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
     }
     let reader = context.store.reader();
-    let raw_pages = reader
-        .pages_by_chat(board, None)
+    let raw_pages = read_library_pages(&reader, context.state, board, account.id)
         .await
         .map_err(store_error)?;
     let files = reader

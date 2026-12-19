@@ -617,28 +617,24 @@ impl SpaceBackend for SqliteSpaceBackend {
             match metadata.trust_and_hydrate(store.build_schema_version()) {
                 HydratedProjectionTrust::Fresh => Ok(DepartureImpact::default()),
                 HydratedProjectionTrust::Trusted(state) => {
-                    let pages = store
-                        .reader()
-                        .pages_by_owner(account.id)
+                    let mut tally = DeparturePageTally::new(&state, account.id);
+                    let reader = store.reader();
+                    tally_owned_departure_pages(&reader, account.id, &mut tally)
                         .await
                         .map_err(crate::space_backend::store)?;
-                    Ok(departure_impact_for_state_and_pages(
-                        &state, &pages, account.id,
-                    ))
+                    Ok(tally.finish(&state))
                 }
                 HydratedProjectionTrust::CatchUp { state, from_seq } => {
                     let (state, _) = store
                         .catch_up_projections(*state, from_seq)
                         .await
                         .map_err(crate::space_backend::store)?;
-                    let pages = store
-                        .reader()
-                        .pages_by_owner(account.id)
+                    let mut tally = DeparturePageTally::new(&state, account.id);
+                    let reader = store.reader();
+                    tally_owned_departure_pages(&reader, account.id, &mut tally)
                         .await
                         .map_err(crate::space_backend::store)?;
-                    Ok(departure_impact_for_state_and_pages(
-                        &state, &pages, account.id,
-                    ))
+                    Ok(tally.finish(&state))
                 }
                 HydratedProjectionTrust::Rebuild(_) => {
                     let mut state = State::default();
@@ -753,8 +749,134 @@ pub(crate) struct DeparturePageRow<'a> {
     pub read_only: bool,
 }
 
-/// Counts one Account's departure effects from a replayed projection.
-pub(crate) fn departure_impact_for_state(state: &State, account: Id) -> DepartureImpact {
+pub(crate) fn departure_board_is_shared(
+    owner: Id,
+    everyone: Option<neha::record::GroupRole>,
+    members: &[GroupMemberView],
+) -> bool {
+    everyone.is_some()
+        || members.iter().any(
+            |member| matches!(member.member, neha::record::GroupMemberRef::User { id } if id != owner),
+        )
+}
+
+fn departure_page_is_private(
+    access: &neha::record::PageAccess,
+    source_chat: Id,
+    solo_boards: &HashSet<Id>,
+) -> bool {
+    *access == neha::record::PageAccess::OwnerOnly
+        || (*access == neha::record::PageAccess::Board && solo_boards.contains(&source_chat))
+}
+
+/// Counts departure Page effects while Pages arrive in bounded batches.
+///
+/// The live `State` supplies the solo Boards that decide whether a Board Page
+/// is private; each batch contributes counts only, so a large owner's Pages
+/// never stay resident in one result set.
+pub(crate) struct DeparturePageTally {
+    account: Id,
+    solo_boards: HashSet<Id>,
+    shared_pages_to_archive: usize,
+    private_pages_deleted: usize,
+}
+
+impl DeparturePageTally {
+    /// Starts a tally for `account` from the live `State`'s Boards.
+    pub(crate) fn new(state: &State, account: Id) -> Self {
+        let solo_boards = state
+            .boards
+            .values()
+            .filter(|board| {
+                board.standalone
+                    && board.owner == account
+                    && !departure_board_is_shared(board.owner, board.everyone, &board.members)
+            })
+            .map(|board| board.board)
+            .collect();
+        Self::from_solo_boards(account, solo_boards)
+    }
+
+    /// Starts a tally whose solo Boards were already derived from rows.
+    pub(crate) fn from_solo_boards(account: Id, solo_boards: HashSet<Id>) -> Self {
+        Self {
+            account,
+            solo_boards,
+            shared_pages_to_archive: 0,
+            private_pages_deleted: 0,
+        }
+    }
+
+    /// Adds one Page row to the running departure counts.
+    pub(crate) fn add_page(
+        &mut self,
+        owner: Id,
+        access: &neha::record::PageAccess,
+        source_chat: Id,
+        read_only: bool,
+    ) {
+        if owner != self.account {
+            return;
+        }
+        if departure_page_is_private(access, source_chat, &self.solo_boards) {
+            self.private_pages_deleted += 1;
+        } else if !read_only {
+            self.shared_pages_to_archive += 1;
+        }
+    }
+
+    /// Adds one batch of Pages to the running departure counts.
+    pub(crate) fn add_pages<'a>(
+        &mut self,
+        pages: impl IntoIterator<Item = &'a neha::surface::PageView>,
+    ) {
+        for page in pages {
+            self.add_page(page.owner, &page.access, page.chat, page.read_only);
+        }
+    }
+
+    /// Completes the counts against the live `State`'s non-Page rows.
+    pub(crate) fn finish(self, state: &State) -> DepartureImpact {
+        let impact = departure_impact_for_state_rows(state, self.account, std::iter::empty());
+        self.finish_with(impact)
+    }
+
+    /// Applies the tallied Page counts to an impact computed from other rows.
+    pub(crate) fn finish_with(self, mut impact: DepartureImpact) -> DepartureImpact {
+        impact.shared_pages_to_archive = self.shared_pages_to_archive;
+        impact.private_pages_deleted = self.private_pages_deleted;
+        impact
+    }
+}
+
+/// Feeds every Page `account` owns from bounded keyset SQL windows into `tally`.
+pub(crate) async fn tally_owned_departure_pages(
+    reader: &crate::store::StoreReader,
+    account: Id,
+    tally: &mut DeparturePageTally,
+) -> Result<(), crate::store::StoreError> {
+    let mut after = None;
+    loop {
+        let window = reader
+            .pages_by_owner_page(account, after, neha_record::store::read::READ_BATCH_ROWS)
+            .await?;
+        tally.add_pages(&window.pages);
+        match window.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+fn departure_impact_for_state_rows<'a, P>(
+    state: &'a State,
+    account: Id,
+    pages: P,
+) -> DepartureImpact
+where
+    P: IntoIterator<Item = DeparturePageRow<'a>>,
+{
     departure_impact_for_rows(
         state.bots.values().map(|bot| DepartureBotRow {
             id: bot.id,
@@ -779,54 +901,22 @@ pub(crate) fn departure_impact_for_state(state: &State, account: Id) -> Departur
             members: &board.members,
             everyone: board.everyone,
         }),
+        pages,
+        account,
+    )
+}
+
+/// Counts one Account's departure effects from a replayed projection.
+pub(crate) fn departure_impact_for_state(state: &State, account: Id) -> DepartureImpact {
+    departure_impact_for_state_rows(
+        state,
+        account,
         state.page_acls.values().map(|acl| DeparturePageRow {
             owner: acl.owner,
             access: &acl.access,
             source_chat: acl.source_chat,
             read_only: acl.read_only,
         }),
-        account,
-    )
-}
-
-/// Counts departure effects from a live `State` plus SQL-loaded Pages owned by
-/// `account`, avoiding evicted Hot `State::page_acls`.
-pub(crate) fn departure_impact_for_state_and_pages(
-    state: &State,
-    pages: &[neha::surface::PageView],
-    account: Id,
-) -> DepartureImpact {
-    departure_impact_for_rows(
-        state.bots.values().map(|bot| DepartureBotRow {
-            id: bot.id,
-            owner: bot.owner,
-            access: &bot.access,
-        }),
-        state
-            .standing_work
-            .values()
-            .map(|work| DepartureStandingWorkRow {
-                bot: work.bot,
-                creator: work.creator,
-            }),
-        state.groups.values().map(|group| DepartureGroupRow {
-            owner: group.owner,
-            members: &group.members,
-        }),
-        state.boards.values().map(|board| DepartureBoardRow {
-            board: board.board,
-            owner: board.owner,
-            standalone: board.standalone,
-            members: &board.members,
-            everyone: board.everyone,
-        }),
-        pages.iter().map(|page| DeparturePageRow {
-            owner: page.owner,
-            access: &page.access,
-            source_chat: page.chat,
-            read_only: page.read_only,
-        }),
-        account,
     )
 }
 
@@ -846,10 +936,9 @@ where
     D: IntoIterator<Item = DepartureBoardRow<'a>>,
     P: IntoIterator<Item = DeparturePageRow<'a>>,
 {
-    use neha::record::{BotAccess, GroupMemberRef, PageAccess};
+    use neha::record::{BotAccess, GroupMemberRef};
     let bots: Vec<DepartureBotRow<'a>> = bots.into_iter().collect();
     let boards: Vec<DepartureBoardRow<'a>> = boards.into_iter().collect();
-    let pages: Vec<DeparturePageRow<'a>> = pages.into_iter().collect();
     let owned_bots: Vec<&DepartureBotRow> =
         bots.iter().filter(|bot| bot.owner == account).collect();
     let shared_bots = owned_bots
@@ -860,29 +949,27 @@ where
         .into_iter()
         .filter(|work| work.creator != account && owned_bots.iter().any(|bot| bot.id == work.bot))
         .count();
-    let is_shared_board = |board: &DepartureBoardRow<'a>| {
-        board.everyone.is_some()
-            || board.members.iter().any(
-                |member| matches!(member.member, GroupMemberRef::User { id } if id != board.owner),
-            )
-    };
     let solo_boards: std::collections::HashSet<Id> = boards
         .iter()
-        .filter(|board| board.standalone && board.owner == account && !is_shared_board(board))
+        .filter(|board| {
+            board.standalone
+                && board.owner == account
+                && !departure_board_is_shared(board.owner, board.everyone, board.members)
+        })
         .map(|board| board.board)
         .collect();
-    let is_private_page = |page: &DeparturePageRow<'a>| {
-        page.access == &PageAccess::OwnerOnly
-            || (page.access == &PageAccess::Board && solo_boards.contains(&page.source_chat))
-    };
-    let shared_pages_to_archive = pages
-        .iter()
-        .filter(|page| page.owner == account && !is_private_page(page) && !page.read_only)
-        .count();
-    let private_pages_deleted = pages
-        .iter()
-        .filter(|page| page.owner == account && is_private_page(page))
-        .count();
+    let mut shared_pages_to_archive = 0usize;
+    let mut private_pages_deleted = 0usize;
+    for page in pages {
+        if page.owner != account {
+            continue;
+        }
+        if departure_page_is_private(page.access, page.source_chat, &solo_boards) {
+            private_pages_deleted += 1;
+        } else if !page.read_only {
+            shared_pages_to_archive += 1;
+        }
+    }
     let groups_needing_successor = groups
         .into_iter()
         .filter(|group| {
@@ -894,7 +981,11 @@ where
         .count()
         + boards
             .iter()
-            .filter(|board| board.standalone && board.owner == account && is_shared_board(board))
+            .filter(|board| {
+                board.standalone
+                    && board.owner == account
+                    && departure_board_is_shared(board.owner, board.everyone, board.members)
+            })
             .count();
     DepartureImpact {
         owned_bots: owned_bots.len(),

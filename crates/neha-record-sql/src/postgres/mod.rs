@@ -847,7 +847,12 @@ mod tests {
         let hot = Id::new();
         let other = Id::new();
         let semaphore = super::space_semaphore(hot);
-        assert_eq!(semaphore.available_permits(), max.saturating_sub(2).max(1));
+        let permits = (max / 2).max(1);
+        assert!(
+            permits < max,
+            "a Space must leave pool capacity for other Spaces and bookkeeping"
+        );
+        assert_eq!(semaphore.available_permits(), permits);
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let control_pool = super::control_pool_from(&pool).await.unwrap();
         let node =
@@ -858,7 +863,7 @@ mod tests {
             .await
             .unwrap();
         let mut held = Vec::new();
-        for _ in 0..max.saturating_sub(2).max(1) {
+        for _ in 0..permits {
             let permit = semaphore.clone().acquire_owned().await.unwrap();
             let connection = pool.acquire().await.unwrap();
             held.push((permit, connection));
