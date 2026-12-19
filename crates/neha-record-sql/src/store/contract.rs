@@ -13,6 +13,7 @@ use neha::surface::{LibraryPinKey, LibraryPinKind, ThinkingLevel};
 use neha::time::Timestamp;
 use neha::usage::Usage;
 use neha_record::projection::{ProjectionTrust, RunScope};
+use neha_record::state::State;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -38,6 +39,41 @@ mod sqlite_fixture;
 pub(super) struct ContractStores {
     pub(super) store: Arc<Store>,
     _directory: TempDir,
+    rebuild: RebuildMode,
+}
+
+/// The seq0 projection rebuild path a contract fixture supports. SQLite still
+/// exposes the runtime rebuild; PostgreSQL retired runtime seq0 rebuild and
+/// keeps the offline migration transaction as the parity oracle.
+enum RebuildMode {
+    Runtime,
+    #[cfg(feature = "postgres")]
+    PostgresOffline {
+        pool: sqlx::PgPool,
+        space_id: Id,
+    },
+}
+
+impl ContractStores {
+    /// Rebuilds every projection table from seq0 through the fixture's
+    /// supported path and returns the replayed state and cursor.
+    pub(super) async fn rebuild_projections(&self) -> (State, Seq) {
+        match &self.rebuild {
+            RebuildMode::Runtime => self.store.rebuild_projections().await.unwrap(),
+            #[cfg(feature = "postgres")]
+            RebuildMode::PostgresOffline { pool, space_id } => {
+                let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, *space_id)
+                    .await
+                    .unwrap();
+                let rebuilt =
+                    crate::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
+                        .await
+                        .unwrap();
+                tx.commit().await.unwrap();
+                rebuilt
+            }
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -509,7 +545,7 @@ async fn reasoning_and_metadata_survive_finish_and_rebuild<F: ContractFixture>()
         Some("Durable reasoning.")
     );
 
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
 
     assert_eq!(
         fixture
@@ -2326,7 +2362,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
         history_at(60),
     )
     .await;
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     (
         fixture,
         HistoryContract {
@@ -2474,7 +2510,7 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
         )
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let max = fixture.store.last_seq().await.unwrap();
 
     // The carrier matches through its File name, newest first with the text
@@ -2596,7 +2632,7 @@ async fn history_and_file_search_resolve_every_attachment<F: ContractFixture>() 
         history_at(30),
     )
     .await;
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let max = fixture.store.last_seq().await.unwrap();
 
     let matches = fixture
@@ -2649,7 +2685,7 @@ async fn history_and_file_search_resolve_every_attachment<F: ContractFixture>() 
         history_at(40),
     )
     .await;
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
 
     let found = fixture
         .store
@@ -3666,7 +3702,7 @@ async fn projection_reads_serve_every_file_of_a_message<F: ContractFixture>() {
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
     let messages = reader
         .messages_after(chat, None, Seq::ZERO, None)
@@ -3859,7 +3895,7 @@ async fn projection_reads_serve_the_recorded_corpus<F: ContractFixture>() {
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
 
     let messages = reader
@@ -4027,7 +4063,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         .await
         .unwrap();
     let reader = fixture.store.reader();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     assert!(
         reader.page_public_link(page).await.unwrap().is_none(),
         "a Page starts without a public link"
@@ -4043,7 +4079,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         })
     };
 
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     // 1. An enable writes the link with the event's time and cursor.
     let first_at = Timestamp::from_microseconds(1_000_000_000).unwrap();
     fixture
@@ -4051,11 +4087,11 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         .append(append("links:enable", vec![enabled(page, &token('1'), owner)]).with_at(first_at))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let first = reader.page_public_link(page).await.unwrap();
     assert_eq!(first, expected(&token('1'), first_at, 8));
 
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     // 2. A second enable replaces the link, and a late revoke that names the
     //    replaced token leaves the current link alone.
     let second_at = Timestamp::from_microseconds(2_000_000_000).unwrap();
@@ -4072,13 +4108,13 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     assert_eq!(
         reader.page_public_link(page).await.unwrap(),
         expected(&token('2'), second_at, 9)
     );
 
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     // 3. Inside one batch a revoke of the current token followed by an enable
     //    leaves the enabled link, and an enable followed by a revoke of that
     //    same token leaves nothing (the stored link goes with it).
@@ -4093,7 +4129,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let third = reader
         .page_public_link(page)
         .await
@@ -4111,13 +4147,13 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     assert!(
         reader.page_public_link(page).await.unwrap().is_none(),
         "an enable and its revoke in one batch leave no link"
     );
 
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     // 4. A revoke of the current token removes the stored link, and a revoke
     //    without any link is a harmless no-op.
     fixture
@@ -4128,7 +4164,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     assert!(reader.page_public_link(page).await.unwrap().is_some());
     fixture
         .store
@@ -4138,7 +4174,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     assert!(reader.page_public_link(page).await.unwrap().is_none());
     fixture
         .store
@@ -4150,7 +4186,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         .unwrap();
     assert!(reader.page_public_link(page).await.unwrap().is_none());
 
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     // 5. Another Page's link is listed beside it, and deleting a Page removes
     //    its link with it.
     fixture
@@ -4164,7 +4200,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let mut listed = reader.page_public_links().await.unwrap();
     listed.sort_by_key(|row| row.page);
     let mut pages = vec![other_page, page];
@@ -4196,7 +4232,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     assert!(
         reader.page_public_link(page).await.unwrap().is_none(),
         "a deleted Page takes its public link with it"
@@ -4204,7 +4240,7 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
     assert_eq!(reader.page_public_links().await.unwrap().len(), 1);
 
     // 6. A second replay from seq0 lands on the same rows.
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let rebuilt = reader.page_public_links().await.unwrap();
     assert_eq!(rebuilt.len(), 1);
     assert_eq!(rebuilt[0].page, other_page);
@@ -4440,7 +4476,7 @@ async fn library_pins_round_trip_cap_and_scope_isolation<F: ContractFixture>() {
             .is_empty(),
         "pins are isolated by Space"
     );
-    first.store.rebuild_projections().await.unwrap();
+    first.rebuild_projections().await;
     assert_eq!(
         reader.library_pins(user, bot).await.unwrap().len(),
         1,
@@ -4579,7 +4615,7 @@ async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
             .await
             .unwrap();
     }
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
     let ids = |pages: Vec<neha::surface::PageView>| {
         pages.into_iter().map(|page| page.id).collect::<Vec<_>>()
@@ -4909,7 +4945,7 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
     )
     .await;
 
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
 
     // Short (<3-char) and wildcard-only queries must treat %, _, and \ literally.
@@ -5581,7 +5617,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
         .await
         .unwrap();
 
-    let (_, last_seq) = fixture.store.rebuild_projections().await.unwrap();
+    let (_, last_seq) = fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
 
     // 1. ReadRequest::Runs (One / Ids / Children / List) + action_path extraction.
@@ -5958,7 +5994,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
         )
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let summary_by_id = reader.runs_by_ids(&[summary_run]).await.unwrap();
     let summary_tools = &summary_by_id.runs[0].action_tools;
     assert_eq!(summary_tools.len(), 7);
@@ -6418,7 +6454,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
         .await
         .unwrap();
 
-    let (rebuilt_one, last_seq) = fixture.store.rebuild_projections().await.unwrap();
+    let (rebuilt_one, last_seq) = fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
 
     // INT4-decoding projection reads.
@@ -6751,7 +6787,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
         ProjectionTrust::Trusted
     );
 
-    let (rebuilt_two, rebuilt_seq) = fixture.store.rebuild_projections().await.unwrap();
+    let (rebuilt_two, rebuilt_seq) = fixture.rebuild_projections().await;
     assert_eq!(rebuilt_seq, last_seq);
     assert_eq!(rebuilt_two.users.len(), rebuilt_one.users.len());
     assert!(rebuilt_two.questions.contains_key(&question));
@@ -8557,7 +8593,7 @@ async fn terminal_run_finished_at_survives_event_pruning<F: ContractFixture>() {
         .await
         .unwrap();
 
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
     let before = reader.run_snapshot(run).await.unwrap().unwrap();
     assert_eq!(before.run.finished_at, Some(finished_at));
@@ -8720,7 +8756,7 @@ async fn page_windows_walk_every_page_once<F: ContractFixture>() {
             .await
             .unwrap();
     }
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
 
     let mut tie_order = ties.to_vec();
@@ -8840,7 +8876,7 @@ async fn memories_and_vault_uses_read_every_row_past_one_batch<F: ContractFixtur
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
 
     let all_memories = reader.bot_memories(bot, false).await.unwrap();
@@ -8955,7 +8991,7 @@ async fn threads_and_vault_requests_read_every_row_past_one_batch<F: ContractFix
         ))
         .await
         .unwrap();
-    fixture.store.rebuild_projections().await.unwrap();
+    fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
 
     let threads = reader.threads_for_group(group).await.unwrap();

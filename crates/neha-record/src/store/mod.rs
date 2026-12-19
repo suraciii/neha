@@ -1365,6 +1365,16 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         seq: Seq,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Whether runtime open may rebuild projections from `seq0` when the
+    /// projection trust markers are untrusted.
+    ///
+    /// SQLite still upgrades Spaces created before schema 56 through this
+    /// path; PostgreSQL requires schema 56+, treats canonical tables as
+    /// authoritative, and fails closed instead. Offline `migrate-db` rebuilds
+    /// are separate from this runtime gate.
+    fn runtime_projection_rebuild_supported(&self) -> bool {
+        true
+    }
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
     fn catch_up_projections(
         &self,
@@ -2776,6 +2786,9 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         seq: Seq,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         (**self).set_legacy_computer_mcp_rules_repaired_seq(seq)
+    }
+    fn runtime_projection_rebuild_supported(&self) -> bool {
+        (**self).runtime_projection_rebuild_supported()
     }
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         (**self).rebuild_projections()

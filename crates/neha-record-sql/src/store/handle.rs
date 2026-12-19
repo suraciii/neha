@@ -1088,6 +1088,9 @@ impl RecordBackend for Store {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         self.backend.set_legacy_computer_mcp_rules_repaired_seq(seq)
     }
+    fn runtime_projection_rebuild_supported(&self) -> bool {
+        self.backend.runtime_projection_rebuild_supported()
+    }
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         self.backend.rebuild_projections()
     }

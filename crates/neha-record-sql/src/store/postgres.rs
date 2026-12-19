@@ -994,182 +994,6 @@ impl PostgresStore {
         Ok(planned)
     }
 
-    async fn reset_projections_batched_inner(&self) -> Result<(), SqlError> {
-        let (mut tx, _) = self.begin_fenced_write().await?;
-        crate::projection::writer::invalidate_marker(&mut tx.exec()).await?;
-        auxiliary::clear_rebuild_cursor(&mut tx.exec()).await?;
-        tx.commit().await.map_err(|error| {
-            SqlError::CommitUnknown(format!("PostgreSQL rebuild invalidation failed: {error}"))
-        })?;
-        *self
-            .last_persisted_wakeup
-            .lock()
-            .expect("wakeup cache lock") = None;
-
-        for table in crate::projection::ProjectionTable::ALL
-            .iter()
-            .map(|t| t.name())
-        {
-            loop {
-                let (mut tx, _) = self.begin_fenced_write().await?;
-                let deleted = projection_metadata::delete_projection_table_batch(
-                    &mut tx.exec(),
-                    table,
-                    projection_metadata::REBUILD_DELETE_BATCH_SIZE,
-                )
-                .await?;
-                tx.commit().await.map_err(|error| {
-                    SqlError::CommitUnknown(format!(
-                        "PostgreSQL rebuild reset of {table} failed: {error}"
-                    ))
-                })?;
-                if deleted == 0 {
-                    break;
-                }
-            }
-        }
-
-        let (mut tx, _) = self.begin_fenced_write().await?;
-        auxiliary::write_rebuild_cursor(&mut tx.exec(), Seq::ZERO).await?;
-        tx.commit().await.map_err(|error| {
-            SqlError::CommitUnknown(format!("PostgreSQL rebuild cursor init failed: {error}"))
-        })?;
-        Ok(())
-    }
-
-    async fn rebuild_projections_inner(&self) -> Result<(State, Seq), SqlError> {
-        let _write = self.write_lock.lock().await;
-        let (last, resume) = {
-            let (mut tx, last) = self.begin_fenced_write().await?;
-            let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
-            if floor_seq > Seq::ZERO {
-                return Err(corrupt(format!(
-                    "cannot rebuild projections from seq0 after event pruning (floor_seq={})",
-                    floor_seq.as_i64()
-                )));
-            }
-            let resume = auxiliary::read_rebuild_cursor(&mut tx.exec()).await?;
-            tx.commit().await?;
-            (last, resume)
-        };
-
-        let (mut state, mut wakeup, mut cursor, mut applied_seq) = match resume {
-            Some(seq) if seq == Seq::ZERO => {
-                let state = State::default();
-                let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
-                (state, wakeup, Seq::ZERO, Seq::ZERO)
-            }
-            Some(seq) if seq <= last => {
-                let hydrated = {
-                    let mut read_tx =
-                        ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
-                    let hydrated =
-                        projection_metadata::hydrate_resume_state(&mut read_tx.exec(), seq).await?;
-                    read_tx.commit().await?;
-                    hydrated
-                };
-                if let Some((state, wakeup)) = hydrated {
-                    (state, wakeup, seq, seq)
-                } else {
-                    self.reset_projections_batched_inner().await?;
-                    let state = State::default();
-                    let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
-                    (state, wakeup, Seq::ZERO, Seq::ZERO)
-                }
-            }
-            _ => {
-                self.reset_projections_batched_inner().await?;
-                let state = State::default();
-                let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
-                (state, wakeup, Seq::ZERO, Seq::ZERO)
-            }
-        };
-
-        while cursor < last {
-            let page = {
-                let mut read_tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-                let page = reads::read_raw_events_from(
-                    &mut read_tx.exec(),
-                    cursor,
-                    projection_metadata::REBUILD_PAGE_SIZE,
-                )
-                .await?;
-                read_tx.commit().await?;
-                page
-            };
-            if page.next <= cursor {
-                return Err(corrupt("projection replay made no progress"));
-            }
-            let next_cursor = page.next;
-            let events = page.into_events_until(cursor, last)?;
-            cursor = next_cursor;
-            if events.is_empty() {
-                continue;
-            }
-            let next = events.last().expect("nonempty event page").seq;
-            let preload_req = PreloadRequest::for_events(&state, applied_seq, &events);
-            let preload = if preload_req.needs_projection_read() {
-                let mut read_tx =
-                    ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
-                let batch = reads::read_preload_unchecked(&mut read_tx.exec(), preload_req).await?;
-                read_tx.commit().await?;
-                batch
-            } else {
-                PreloadBatch::empty_for_request(applied_seq, preload_req)
-            };
-            let plan = CommitPlan::build_replay_with_preload(
-                &state,
-                applied_seq,
-                events,
-                &wakeup,
-                Timestamp::now(),
-                Some(preload),
-            )
-            .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
-            let (mut tx, _) = self.begin_fenced_write().await?;
-            projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
-            auxiliary::write_rebuild_cursor(&mut tx.exec(), cursor).await?;
-            tx.commit().await.map_err(|error| {
-                SqlError::CommitUnknown(format!("PostgreSQL rebuild batch failed: {error}"))
-            })?;
-            plan.apply(applied_seq, &mut state, &mut wakeup)
-                .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
-            state.evict_cold_history();
-            applied_seq = next;
-        }
-        if cursor != last {
-            return Err(corrupt(format!(
-                "projection replay ended at {cursor:?}, expected last_seq {last:?}"
-            )));
-        }
-
-        let (mut tx, _) = self.begin_fenced_write().await?;
-        projection_metadata::finalize_rebuild_in_tx(&mut tx.exec(), &state, applied_seq, last)
-            .await?;
-        let now = Timestamp::now();
-        let base_wakeup = wakeup.next_wakeup_at(&state, now);
-        // Restore the archive deadline here alongside the replayed projection
-        // deadline so a rebuild never drops a pending archive.
-        let next_wakeup = self
-            .effective_wakeup(&mut tx.exec(), base_wakeup, now)
-            .await?;
-        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, next_wakeup).await?;
-        if let Err(error) = tx.commit().await {
-            *self
-                .last_persisted_wakeup
-                .lock()
-                .expect("wakeup cache lock") = None;
-            return Err(SqlError::CommitUnknown(format!(
-                "PostgreSQL rebuild marker failed: {error}"
-            )));
-        }
-        *self
-            .last_persisted_wakeup
-            .lock()
-            .expect("wakeup cache lock") = Some(next_wakeup);
-        Ok((state, last))
-    }
-
     async fn catch_up_projections_inner(
         &self,
         mut state: State,
@@ -1427,6 +1251,9 @@ impl RecordBackend for PostgresStore {
     }
     fn build_schema_version(&self) -> i64 {
         crate::schema::build_schema_version()
+    }
+    fn runtime_projection_rebuild_supported(&self) -> bool {
+        false
     }
 
     fn ownership_guard(&self) -> Option<Arc<dyn OwnershipGuard>> {
@@ -3160,10 +2987,11 @@ impl RecordBackend for PostgresStore {
     }
 
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        Box::pin(async move {
-            self.rebuild_projections_inner()
-                .await
-                .map_err(StoreError::from)
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "PostgreSQL does not rebuild projections at runtime; canonical tables are authoritative"
+                    .to_owned(),
+            ))
         })
     }
 
@@ -6708,7 +6536,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_due_joins_append_rebuild_and_passivation_wakeups() {
+    async fn archive_due_joins_append_refused_rebuild_and_passivation_wakeups() {
         use neha::record::{Author, EventDraft, EventKind};
         use neha::time::Timestamp;
 
@@ -6833,15 +6661,21 @@ mod tests {
         );
         drop(projected);
 
-        // Rebuilding the projection resets the wakeup index and restores the
-        // archive deadline on the single write path.
-        record.rebuild_projections().await.unwrap();
+        // PostgreSQL refuses runtime seq0 projection rebuild; the refusal must
+        // leave the persisted wakeup index and its archive deadline untouched.
+        assert!(
+            matches!(
+                record.rebuild_projections().await,
+                Err(StoreError::Corrupt(_))
+            ),
+            "PostgreSQL runtime rebuild must fail closed"
+        );
         assert_eq!(
             crate::postgres::cluster::next_wakeup(&pool, space)
                 .await
                 .unwrap(),
             Some(Timestamp::from_microseconds(unassigned).unwrap()),
-            "rebuild_projections_inner must restore the archive deadline"
+            "a refused rebuild must not reset the archive deadline"
         );
 
         // Passivating the cold Space must keep the archive deadline alive.
@@ -7316,8 +7150,9 @@ mod tests {
         let chat = Id::new();
         let work = Id::new();
         let standing_due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+        let projected = ProjectedStore::open(record.clone()).await.unwrap();
         append_standing_setup(
-            record.as_ref(),
+            projected.as_ref(),
             owner,
             computer,
             bot,
@@ -7326,7 +7161,6 @@ mod tests {
             standing_due,
         )
         .await;
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
         assert_eq!(
             persisted_wakeup(&pool, space).await,
             Some(standing_due),

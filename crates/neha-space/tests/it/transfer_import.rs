@@ -939,6 +939,33 @@ async fn write_archive(
     writer.finish().await.unwrap()
 }
 
+/// Writes an archive with raw manifest JSON so tests can exercise importer
+/// validation of manifests the writer itself would refuse to emit.
+async fn write_archive_with_raw_manifest(
+    tables: &BTreeMap<&'static str, Vec<u8>>,
+    blobs: &[(String, Vec<u8>)],
+    manifest_json: &[u8],
+) -> Vec<u8> {
+    let mut writer = ArchiveWriter::new(Vec::new()).await.unwrap();
+    for table in EXPORT_TABLES {
+        writer
+            .append_entry_bytes(&table_archive_path(table), tables.get(table).unwrap())
+            .await
+            .unwrap();
+    }
+    for (relative, bytes) in blobs {
+        writer
+            .append_entry_bytes(&blob_archive_path(relative), bytes)
+            .await
+            .unwrap();
+    }
+    writer
+        .append_entry_bytes("manifest.json", manifest_json)
+        .await
+        .unwrap();
+    writer.finish().await.unwrap()
+}
+
 async fn build_archive(fixture: &Fixture) -> Vec<u8> {
     let tables = render_tables(fixture);
     let manifest = render_manifest(fixture, &tables, &fixture.blobs);
@@ -1720,6 +1747,143 @@ async fn import_sqlite_archive_rejects_tampered_manifests() {
     writer.append_manifest(&manifest).await.unwrap();
     let archive = writer.finish().await.unwrap();
     Box::pin(assert_rejected(&dir, "blob-before-tables", &archive)).await;
+}
+
+#[tokio::test]
+async fn import_sqlite_archive_reads_compatible_manifest_versions_and_rejects_incompatible() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Box::pin(fixture()).await;
+    let tables = render_tables(&fixture);
+    let base_manifest = render_manifest(&fixture, &tables, &fixture.blobs);
+
+    // A forward-compatible manifest 33 imports and signs the frozen marker 32.
+    let mut forward = base_manifest.clone();
+    forward.meta.hot_state_manifest_version = "33".to_owned();
+    let archive = Box::pin(write_archive(
+        &tables,
+        EXPORT_TABLES,
+        &fixture.blobs,
+        &forward,
+    ))
+    .await;
+    let target = target_path(&dir, "forward-manifest");
+    let summary = Box::pin(import_sqlite_archive(
+        &target,
+        archive.as_slice(),
+        Id::new(),
+        "host:forward-owner-subject",
+        "Owner",
+    ))
+    .await
+    .unwrap();
+    assert_eq!(summary.tables, EXPORT_TABLES.len());
+    let db_path = target.join("db").join("neha.sqlite3");
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+        .await
+        .unwrap();
+    let markers: HashMap<String, String> = sqlx::query(
+        "SELECT key, value FROM meta \
+         WHERE key IN ('hot_state_manifest_version', 'projection_seq')",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| (row.get::<String, _>("key"), row.get::<String, _>("value")))
+    .collect();
+    conn.close().await.unwrap();
+    assert_eq!(
+        markers
+            .get("hot_state_manifest_version")
+            .map(String::as_str),
+        Some("32"),
+        "import keeps writing the frozen manifest"
+    );
+    assert_eq!(
+        markers.get("projection_seq").map(String::as_str),
+        Some("20")
+    );
+    cleanup_sqlite_space_dir(&target);
+
+    // Older, non-canonical, malformed, and empty markers are rejected with
+    // stable archive errors.
+    for (case, marker, expected_error) in [
+        (
+            "manifest-31",
+            "31",
+            "manifest hot_state_manifest_version is not supported by this build",
+        ),
+        (
+            "manifest-leading-zero",
+            "032",
+            "manifest hot_state_manifest_version is not supported by this build",
+        ),
+        (
+            "manifest-empty",
+            "",
+            "manifest hot_state_manifest_version is not a decimal version",
+        ),
+        (
+            "manifest-broken",
+            "broken",
+            "manifest hot_state_manifest_version is not a decimal version",
+        ),
+    ] {
+        let mut json = serde_json::to_value(&base_manifest).unwrap();
+        json["meta"]["hot_state_manifest_version"] = json!(marker);
+        let archive = write_archive_with_raw_manifest(
+            &tables,
+            &fixture.blobs,
+            &serde_json::to_vec(&json).unwrap(),
+        )
+        .await;
+        let target = target_path(&dir, case);
+        let error = Box::pin(import_sqlite_archive(
+            &target,
+            archive.as_slice(),
+            Id::new(),
+            "host:owner-subject",
+            "Owner",
+        ))
+        .await
+        .expect_err(case);
+        assert!(
+            matches!(&error, TransferError::InvalidArchive(message) if message.contains(expected_error)),
+            "{case}: unexpected error {error:?}"
+        );
+        assert!(
+            !target.exists(),
+            "{case}: rejected import left a Space home"
+        );
+    }
+
+    // A manifest omitting the marker field is rejected as invalid JSON.
+    let mut json = serde_json::to_value(&base_manifest).unwrap();
+    json["meta"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hot_state_manifest_version");
+    let archive = write_archive_with_raw_manifest(
+        &tables,
+        &fixture.blobs,
+        &serde_json::to_vec(&json).unwrap(),
+    )
+    .await;
+    let target = target_path(&dir, "manifest-missing");
+    let error = Box::pin(import_sqlite_archive(
+        &target,
+        archive.as_slice(),
+        Id::new(),
+        "host:owner-subject",
+        "Owner",
+    ))
+    .await
+    .expect_err("missing manifest marker");
+    assert!(
+        matches!(&error, TransferError::InvalidArchive(message) if message.contains("hot_state_manifest_version")),
+        "missing marker: {error:?}"
+    );
+    assert!(!target.exists(), "missing marker import left a Space home");
 }
 
 #[tokio::test]
