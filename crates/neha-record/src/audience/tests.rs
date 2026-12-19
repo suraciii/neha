@@ -14,9 +14,9 @@ use crate::commit::{
     VaultRequestRoutingMeta,
 };
 use crate::state::{
-    ApprovalView, BoardView, BotView, ChatView, ColdSnapshot, CompactionView, FileView, GroupView,
-    MessageView, PageAcl, PageRecord, QuestionView, ReplayState, RunView, StandingWorkFireView,
-    State, TaskView, ThreadView, UserView, VaultRequestView,
+    ApprovalView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot, CompactionView,
+    FileView, GroupView, MessageView, PageAcl, PageRecord, QuestionView, ReplayState, RunView,
+    StandingWorkFireView, State, TaskView, ThreadView, UserView, VaultRequestView,
 };
 use crate::store::{ApprovalRouting, PageRouting, Routing, RunRouting, TaskRouting};
 
@@ -43,8 +43,7 @@ fn empty_view() -> Visibility {
 }
 
 struct Fixture {
-    state: State,
-    cold: ColdSnapshot,
+    state: ReplayState,
     owner: Id,
     admin: Id,
     member: Id,
@@ -239,7 +238,6 @@ fn fixture() -> Fixture {
         "seq": Seq::from_i64(3).unwrap(),
     }))
     .unwrap();
-    state.approvals.push(approval_view);
     let question_view: QuestionView = serde_json::from_value(json!({
         "question": question,
         "message": Id::new(),
@@ -339,7 +337,9 @@ fn fixture() -> Fixture {
             last_activity_seq: Seq::from_i64(1).unwrap(),
         },
     );
-    state.compactions.insert(
+    let mut cold = ColdSnapshot::default();
+    cold.approvals.insert(approval, approval_view);
+    cold.compactions.insert(
         (group, Some(thread), bot),
         CompactionView {
             chat: group,
@@ -350,7 +350,7 @@ fn fixture() -> Fixture {
             seq: Seq::from_i64(9).unwrap(),
         },
     );
-    state.standing_firings.insert(
+    cold.standing_firings.insert(
         standing_work,
         vec![StandingWorkFireView {
             scheduled_at: Timestamp::UNIX_EPOCH,
@@ -363,7 +363,6 @@ fn fixture() -> Fixture {
             run_error: None,
         }],
     );
-    let mut cold = ColdSnapshot::default();
     cold.vault_requests.insert(
         vault_request,
         VaultRequestView {
@@ -394,9 +393,9 @@ fn fixture() -> Fixture {
             seq: Seq::from_i64(10).unwrap(),
         },
     );
+    let state = ReplayState::from_snapshot(state, cold);
     Fixture {
         state,
-        cold,
         owner,
         admin,
         member,
@@ -434,7 +433,7 @@ fn catch_up_routing(state: &State, cold: &ColdSnapshot) -> Routing {
             },
         );
     }
-    for approval in &state.approvals {
+    for approval in cold.approvals.values() {
         routing.approvals.insert(
             approval.approval,
             ApprovalRouting {
@@ -487,7 +486,7 @@ fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
             },
         );
     }
-    for approval in &state.approvals {
+    for approval in cold.approvals.values() {
         meta.approvals.insert(
             approval.approval,
             ApprovalRoutingMeta {
@@ -533,7 +532,7 @@ fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
     meta
 }
 
-fn full_view(state: &State, account: Id, event: &Event) -> Visibility {
+fn full_view(state: &dyn AudienceState, account: Id, event: &Event) -> Visibility {
     Visibility::for_events(
         &AudienceContext::FullState(state),
         account,
@@ -542,7 +541,7 @@ fn full_view(state: &State, account: Id, event: &Event) -> Visibility {
 }
 
 fn full_projection(
-    state: &State,
+    state: &dyn AudienceState,
     account: Id,
     event: Event,
     capabilities: &HashSet<String>,
@@ -818,10 +817,10 @@ fn data_without_chat(kind: EventKind) -> bool {
 #[test]
 fn live_catch_up_and_full_state_agree_for_every_kind() {
     let fixture = fixture();
-    let full = ReplayState::from_snapshot(fixture.state.clone(), fixture.cold.clone());
-    let meta = commit_routing(&fixture.state, &fixture.cold);
-    let routing = catch_up_routing(&fixture.state, &fixture.cold);
-    let mut hot = fixture.state.clone();
+    let full = fixture.state.clone();
+    let meta = commit_routing(fixture.state.hot(), &fixture.state.cold_snapshot());
+    let routing = catch_up_routing(fixture.state.hot(), &fixture.state.cold_snapshot());
+    let mut hot = fixture.state.hot().clone();
     hot.evict_cold_history();
     assert!(hot.messages.is_empty(), "history is evicted for the test");
     assert!(hot.pages.is_empty(), "page content is evicted for the test");
@@ -897,26 +896,27 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
 #[test]
 fn cold_eviction_reconstructs_run_and_approval_audiences() {
     let fixture = fixture();
-    let mut full_hot = fixture.state.clone();
+    let mut full_hot = fixture.state.hot().clone();
     full_hot.runs.get_mut(&fixture.group_run).unwrap().status = neha::record::RunStatus::Succeeded;
-    full_hot.approvals[0].decided = Some(true);
-    let full = ReplayState::from_snapshot(full_hot.clone(), fixture.cold.clone());
-    let meta = commit_routing(&full_hot, &fixture.cold);
-    let routing = catch_up_routing(&full_hot, &fixture.cold);
+    let mut cold = fixture.state.cold_snapshot();
+    cold.approvals
+        .get_mut(&fixture.approval)
+        .expect("the fixture approval")
+        .decided = Some(true);
+    let full = ReplayState::from_snapshot(full_hot.clone(), cold.clone());
+    let meta = commit_routing(&full_hot, &cold);
+    let routing = catch_up_routing(&full_hot, &cold);
     let mut hot = full_hot.clone();
     hot.evict_cold_history();
 
     // The control rows and every historical collection the cold path drops.
     assert!(!hot.runs.contains_key(&fixture.group_run));
-    assert!(hot.approvals.is_empty());
     assert!(hot.messages.is_empty());
     assert!(hot.files.is_empty());
     assert!(hot.pages.is_empty());
     assert!(hot.page_acls.is_empty());
     assert!(hot.tasks.is_empty());
     assert!(hot.group_threads.is_empty());
-    assert!(hot.compactions.is_empty());
-    assert!(hot.standing_firings.is_empty());
 
     let authority = RoutingAuthority {
         routing,
@@ -2664,17 +2664,22 @@ fn the_acl_invalidation_kinds_are_the_audience_ones() {
 }
 
 #[test]
-fn an_approval_page_resolves_in_one_hot_scan() {
+fn an_approval_page_resolves_requested_approvals_from_the_cold_snapshot() {
     let fixture = fixture();
     let mut state = fixture.state.clone();
+    let base_approval = state
+        .cold()
+        .approval_value(&fixture.approval)
+        .expect("the fixture approval")
+        .clone();
     let mut named = Vec::new();
     for _ in 0..300 {
-        let mut approval = state.approvals[0].clone();
+        let mut approval = base_approval.clone();
         approval.approval = Id::new();
         if named.len() < 3 {
             named.push(approval.approval);
         }
-        state.approvals.push(approval);
+        state.cold_mut().push_approval(approval);
     }
     let events = named
         .iter()
@@ -2687,13 +2692,7 @@ fn an_approval_page_resolves_in_one_hot_scan() {
         })
         .collect::<Vec<_>>();
 
-    super::reset_approval_hot_scans();
     let view = Visibility::for_events(&AudienceContext::FullState(&state), fixture.admin, &events);
-    assert_eq!(
-        super::approval_hot_scans(),
-        1,
-        "a page resolves all requested Approvals in one pass over Hot State"
-    );
     for approval in &named {
         assert_eq!(
             view.approval_conversations.get(approval),
@@ -3557,15 +3556,15 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
     // Record the Run routing while each Run still names its Local Home
     // Computer, then let the Runs leave Hot State and the Bot move to a
     // Hosted Computer.
-    let routing = catch_up_routing(&fixture.state, &fixture.cold);
-    let meta = commit_routing(&fixture.state, &fixture.cold);
+    let routing = catch_up_routing(fixture.state.hot(), &fixture.state.cold_snapshot());
+    let meta = commit_routing(fixture.state.hot(), &fixture.state.cold_snapshot());
     fixture
         .state
         .bots
         .get_mut(&fixture.bot)
         .expect("the Bot")
         .computer = hosted;
-    let mut hot = fixture.state.clone();
+    let mut hot = fixture.state.hot().clone();
     hot.runs.remove(&fixture.group_run);
     hot.runs.remove(&own_run);
     let authority = RoutingAuthority {

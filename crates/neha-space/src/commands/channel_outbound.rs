@@ -2325,7 +2325,7 @@ async fn load_card_facts(server: &SpaceServer, card: &PendingCard) -> CardFacts 
 }
 
 #[cfg(test)]
-fn card_facts_from_state(state: &State, card: &PendingCard) -> CardFacts {
+fn card_facts_from_state(state: &crate::state::ReplayState, card: &PendingCard) -> CardFacts {
     match card {
         PendingCard::Approval { approval, .. } => CardFacts {
             approval: state.approval(*approval).cloned(),
@@ -2450,9 +2450,9 @@ fn pending_card_allowed_with(
 /// Users its Grants let answer. Credential and Takeover cards stay in private
 /// Chats.
 #[cfg(test)]
-fn waiting_recipients(state: &State, payload: &WaitingPayload) -> Vec<Id> {
+fn waiting_recipients(state: &crate::state::ReplayState, payload: &WaitingPayload) -> Vec<Id> {
     let facts = card_facts_from_state(state, &payload.card);
-    waiting_recipients_with(state, payload, &facts)
+    waiting_recipients_with(state.hot(), payload, &facts)
 }
 
 fn waiting_recipients_with(state: &State, payload: &WaitingPayload, facts: &CardFacts) -> Vec<Id> {
@@ -4390,7 +4390,9 @@ async fn stop_typing(server: &Arc<SpaceServer>, connection: Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{BoardView, ChatView, GroupView, State};
+    use crate::state::{
+        BoardView, ChatView, ColdAccess as _, ColdSnapshot, GroupView, ReplayState, State,
+    };
 
     fn smart() -> DeliveryInput {
         DeliveryInput {
@@ -5021,7 +5023,7 @@ mod tests {
     }
 
     struct PermissionFixture {
-        state: State,
+        state: ReplayState,
         owner: Id,
         post: Id,
         read: Id,
@@ -5129,6 +5131,7 @@ mod tests {
         let question_run = Id::new();
         let question = Id::new();
         let mut state = State::default();
+        let mut cold = ColdSnapshot::default();
         for user in [owner, post, read, outsider] {
             state.users.insert(
                 user,
@@ -5204,22 +5207,28 @@ mod tests {
             view.question = (run == question_run).then_some(question);
             state.runs.insert(run, view);
         }
-        state.approvals.push(approval_view(
+        cold.approvals.insert(
             board_approval,
-            board_run,
-            board,
-            bot,
-            owner,
-            "shell: cd /secret/board",
-        ));
-        state.approvals.push(approval_view(
+            approval_view(
+                board_approval,
+                board_run,
+                board,
+                bot,
+                owner,
+                "shell: cd /secret/board",
+            ),
+        );
+        cold.approvals.insert(
             group_approval,
-            group_run,
-            group,
-            bot,
-            owner,
-            "shell: cd /secret/board",
-        ));
+            approval_view(
+                group_approval,
+                group_run,
+                group,
+                bot,
+                owner,
+                "shell: cd /secret/board",
+            ),
+        );
         state.questions.insert(
             question,
             QuestionView {
@@ -5246,7 +5255,7 @@ mod tests {
             },
         );
         PermissionFixture {
-            state,
+            state: ReplayState::from_snapshot(state, cold),
             owner,
             post,
             read,
@@ -5359,13 +5368,13 @@ mod tests {
         );
         assert!(!waiting_recipients(&fixture.state, &payload).is_empty());
         {
-            let view = fixture
+            if let crate::state::Lookup::Loaded(view) = fixture
                 .state
-                .approvals
-                .iter_mut()
-                .find(|view| view.approval == fixture.board_approval)
-                .unwrap();
-            view.decided = Some(true);
+                .cold_mut()
+                .approval_mut(&fixture.board_approval)
+            {
+                view.decided = Some(true);
+            }
         }
         assert!(waiting_recipients(&fixture.state, &payload).is_empty());
         assert!(
@@ -5381,14 +5390,14 @@ mod tests {
             "a flush drops a card decided while it waited"
         );
         {
-            let view = fixture
+            if let crate::state::Lookup::Loaded(view) = fixture
                 .state
-                .approvals
-                .iter_mut()
-                .find(|view| view.approval == fixture.board_approval)
-                .unwrap();
-            view.decided = None;
-            view.expired = true;
+                .cold_mut()
+                .approval_mut(&fixture.board_approval)
+            {
+                view.decided = None;
+                view.expired = true;
+            }
         }
         assert!(waiting_recipients(&fixture.state, &payload).is_empty());
 
@@ -5515,7 +5524,7 @@ mod tests {
         let chat = Id::new();
         let run = Id::new();
         let question = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         for user in [owner, other] {
             state.users.insert(
                 user,

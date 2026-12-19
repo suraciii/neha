@@ -427,7 +427,7 @@ fn a_compaction_waits_for_a_bot_reply_after_the_previous_summary() {
     let owner = Id::new();
     let bot = Id::new();
     let (computer, chat) = (Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = crate::state::ReplayState::default();
     let user = Author::User(owner);
     let bot_message = |text: String| {
         json!({
@@ -566,7 +566,7 @@ fn waiting_state(
     tool: &str,
     arguments: serde_json::Value,
     completed: &[(Id, &str, serde_json::Value)],
-) -> (State, crate::state::RunView, Id) {
+) -> (neha_record::state::ReplayState, crate::state::RunView, Id) {
     waiting_state_with(calls, index, tool, arguments, completed, None)
 }
 
@@ -578,14 +578,14 @@ fn waiting_state_with(
     arguments: serde_json::Value,
     completed: &[(Id, &str, serde_json::Value)],
     image: Option<&str>,
-) -> (State, crate::state::RunView, Id) {
+) -> (neha_record::state::ReplayState, crate::state::RunView, Id) {
     let user = Id::new();
     let bot = Id::new();
     let run = Id::new();
     let chat = Id::new();
     let approval = Id::new();
     let approved_action = Id::new();
-    let mut state = State::default();
+    let mut state = neha_record::state::ReplayState::default();
     let bot_author = Author::Bot(bot);
     let computer = Id::new();
     let mut events = vec![
@@ -740,7 +740,12 @@ fn waiting_state_with(
         state.apply(event).expect("the fabricated record applies");
     }
     let run = state.runs.get(&run).expect("the run").clone();
-    let approved_action = state.approvals.last().expect("the approval").action;
+    let approved_action = state
+        .cold()
+        .approvals_iter()
+        .max_by_key(|approval| approval.seq)
+        .expect("the approval")
+        .action;
 
     (state, run, approved_action)
 }
@@ -777,8 +782,8 @@ fn a_resume_starts_at_the_approved_index() {
         json!({"command": "b"}),
         &[(Id::new(), "shell", json!({"command": "a"}))],
     );
-    let (messages, _history_cursors, resume, _usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
+    let (messages, _history_cursors, resume, _usage) = prepare_resume_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -815,8 +820,8 @@ fn a_resume_after_a_memory_call_replays_its_recorded_answer() {
     );
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 1, "call-1", recorded, 100);
-    let (messages, _history_cursors, resume, _usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
+    let (messages, _history_cursors, resume, _usage) = prepare_resume_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -862,8 +867,8 @@ fn a_resume_after_a_plan_call_replays_its_recorded_list() {
         ]),
         100,
     );
-    let (messages, _history_cursors, resume, _usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
+    let (messages, _history_cursors, resume, _usage) = prepare_resume_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -1535,7 +1540,7 @@ fn a_restart_after_the_skipped_step_does_not_resume_the_approval() {
             11,
         ),
     ];
-    let mut state = State::default();
+    let mut state = crate::state::ReplayState::default();
     for event in &events {
         state.apply(event).expect("the fabricated record applies");
     }
@@ -1549,8 +1554,7 @@ fn a_restart_after_the_skipped_step_does_not_resume_the_approval() {
         !state.is_resumable(&view),
         "the step's record keeps the answer consumed past the restart"
     );
-    let state = crate::state::SharedState::from_state(state);
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
         &state,
         &view,
         &McpCatalog::default(),
@@ -1781,7 +1785,7 @@ fn a_restart_reads_a_consumed_approval_through_the_handoff() {
             10,
         ),
     ];
-    let mut state = State::default();
+    let mut state = crate::state::ReplayState::default();
     for event in &events {
         state.apply(event).expect("the fabricated record applies");
     }
@@ -1791,8 +1795,7 @@ fn a_restart_reads_a_consumed_approval_through_the_handoff() {
         "the wait consumed the answer the run stood aside under"
     );
     assert!(state.is_recovering(&view));
-    let state = crate::state::SharedState::from_state(state);
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
         &state,
         &view,
         &McpCatalog::default(),
@@ -1832,8 +1835,7 @@ fn a_resume_after_a_refused_plan_call_replays_the_refusal() {
         &[],
     );
     // A refused plan call wrote no plan; the reply keeps the refusal.
-    let state = crate::state::SharedState::from_state(state);
-    let (messages, _history_cursors, resume, _usage) = prepare_resume(
+    let (messages, _history_cursors, resume, _usage) = prepare_resume_replay(
         &state,
         &run,
         &McpCatalog::default(),
@@ -1844,7 +1846,7 @@ fn a_resume_after_a_refused_plan_call_replays_the_refusal() {
     assert_eq!(messages[0].content.as_deref(), Some(refusal));
 
     // A recovery of the same step treats the refusal as finished.
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
         &state,
         &run,
         &McpCatalog::default(),
@@ -1877,8 +1879,8 @@ fn a_resume_after_a_memory_call_without_an_answer_uses_the_stand_in() {
         json!({"command": "b"}),
         &[],
     );
-    let (messages, _history_cursors, resume, _usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
+    let (messages, _history_cursors, resume, _usage) = prepare_resume_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -1910,8 +1912,8 @@ fn a_resume_uses_the_ordinal_not_a_repeated_call_id() {
         &[(Id::new(), "shell", json!({"command": "first"}))],
     );
     let expected = approved_action;
-    let (_, _history_cursors, resume, _usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
+    let (_, _history_cursors, resume, _usage) = prepare_resume_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2183,7 +2185,9 @@ fn test_jpeg() -> Vec<u8> {
 }
 
 /// The run one replay test resumes: a screenshot, then a shell that waits.
-fn screenshot_waiting_state(image: Option<&str>) -> (State, crate::state::RunView, Id) {
+fn screenshot_waiting_state(
+    image: Option<&str>,
+) -> (neha_record::state::ReplayState, crate::state::RunView, Id) {
     waiting_state_with(
         json!([
             {"call": "call-1", "tool": "screenshot", "arguments": {}, "refused": null},
@@ -2210,13 +2214,9 @@ async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
         &run,
     )
     .await;
-    let (messages, _history_cursors, resume, _usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
-        &run,
-        &McpCatalog::default(),
-        &pictures,
-    )
-    .expect("the record resumes");
+    let (messages, _history_cursors, resume, _usage) =
+        prepare_resume_replay(&state, &run, &McpCatalog::default(), &pictures)
+            .expect("the record resumes");
 
     assert_eq!(
         resume.from, 1,
@@ -2259,13 +2259,9 @@ async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
         pictures.is_empty(),
         "bytes that do not decode are no picture"
     );
-    let (messages, _history_cursors, _resume, _usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
-        &run,
-        &McpCatalog::default(),
-        &pictures,
-    )
-    .expect("the record resumes");
+    let (messages, _history_cursors, _resume, _usage) =
+        prepare_resume_replay(&state, &run, &McpCatalog::default(), &pictures)
+            .expect("the record resumes");
     assert!(
         messages[0].pictures.is_empty(),
         "no image reaches the Model"
@@ -2303,13 +2299,9 @@ async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
         pictures.is_empty(),
         "bytes that do not hash to the recorded digest are no picture"
     );
-    let (messages, _history_cursors, _resume, _usage) = prepare_resume(
-        &crate::state::SharedState::from_state(state),
-        &run,
-        &McpCatalog::default(),
-        &pictures,
-    )
-    .expect("the record resumes");
+    let (messages, _history_cursors, _resume, _usage) =
+        prepare_resume_replay(&state, &run, &McpCatalog::default(), &pictures)
+            .expect("the record resumes");
     assert!(
         messages[0].pictures.is_empty(),
         "no image reaches the Model"
@@ -2793,7 +2785,7 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
     };
     let mut history = Vec::new();
     super::super::append_replay(
-        &State::default(),
+        &neha_record::state::ReplayState::default(),
         &empty_history_snapshot(),
         Id::new(),
         &mut history,
@@ -2900,7 +2892,7 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
     };
     let mut history = Vec::new();
     super::super::append_replay(
-        &State::default(),
+        &neha_record::state::ReplayState::default(),
         &empty_history_snapshot(),
         Id::new(),
         &mut history,
@@ -2991,7 +2983,7 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
     ];
     let mut history = Vec::new();
     super::super::append_replay(
-        &State::default(),
+        &neha_record::state::ReplayState::default(),
         &empty_history_snapshot(),
         run,
         &mut history,
@@ -3068,7 +3060,7 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
     };
     let mut history = Vec::new();
     super::super::append_replay(
-        &State::default(),
+        &neha_record::state::ReplayState::default(),
         &empty_history_snapshot(),
         Id::new(),
         &mut history,
@@ -3417,8 +3409,8 @@ fn a_misaligned_resume_is_refused() {
         &[],
     );
     assert!(
-        prepare_resume(
-            &crate::state::SharedState::from_state(state),
+        prepare_resume_replay(
+            &state,
             &run,
             &McpCatalog::default(),
             &std::collections::HashMap::new(),
@@ -3438,8 +3430,8 @@ fn a_misaligned_resume_is_refused() {
         &[(Id::new(), "shell", json!({"command": "b"}))],
     );
     assert!(
-        prepare_resume(
-            &crate::state::SharedState::from_state(state),
+        prepare_resume_replay(
+            &state,
             &run,
             &McpCatalog::default(),
             &std::collections::HashMap::new(),
@@ -9510,10 +9502,6 @@ async fn stopping_a_waiting_run_atomically_expires_its_pending_approval() {
         .unwrap()
         .expect("Approval row stays in approvals for audit history");
     assert!(stored.expired, "approvals.card_json must mark expired=true");
-    assert!(
-        space.plane.state.read().unwrap().approvals.is_empty(),
-        "evict_cold_history must remove the expired Approval from hot state"
-    );
     let pending = space
         .plane
         .store

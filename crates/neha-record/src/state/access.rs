@@ -13,10 +13,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::RunScope;
 use super::chats::ChatRuns;
 use super::container::{ContainerKind, HasGrants};
-use super::standing::{StandingWorkFireView, StandingWorkView};
+use super::standing::StandingWorkView;
 use super::{
-    BotView, ChatStatus, ChatView, CompactionView, ComputerView, FileView, GroupView, MessageView,
-    ModelView, PageAcl, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
+    BotView, ChatStatus, ChatView, ComputerView, FileView, GroupView, MessageView, ModelView,
+    PageAcl, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
     ThreadView, Usage, UserView,
 };
 use neha::time::Timestamp;
@@ -67,6 +67,8 @@ pub enum ReadEntity {
     Question(Id),
     /// A Bot Memory entry.
     Memory(Id),
+    /// An Approval card.
+    Approval(Id),
 }
 
 /// The entities a caller has made available to point reads.
@@ -139,6 +141,11 @@ impl ReadSet {
     /// Allows one Memory point read without replacing the set.
     pub fn insert_memory(&mut self, memory: Id) {
         self.entities.insert(ReadEntity::Memory(memory));
+    }
+
+    /// Allows one Approval point read without replacing the set.
+    pub fn insert_approval(&mut self, approval: Id) {
+        self.entities.insert(ReadEntity::Approval(approval));
     }
 
     /// Allows one Standing Work firing-history point read without replacing the set.
@@ -1613,12 +1620,6 @@ define_state_access! {
         get question; mut question_mut; iter questions; entries question_entries;
         insert insert_question; retain retain_questions; update_where update_questions_where;
     } |key: &Id| ReadEntity::Question(*key);
-    hmap standing_firings : StandingFirings, Id => Vec<StandingWorkFireView> {
-        get standing_firing; mut standing_firing_mut; entry standing_firing_entry;
-    } |key: &Id| ReadEntity::StandingFirings(*key);
-    hmap compactions : Compactions, (Id, Option<Id>, Id) => CompactionView {
-        get compaction; insert insert_compaction; retain retain_compactions;
-    } |key: &(Id, Option<Id>, Id)| ReadEntity::Compaction(*key);
     btree tasks : Tasks, Id => super::TaskView {
         get task; mut task_mut; iter tasks; entries task_entries; insert insert_task;
         retain retain_tasks;
@@ -1626,10 +1627,6 @@ define_state_access! {
     btree boards : Boards, Id => super::BoardView {
         get board; mut board_mut; iter boards; entries board_entries;
         insert insert_board; remove remove_board;
-    };
-    vec approvals : Approvals, Id => super::ApprovalView {
-        get approval; mut approval_mut; iter approvals;
-        push push_approval; remove remove_approval; retain retain_approvals;
     };
     vec rules : Rules, Id => super::RuleView {
         get rule; iter rules; push push_rule; remove remove_rule; retain retain_rules;
@@ -1772,11 +1769,6 @@ impl<'a> OverlayState<'a> {
         self.tasks.use_preloaded(tasks);
     }
 
-    /// Makes preloaded Approvals readable and iterable alongside Hot base state.
-    pub fn use_preloaded_approvals(&mut self, approvals: &'a HashMap<Id, super::ApprovalView>) {
-        self.approvals.use_preloaded(approvals);
-    }
-
     /// Makes preloaded terminal Runs readable alongside Hot active Runs.
     pub fn use_preloaded_runs(&mut self, runs: &'a HashMap<Id, RunView>) {
         self.runs.use_preloaded(runs);
@@ -1785,22 +1777,6 @@ impl<'a> OverlayState<'a> {
     /// Makes preloaded historical Questions readable alongside Hot Questions.
     pub fn use_preloaded_questions(&mut self, questions: &'a HashMap<Id, super::QuestionView>) {
         self.questions.use_preloaded(questions);
-    }
-
-    /// Makes preloaded Standing Work firing histories readable.
-    pub fn use_preloaded_standing_firings(
-        &mut self,
-        standing_firings: &'a HashMap<Id, Vec<StandingWorkFireView>>,
-    ) {
-        self.standing_firings.use_preloaded(standing_firings);
-    }
-
-    /// Makes preloaded Compaction boundaries readable.
-    pub fn use_preloaded_compactions(
-        &mut self,
-        compactions: &'a HashMap<(Id, Option<Id>, Id), CompactionView>,
-    ) {
-        self.compactions.use_preloaded(compactions);
     }
 
     /// Makes preloaded Group Threads readable.

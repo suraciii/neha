@@ -65,13 +65,15 @@ fn local_approval_computers<S: StateAccess>(state: &S, view: &ApprovalView) -> V
 }
 
 /// Records an Approval card and parks the Run on it.
-pub(super) fn apply_requested<S>(
+pub(super) fn apply_requested<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: Box<ApprovalRequested>,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     // A server-served call names its server in the Computer field, because no
     // Computer runs it; every other card names the one the action runs on.
@@ -110,7 +112,7 @@ where
     if data.ambiguous && data.rule.is_some() {
         return Err("an ambiguous approval names no rule".to_owned());
     }
-    if state.approvals().any(|view| view.approval == data.approval) {
+    if cold.approvals().any(|view| view.approval == data.approval) {
         return Err("an approval is recorded once".to_owned());
     }
     let run = required(
@@ -120,7 +122,7 @@ where
     waits::transition(run, WaitTransition::EnterApproval(data.approval))?;
     let subagent_title = run.subagent_title.clone();
     super::board::apply_run_waiting(state, data.run, true);
-    state.push_approval(ApprovalView {
+    cold.push_approval(ApprovalView {
         approval: data.approval,
         run: data.run,
         bot: data.bot,
@@ -180,16 +182,17 @@ where
 }
 
 /// Expires one unattended Approval without running its action.
-pub(super) fn apply_expired<S>(
+pub(super) fn apply_expired<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: ApprovalExpired,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let approval = state
-        .approval(&data.approval)
+    let approval = optional(cold.approval(&data.approval))?
         .ok_or("an expired approval must have been requested")?
         .clone();
     if approval.decided.is_some() || approval.expired {
@@ -208,10 +211,11 @@ where
         "an expired approval must belong to a started run",
     )?;
     waits::transition(run, WaitTransition::ExpireApproval(data.approval))?;
-    state
-        .approval_mut(&data.approval)
-        .ok_or("an expired approval must have been requested")?
-        .expired = true;
+    required(
+        cold.approval_mut(&data.approval),
+        "an expired approval must have been requested",
+    )?
+    .expired = true;
     super::board::apply_run_waiting(state, data.run, false);
     // The action never ran. Its resumed step reads this exact tool result and
     // records the call as skipped, so no replay can execute it later.
@@ -226,16 +230,17 @@ where
 }
 
 /// Applies the acting User's answer to one Approval.
-pub(super) fn apply_decided<S>(
+pub(super) fn apply_decided<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: ApprovalDecided,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    let approval = state
-        .approval(&data.approval)
+    let approval = optional(cold.approval(&data.approval))?
         .ok_or("a decided approval must have been requested")?;
     if approval.decided.is_some() || approval.expired {
         return Err("an approval is decided once".to_owned());
@@ -287,9 +292,10 @@ where
         server,
         arguments,
     ) = {
-        let approval = state
-            .approval_mut(&data.approval)
-            .ok_or("a decided approval must have been requested")?;
+        let approval = required(
+            cold.approval_mut(&data.approval),
+            "a decided approval must have been requested",
+        )?;
         approval.decided = Some(data.allow);
         approval.decided_outgoing_draft = data.outgoing_draft.clone();
         (
@@ -343,7 +349,7 @@ where
             // Bot's first-use question for later checks. The card still
             // offers no lasting whole-machine scope, and no answer can set
             // the machine's Allow policy from an unattended check.
-            let offered = state
+            let offered = cold
                 .approvals()
                 .find(|view| view.approval == data.approval)
                 .and_then(|view| view.lasting_scope.clone());
@@ -380,7 +386,7 @@ where
         if reason == ApprovalReason::FirstAppControl {
             // The card named the Computer it covered; the decision itself
             // carries no Computer field, so the projected card answers.
-            let computer = state
+            let computer = cold
                 .approvals()
                 .find(|view| view.approval == data.approval)
                 .map(|view| view.computer);
@@ -719,12 +725,6 @@ impl State {
         self.screen_runs.contains(&run)
     }
 
-    /// Returns an approval by identifier.
-    #[must_use]
-    pub fn approval(&self, approval: Id) -> Option<&ApprovalView> {
-        self.approvals.iter().find(|view| view.approval == approval)
-    }
-
     /// Returns whether one Approval card's owner-local fields are hidden from
     /// `account`.
     fn hides_approval_path(&self, view: &ApprovalView, account: Id) -> bool {
@@ -780,37 +780,6 @@ impl State {
     #[must_use]
     pub fn attended(&self, run: &RunView) -> bool {
         waits::run_is_attended(self, run)
-    }
-
-    /// Returns the approvals that still wait for their acting User.
-    ///
-    /// A stopped run ends the request that waited: its approval keeps its place
-    /// in the record but no longer waits, so no client can answer it.
-    #[must_use]
-    pub fn approvals_for(&self, acting: Id, chat: Option<Id>) -> Vec<&ApprovalView> {
-        self.approvals
-            .iter()
-            .filter(|view| view.acting == acting && view.decided.is_none())
-            .filter(|view| chat.is_none_or(|chat| view.chat == chat))
-            .filter(|view| {
-                self.runs.get(&view.run).is_some_and(|run| {
-                    run.status == RunStatus::Waiting && run.approval == Some(view.approval)
-                })
-            })
-            .collect()
-    }
-
-    /// Returns the Approval projections visible in a Conversation.
-    #[must_use]
-    pub fn approvals_visible_in(&self, conversation: Id, account: Id) -> Vec<ApprovalAudienceView> {
-        if !self.reads_conversation(conversation, account) {
-            return Vec::new();
-        }
-        self.approvals
-            .iter()
-            .filter(|view| view.chat == conversation)
-            .filter_map(|view| self.approval_audience(view, account))
-            .collect()
     }
 
     /// Returns the bounded projection of one Approval whose Run still waits.
@@ -869,14 +838,5 @@ impl State {
     #[must_use]
     pub fn rules_of(&self, bot: Id) -> Vec<&RuleView> {
         self.rules.iter().filter(|rule| rule.bot == bot).collect()
-    }
-
-    /// Returns the latest approval of one run.
-    #[must_use]
-    pub fn latest_approval(&self, run: Id) -> Option<&ApprovalView> {
-        self.approvals
-            .iter()
-            .filter(|view| view.run == run)
-            .max_by_key(|view| view.seq)
     }
 }

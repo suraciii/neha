@@ -2615,10 +2615,6 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
             .collect::<HashMap<_, _>>()
     );
 
-    if !hydrated.approvals.is_empty() {
-        return Err("entities-hydrated Hot State must not retain approvals".to_owned());
-    }
-
     let retained_questions: HashMap<Id, QuestionView> = replayed
         .questions
         .iter()

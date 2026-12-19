@@ -7790,16 +7790,25 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
         .unwrap_err()
     };
     assert!(!proxy_refused.to_string().is_empty());
-    let state = space.plane.state.read().unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(
+            state
+                .computers
+                .values()
+                .all(|computer| computer.kind != "ssh"),
+            "a refused preflight records no SSH Computer"
+        );
+    }
     assert!(
-        state
-            .computers
-            .values()
-            .all(|computer| computer.kind != "ssh"),
-        "a refused preflight records no SSH Computer"
-    );
-    assert!(
-        state.approvals.is_empty(),
+        space
+            .plane
+            .store
+            .reader()
+            .pending_approvals(None, false)
+            .await
+            .unwrap()
+            .is_empty(),
         "a refused preflight raises no approval card"
     );
 }

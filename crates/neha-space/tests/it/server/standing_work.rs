@@ -730,8 +730,8 @@ async fn an_admin_global_pause_writes_no_skipped_firing_and_resumes_from_now() {
     fixture
         .wait_for_full("the resumed run", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state.runs.values().any(|run| {
                     run.standing_work == Some(work) && run.status == RunStatus::Succeeded
@@ -809,8 +809,8 @@ async fn a_restart_while_paused_skips_the_catch_up_and_resumes_from_now() {
     fixture
         .wait_for_full("the resumed run after restart", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state.runs.values().any(|run| {
                     run.standing_work == Some(work) && run.status == RunStatus::Succeeded
@@ -897,14 +897,18 @@ async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
     fixture.clock.advance(Duration::from_secs(300));
     fixture
         .wait_for_full("the scheduled run", |state| {
-            state.standing_firings.get(&work).is_some_and(|history| {
-                history.iter().any(|firing| {
-                    matches!(firing.outcome, StandingOutcome::Started { .. })
-                        && state.runs.values().any(|run| {
-                            run.standing_work == Some(work) && run.status == RunStatus::Succeeded
-                        })
+            state
+                .cold()
+                .standing_firing_history(&work)
+                .is_some_and(|history| {
+                    history.iter().any(|firing| {
+                        matches!(firing.outcome, StandingOutcome::Started { .. })
+                            && state.runs.values().any(|run| {
+                                run.standing_work == Some(work)
+                                    && run.status == RunStatus::Succeeded
+                            })
+                    })
                 })
-            })
         })
         .await;
     {
@@ -1001,8 +1005,8 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     fixture
         .wait_for_full("the baseline firing", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -1023,8 +1027,8 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     fixture
         .wait_for_full("the unchanged firing", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
@@ -1056,13 +1060,19 @@ async fn a_watcher_is_quiet_until_its_output_changes() {
     .expect("the changed check reaches the Computer");
     fixture
         .wait_for_full("the changed run", |state| {
-            state.standing_firings.get(&work).is_some_and(|history| {
-                history
-                    .iter()
-                    .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
-            }) && state.runs.values().any(|run| {
-                run.standing_work == Some(work) && !run.quiet && run.status == RunStatus::Succeeded
-            })
+            state
+                .cold()
+                .standing_firing_history(&work)
+                .is_some_and(|history| {
+                    history
+                        .iter()
+                        .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
+                })
+                && state.runs.values().any(|run| {
+                    run.standing_work == Some(work)
+                        && !run.quiet
+                        && run.status == RunStatus::Succeeded
+                })
         })
         .await;
     let normal_run = {
@@ -1118,8 +1128,8 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
     fixture
         .wait_for_full("the baseline", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -1129,8 +1139,8 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
     fixture
         .wait_for_full("the stderr-only check", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
@@ -1140,13 +1150,19 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
     answer_shell(&mut fixture.local.device, 1, "same", "second diagnostic").await;
     fixture
         .wait_for_full("the nonzero exit change", |state| {
-            state.standing_firings.get(&work).is_some_and(|history| {
-                history
-                    .iter()
-                    .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
-            }) && state.runs.values().any(|run| {
-                run.standing_work == Some(work) && !run.quiet && run.status == RunStatus::Succeeded
-            })
+            state
+                .cold()
+                .standing_firing_history(&work)
+                .is_some_and(|history| {
+                    history
+                        .iter()
+                        .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
+                })
+                && state.runs.values().any(|run| {
+                    run.standing_work == Some(work)
+                        && !run.quiet
+                        && run.status == RunStatus::Succeeded
+                })
         })
         .await;
     assert_eq!(fixture.recorded.lock().unwrap().len(), requests + 1);
@@ -1178,8 +1194,8 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
     fixture
         .wait_for_full("the baseline", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -1189,8 +1205,8 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
     fixture
         .wait_for_full("the failed check", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
@@ -1203,8 +1219,8 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
     fixture
         .wait_for_full("the incomplete check", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 3)
         })
         .await;
@@ -1218,8 +1234,8 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
     fixture
         .wait_for_full("the unchanged retry", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 4)
         })
         .await;
@@ -1272,8 +1288,8 @@ async fn an_interrupted_quiet_check_recovers_without_a_message() {
     fixture
         .wait_for_full("the interrupted check to record its history", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -1679,8 +1695,8 @@ async fn startup_backfill_records_a_cancelled_check_whose_firing_was_lost() {
     fixture
         .wait_for_full("the backfilled check", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -1714,8 +1730,8 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     fixture
         .wait_for_full("the baseline", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -1793,8 +1809,8 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
     fixture
         .wait_for_full("the paused handoff", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
@@ -1910,8 +1926,8 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     fixture
         .wait_for_full("the baseline", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -2061,8 +2077,8 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
     fixture
         .wait_for_full("the old baseline", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
@@ -2096,8 +2112,8 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
     fixture
         .wait_for_full("the new baseline", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 2)
         })
         .await;
@@ -2126,8 +2142,8 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
     fixture
         .wait_for_full("the third generation baseline", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 3)
         })
         .await;
@@ -2372,8 +2388,8 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
     fixture
         .wait_for_full("the Standing Work failure", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
                     .runs
@@ -2702,8 +2718,8 @@ async fn a_restart_catches_up_only_the_latest_missed_occurrence() {
     fixture
         .wait_for_full("the latest-only run", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state.runs.values().any(|run| {
                     run.standing_work == Some(work) && run.status == RunStatus::Succeeded
@@ -2775,17 +2791,20 @@ async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
     fixture.clock.advance(Duration::from_secs(300));
     fixture
         .wait_for_full("the active skip", |state| {
-            state.standing_firings.get(&work).is_some_and(|history| {
-                history.iter().any(|firing| {
-                    matches!(
-                        firing.outcome,
-                        StandingOutcome::Skipped {
-                            reason: neha::record::StandingSkipReason::Active,
-                            ..
-                        }
-                    )
+            state
+                .cold()
+                .standing_firing_history(&work)
+                .is_some_and(|history| {
+                    history.iter().any(|firing| {
+                        matches!(
+                            firing.outcome,
+                            StandingOutcome::Skipped {
+                                reason: neha::record::StandingSkipReason::Active,
+                                ..
+                            }
+                        )
+                    })
                 })
-            })
         })
         .await;
     assert_eq!(fixture.state().runs[&queued].status, RunStatus::Queued);
@@ -2890,17 +2909,20 @@ async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
     fixture.clock.advance(Duration::from_secs(300));
     fixture
         .wait_for_full("the hosted active skip", |state| {
-            state.standing_firings.get(&work).is_some_and(|history| {
-                history.iter().any(|firing| {
-                    matches!(
-                        firing.outcome,
-                        StandingOutcome::Skipped {
-                            reason: neha::record::StandingSkipReason::Active,
-                            ..
-                        }
-                    )
+            state
+                .cold()
+                .standing_firing_history(&work)
+                .is_some_and(|history| {
+                    history.iter().any(|firing| {
+                        matches!(
+                            firing.outcome,
+                            StandingOutcome::Skipped {
+                                reason: neha::record::StandingSkipReason::Active,
+                                ..
+                            }
+                        )
+                    })
                 })
-            })
         })
         .await;
     assert_eq!(fixture.state().runs[&queued].status, RunStatus::Queued);
@@ -3160,8 +3182,8 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     fixture
         .wait_for_full("the offline queue entry", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
                     .runs
@@ -3340,8 +3362,8 @@ async fn watch_twice(fixture: &mut Fixture, work: Id) {
     fixture
         .wait_for_full("the baseline firing", |state| {
             state
-                .standing_firings
-                .get(&work)
+                .cold()
+                .standing_firing_history(&work)
                 .is_some_and(|history| history.len() == 1)
                 && state
                     .runs
@@ -3353,11 +3375,14 @@ async fn watch_twice(fixture: &mut Fixture, work: Id) {
     answer_shell(&mut fixture.local.device, 0, "changed", "").await;
     fixture
         .wait_for_full("the changed firing", |state| {
-            state.standing_firings.get(&work).is_some_and(|history| {
-                history
-                    .iter()
-                    .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
-            })
+            state
+                .cold()
+                .standing_firing_history(&work)
+                .is_some_and(|history| {
+                    history
+                        .iter()
+                        .any(|firing| matches!(firing.outcome, StandingOutcome::Started { .. }))
+                })
         })
         .await;
 }
@@ -3403,8 +3428,7 @@ async fn wait_management_card(
     fixture
         .wait_for_full("the management approval", |state| {
             found = state
-                .approvals
-                .iter()
+                .approvals()
                 .find(|approval| {
                     approval.reason == neha::record::ApprovalReason::SpaceManagement
                         && keep(approval)
@@ -3693,7 +3717,7 @@ async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
     // without the taint Minimal prompts would run it without a card.
     fixture
         .wait_for_full("the tainted standing work card", |state| {
-            state.approvals.iter().any(|approval| {
+            state.approvals().any(|approval| {
                 state.runs.get(&approval.run).is_some_and(|run| {
                     run.standing_work == Some(work)
                         && !run.quiet
@@ -3779,24 +3803,27 @@ async fn a_schedule_trigger_run_stays_clean() {
     fixture.clock.advance(Duration::from_secs(300));
     fixture
         .wait_for_full("the scheduled run to finish", |state| {
-            state.standing_firings.get(&work).is_some_and(|history| {
-                history.iter().any(|firing| {
-                    matches!(
-                        firing.outcome,
-                        StandingOutcome::Started { run, .. } if state
-                            .runs
-                            .get(&run)
-                            .is_some_and(|run| run.status == RunStatus::Succeeded)
-                    )
+            state
+                .cold()
+                .standing_firing_history(&work)
+                .is_some_and(|history| {
+                    history.iter().any(|firing| {
+                        matches!(
+                            firing.outcome,
+                            StandingOutcome::Started { run, .. } if state
+                                .runs
+                                .get(&run)
+                                .is_some_and(|run| run.status == RunStatus::Succeeded)
+                        )
+                    })
                 })
-            })
         })
         .await;
     let (_run, tainted, cards) = {
         let state = fixture.full_state().await;
         let run = state
-            .standing_firings
-            .get(&work)
+            .cold()
+            .standing_firing_history(&work)
             .unwrap()
             .iter()
             .find_map(|firing| match firing.outcome {
@@ -3805,8 +3832,7 @@ async fn a_schedule_trigger_run_stays_clean() {
             })
             .unwrap();
         let cards = state
-            .approvals
-            .iter()
+            .approvals()
             .filter(|approval| approval.run == run)
             .count();
         (run, state.runs[&run].tainted, cards)

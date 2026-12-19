@@ -19,8 +19,8 @@ use neha::seq::Seq;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ChatStatus, ChatView, CompactionView, FileView, Lookup, MessageView, RunStatus, State,
-    StateAccess, ThreadReplyView, ThreadSummary, ThreadView, optional, required,
+    ChatStatus, ChatView, ColdAccess, CompactionView, FileView, Lookup, MessageView, RunStatus,
+    State, StateAccess, ThreadReplyView, ThreadSummary, ThreadView, optional, required,
     speaks_to_the_model,
 };
 
@@ -396,13 +396,15 @@ fn preview_line(text: &str) -> String {
 }
 
 /// Moves a compaction boundary forward over one of the Chat's Messages.
-pub(super) fn apply_compacted<S>(
+pub(super) fn apply_compacted<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: Compacted,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let acting = event
         .acting
@@ -420,9 +422,7 @@ where
         {
             return Err("a Group compaction names an existing Bot and User".to_owned());
         }
-        let message = state
-            .message_at(data.chat, data.up_to_seq)
-            .map_err(|error| error.to_string())?
+        let message = compaction_boundary_message(state, cold, data.chat, data.up_to_seq)?
             .ok_or("a compaction ends at one of the Group's Messages")?;
         if message.thread_id != Some(thread) {
             return Err("a Group compaction ends inside its Thread".to_owned());
@@ -441,21 +441,17 @@ where
         if chat.owner != acting {
             return Err("a compaction is written for the Chat's owner".to_owned());
         }
-        if state
-            .message_at(data.chat, data.up_to_seq)
-            .map_err(|error| error.to_string())?
-            .is_none()
-        {
+        if compaction_boundary_message(state, cold, data.chat, data.up_to_seq)?.is_none() {
             return Err("a compaction ends at one of the Chat's Messages".to_owned());
         }
         (data.chat, None, data.bot)
     };
-    if let Some(current) = optional(state.compaction(&key))?
+    if let Some(current) = optional(cold.compaction(&key))?
         && data.up_to_seq <= current.up_to_seq
     {
         return Err("a compaction advances the boundary".to_owned());
     }
-    state.insert_compaction(
+    cold.insert_compaction(
         key,
         CompactionView {
             chat: data.chat,
@@ -467,6 +463,25 @@ where
         },
     );
     Ok(())
+}
+
+/// Reads the Message a compaction boundary must end at.
+///
+/// The projection snapshot carries the cursor rows preloaded for the batch;
+/// Messages still live in Hot State during M1.2b, so a same-batch Message or
+/// a complete Hot State answers when the snapshot has nothing to show.
+fn compaction_boundary_message<'a, S: StateAccess, C: ColdAccess>(
+    state: &'a S,
+    cold: &'a C,
+    chat: Id,
+    up_to_seq: Seq,
+) -> Result<Option<&'a MessageView>, String> {
+    if let Ok(Some(message)) = cold.message_at(chat, up_to_seq) {
+        return Ok(Some(message));
+    }
+    state
+        .message_at(chat, up_to_seq)
+        .map_err(|error| error.to_string())
 }
 
 impl State {
@@ -512,17 +527,29 @@ impl State {
     /// carries that summary as `compacted_summary`.
     #[must_use]
     pub fn messages_of(&self, chat: Id, from: Option<Seq>) -> Vec<MessageView> {
+        self.messages_of_with_boundary(chat, from, None)
+    }
+
+    /// Returns a Chat's Messages after a cursor, marking the compaction
+    /// boundary a caller resolved from the cold store.
+    #[must_use]
+    pub fn messages_of_with_boundary(
+        &self,
+        chat: Id,
+        from: Option<Seq>,
+        compaction: Option<&CompactionView>,
+    ) -> Vec<MessageView> {
         let after = from.unwrap_or(Seq::ZERO);
+        // A threaded container never shares a compaction across Threads.
+        let boundary = if self.is_threaded_container(chat) {
+            None
+        } else {
+            compaction
+        };
         self.messages
             .iter()
             .filter(|message| message.chat == chat && message.seq > after)
             .map(|message| {
-                // A threaded container never shares a compaction across Threads.
-                let boundary = if self.is_threaded_container(chat) {
-                    None
-                } else {
-                    self.compaction(chat)
-                };
                 let at_boundary = boundary.is_some_and(|view| view.up_to_seq == message.seq);
                 MessageView {
                     compacted: Some(at_boundary),
@@ -574,22 +601,6 @@ impl State {
                 background: Some(self.background_for_thread(group, thread.id, None)),
             })
             .collect()
-    }
-
-    /// Returns a Chat's current compaction boundary, when it has one.
-    #[must_use]
-    pub fn compaction(&self, chat: Id) -> Option<&CompactionView> {
-        self.compactions
-            .iter()
-            .find_map(|((entry_chat, thread, _), view)| {
-                (*entry_chat == chat && thread.is_none()).then_some(view)
-            })
-    }
-
-    /// Returns a Group Thread's current compaction boundary for one Bot.
-    #[must_use]
-    pub fn thread_compaction(&self, chat: Id, thread: Id, bot: Id) -> Option<&CompactionView> {
-        self.compactions.get(&(chat, Some(thread), bot))
     }
 
     /// Returns a Chat's Files after a cursor.

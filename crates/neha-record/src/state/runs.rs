@@ -294,13 +294,15 @@ where
 }
 
 /// Projects one `RunFinished` event into its Run and Conversation state.
-pub(super) fn apply_finished<S>(
+pub(super) fn apply_finished<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: RunFinished,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     // A Run ends once: a stop that raced the run's own end must not replace
     // the answer or failure the record already holds. A later end with a
@@ -352,7 +354,7 @@ where
         state.remove_screenshot_generation(action);
     }
     state.remove_resume_note(&data.run);
-    standing::apply_run_finished(state, data.run, data.status, error.as_deref())?;
+    standing::apply_run_finished(state, cold, data.run, data.status, error.as_deref())?;
     // The raw field records whether this version wrote the end. A record from
     // before it existed settles its Task here instead of leaving it claimed
     // forever; anything newer was settled by the reactor in the same batch.

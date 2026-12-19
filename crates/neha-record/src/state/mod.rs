@@ -955,8 +955,6 @@ pub struct State {
     /// The exact answer of each Subagent tool call, by parent Run, step, and
     /// call. It survives the parent's reply history so recovery can replay it.
     pub subagent_answers: HashMap<(Id, u32, String), String>,
-    /// The approvals in the order the record asked them.
-    pub approvals: Vec<ApprovalView>,
     /// The lasting rules in the order the record added them.
     pub rules: Vec<RuleView>,
     /// The skills in both libraries, in the order the record added them.
@@ -980,8 +978,6 @@ pub struct State {
     pub questions: HashMap<Id, QuestionView>,
     /// Standing Work, by identifier. A finished one-time item stays until removal.
     pub standing_work: HashMap<Id, StandingWorkView>,
-    /// Standing Work firings, by work, in record order.
-    pub standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
     /// The answers Vault tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of asking for the credential again.
     /// `RunFinished` drops the run's answers.
@@ -992,10 +988,6 @@ pub struct State {
     /// its use with it. It is not part of the wire model: the listing reads it
     /// to say when and by which Bot the entry was last used.
     vault_last_uses: HashMap<Id, (Timestamp, Id)>,
-    /// Each Chat's or Group Thread's current compaction boundary. A later
-    /// compaction replaces the entry; the events it replaced stay in the
-    /// record.
-    pub compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
     /// The answers memory tool calls gave, by run, step, and call. A replay
     /// returns the answer instead of running the call again. `RunFinished`
     /// drops the run's answers.
@@ -1538,11 +1530,7 @@ impl State {
         self.pages.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.page_acls.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.tasks.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.approvals.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.group_threads.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.compactions.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.standing_firings
-            .clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.runs.retain(|_, run| run.status.is_active());
         let active_runs = &self.runs;
         self.run_usage
@@ -1865,16 +1853,18 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::RunStarted(data) => runs::apply_started(state, event, data)?,
             EventData::RunContext(data) => runs::apply_context(state, event, data)?,
             EventData::RunAccess(data) => runs::apply_access(state, event, data)?,
-            EventData::RunFinished(data) => runs::apply_finished(state, event, data)?,
+            EventData::RunFinished(data) => runs::apply_finished(state, cold, event, data)?,
             EventData::RunStep(data) => runs::apply_step(state, event, data)?,
             EventData::ActionStarted(data) => runs::apply_action_started(state, event, data)?,
             EventData::ActionFinished(data) => runs::apply_action_finished(state, event, data)?,
             EventData::RunReply(data) => runs::apply_reply(state, event, data)?,
             EventData::RunSteered(data) => runs::apply_steered(state, event, data)?,
             EventData::SubagentAnswered(data) => runs::apply_subagent_answered(state, event, data)?,
-            EventData::ApprovalRequested(data) => approvals::apply_requested(state, event, data)?,
-            EventData::ApprovalDecided(data) => approvals::apply_decided(state, event, data)?,
-            EventData::ApprovalExpired(data) => approvals::apply_expired(state, event, data)?,
+            EventData::ApprovalRequested(data) => {
+                approvals::apply_requested(state, cold, event, data)?
+            }
+            EventData::ApprovalDecided(data) => approvals::apply_decided(state, cold, event, data)?,
+            EventData::ApprovalExpired(data) => approvals::apply_expired(state, cold, event, data)?,
             EventData::RuleAdded(data) => approvals::apply_rule_added(state, event, data)?,
             EventData::RuleRemoved(data) => approvals::apply_rule_removed(state, event, data)?,
             EventData::SkillAdded(data) => skills::apply_added(state, event, data)?,
@@ -1899,7 +1889,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::MemoryAdded(data) => memory::apply_added(state, cold, event, data)?,
             EventData::MemoryRemoved(data) => memory::apply_removed(state, cold, event, data)?,
             EventData::MemoryAnswered(data) => memory::apply_answered(state, event, data)?,
-            EventData::ChatCompacted(data) => chats::apply_compacted(state, event, data)?,
+            EventData::ChatCompacted(data) => chats::apply_compacted(state, cold, event, data)?,
             EventData::RunWaiting(data) => runs::apply_waiting(state, event, data)?,
             EventData::RunResumed(data) => runs::apply_resumed(state, event, data)?,
             EventData::ScreenControl(data) => runs::apply_screen_control(state, event, data)?,
@@ -1921,7 +1911,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::StandingWorkAdded(data) => standing::apply_added(state, event, data)?,
             EventData::StandingWorkUpdated(data) => standing::apply_updated(state, event, data)?,
             EventData::StandingWorkRemoved(data) => standing::apply_removed(state, event, data)?,
-            EventData::StandingWorkFired(data) => standing::apply_fired(state, event, data)?,
+            EventData::StandingWorkFired(data) => standing::apply_fired(state, cold, event, data)?,
             EventData::StandingWorkFingerprint(data) => {
                 standing::apply_fingerprint(state, event, data)?
             }
@@ -2315,27 +2305,19 @@ mod cold_state_tests {
             state.pages.insert(Id::new(), page_record(index + 1));
             state.page_acls.insert(Id::new(), page_acl());
             state.tasks.insert(Id::new(), task_view(index + 1));
-            state.approvals.push(approval_view(index + 1));
             state.group_threads.insert(
                 Id::new(),
                 HashMap::from([(Id::new(), thread_view(index + 1))]),
             );
-            state
-                .compactions
-                .insert((Id::new(), None, Id::new()), compaction_view(index + 1));
-            state.standing_firings.insert(Id::new(), vec![fire_view()]);
         }
         state
     }
 
-    fn capacities(state: &State) -> [usize; 6] {
+    fn capacities(state: &State) -> [usize; 3] {
         [
             state.pages.capacity(),
             state.page_acls.capacity(),
-            state.approvals.capacity(),
             state.group_threads.capacity(),
-            state.compactions.capacity(),
-            state.standing_firings.capacity(),
         ]
     }
 
@@ -2345,10 +2327,7 @@ mod cold_state_tests {
         assert!(state.pages.is_empty(), "pages");
         assert!(state.page_acls.is_empty(), "page_acls");
         assert!(state.tasks.is_empty(), "tasks");
-        assert!(state.approvals.is_empty(), "approvals");
         assert!(state.group_threads.is_empty(), "group_threads");
-        assert!(state.compactions.is_empty(), "compactions");
-        assert!(state.standing_firings.is_empty(), "standing_firings");
     }
 
     #[test]
@@ -2597,6 +2576,7 @@ mod cold_state_tests {
         let mutations = ProjectionPlanner::mutations(
             &State::default(),
             &StateDelta::default(),
+            &ColdSnapshot::default(),
             &cold_delta,
             &[],
             &[],
@@ -2639,5 +2619,533 @@ mod cold_state_tests {
             )),
             "an unset vault-use delta does not produce an upsert"
         );
+    }
+
+    #[test]
+    fn cold_store_from_snapshot_reports_unloaded_approvals_compactions_and_standing_firings() {
+        use crate::state::tests::{
+            acted_event, approval_decided, queue_run, run_data, vault_state,
+        };
+
+        let approval_id = Id::new();
+        let run = Id::new();
+        let mut approval = approval_view(9);
+        approval.approval = approval_id;
+        approval.run = run;
+        let approver = Id::new();
+        let mut cold = ColdStore::from_snapshot(
+            ColdSnapshot {
+                approvals: HashMap::from([(approval_id, approval)]),
+                ..ColdSnapshot::default()
+            },
+            ReadSet::default(),
+        );
+        let decided = acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(approver),
+            approver,
+            approval_decided(run, approval_id, true, approver),
+            2,
+        );
+        assert_eq!(
+            apply_event(&mut State::default(), &mut cold, &decided),
+            Err(format!(
+                "reducer read set omitted Approvals {approval_id:?}"
+            )),
+            "a reducer read outside its Approval read set must report NotLoaded"
+        );
+
+        let (mut state, owner, bot, chat) = vault_state();
+        let mut message = message_view(3);
+        message.chat = chat;
+        message.seq = Seq::from_i64(3).unwrap();
+        state.messages.push(message);
+        let key = (chat, None, bot);
+        let mut compaction = compaction_view(8);
+        compaction.chat = chat;
+        compaction.bot = bot;
+        let mut cold = ColdStore::from_snapshot(
+            ColdSnapshot {
+                compactions: HashMap::from([(key, compaction)]),
+                ..ColdSnapshot::default()
+            },
+            ReadSet::default(),
+        );
+        let compacted = acted_event(
+            EventKind::ChatCompacted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "chat": chat,
+                "bot": bot,
+                "up_to_seq": Seq::from_i64(3).unwrap(),
+                "summary": "summary",
+            }),
+            4,
+        );
+        assert_eq!(
+            apply_event(&mut state, &mut cold, &compacted),
+            Err(format!("reducer read set omitted Compactions {key:?}")),
+            "a reducer read outside its Compaction read set must report NotLoaded"
+        );
+
+        let (mut state, owner, bot, chat) = vault_state();
+        let work = Id::new();
+        let run = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ))
+            .unwrap();
+        state.runs.get_mut(&run).unwrap().standing_work = Some(work);
+        let mut cold = ColdStore::from_snapshot(
+            ColdSnapshot {
+                standing_firings: HashMap::from([(work, vec![fire_view()])]),
+                ..ColdSnapshot::default()
+            },
+            ReadSet::default(),
+        );
+        let finished = acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({"run": run, "status": "succeeded"}),
+            6,
+        );
+        assert_eq!(
+            apply_event(&mut state, &mut cold, &finished),
+            Err(format!("reducer read set omitted StandingFirings {work:?}")),
+            "a reducer read outside its StandingFirings read set must report NotLoaded"
+        );
+    }
+
+    #[test]
+    fn cold_store_reads_approval_and_compaction_writes_inside_one_batch() {
+        use crate::state::tests::{
+            acted_event, approval_decided, approval_requested, queue_run, run_data, vault_state,
+        };
+
+        let (mut state, owner, bot, chat) = vault_state();
+        let computer = state.bots[&bot].computer;
+        let run = Id::new();
+        queue_run(&mut state, owner, bot, chat, run, 4);
+        let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                5,
+            ),
+        )
+        .unwrap();
+        let approval = Id::new();
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                owner,
+                approval_requested(chat, bot, computer, owner, run, approval),
+                6,
+            ),
+        )
+        .unwrap();
+        assert!(
+            cold.approval_value(&approval).is_some(),
+            "ApprovalRequested writes the card into the batch overlay"
+        );
+        assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::ApprovalDecided,
+                Author::User(owner),
+                owner,
+                approval_decided(run, approval, true, owner),
+                7,
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            cold.approval_value(&approval).unwrap().decided,
+            Some(true),
+            "ApprovalDecided reads and updates the card requested in the same batch"
+        );
+        assert_eq!(state.runs[&run].status, RunStatus::Running);
+        assert_eq!(
+            apply_event(
+                &mut state,
+                &mut cold,
+                &acted_event(
+                    EventKind::ApprovalDecided,
+                    Author::User(owner),
+                    owner,
+                    approval_decided(run, approval, true, owner),
+                    8,
+                ),
+            ),
+            Err("an approval is decided once".to_owned())
+        );
+        assert_eq!(
+            cold.approval_value(&approval).unwrap().decided,
+            Some(true),
+            "a rejected decision rolls back only its own event"
+        );
+        assert!(matches!(
+            cold.clone().into_delta().approvals.changes.as_slice(),
+            [(id, Change::Upsert(touch))]
+                if *id == approval
+                    && touch.seq == Seq::from_i64(7).unwrap()
+                    && touch.value.decided == Some(true)
+        ));
+
+        let (mut state, owner, bot, chat) = vault_state();
+        for (seq, text) in [(4, "a"), (5, "b")] {
+            let mut message = message_view(seq);
+            message.chat = chat;
+            message.seq = Seq::from_i64(seq).unwrap();
+            message.text = text.to_owned();
+            state.messages.push(message);
+        }
+        let key = (chat, None, bot);
+        let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
+        for (seq, up_to_seq, summary) in [(6, 4, "first"), (7, 5, "second")] {
+            apply_event(
+                &mut state,
+                &mut cold,
+                &acted_event(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "chat": chat,
+                        "bot": bot,
+                        "up_to_seq": Seq::from_i64(up_to_seq).unwrap(),
+                        "summary": summary,
+                    }),
+                    seq,
+                ),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            cold.compaction_value(&key).unwrap().up_to_seq,
+            Seq::from_i64(5).unwrap()
+        );
+        assert_eq!(
+            apply_event(
+                &mut state,
+                &mut cold,
+                &acted_event(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot),
+                    owner,
+                    serde_json::json!({
+                        "chat": chat,
+                        "bot": bot,
+                        "up_to_seq": Seq::from_i64(4).unwrap(),
+                        "summary": "backwards",
+                    }),
+                    8,
+                ),
+            ),
+            Err("a compaction advances the boundary".to_owned())
+        );
+        assert_eq!(
+            cold.compaction_value(&key).unwrap().up_to_seq,
+            Seq::from_i64(5).unwrap(),
+            "a rejected backward compaction does not replace the boundary"
+        );
+        assert!(matches!(
+            cold.clone().into_delta().compactions.changes.as_slice(),
+            [(changed, Change::Upsert(touch))]
+                if *changed == key
+                    && touch.seq == Seq::from_i64(7).unwrap()
+                    && touch.value.up_to_seq == Seq::from_i64(5).unwrap()
+        ));
+    }
+
+    #[test]
+    fn cold_store_reads_standing_firing_and_run_finish_writes_inside_one_batch() {
+        use crate::state::tests::{acted_event, queue_run, run_data, vault_state};
+
+        let (mut state, owner, bot, chat) = vault_state();
+        let work = Id::new();
+        let run = Id::new();
+        let at = Timestamp::from_microseconds(300_000_000).unwrap();
+        let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::StandingWorkAdded,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "work": work,
+                    "bot": bot,
+                    "conversation": chat,
+                    "creator": owner,
+                    "name": "Watch",
+                    "trigger": {"kind": "schedule", "every_seconds": 300},
+                    "prompt": "do it",
+                    "time_zone": "UTC",
+                }),
+                4,
+            ),
+        )
+        .unwrap();
+        queue_run(&mut state, owner, bot, chat, run, 5);
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                run_data(chat, bot, run),
+                6,
+            ),
+        )
+        .unwrap();
+        state.runs.get_mut(&run).unwrap().standing_work = Some(work);
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::StandingWorkFired,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "work": work,
+                    "scheduled_at": at,
+                    "outcome": StandingOutcome::Started { run, check: None },
+                }),
+                7,
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            cold.standing_firing_history(&work).unwrap().len(),
+            1,
+            "StandingWorkFired records the history in the batch overlay"
+        );
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({"run": run, "status": "succeeded"}),
+                8,
+            ),
+        )
+        .unwrap();
+        let history = cold.standing_firing_history(&work).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            history[0].run_status,
+            Some(RunStatus::Succeeded),
+            "RunFinished reads and updates the firing recorded in the same batch"
+        );
+        assert!(matches!(
+            cold.clone().into_delta().standing_firings.changes.as_slice(),
+            [(changed, Change::Upsert(touch))]
+                if *changed == work
+                    && touch.seq == Seq::from_i64(8).unwrap()
+                    && touch.value == *history
+        ));
+    }
+
+    #[test]
+    fn cold_store_reads_messages_from_its_snapshot_and_merges_same_batch_adds() {
+        use crate::state::tests::{acted_event, vault_state};
+
+        let chat = Id::new();
+        let message = Id::new();
+        let mut snapshot_messages = HistoryCollection::default();
+        let mut stored = message_view(4);
+        stored.id = message;
+        stored.chat = chat;
+        stored.seq = Seq::from_i64(4).unwrap();
+        snapshot_messages.push(stored.clone());
+        let cold = ColdStore::from_snapshot(
+            ColdSnapshot {
+                messages: snapshot_messages,
+                ..ColdSnapshot::default()
+            },
+            ReadSet::default(),
+        );
+        assert_eq!(
+            cold.message_at(chat, Seq::from_i64(4).unwrap()),
+            Ok(Some(&stored)),
+            "message_at reads the preloaded snapshot cursor"
+        );
+        assert_eq!(cold.message_at(chat, Seq::from_i64(5).unwrap()), Ok(None));
+
+        let (mut state, owner, bot, chat) = vault_state();
+        let message = Id::new();
+        let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                owner,
+                serde_json::json!({"message": message, "chat": chat, "text": "hello"}),
+                4,
+            ),
+        )
+        .unwrap();
+        apply_event(
+            &mut state,
+            &mut cold,
+            &acted_event(
+                EventKind::ChatCompacted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "chat": chat,
+                    "bot": bot,
+                    "up_to_seq": Seq::from_i64(4).unwrap(),
+                    "summary": "summary",
+                }),
+                5,
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            cold.compaction_value(&(chat, None, bot)).unwrap().up_to_seq,
+            Seq::from_i64(4).unwrap(),
+            "a same-batch MessageAdded still answers the compaction boundary"
+        );
+    }
+
+    #[test]
+    fn cold_delta_projects_approval_compaction_and_standing_firing_mutations() {
+        use crate::projection::{ProjectionMutation, ProjectionPlanner};
+        use crate::state::tests::acted_event;
+
+        let approval_upsert = Id::new();
+        let approval_delete = Id::new();
+        let mut approval = approval_view(1);
+        approval.approval = approval_upsert;
+        let compaction_upsert_key = (Id::new(), None, Id::new());
+        let compaction_delete_key = (Id::new(), None, Id::new());
+        let mut compaction = compaction_view(2);
+        compaction.chat = compaction_upsert_key.0;
+        compaction.bot = compaction_upsert_key.2;
+        let work = Id::new();
+        let run = Id::new();
+        let mut firing = fire_view();
+        firing.outcome = StandingOutcome::Started { run, check: None };
+        let mut cold_delta = ColdDelta::default();
+        cold_delta.approvals.changes.extend([
+            (
+                approval_upsert,
+                Change::Upsert(Touch {
+                    value: approval,
+                    seq: Seq::from_i64(4).unwrap(),
+                }),
+            ),
+            (
+                approval_delete,
+                Change::Delete {
+                    seq: Seq::from_i64(5).unwrap(),
+                },
+            ),
+        ]);
+        cold_delta.compactions.changes.extend([
+            (
+                compaction_upsert_key,
+                Change::Upsert(Touch {
+                    value: compaction,
+                    seq: Seq::from_i64(6).unwrap(),
+                }),
+            ),
+            (
+                compaction_delete_key,
+                Change::Delete {
+                    seq: Seq::from_i64(7).unwrap(),
+                },
+            ),
+        ]);
+        cold_delta.standing_firings.changes.push((
+            work,
+            Change::Upsert(Touch {
+                value: vec![firing],
+                seq: Seq::from_i64(8).unwrap(),
+            }),
+        ));
+        let fired_event = acted_event(
+            EventKind::StandingWorkFired,
+            Author::Bot(Id::new()),
+            Id::new(),
+            serde_json::json!({
+                "work": work,
+                "scheduled_at": Timestamp::UNIX_EPOCH,
+                "outcome": StandingOutcome::Started { run, check: None },
+            }),
+            8,
+        );
+        let mutations = ProjectionPlanner::mutations(
+            &State::default(),
+            &StateDelta::default(),
+            &ColdSnapshot::default(),
+            &cold_delta,
+            &[fired_event],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            mutations.len(),
+            5,
+            "unexpected cold mutations: {mutations:?}"
+        );
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::ApprovalUpsert(row) if row.approval_id == approval_upsert.to_string()
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::ApprovalDelete(id) if *id == approval_delete
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::CompactionUpsert(row)
+                if row.chat_id == compaction_upsert_key.0.to_string()
+                    && row.thread_key.is_empty()
+                    && row.bot_id == compaction_upsert_key.2.to_string()
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::CompactionDelete {
+                chat_id,
+                thread_key,
+                bot_id,
+            } if *chat_id == compaction_delete_key.0
+                && thread_key.is_empty()
+                && *bot_id == compaction_delete_key.2
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::StandingFiringUpsert(row)
+                if row.work_id == work.to_string()
+                    && row.run_id == Some(run.to_string())
+                    && row.scheduled_at == 0
+        )));
     }
 }

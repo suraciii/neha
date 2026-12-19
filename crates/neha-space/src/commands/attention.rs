@@ -922,7 +922,8 @@ pub(crate) fn attention_list(
         .into_iter()
         .cloned()
         .collect();
-    attention_list_with(state.hot(), account, &state.approvals, &pending_requests)
+    let pending_approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
+    attention_list_with(state.hot(), account, &pending_approvals, &pending_requests)
 }
 
 /// Adds every answerable Approval in a Chat and in a readable Group.

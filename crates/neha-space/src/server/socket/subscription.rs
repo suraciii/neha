@@ -1149,8 +1149,9 @@ mod tests {
     use crate::commit::CommitRoutingMeta;
     use crate::server::fanout::{ConnectionId, FanoutRouter, LiveEvent, publish_with_routing};
     use crate::state::{
-        ApprovalView, BoardView, BotView, ChatView, FatalHandlers, GroupView, PageRecord,
-        QuestionView, RunView, SharedState, State, TaskView, UserView,
+        ApprovalView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot, FatalHandlers,
+        GroupView, PageRecord, QuestionView, ReplayState, RunView, SharedState, State, TaskView,
+        UserView,
     };
     use crate::store::{
         ApprovalRouting, EventPage, PageRouting, Routing, RoutingIds, RunRouting, StoreError,
@@ -1171,7 +1172,11 @@ mod tests {
         }
     }
 
-    fn full_view(state: &State, account: Id, event: &Event) -> Visibility {
+    fn full_view(
+        state: &dyn crate::audience::AudienceState,
+        account: Id,
+        event: &Event,
+    ) -> Visibility {
         Visibility::for_events(
             &AudienceContext::FullState(state),
             account,
@@ -1180,7 +1185,7 @@ mod tests {
     }
 
     fn full_projection(
-        state: &State,
+        state: &dyn crate::audience::AudienceState,
         account: Id,
         event: Event,
         capabilities: &HashSet<String>,
@@ -1361,7 +1366,7 @@ mod tests {
     }
 
     /// The independent full-State visibility oracle for a complete State.
-    fn full_visibility(state: &State, account: Id) -> Visibility {
+    fn full_visibility(state: &ReplayState, account: Id) -> Visibility {
         let administers = state
             .users
             .get(&account)
@@ -1453,8 +1458,7 @@ mod tests {
                 })
                 .collect(),
             approval_conversations: state
-                .approvals
-                .iter()
+                .approvals()
                 .map(|approval| (approval.approval, approval.chat))
                 .collect(),
             run_conversations: state
@@ -1477,8 +1481,7 @@ mod tests {
                 .map(|(run, view)| (*run, state.run_thread_id(view)))
                 .collect(),
             approval_runs: state
-                .approvals
-                .iter()
+                .approvals()
                 .map(|approval| (approval.approval, approval.run))
                 .collect(),
             local_computer_owners: state
@@ -1522,7 +1525,7 @@ mod tests {
     }
 
     struct Fixture {
-        state: State,
+        state: ReplayState,
         owner: Id,
         admin: Id,
         member: Id,
@@ -1656,7 +1659,8 @@ mod tests {
             "seq": Seq::from_i64(3).unwrap(),
         }))
         .unwrap();
-        state.approvals.push(approval_view);
+        let mut cold = ColdSnapshot::default();
+        cold.approvals.insert(approval, approval_view);
         let question_view: QuestionView = serde_json::from_value(json!({
             "question": question,
             "message": Id::new(),
@@ -1727,7 +1731,7 @@ mod tests {
         .unwrap();
         state.boards.insert(board, board_view);
         Fixture {
-            state,
+            state: ReplayState::from_snapshot(state, cold),
             owner,
             admin,
             member,
@@ -1746,7 +1750,8 @@ mod tests {
     }
 
     fn fixture_routing(fixture: &Fixture) -> Routing {
-        let state = &fixture.state;
+        let state = fixture.state.hot();
+        let cold = fixture.state.cold_snapshot();
         let mut routing = Routing::default();
         for (run, view) in &state.runs {
             routing.runs.insert(
@@ -1761,7 +1766,7 @@ mod tests {
                 },
             );
         }
-        for approval in &state.approvals {
+        for approval in cold.approvals.values() {
             routing.approvals.insert(
                 approval.approval,
                 ApprovalRouting {
@@ -1790,23 +1795,25 @@ mod tests {
     }
 
     /// The routing a commit of this State's events would capture before eviction.
-    fn commit_routing(state: &State) -> CommitRoutingMeta {
+    fn commit_routing(state: &ReplayState) -> CommitRoutingMeta {
         use crate::commit::{ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta};
 
+        let hot = state.hot();
+        let cold = state.cold_snapshot();
         let mut meta = CommitRoutingMeta::default();
-        for (run, view) in &state.runs {
+        for (run, view) in &hot.runs {
             meta.runs.insert(
                 *run,
                 RunRoutingMeta {
                     chat: view.chat,
                     acting: view.acting,
                     computer: view.computer,
-                    thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
+                    thread_id: view.thread_id.or_else(|| hot.run_thread_id(view)),
                     subagent_title: view.subagent_title.clone(),
                 },
             );
         }
-        for approval in &state.approvals {
+        for approval in cold.approvals.values() {
             meta.approvals.insert(
                 approval.approval,
                 ApprovalRoutingMeta {
@@ -1816,7 +1823,7 @@ mod tests {
                 },
             );
         }
-        for (question, view) in &state.questions {
+        for (question, view) in &hot.questions {
             meta.questions.insert(
                 *question,
                 QuestionRoutingMeta {
@@ -1991,12 +1998,15 @@ mod tests {
         assert_eq!(every_event_kind(), EventKind::ALL);
 
         let mut fixture = fixture();
-        let run = fixture.state.runs.get_mut(&fixture.group_run).unwrap();
-        run.subagent_title = Some("Research".to_owned());
+        let (run_message, run_chat) = {
+            let run = fixture.state.runs.get_mut(&fixture.group_run).unwrap();
+            run.subagent_title = Some("Research".to_owned());
+            (run.message, run.chat)
+        };
         let thread = Id::new();
         fixture.state.messages.push(MessageView {
-            id: run.message,
-            chat: run.chat,
+            id: run_message,
+            chat: run_chat,
             author: Author::User(fixture.member),
             acting: None,
             text: "start".to_owned(),
@@ -2020,7 +2030,7 @@ mod tests {
             app_context: Vec::new(),
         });
         let routing = fixture_routing(&fixture);
-        let state = crate::state::SharedState::from_state(fixture.state.clone());
+        let state = crate::state::SharedState::from_state(fixture.state.hot().clone());
         let accounts = [
             fixture.owner,
             fixture.admin,
@@ -2122,7 +2132,7 @@ mod tests {
     #[tokio::test]
     async fn live_queue_and_catch_up_page_agree_for_every_audience_kind() {
         let fixture = fixture();
-        let state = SharedState::from_state(fixture.state.clone());
+        let state = SharedState::from_state(fixture.state.hot().clone());
         let meta = Arc::new(commit_routing(&fixture.state));
         let full = all_capabilities();
         let without_screen = full
@@ -2278,7 +2288,7 @@ mod tests {
     async fn catch_up_skips_deleted_resources_without_losing_the_cursor() {
         let mut fixture = fixture();
         fixture.state.runs.clear();
-        fixture.state.approvals.clear();
+        fixture.state.cold_mut().remove_approval(&fixture.approval);
         fixture.state.tasks.clear();
         fixture.state.pages.clear();
         fixture.state.page_acls.clear();
@@ -2325,7 +2335,7 @@ mod tests {
         .collect::<Vec<_>>();
         let last = events.last().unwrap().seq;
         let (reader, backend) = routed_reader(events, Routing::default(), false);
-        let state = SharedState::from_state(fixture.state);
+        let state = SharedState::from_state(fixture.state.hot().clone());
         let (cursor, actual) =
             captured_events(&state, &reader, fixture.member, &all_capabilities()).await;
         assert_eq!(cursor, last);
@@ -2410,11 +2420,11 @@ mod tests {
 
         let mut hot = fixture.state.clone();
         hot.runs.clear();
-        hot.approvals.clear();
+        hot.cold_mut().remove_approval(&fixture.approval);
         hot.tasks.clear();
         hot.pages.clear();
         hot.page_acls.clear();
-        let state = SharedState::from_state(hot);
+        let state = SharedState::from_state(hot.hot().clone());
         let mut routing = fixture_routing(&fixture);
         // SQL `pages` is the authoritative live Page table: a deleted
         // Page has no row in `routing.pages`.
@@ -2475,13 +2485,16 @@ mod tests {
         })
         .collect::<Vec<_>>();
         let last = events.last().unwrap().seq;
-        let routing = fixture_routing(&fixture);
-        let state = SharedState::from_state(fixture.state);
+        let mut routing = fixture_routing(&fixture);
+        // Approval routes come from the SQL routing snapshot; there is no Hot
+        // approval directory left to fence. A route deleted before this read is
+        // already absent, so the stale ApprovalExpired event has no audience.
+        routing.approvals.remove(&approval);
+        let state = SharedState::from_state(fixture.state.hot().clone());
         let hook_state = state.clone();
         let after_routing = Box::new(move || {
             let mut state = hook_state.write().unwrap();
             state.runs.remove(&run);
-            state.approvals.retain(|known| known.approval != approval);
             state.tasks.remove(&task);
             state.pages.remove(&page);
             state.page_acls.remove(&page);
@@ -2576,7 +2589,7 @@ mod tests {
             .retain(|member| member.member != neha::record::GroupMemberRef::User { id: admin });
         fixture.state.pages.remove(&page);
         fixture.state.page_acls.remove(&page);
-        let state = SharedState::from_state(fixture.state);
+        let state = SharedState::from_state(fixture.state.hot().clone());
         let (reader, _) = routed_reader(events, routing, false);
         let (cursor, actual) = captured_events(&state, &reader, admin, &all_capabilities()).await;
         assert_eq!(cursor, last);
@@ -2601,7 +2614,7 @@ mod tests {
         event.seq = Seq::from_i64(1).unwrap();
         event.acting = Some(fixture.stranger);
         let (reader, backend) = routed_reader(vec![event], Routing::default(), true);
-        let state = SharedState::from_state(fixture.state);
+        let state = SharedState::from_state(fixture.state.hot().clone());
         let (out, mut frames) = mpsc::channel(8);
         let result = catch_up_with_state(
             &reader,
@@ -2661,7 +2674,7 @@ mod tests {
                         member.member != neha::record::GroupMemberRef::User { id: fixture.admin }
                     });
             }
-            let state = SharedState::from_state(state);
+            let state = SharedState::from_state(state.hot().clone());
             let (reader, _) = routed_reader(group_events.clone(), Routing::default(), false);
             let (_, actual) =
                 captured_events(&state, &reader, fixture.admin, &all_capabilities()).await;
@@ -2711,7 +2724,7 @@ mod tests {
                 routing.pages.get_mut(&fixture.page).unwrap().access =
                     neha::record::PageAccess::OwnerOnly;
             }
-            let state = SharedState::from_state(state);
+            let state = SharedState::from_state(state.hot().clone());
             let (reader, backend) = routed_reader(page_events.clone(), routing, false);
             let (_, actual) =
                 captured_events(&state, &reader, fixture.member, &all_capabilities()).await;

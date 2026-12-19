@@ -66,14 +66,7 @@ pub fn close_pending_approval_draft_with(
         return None;
     }
     let approval_id = live.approval?;
-    let approval = approval
-        .filter(|view| view.approval == approval_id)
-        .or_else(|| {
-            state
-                .approvals
-                .iter()
-                .find(|view| view.approval == approval_id)
-        })?;
+    let approval = approval.filter(|view| view.approval == approval_id)?;
     if approval.run != run_id || approval.decided.is_some() || approval.expired {
         return None;
     }

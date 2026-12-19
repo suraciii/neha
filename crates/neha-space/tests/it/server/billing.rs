@@ -1177,11 +1177,12 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
         loop {
             let approval = running
                 .test_fields()
-                .state
-                .read()
+                .store
+                .reader()
+                .approvals_for_run(check2)
+                .await
                 .unwrap()
-                .approvals
-                .iter()
+                .into_iter()
                 .find(|a| a.run == check2)
                 .map(|a| a.approval);
             if let Some(approval) = approval {
@@ -1220,8 +1221,8 @@ async fn automation_quota_refusal_detail_and_quiet_watcher_exemption() {
                 .await
                 .unwrap();
             if replayed
-                .standing_firings
-                .get(&watch_work)
+                .cold()
+                .standing_firing_history(&watch_work)
                 .is_some_and(|h| h.len() == 2)
             {
                 break;

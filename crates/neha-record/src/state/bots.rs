@@ -381,7 +381,7 @@ where
         state.clear_discarded_run_state(&removed_runs);
         state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
     }
-    state.retain_approvals(|approval| approval.bot != data.bot);
+    cold.retain_approvals(|_, approval| approval.bot != data.bot);
     cold.retain_vault_requests(|_, request| request.bot != data.bot);
     // A deleted Bot leaves no grant behind: an entry that named it in a chosen
     // list drops it, and an entry shared with nobody stays until its owner
@@ -413,7 +413,7 @@ where
         // Bot-private skills deleted with this Bot.
         state.retain_script_runs(|(_, _, skill, _)| !removed_bot_skills.contains(skill));
     }
-    state.retain_compactions(|(chat, _, bot), _| !chats.contains(chat) && *bot != data.bot);
+    cold.retain_compactions(|(chat, _, bot), _| !chats.contains(chat) && *bot != data.bot);
     // The commit observer purges this Bot's process-local credentials.
     state.retain_standing_work(|_, work| work.bot != data.bot);
     state.remove_screen_moved_from(&data.bot);

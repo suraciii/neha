@@ -546,7 +546,7 @@ pub fn resumable_wait_with_cold<C: ColdAccess>(
     let question = state
         .resumable_question(run.id)
         .map(|question| (question.seq, ResumableWait::Question(question.question)));
-    let approval = state.latest_approval(run.id).and_then(|approval| {
+    let approval = cold.latest_approval(run.id).and_then(|approval| {
         // A denial resumes the Run like an expired card: its call reads the
         // denied result from the wait skips and the Model continues.
         let answered =
@@ -592,12 +592,6 @@ pub fn is_denied_with(run: &RunView, latest_approval: Option<&ApprovalView>) -> 
             .is_some_and(|approval| approval.approval == waiting && approval.decided == Some(false))
 }
 
-/// Returns whether `run` sits in the denied-Approval half-state awaiting failure.
-#[must_use]
-fn is_denied(state: &State, run: &RunView) -> bool {
-    is_denied_with(run, state.latest_approval(run.id))
-}
-
 /// Single authoritative classifier for how a Run continues on its Bot's pump,
 /// using SQL-resolved latest Approval and Vault request rows instead of Hot
 /// `state.approvals` / `state.vault_requests`.
@@ -629,7 +623,7 @@ pub fn classify_resume(state: &State, run: &RunView) -> Option<ResumeKind> {
     if let Some(wait) = resumable_wait(state, run) {
         return Some(ResumeKind::Resumable(wait));
     }
-    classify_resume_tail(state, run)
+    classify_resume_tail(state, &ColdStore::complete(), run)
 }
 
 /// Single authoritative classifier for how a Run continues on its Bot's pump,
@@ -643,14 +637,18 @@ pub fn classify_resume_with_cold<C: ColdAccess>(
     if let Some(wait) = resumable_wait_with_cold(state, cold, run) {
         return Some(ResumeKind::Resumable(wait));
     }
-    classify_resume_tail(state, run)
+    classify_resume_tail(state, cold, run)
 }
 
-fn classify_resume_tail(state: &State, run: &RunView) -> Option<ResumeKind> {
+fn classify_resume_tail<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    run: &RunView,
+) -> Option<ResumeKind> {
     if is_recovering(state, run) {
         return Some(ResumeKind::Recovering);
     }
-    if is_denied(state, run) {
+    if is_denied_with(run, cold.latest_approval(run.id)) {
         return Some(ResumeKind::Denied);
     }
     None
@@ -766,7 +764,18 @@ pub fn needs_startup_recovery_with(
 /// normal pump's `prepare_resume` path and are skipped by startup recovery.
 #[must_use]
 pub fn needs_startup_recovery(state: &State, run: &RunView) -> bool {
-    !is_resumable(state, run)
+    needs_startup_recovery_with_cold(state, &ColdStore::complete(), run)
+}
+
+/// Returns whether a Run left unfinished by a prior Space process needs
+/// startup recovery, consulting a cold snapshot for settled waits.
+#[must_use]
+pub fn needs_startup_recovery_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    run: &RunView,
+) -> bool {
+    !is_resumable_with_cold(state, cold, run)
         && (run.status == RunStatus::Running || startup_screen_resume(run).is_some())
 }
 
@@ -893,19 +902,16 @@ impl ExpirableWait {
         cold: &C,
     ) -> Option<ExpirableWaitMeta> {
         match self {
-            Self::Approval(id) => {
-                state
-                    .approvals
-                    .iter()
-                    .find(|view| view.approval == id)
-                    .map(|view| ExpirableWaitMeta {
-                        wait: self,
-                        run: view.run,
-                        bot: view.bot,
-                        acting: view.acting,
-                        expires_at: view.expires_at,
-                    })
-            }
+            Self::Approval(id) => match cold.approval(&id) {
+                super::Lookup::Loaded(view) => Some(ExpirableWaitMeta {
+                    wait: self,
+                    run: view.run,
+                    bot: view.bot,
+                    acting: view.acting,
+                    expires_at: view.expires_at,
+                }),
+                super::Lookup::Absent | super::Lookup::NotLoaded(_) => None,
+            },
             Self::Credential(id) => match cold.vault_request(&id) {
                 super::Lookup::Loaded(view) => Some(ExpirableWaitMeta {
                     wait: self,
@@ -979,7 +985,9 @@ impl ExpirableWait {
     ) -> Option<(Timestamp, ExpirableWaitMeta)> {
         match self {
             Self::Approval(id) => {
-                let view = state.approvals.iter().find(|view| view.approval == id)?;
+                let super::Lookup::Loaded(view) = cold.approval(&id) else {
+                    return None;
+                };
                 pending_meta(
                     state,
                     self,
@@ -1024,19 +1032,6 @@ impl ExpirableWait {
     #[must_use]
     pub fn all_pending<S: StateCollections>(state: &S) -> Vec<(Timestamp, ExpirableWaitMeta)> {
         let mut due = Vec::new();
-        for approval in state.approvals() {
-            if let Some(entry) = pending_meta(
-                state,
-                Self::Approval(approval.approval),
-                approval.decided.is_none() && !approval.expired,
-                approval.run,
-                approval.bot,
-                approval.acting,
-                approval.expires_at,
-            ) {
-                due.push(entry);
-            }
-        }
         for question in state.questions() {
             if let Some(entry) = pending_meta(
                 state,
@@ -1061,6 +1056,19 @@ impl ExpirableWait {
         cold: &C,
     ) -> Vec<(Timestamp, ExpirableWaitMeta)> {
         let mut due = Self::all_pending(state);
+        for approval in cold.approvals() {
+            if let Some(entry) = pending_meta(
+                state,
+                Self::Approval(approval.approval),
+                approval.decided.is_none() && !approval.expired,
+                approval.run,
+                approval.bot,
+                approval.acting,
+                approval.expires_at,
+            ) {
+                due.push(entry);
+            }
+        }
         for request in cold.vault_requests() {
             if let Some(entry) = pending_meta(
                 state,
@@ -1330,7 +1338,7 @@ mod tests {
 
     use super::*;
     use crate::state::{
-        ApprovalView, MessageView, QuestionView, RunView, State, VaultRequestView, WakeupState,
+        ApprovalView, MessageView, QuestionView, RunView, VaultRequestView, WakeupState,
     };
 
     fn blank_run(status: RunStatus) -> RunView {
@@ -1649,7 +1657,7 @@ mod tests {
         let mut question_run = blank_run(RunStatus::Waiting);
         question_run.question = Some(question_id);
 
-        state.approvals.push(ApprovalView {
+        state.cold_mut().push_approval(ApprovalView {
             approval: approval_id,
             run: approval_run.id,
             bot: approval_run.bot,
@@ -1692,7 +1700,6 @@ mod tests {
             handoff: false,
             seq: Seq::from_i64(2).unwrap(),
         });
-        use crate::state::ColdAccess as _;
         state.cold_mut().insert_vault_request(
             vault_id,
             VaultRequestView {
@@ -1978,27 +1985,31 @@ mod tests {
 
     #[test]
     fn classify_resume_separates_resumable_recovering_and_denied() {
-        let mut state = State::default();
+        let mut state = super::super::ReplayState::default();
         let run = blank_run(RunStatus::Running);
         let run_id = run.id;
         state.runs.insert(run_id, run.clone());
 
-        assert_eq!(classify_resume(&state, &state.runs[&run_id]), None);
-        assert!(needs_startup_recovery(&state, &state.runs[&run_id]));
+        assert_eq!(state.resume_kind(&state.runs[&run_id]), None);
+        assert!(needs_startup_recovery_with_cold(
+            &state,
+            state.cold(),
+            &state.runs[&run_id]
+        ));
 
         // Recovered run classifies as Recovering, never Resumable.
         state.mark_recovered(run_id);
         assert_eq!(
-            classify_resume(&state, &state.runs[&run_id]),
+            state.resume_kind(&state.runs[&run_id]),
             Some(ResumeKind::Recovering)
         );
-        assert!(!is_resumable(&state, &state.runs[&run_id]));
-        assert!(ready_to_resume(&state, &state.runs[&run_id]));
+        assert!(!state.is_resumable(&state.runs[&run_id]));
+        assert!(state.ready_to_resume(&state.runs[&run_id]));
 
         // Allowed approval takes precedence as Resumable over Recovering and
         // is excluded from startup recovery.
         let approval_id = Id::new();
-        state.approvals.push(ApprovalView {
+        state.cold_mut().push_approval(ApprovalView {
             approval: approval_id,
             run: run_id,
             bot: run.bot,
@@ -2042,20 +2053,30 @@ mod tests {
             seq: Seq::from_i64(2).unwrap(),
         });
         assert_eq!(
-            classify_resume(&state, &state.runs[&run_id]),
+            state.resume_kind(&state.runs[&run_id]),
             Some(ResumeKind::Resumable(ResumableWait::Approval(approval_id)))
         );
-        assert!(!needs_startup_recovery(&state, &state.runs[&run_id]));
+        assert!(!needs_startup_recovery_with_cold(
+            &state,
+            state.cold(),
+            &state.runs[&run_id]
+        ));
 
         // A denial is a settled wait: the Run resumes and reads its skip.
-        state.approvals[0].decided = Some(false);
+        if let crate::state::Lookup::Loaded(view) = state.cold_mut().approval_mut(&approval_id) {
+            view.decided = Some(false);
+        }
         state.runs.get_mut(&run_id).unwrap().status = RunStatus::Running;
         assert_eq!(
-            classify_resume(&state, &state.runs[&run_id]),
+            state.resume_kind(&state.runs[&run_id]),
             Some(ResumeKind::Resumable(ResumableWait::Approval(approval_id)))
         );
-        assert!(ready_to_resume(&state, &state.runs[&run_id]));
-        assert!(!needs_startup_recovery(&state, &state.runs[&run_id]));
+        assert!(state.ready_to_resume(&state.runs[&run_id]));
+        assert!(!needs_startup_recovery_with_cold(
+            &state,
+            state.cold(),
+            &state.runs[&run_id]
+        ));
     }
 
     #[test]
@@ -2171,7 +2192,7 @@ mod tests {
         state
             .questions
             .insert(question_id, make_question(&run, question_id, 0, "c0", 2));
-        state.approvals.push(make_approval(
+        state.cold_mut().push_approval(make_approval(
             &run,
             approval_id,
             1,
@@ -2181,18 +2202,15 @@ mod tests {
             3,
         ));
         assert_eq!(
-            classify_resume(&state, &state.runs[&run_id]),
+            classify_resume_with_cold(&state, state.cold(), &state.runs[&run_id]),
             Some(ResumeKind::Resumable(ResumableWait::Approval(approval_id)))
         );
 
         // Saved VaultRequest (seq 4) after the Approval beats both.
         let vault_id = Id::new();
-        {
-            use crate::state::ColdAccess as _;
-            state
-                .cold_mut()
-                .insert_vault_request(vault_id, make_vault(&run, vault_id, 2, "c2", 4));
-        }
+        state
+            .cold_mut()
+            .insert_vault_request(vault_id, make_vault(&run, vault_id, 2, "c2", 4));
         assert_eq!(
             classify_resume_with_cold(&state, state.cold(), &state.runs[&run_id]),
             Some(ResumeKind::Resumable(ResumableWait::VaultRequest(vault_id)))
@@ -2200,7 +2218,7 @@ mod tests {
 
         // Later allowed Approval (seq 5) after a saved VaultRequest wins.
         let later_approval_id = Id::new();
-        state.approvals.push(make_approval(
+        state.cold_mut().push_approval(make_approval(
             &run,
             later_approval_id,
             3,
@@ -2218,13 +2236,13 @@ mod tests {
 
         // Expired or denied Approval (seq 2) followed by answered Question (seq 3).
         for (decided, expired) in [(None, true), (Some(false), false)] {
-            let mut state = State::default();
+            let mut state = super::super::ReplayState::default();
             let run = blank_run(RunStatus::Running);
             let run_id = run.id;
             state.runs.insert(run_id, run.clone());
             let approval_id = Id::new();
             let question_id = Id::new();
-            state.approvals.push(make_approval(
+            state.cold_mut().push_approval(make_approval(
                 &run,
                 approval_id,
                 0,
@@ -2237,7 +2255,7 @@ mod tests {
                 .questions
                 .insert(question_id, make_question(&run, question_id, 1, "c1", 3));
             assert_eq!(
-                classify_resume(&state, &state.runs[&run_id]),
+                classify_resume_with_cold(&state, state.cold(), &state.runs[&run_id]),
                 Some(ResumeKind::Resumable(ResumableWait::Question(question_id)))
             );
         }

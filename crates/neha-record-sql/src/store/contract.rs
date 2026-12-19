@@ -6756,9 +6756,13 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     assert!(batch.pages[&page].versions.contains_key(&1));
     assert_eq!(batch.runs[&finished_run].actions.len(), 1);
     assert!(batch.questions.contains_key(&question));
-    assert_eq!(batch.standing_firings.get(&work).map(Vec::len), Some(1));
+    assert_eq!(
+        batch.cold.standing_firings.get(&work).map(Vec::len),
+        Some(1)
+    );
     assert!(
         batch
+            .cold
             .compactions
             .contains_key(&(group, Some(root_msg), bot))
     );
@@ -6791,7 +6795,6 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     assert_eq!(rebuilt_seq, last_seq);
     assert_eq!(rebuilt_two.users.len(), rebuilt_one.users.len());
     assert!(rebuilt_two.questions.contains_key(&question));
-    assert!(rebuilt_two.approvals.is_empty());
     assert!(reader.approval_by_id(approval).await.unwrap().is_some());
     assert_eq!(
         fixture

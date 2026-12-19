@@ -16,9 +16,10 @@ use crate::entities::dto::{
 };
 use crate::entities::{AccessDto, ApprovalCardDto, StepDto};
 use crate::state::{
-    ActionView, ApprovalView, BoardView, Change, ChatView, ColdDelta, CompactionView, FileView,
-    GroupChange, GroupView, HistoryChange, MessageView, OrderDelta, PageVersionView, QuestionView,
-    RunView, State, StateCollections as _, StateDelta, TaskView, ThreadView, VecDelta,
+    ActionView, ApprovalView, BoardView, Change, ChatView, ColdDelta, ColdSnapshot, CompactionView,
+    FileView, GroupChange, GroupView, HistoryChange, MessageView, OrderDelta, PageVersionView,
+    QuestionView, RunView, State, StateCollections as _, StateDelta, TaskView, ThreadView,
+    VecDelta,
 };
 
 use super::*;
@@ -52,7 +53,6 @@ pub trait ProjectionBase {
     fn state(&self) -> &State;
     fn run(&self, id: &Id) -> Option<&RunView>;
     fn screenshot_generation(&self, id: &Id) -> Option<&u64>;
-    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView>;
     fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>>;
     fn is_threaded_container(&self, group: &Id) -> bool;
     fn chat(&self, id: &Id) -> Option<&ChatView>;
@@ -72,10 +72,6 @@ impl ProjectionBase for State {
 
     fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
         self.screenshot_generations.get(id)
-    }
-
-    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
-        self.compactions.get(key)
     }
 
     fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>> {
@@ -107,6 +103,7 @@ impl ProjectionPlanner {
     pub fn mutations(
         base: &dyn ProjectionBase,
         delta: &StateDelta,
+        cold_base: &ColdSnapshot,
         cold_delta: &ColdDelta,
         events: &[neha::record::Event],
         scopes: &[RunScope],
@@ -181,11 +178,11 @@ impl ProjectionPlanner {
                 output.delete(ProjectionMutation::VaultRequestScopeDelete { chat_id: *board });
             }
         }
-        collect_approvals_and_questions(base, delta, &mut output)?;
-        collect_compactions(base, delta, &mut event_rows, &mut output)?;
+        collect_approvals_and_questions(base, delta, cold_delta, &mut output)?;
+        collect_compactions(cold_base, cold_delta, &mut event_rows, &mut output)?;
         collect_tasks(delta, &mut output)?;
         collect_threads(base, delta, &mut output)?;
-        collect_standing_firings(delta, &mut event_rows, &mut output)?;
+        collect_standing_firings(cold_delta, &mut event_rows, &mut output)?;
         collect_group_bot_activity(base, delta, &event_rows, &mut output)?;
         collect_memories(cold_delta, &mut output)?;
         collect_vault_requests(cold_delta, &mut output)?;
@@ -768,18 +765,16 @@ fn question_row(
 fn collect_approvals_and_questions(
     base: &dyn ProjectionBase,
     delta: &StateDelta,
+    cold_delta: &ColdDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for change in &delta.approvals.base {
-        match &change.change {
+    for (id, change) in &cold_delta.approvals.changes {
+        match change {
             Change::Upsert(touch) => {
                 output.upsert(&approval_row(&touch.value)?, false)?;
             }
-            Change::Delete { .. } => output.delete(ProjectionMutation::ApprovalDelete(change.id)),
+            Change::Delete { .. } => output.delete(ProjectionMutation::ApprovalDelete(*id)),
         }
-    }
-    for append in &delta.approvals.appended {
-        output.upsert(&approval_row(&append.touch.value)?, false)?;
     }
     for (id, change) in &delta.questions.changes {
         match change {
@@ -962,12 +957,12 @@ fn compaction_row(view: &CompactionView) -> CompactionRow {
 }
 
 fn collect_compactions(
-    base: &dyn ProjectionBase,
-    delta: &StateDelta,
+    cold_base: &ColdSnapshot,
+    cold_delta: &ColdDelta,
     event_rows: &mut EventRows,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for (key, change) in &delta.compactions.changes {
+    for (key, change) in &cold_delta.compactions.changes {
         match change {
             Change::Upsert(touch) => {
                 output.upsert(&compaction_row(&touch.value), false)?;
@@ -987,7 +982,10 @@ fn collect_compactions(
         let key = (compacted.chat, compacted.bot);
         let previous = boundaries.get(&key).copied().or_else(|| {
             let old_key = (compacted.chat, None, compacted.bot);
-            base.compaction(&old_key).map(|previous| previous.up_to_seq)
+            cold_base
+                .compactions
+                .get(&old_key)
+                .map(|previous| previous.up_to_seq)
         });
         if let Some(previous) = previous {
             output.insert(ProjectionMutation::MessageCompaction {
@@ -1120,11 +1118,11 @@ fn outcome_run(outcome: &StandingOutcome) -> Option<Id> {
 }
 
 fn collect_standing_firings(
-    delta: &StateDelta,
+    cold_delta: &ColdDelta,
     event_rows: &mut EventRows,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for (work, change) in &delta.standing_firings.changes {
+    for (work, change) in &cold_delta.standing_firings.changes {
         let Change::Upsert(touch) = change else {
             continue;
         };
@@ -2383,8 +2381,15 @@ mod tests {
             ((owner, unmuted_group), Change::Delete { seq: seq(3) }),
         ]);
 
-        let mutations =
-            ProjectionPlanner::mutations(&base, &delta, &ColdDelta::default(), &[], &[]).unwrap();
+        let mutations = ProjectionPlanner::mutations(
+            &base,
+            &delta,
+            &ColdSnapshot::default(),
+            &ColdDelta::default(),
+            &[],
+            &[],
+        )
+        .unwrap();
 
         assert!(
             mutations.iter().all(|mutation| !matches!(

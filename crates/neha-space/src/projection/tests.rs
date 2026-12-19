@@ -1,7 +1,7 @@
 //! Projection planner and writer behavior tests.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use neha::id::Id;
@@ -16,8 +16,8 @@ use tempfile::tempdir;
 use crate::home::Home;
 use crate::search::fold_search_text;
 use crate::state::{
-    ApprovalView, Change, ChatStatus, ChatView, ColdDelta, CompactionView, MessageView, PageRecord,
-    PageView, State, StateCollections, StateDelta, Touch, VecAppend, VecBaseChange,
+    ApprovalView, Change, ChatStatus, ChatView, ColdDelta, ColdSnapshot, CompactionView,
+    MessageView, PageRecord, PageView, State, StateCollections, StateDelta, Touch,
 };
 use crate::store::read::{
     BotReplyQuery, FromDbRow, HandoffBudgetRequest, HistorySnapshot, MESSAGE_COLUMNS,
@@ -2930,11 +2930,6 @@ impl ProjectionBase for CountingBase<'_> {
         self.state.screenshot_generations.get(id)
     }
 
-    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&crate::state::CompactionView> {
-        self.reads.set(self.reads.get() + 1);
-        self.state.compactions.get(key)
-    }
-
     fn group_threads(
         &self,
         group: &Id,
@@ -2992,6 +2987,7 @@ fn projection_planner_uses_constant_point_reads_with_large_base_history() {
     let mutations = ProjectionPlanner::mutations(
         &counted,
         &StateDelta::default(),
+        &ColdSnapshot::default(),
         &ColdDelta::default(),
         &[],
         &[],
@@ -3122,9 +3118,15 @@ fn projection_planner_coalesces_a_bot_cascade_into_one_scope_delete() {
         reads: Cell::new(0),
         run_reads: Cell::new(0),
     };
-    let mutations =
-        ProjectionPlanner::mutations(&counted, &delta, &ColdDelta::default(), &events, &scopes)
-            .unwrap();
+    let mutations = ProjectionPlanner::mutations(
+        &counted,
+        &delta,
+        &ColdSnapshot::default(),
+        &ColdDelta::default(),
+        &events,
+        &scopes,
+    )
+    .unwrap();
     assert_eq!(
         counted.run_reads.get(),
         0,
@@ -3175,9 +3177,15 @@ fn projection_planner_scopes_a_user_cascade_to_owned_chats() {
         reads: Cell::new(0),
         run_reads: Cell::new(0),
     };
-    let mutations =
-        ProjectionPlanner::mutations(&counted, &delta, &ColdDelta::default(), &events, &scopes)
-            .unwrap();
+    let mutations = ProjectionPlanner::mutations(
+        &counted,
+        &delta,
+        &ColdSnapshot::default(),
+        &ColdDelta::default(),
+        &events,
+        &scopes,
+    )
+    .unwrap();
     assert_eq!(
         counted.run_reads.get(),
         0,
@@ -3202,52 +3210,65 @@ fn projection_planner_scopes_a_user_cascade_to_owned_chats() {
 }
 
 #[test]
-fn approval_cards_have_no_vec_ordinal_after_delete_and_append_replacement() {
+fn approval_cards_have_no_vec_ordinal_after_cold_delete_and_replacement() {
     let run = Id::new();
     let first = Id::new();
     let replaced = Id::new();
     let last = Id::new();
-    let mut base = State::default();
-    base.approvals = vec![
-        approval_view(first, run),
-        approval_view(replaced, run),
-        approval_view(last, run),
-    ];
-    let mut delta = StateDelta::default();
-    delta.approvals.base = vec![
-        VecBaseChange {
-            id: first,
-            index: 0,
-            change: Change::Delete {
+    let mut cold_base = ColdSnapshot::default();
+    cold_base.approvals.insert(first, approval_view(first, run));
+    cold_base
+        .approvals
+        .insert(replaced, approval_view(replaced, run));
+    cold_base.approvals.insert(last, approval_view(last, run));
+    let mut cold_delta = ColdDelta::default();
+    cold_delta.approvals.changes.extend([
+        (
+            first,
+            Change::Delete {
                 seq: Seq::from_i64(10).unwrap(),
             },
-        },
-        VecBaseChange {
-            id: last,
-            index: 2,
-            change: Change::Upsert(Touch {
+        ),
+        (
+            last,
+            Change::Upsert(Touch {
                 value: approval_view(last, run),
                 seq: Seq::from_i64(10).unwrap(),
             }),
-        },
-    ];
-    delta.approvals.appended = vec![VecAppend {
-        touch: Touch {
-            value: approval_view(replaced, run),
-            seq: Seq::from_i64(11).unwrap(),
-        },
-        replaces_base: Some(1),
-    }];
-    let mutations =
-        ProjectionPlanner::mutations(&base, &delta, &ColdDelta::default(), &[], &[]).unwrap();
+        ),
+        (
+            replaced,
+            Change::Upsert(Touch {
+                value: approval_view(replaced, run),
+                seq: Seq::from_i64(11).unwrap(),
+            }),
+        ),
+    ]);
+    let mutations = ProjectionPlanner::mutations(
+        &State::default(),
+        &StateDelta::default(),
+        &cold_base,
+        &cold_delta,
+        &[],
+        &[],
+    )
+    .unwrap();
     let mut cards = BTreeMap::new();
+    let mut deleted = BTreeSet::new();
     for mutation in mutations {
-        if let ProjectionMutation::ApprovalUpsert(row) = mutation {
-            let card: serde_json::Value = serde_json::from_str(&row.card_json).unwrap();
-            assert!(card.get("ordinal").is_none());
-            cards.insert(row.approval_id, card);
+        match mutation {
+            ProjectionMutation::ApprovalUpsert(row) => {
+                let card: serde_json::Value = serde_json::from_str(&row.card_json).unwrap();
+                assert!(card.get("ordinal").is_none());
+                cards.insert(row.approval_id, card);
+            }
+            ProjectionMutation::ApprovalDelete(id) => {
+                deleted.insert(id);
+            }
+            _ => {}
         }
     }
+    assert_eq!(deleted, BTreeSet::from([first]));
     assert_eq!(cards.len(), 2);
     assert!(cards.contains_key(&last.to_string()));
     assert!(cards.contains_key(&replaced.to_string()));

@@ -4306,8 +4306,6 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     assert!(hydrated.messages.is_empty());
     assert!(hydrated.files.is_empty());
     assert!(hydrated.pages.is_empty());
-    assert!(hydrated.standing_firings.is_empty());
-    assert!(hydrated.approvals.is_empty());
     assert!(hydrated.tasks.is_empty());
     assert!(hydrated.page_acls.is_empty());
     assert!(hydrated.attended_runs.contains(&active_run));
@@ -4376,7 +4374,6 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     let after =
         neha_record::entities::hydrate_hot_state(metadata.hot_projections.as_ref().unwrap())
             .unwrap();
-    assert!(after.approvals.is_empty());
     assert!(
         !after.questions.contains_key(&decided_question),
         "decided question must be evicted once its run finishes"
@@ -4423,7 +4420,6 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
         neha_record::entities::hydrate_hot_state(metadata.hot_projections.as_ref().unwrap())
             .unwrap();
     assert!(hydrated.attended_runs.contains(&active_run));
-    assert!(hydrated.approvals.is_empty());
     assert!(hydrated.questions.contains_key(&decided_question));
     assert!(
         record
@@ -5086,10 +5082,19 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     assert_eq!(shell.stdout, "hi\n");
     assert_eq!(revived.steps, expected.steps);
     assert_eq!(revived.actions, expected.actions);
-    assert!(hydrated.approvals.is_empty());
+    let replayed_approvals: std::collections::HashMap<_, _> =
+        replayed.cold_snapshot().approvals.into_iter().collect();
+    let stored_approvals: std::collections::HashMap<_, _> = record
+        .reader()
+        .approvals_for_run(run)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|view| (view.approval, view))
+        .collect();
     assert_eq!(
-        record.reader().approvals_for_run(run).await.unwrap(),
-        replayed.approvals
+        stored_approvals, replayed_approvals,
+        "reopen reads back the projected Approval rows the replay produced"
     );
 
     let reopened_again = ProjectedStore::open(record.clone()).await.unwrap();
@@ -7677,7 +7682,6 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
         let shared = reopened.shared_state();
         let hot = shared.read().unwrap();
         assert!(hot.tasks.is_empty());
-        assert!(hot.approvals.is_empty());
         assert!(hot.page_acls.is_empty());
         assert!(
             hot.vault_run_grants.contains(&(grant_run, granted_entry)),

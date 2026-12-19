@@ -806,10 +806,10 @@ async fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
 
 /// Returns whether the Approval still waits for an answer in any container.
 #[cfg(test)]
-fn approval_waiting(state: &State, approval: Id) -> bool {
+fn approval_waiting(state: &crate::state::ReplayState, approval: Id) -> bool {
     state
-        .approvals
-        .iter()
+        .cold()
+        .approvals_iter()
         .any(|view| view.approval == approval && view.decided.is_none() && !view.expired)
 }
 
@@ -1144,10 +1144,10 @@ async fn allow_all(
 
 /// Returns every Approval this Chat still waits on, oldest first.
 #[cfg(test)]
-fn pending_approvals(state: &crate::state::State, chat: Id) -> Vec<Id> {
+fn pending_approvals(state: &crate::state::ReplayState, chat: Id) -> Vec<Id> {
     let mut waiting = state
-        .approvals
-        .iter()
+        .cold()
+        .approvals_iter()
         .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
         .collect::<Vec<_>>();
     waiting.sort_by_key(|view| view.seq);
@@ -1809,7 +1809,7 @@ fn default_file_name(kind: &str, index: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::ApprovalView;
+    use crate::state::{ApprovalView, ColdAccess as _, ColdSnapshot, ReplayState};
 
     use super::*;
 
@@ -2085,23 +2085,23 @@ mod tests {
         let other_chat = Id::new();
         let first = Id::new();
         let second = Id::new();
-        let mut state = crate::state::State::default();
+        let mut state = ReplayState::default();
         // The second old card is decided or expired and must not be answered.
         state
-            .approvals
-            .push(approval_view(chat, first, 2, false, false));
+            .cold_mut()
+            .push_approval(approval_view(chat, first, 2, false, false));
         state
-            .approvals
-            .push(approval_view(chat, second, 1, false, false));
+            .cold_mut()
+            .push_approval(approval_view(chat, second, 1, false, false));
         state
-            .approvals
-            .push(approval_view(chat, Id::new(), 3, true, false));
+            .cold_mut()
+            .push_approval(approval_view(chat, Id::new(), 3, true, false));
         state
-            .approvals
-            .push(approval_view(chat, Id::new(), 4, false, true));
+            .cold_mut()
+            .push_approval(approval_view(chat, Id::new(), 4, false, true));
         state
-            .approvals
-            .push(approval_view(other_chat, Id::new(), 5, false, false));
+            .cold_mut()
+            .push_approval(approval_view(other_chat, Id::new(), 5, false, false));
 
         // Oldest first, so a partial failure still answers the earlier cards.
         assert_eq!(pending_approvals(&state, chat), vec![second, first]);
@@ -2203,7 +2203,7 @@ mod tests {
         assert_eq!(classify_text("1 #Q1a2b3c4g"), ControlText::Text);
     }
 
-    fn chat_question_state() -> (State, Id, Id, Id, Id, Id, Id) {
+    fn chat_question_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
         use crate::commands::fixtures::{bot_view, private_chat, run_view};
         let bot = bot_view();
         let owner = bot.owner;
@@ -2258,7 +2258,15 @@ mod tests {
                 seq: neha::seq::Seq::from_i64(2).unwrap(),
             },
         );
-        (state, owner, other, bot.id, chat, run, question)
+        (
+            ReplayState::from_snapshot(state, ColdSnapshot::default()),
+            owner,
+            other,
+            bot.id,
+            chat,
+            run,
+            question,
+        )
     }
 
     #[test]
@@ -2304,13 +2312,13 @@ mod tests {
         let chat = Id::new();
         let board = Id::new();
         let board_approval = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         state
-            .approvals
-            .push(approval_view(chat, Id::new(), 1, false, false));
+            .cold_mut()
+            .push_approval(approval_view(chat, Id::new(), 1, false, false));
         state
-            .approvals
-            .push(approval_view(board, board_approval, 2, false, false));
+            .cold_mut()
+            .push_approval(approval_view(board, board_approval, 2, false, false));
         // A persisted connection tag resolves to the Board Approval regardless
         // of the Chat it came from; `全部允许` stays scoped to this Chat.
         assert!(approval_waiting(&state, board_approval));
@@ -2379,7 +2387,7 @@ mod tests {
     }
 
     /// A shared standalone Board with a waiting Approval and its Bot member.
-    fn add_board_approval(state: &mut State, owner: Id, bot: Id) -> (Id, Id, ApprovalView) {
+    fn add_board_approval(state: &mut ReplayState, owner: Id, bot: Id) -> (Id, Id, ApprovalView) {
         use crate::state::BoardView;
         let board = Id::new();
         let run = Id::new();
@@ -2414,12 +2422,17 @@ mod tests {
         run_view.approval = Some(approval);
         state.runs.insert(run, run_view);
         let stored = view.clone();
-        state.approvals.push(view);
+        state.cold_mut().push_approval(view);
         (board, run, stored)
     }
 
     /// One target Chat with its own waiting Approval.
-    fn add_chat_approval(state: &mut State, owner: Id, bot: Id, chat: Id) -> (Id, ApprovalView) {
+    fn add_chat_approval(
+        state: &mut ReplayState,
+        owner: Id,
+        bot: Id,
+        chat: Id,
+    ) -> (Id, ApprovalView) {
         let approval = Id::new();
         let run = Id::new();
         let mut view = approval_view(chat, approval, 5, false, false);
@@ -2435,7 +2448,7 @@ mod tests {
         run_view.approval = Some(approval);
         state.runs.insert(run, run_view);
         let stored = view.clone();
-        state.approvals.push(view);
+        state.cold_mut().push_approval(view);
         (run, stored)
     }
 
@@ -2459,7 +2472,7 @@ mod tests {
         }
         let (_board, _board_run, board_question) =
             add_board_question(&mut state, owner, bot, "Board only?");
-        let approvals: Vec<ApprovalView> = state.approvals.clone();
+        let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
 
         // Undelivered shared Question: a bare private message is not settled.
@@ -2490,7 +2503,7 @@ mod tests {
             run.question = None;
         }
         let (_board, _board_run, approval) = add_board_approval(&mut state, owner, bot);
-        let approvals = state.approvals.clone();
+        let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
 
         let (reply, _) = delivered_bare_reply(&state, owner, chat, &[], &approvals, &vaults);
@@ -2510,7 +2523,7 @@ mod tests {
     #[test]
     fn a_card_inside_the_four_second_window_is_not_bare_answerable() {
         let (mut state, owner, _other, bot, chat, _run, question) = chat_question_state();
-        let approvals: Vec<ApprovalView> = state.approvals.clone();
+        let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
 
         // Nothing has been delivered yet: the Question is still waiting in its
@@ -2540,7 +2553,7 @@ mod tests {
             run.question = None;
         }
         let (_run, approval) = add_chat_approval(&mut state, owner, bot, chat);
-        let approvals = state.approvals.clone();
+        let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let (reply, _) = delivered_bare_reply(&state, owner, chat, &[], &approvals, &vaults);
         assert!(matches!(reply, BareReply::None));
         let delivered = [card(DeliveredCardKind::Approval, approval.approval)];
@@ -2553,7 +2566,7 @@ mod tests {
         let (mut state, owner, _other, bot, chat, chat_run, chat_question) = chat_question_state();
         let (_board, _board_run, board_question) =
             add_board_question(&mut state, owner, bot, "Board too?");
-        let approvals: Vec<ApprovalView> = state.approvals.clone();
+        let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
 
         let both = [
@@ -2580,7 +2593,7 @@ mod tests {
             run.question = None;
         }
         let (_run, approval) = add_chat_approval(&mut state, owner, bot, chat);
-        let approvals = state.approvals.clone();
+        let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let mixed = [
             card(DeliveredCardKind::Approval, approval.approval),
             card(DeliveredCardKind::Question, board_question),
@@ -2606,7 +2619,7 @@ mod tests {
             .expect("a Chat view"),
         );
         let (_old_run, old_approval) = add_chat_approval(&mut state, owner, bot, old_chat);
-        let approvals = state.approvals.clone();
+        let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
         let delivered = [
             card(DeliveredCardKind::Question, target_question),
@@ -2637,7 +2650,7 @@ mod tests {
     fn a_bare_reply_rechecks_answer_permission_and_credential_wait() {
         use crate::state::VaultRequestView;
         let (mut state, owner, other, bot, chat, _run, question) = chat_question_state();
-        let approvals: Vec<ApprovalView> = state.approvals.clone();
+        let approvals: Vec<ApprovalView> = state.cold().approvals_iter().cloned().collect();
         let vaults: Vec<VaultRequestView> = Vec::new();
         let delivered = [card(DeliveredCardKind::Question, question)];
         // Another User may not answer the owner's private Chat Question even

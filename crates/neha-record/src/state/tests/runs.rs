@@ -680,11 +680,11 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
         runs.push((run, status));
     }
 
-    assert_eq!(state.approvals.len(), 1);
+    assert_eq!(state.cold().approvals_iter().count(), 1);
     assert_eq!(state.questions.len(), 1);
     assert_eq!(state.cold().vault_requests_iter().count(), 1);
     let runs_before = state.runs.clone();
-    let approvals_before = state.approvals.clone();
+    let approvals_before = state.cold_snapshot().approvals;
     let questions_before = state.questions.clone();
     let vault_requests_before = state.cold_snapshot().vault_requests;
     state.prune_finished_replay_state();
@@ -723,7 +723,7 @@ fn pruning_finished_replay_state_keeps_active_runs_and_history() {
         assert_eq!(state.run_usage(run), usage);
     }
     assert_eq!(state.runs, runs_before, "pruning keeps every RunView");
-    assert_eq!(state.approvals, approvals_before);
+    assert_eq!(state.cold_snapshot().approvals, approvals_before);
     assert_eq!(state.questions, questions_before);
     assert_eq!(state.cold_snapshot().vault_requests, vault_requests_before);
 
@@ -739,7 +739,7 @@ fn a_chat_projects_the_state_of_its_runs() {
     let (computer, chat) = (Id::new(), Id::new());
     let (first, second, third) = (Id::new(), Id::new(), Id::new());
     let first_ask = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot_id, chat, computer);
     assert_eq!(
         chat_projection(&state, chat),
@@ -2109,7 +2109,7 @@ fn a_waiting_chat_follows_its_oldest_approval() {
     let (computer, chat) = (Id::new(), Id::new());
     let (first, second) = (Id::new(), Id::new());
     let (first_ask, second_ask) = (Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot_id, chat, computer);
     for (seq, run) in [(4, first), (5, second)] {
         apply_run(
@@ -2206,7 +2206,7 @@ fn a_denied_run_leaves_a_failed_chat() {
     let bot_id = Id::new();
     let (computer, chat) = (Id::new(), Id::new());
     let (run, approval) = (Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot_id, chat, computer);
     apply_run(
         &mut state,
@@ -2318,7 +2318,7 @@ fn a_later_failure_outlives_an_earlier_success() {
     let (computer, chat) = (Id::new(), Id::new());
     let (first, second, third) = (Id::new(), Id::new(), Id::new());
     let first_ask = Id::new();
-    let mut live = State::default();
+    let mut live = ReplayState::default();
     bot_chat(&mut live, owner, bot_id, chat, computer);
     let mut record = Vec::new();
 
@@ -2432,7 +2432,7 @@ fn a_later_failure_outlives_an_earlier_success() {
     );
 
     // A replay of the same record shows the same state.
-    let mut replay = State::default();
+    let mut replay = ReplayState::default();
     bot_chat(&mut replay, owner, bot_id, chat, computer);
     for event in &record {
         replay.apply(event).unwrap();
@@ -2467,7 +2467,7 @@ fn the_chat_projection_reads_its_index_not_the_record_history() {
 
     let owner = Id::new();
     let user = Author::User(owner);
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -2657,7 +2657,7 @@ fn the_chat_projection_reads_its_index_not_the_record_history() {
 
 #[test]
 fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     a_user(&mut state, owner, 1);
     let bot = a_bot(&mut state, owner, 2);
@@ -2757,7 +2757,7 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
         .unwrap();
     assert_eq!(state.chats[&chat].status, ChatStatus::Idle);
     assert_eq!(state.standing_work[&work].failures, 0);
-    assert!(!state.standing_firings.contains_key(&work));
+    assert!(state.cold().standing_firing_history(&work).is_none());
 }
 
 #[test]

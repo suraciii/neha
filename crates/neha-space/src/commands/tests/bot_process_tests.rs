@@ -18,7 +18,7 @@ mod standing_work {
 
     use crate::config::LimitsConfig;
     use crate::home::Home;
-    use crate::state::{RunStatus, StandingWorkFireView, State};
+    use crate::state::{ColdSnapshot, ColdStore, ReadSet, RunStatus, StandingWorkFireView, State};
     use crate::store::read::StandingBaselineRequest;
     use crate::store::{AppendRequest, AppendResult, Store, StoreError};
     use neha_bot::automation::{
@@ -60,6 +60,16 @@ mod standing_work {
         let home = Home::open(directory.path()).unwrap();
         let store = Store::open(&home).await.unwrap();
         (directory, TestStandingStore(store))
+    }
+
+    async fn fired_outcomes(store: &TestStandingStore) -> Vec<StandingOutcome> {
+        let page = store.reader().events_from(Seq::ZERO, 10_000).await.unwrap();
+        page.events
+            .into_iter()
+            .filter(|event| event.kind == EventKind::StandingWorkFired)
+            .filter_map(|event| event.data.get("outcome").cloned())
+            .map(|outcome| serde_json::from_value::<StandingOutcome>(outcome).unwrap())
+            .collect()
     }
 
     fn daily(time: &str) -> StandingTrigger {
@@ -260,22 +270,27 @@ mod standing_work {
 
     fn seed_standing_admissions(state: &mut State, admitted: Timestamp, count: usize) -> Id {
         let synthetic_work = Id::new();
-        let entry = state.standing_firings.entry(synthetic_work).or_default();
+        let (bot, chat, owner) = state
+            .bots
+            .iter()
+            .next()
+            .map(|(id, view)| (*id, view.chat, view.owner))
+            .unwrap_or((Id::new(), Id::new(), Id::new()));
         for index in 0..count {
             let scheduled = Timestamp::from_microseconds(
                 admitted.as_microseconds() - i64::try_from(index).unwrap(),
             )
             .unwrap();
-            entry.push(StandingWorkFireView {
-                scheduled_at: scheduled,
-                fired_at: admitted,
-                outcome: StandingOutcome::Started {
-                    run: Id::new(),
-                    check: None,
-                },
-                run_status: None,
-                run_error: None,
-            });
+            let run = quiet_shell_run(
+                synthetic_work,
+                bot,
+                chat,
+                owner,
+                scheduled,
+                1000 + i64::try_from(index).unwrap(),
+                "admitted",
+            );
+            state.runs.insert(run.id, run);
         }
         synthetic_work
     }
@@ -326,8 +341,9 @@ mod standing_work {
             .await
             .unwrap();
         assert!(!ops.view(work.work).unwrap().done);
-        let run = match state.read().unwrap().standing_history(work.work, 20)[0].outcome {
-            StandingOutcome::Started { run, .. } => run,
+        let outcomes = fired_outcomes(&store).await;
+        let run = match &outcomes[0] {
+            StandingOutcome::Started { run, .. } => *run,
             _ => panic!("the one-time schedule started a run"),
         };
         let finished = EventDraft::new(
@@ -343,7 +359,23 @@ mod standing_work {
             )
             .await
             .unwrap();
-        neha_bot::error::BotError::apply(&state, &appended.events).unwrap();
+        let mut cold_base = ColdSnapshot::default();
+        cold_base.standing_firings.insert(
+            work.work,
+            vec![firing(
+                work.work,
+                at,
+                StandingOutcome::Started { run, check: None },
+                1,
+            )],
+        );
+        let mut cold = ColdStore::from_snapshot(cold_base, ReadSet::all());
+        {
+            let mut hot = state.write().unwrap();
+            for event in &appended.events {
+                neha_record::state::apply_event(&mut *hot, &mut cold, event).unwrap();
+            }
+        }
         assert!(ops.view(work.work).unwrap().done);
         let before = store.last_seq().await.unwrap();
         let refused = ops
@@ -447,8 +479,9 @@ mod standing_work {
         ops.fire(work.work, at, false, Id::new(), None, None)
             .await
             .unwrap();
-        let run = match state.read().unwrap().standing_history(work.work, 20)[0].outcome {
-            StandingOutcome::Started { run, .. } => run,
+        let outcomes = fired_outcomes(&store).await;
+        let run = match &outcomes[0] {
+            StandingOutcome::Started { run, .. } => *run,
             _ => panic!("the one-time schedule started a run"),
         };
         let finished = EventDraft::new(
@@ -1062,7 +1095,6 @@ mod standing_work {
         assert_eq!(ops.view(target.work).unwrap().next_due, Some(due));
 
         state.write().unwrap().runs.clear();
-        state.write().unwrap().standing_firings.clear();
         let now = expiry.clock().now();
         let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
         seed_standing_admissions(&mut state.write().unwrap(), admitted, 60);
@@ -1164,7 +1196,7 @@ mod standing_work {
                 .unwrap()
                 .runs
                 .values()
-                .filter(|run| run.quiet)
+                .filter(|run| run.quiet && run.standing_work == Some(work[0].work))
                 .count(),
             1
         );
@@ -1221,22 +1253,14 @@ mod standing_work {
             let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
             state.runs.insert(previous.id, previous.clone());
             state.runs.insert(current.id, current.clone());
-            state.standing_firings.insert(
-                work.work,
-                vec![StandingWorkFireView {
-                    scheduled_at: previous_at,
-                    fired_at: admitted,
-                    outcome: StandingOutcome::Checked { run: previous.id },
-                    run_status: None,
-                    run_error: None,
-                }],
-            );
             seed_standing_admissions(&mut state, admitted, 58)
         };
         ops.complete_check(current.id).await.unwrap();
-        assert!(state.read().unwrap().standing_history(work.work, 20).iter().any(|firing| {
-        matches!(firing.outcome, StandingOutcome::Started { check: Some(check), .. } if check == current.id)
-    }));
+        let outcomes = fired_outcomes(&store).await;
+        assert!(outcomes.iter().any(|firing| matches!(
+            firing,
+            StandingOutcome::Started { check: Some(check), .. } if *check == current.id
+        )));
         let baseline = ops.view(work.work).unwrap().fingerprint;
 
         let throttled_at =
@@ -1246,42 +1270,16 @@ mod standing_work {
             let mut state = state.write().unwrap();
             state.runs.retain(|_, run| run.quiet);
             state.runs.insert(throttled.id, throttled.clone());
-            let admitted =
-                Timestamp::from_microseconds(expiry.clock().now().as_microseconds() - 1_000_000)
-                    .unwrap();
-            state
-                .standing_firings
-                .entry(synthetic_work)
-                .or_default()
-                .push(StandingWorkFireView {
-                    scheduled_at: Timestamp::from_microseconds(admitted.as_microseconds() - 10_000)
-                        .unwrap(),
-                    fired_at: admitted,
-                    outcome: StandingOutcome::Started {
-                        run: Id::new(),
-                        check: None,
-                    },
-                    run_status: None,
-                    run_error: None,
-                });
         }
         ops.complete_check(throttled.id).await.unwrap();
-        assert!(
-            state
-                .read()
-                .unwrap()
-                .standing_history(work.work, 20)
-                .iter()
-                .any(|firing| {
-                    matches!(
-                        firing.outcome,
-                        StandingOutcome::Skipped {
-                            reason: StandingSkipReason::Throttled,
-                            ..
-                        }
-                    )
-                })
-        );
+        let outcomes = fired_outcomes(&store).await;
+        assert!(outcomes.iter().any(|firing| matches!(
+            firing,
+            StandingOutcome::Skipped {
+                reason: StandingSkipReason::Throttled,
+                ..
+            }
+        )));
         assert_eq!(ops.view(work.work).unwrap().fingerprint, baseline);
 
         let retry_at = Timestamp::from_microseconds(due.as_microseconds() + 600_000_000).unwrap();
@@ -1289,14 +1287,24 @@ mod standing_work {
         {
             let mut state = state.write().unwrap();
             state.runs.insert(retry.id, retry.clone());
-            let synthetic = state.standing_firings.get_mut(&synthetic_work).unwrap();
-            synthetic.pop();
-            synthetic.pop();
+            state.runs.remove(&throttled.id);
+            let synthetic_runs = state
+                .runs
+                .values()
+                .filter(|run| run.standing_work == Some(synthetic_work))
+                .map(|run| run.id)
+                .take(2)
+                .collect::<Vec<_>>();
+            for id in synthetic_runs {
+                state.runs.remove(&id);
+            }
         }
         ops.complete_check(retry.id).await.unwrap();
-        assert!(state.read().unwrap().standing_history(work.work, 20).iter().any(|firing| {
-        matches!(firing.outcome, StandingOutcome::Started { check: Some(check), .. } if check == retry.id)
-    }));
+        let outcomes = fired_outcomes(&store).await;
+        assert!(outcomes.iter().any(|firing| matches!(
+            firing,
+            StandingOutcome::Started { check: Some(check), .. } if *check == retry.id
+        )));
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1478,15 +1486,6 @@ mod standing_work {
                 state.runs.insert(current.id, current.clone());
                 if mode != ProjectedPreviousMode::Complete {
                     state.runs.insert(previous.id, previous.clone());
-                    state.standing_firings.insert(
-                        work.work,
-                        vec![firing(
-                            work.work,
-                            previous_at,
-                            StandingOutcome::Checked { run: previous.id },
-                            1,
-                        )],
-                    );
                 }
             }
             let pool = sqlx::SqlitePool::connect(&format!(
@@ -1499,16 +1498,12 @@ mod standing_work {
 
             ops.complete_check(current.id).await.unwrap();
 
+            let outcomes = fired_outcomes(&store).await;
             assert!(
-                state
-                    .read()
-                    .unwrap()
-                    .standing_history(work.work, 20)
-                    .iter()
-                    .any(|firing| matches!(
-                        firing.outcome,
-                        StandingOutcome::Started { check: Some(check), .. } if check == current.id
-                    )),
+                outcomes.iter().any(|firing| matches!(
+                    firing,
+                    StandingOutcome::Started { check: Some(check), .. } if *check == current.id
+                )),
                 "mode={mode:?} must compare against the previous shell"
             );
             pool.close().await;
@@ -1565,15 +1560,6 @@ mod standing_work {
             let mut state = state.write().unwrap();
             state.runs.insert(newer.id, newer.clone());
             state.runs.insert(current.id, current.clone());
-            state.standing_firings.insert(
-                work.work,
-                vec![firing(
-                    work.work,
-                    newer_at,
-                    StandingOutcome::Checked { run: newer.id },
-                    2,
-                )],
-            );
         }
         let pool = sqlx::SqlitePool::connect(&format!(
             "sqlite://{}",
@@ -1586,18 +1572,18 @@ mod standing_work {
 
         ops.complete_check(current.id).await.unwrap();
 
-        let history = state.read().unwrap().standing_history(work.work, 20);
+        let history = fired_outcomes(&store).await;
         assert!(
             history.iter().any(|firing| matches!(
-                firing.outcome,
-                StandingOutcome::Checked { run } if run == current.id
+                firing,
+                StandingOutcome::Checked { run } if *run == current.id
             )),
             "Hot must compare against the newer legacy baseline B"
         );
         assert!(
             !history.iter().any(|firing| matches!(
-                firing.outcome,
-                StandingOutcome::Started { check: Some(check), .. } if check == current.id
+                firing,
+                StandingOutcome::Started { check: Some(check), .. } if *check == current.id
             )),
             "the older complete projection A must not hide baseline B"
         );
@@ -1660,11 +1646,9 @@ mod standing_work {
             ));
             runs.push(run);
         }
-        state
-            .write()
-            .unwrap()
-            .standing_firings
-            .insert(work.work, history);
+        let mut cold_base = ColdSnapshot::default();
+        cold_base.standing_firings.insert(work.work, history);
+        let mut cold = ColdStore::from_snapshot(cold_base, ReadSet::all());
         for run in runs {
             let event = Event {
                 seq: Seq::from_i64(100).unwrap(),
@@ -1676,12 +1660,8 @@ mod standing_work {
                 command: None,
                 data: json!({"run": run.id, "status": RunStatus::Failed, "error": "failed"}),
             };
-            neha_record::state::apply_event(
-                &mut *state.write().unwrap(),
-                &mut neha_record::state::ColdStore::complete(),
-                &event,
-            )
-            .unwrap();
+            neha_record::state::apply_event(&mut *state.write().unwrap(), &mut cold, &event)
+                .unwrap();
         }
         ops.maybe_auto_pause(work.work).await.unwrap();
         assert!(ops.view(work.work).unwrap().paused);
@@ -1704,7 +1684,10 @@ mod standing_work {
         )
         .await
         .unwrap();
-        let mut second_history = state.read().unwrap().standing_history(work.work, 20);
+        let mut second_history = cold
+            .standing_firing_history(&work.work)
+            .cloned()
+            .unwrap_or_default();
         second_history.reverse();
         let mut second_runs = Vec::new();
         for index in 0..5 {
@@ -1721,11 +1704,11 @@ mod standing_work {
             ));
             second_runs.push(run);
         }
-        state
-            .write()
-            .unwrap()
+        let mut second_base = ColdSnapshot::default();
+        second_base
             .standing_firings
             .insert(work.work, second_history);
+        let mut cold = ColdStore::from_snapshot(second_base, ReadSet::all());
         for run in second_runs {
             let event = Event {
                 seq: Seq::from_i64(300).unwrap(),
@@ -1737,12 +1720,8 @@ mod standing_work {
                 command: None,
                 data: json!({"run": run.id, "status": RunStatus::Failed, "error": "failed again"}),
             };
-            neha_record::state::apply_event(
-                &mut *state.write().unwrap(),
-                &mut neha_record::state::ColdStore::complete(),
-                &event,
-            )
-            .unwrap();
+            neha_record::state::apply_event(&mut *state.write().unwrap(), &mut cold, &event)
+                .unwrap();
         }
         ops.maybe_auto_pause(work.work).await.unwrap();
         assert_eq!(state.read().unwrap().messages.len(), 2);

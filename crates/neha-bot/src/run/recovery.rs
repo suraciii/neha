@@ -352,7 +352,7 @@ pub fn a_write_can_be_verified(action: &neha_record::state::ActionView) -> bool 
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn append_replay(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     snapshot: &HistorySnapshot,
     run: Id,
     history: &mut Vec<neha_loop::Message>,
@@ -363,9 +363,10 @@ pub fn append_replay(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
+    let run_approvals = replay_run_approvals(state, run);
     append_replay_with(
-        state,
-        &state.approvals,
+        state.hot(),
+        &run_approvals,
         snapshot,
         run,
         history,
@@ -537,12 +538,13 @@ pub struct RecordedCallResult {
 /// earlier result. A call the record does not hold yields `None`.
 #[cfg(any(test, feature = "test-support"))]
 pub fn recorded_call_result(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     run: Id,
     mcp: &McpCatalog,
     call: &str,
 ) -> Result<Option<RecordedCallResult>, String> {
-    recorded_call_result_with(state, &state.approvals, run, mcp, call)
+    let run_approvals = replay_run_approvals(state, run);
+    recorded_call_result_with(state.hot(), &run_approvals, run, mcp, call)
 }
 
 /// Returns the original result of one recorded tool call in a Run, using
@@ -1030,10 +1032,11 @@ pub fn prepare_resume(
         .filter(|request| request.run == run.id)
         .cloned()
         .collect();
+    let run_approvals = replay_run_approvals(state, run.id);
     prepare_resume_with(
-        state,
+        state.hot(),
         run,
-        &state.approvals,
+        &run_approvals,
         &vault_requests,
         input,
         pictures,
@@ -1457,12 +1460,26 @@ pub fn prepare_resume_with(
 /// be verified from its file, and anything else is refused as unresumable.
 #[cfg(any(test, feature = "test-support"))]
 pub fn prepare_recovery(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     run: &neha_record::state::RunView,
     input: RecoveryInput<'_>,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
-    prepare_recovery_with(state, run, &state.approvals, input, pictures)
+    let run_approvals = replay_run_approvals(state, run.id);
+    prepare_recovery_with(state.hot(), run, &run_approvals, input, pictures)
+}
+
+/// Returns the Approval cards the cold store holds for one Run.
+fn replay_run_approvals(
+    state: &neha_record::state::ReplayState,
+    run: Id,
+) -> Vec<neha_record::state::ApprovalView> {
+    state
+        .cold()
+        .approvals_iter()
+        .filter(|approval| approval.run == run)
+        .cloned()
+        .collect()
 }
 
 /// Plans how one run this Space start found interrupted continues, using
@@ -2000,7 +2017,7 @@ mod tests {
 
     use super::*;
     use crate::run::journal::McpCatalog;
-    use neha_record::state::{ActionView, RunStatus, RunView, StepView};
+    use neha_record::state::{ActionView, ColdAccess as _, RunStatus, RunView, StepView};
 
     fn seq(value: i64) -> Seq {
         Seq::from_i64(value).expect("a non-negative cursor")
@@ -2113,9 +2130,9 @@ mod tests {
         }
     }
 
-    fn state_with(run: RunView, replies: Vec<RunReply>) -> State {
+    fn state_with(run: RunView, replies: Vec<RunReply>) -> neha_record::state::ReplayState {
         let id = run.id;
-        let mut state = State::default();
+        let mut state = neha_record::state::ReplayState::default();
         state.runs.insert(id, run);
         state.replies.insert(id, replies);
 
@@ -2412,10 +2429,7 @@ mod tests {
             call.server = server;
             call.arguments = call_arguments;
             let id = run.id;
-            let mut state = neha_record::state::ReplayState::from_snapshot(
-                state_with(run.clone(), vec![reply(id, 1, vec![call])]),
-                neha_record::state::ColdSnapshot::default(),
-            );
+            let mut state = state_with(run.clone(), vec![reply(id, 1, vec![call])]);
             let approval: neha_record::state::ApprovalView =
                 serde_json::from_value(serde_json::json!({
                     "approval": approval_id,
@@ -2446,7 +2460,7 @@ mod tests {
                     "seq": "0",
                 }))
                 .expect("a valid approval view");
-            state.approvals.push(approval);
+            state.cold_mut().push_approval(approval);
             let mcp = McpCatalog::build(Vec::new());
             let snapshot = HistorySnapshot::from_state(
                 neha_record::store::read::HistoryRequest {
@@ -2754,8 +2768,8 @@ mod tests {
             )],
         );
         assert!(
-            state.approvals.is_empty(),
-            "Hot state.approvals is intentionally empty to simulate eviction"
+            state.cold_snapshot().approvals.is_empty(),
+            "the cold snapshot approvals are intentionally empty to simulate eviction"
         );
 
         let build_input = || {

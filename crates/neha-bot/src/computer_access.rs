@@ -475,16 +475,8 @@ pub fn tainted_outside_computer_with_cold(
                     .arguments
                     .get("from_computer")
                     .and_then(|value| value.as_str());
-                let recorded = state
-                    .approvals
-                    .iter()
-                    .find(|approval| approval.action == action.id)
-                    .map(|approval| approval.transfer_from)
-                    .or_else(|| {
-                        resolved.and_then(|evidence| {
-                            evidence.transfer_approvals.get(&action.id).copied()
-                        })
-                    });
+                let recorded = resolved
+                    .and_then(|evidence| evidence.transfer_approvals.get(&action.id).copied());
                 return neha_record::state::taint::transfer_source_external_with_recorded(
                     state, recorded, named, home,
                 );
@@ -589,13 +581,10 @@ pub fn cold_outside_taint(state: &State, run: &RunView) -> Option<ColdOutsideTai
         }
     };
     let mut collect_transfer_run = |run_view: &RunView| {
-        let needs_lookup = run_view.actions.iter().any(|action| {
-            action.tool == "transfer_file"
-                && !state
-                    .approvals
-                    .iter()
-                    .any(|approval| approval.action == action.id)
-        });
+        let needs_lookup = run_view
+            .actions
+            .iter()
+            .any(|action| action.tool == "transfer_file");
         if needs_lookup && !transfer_runs.contains(&run_view.id) {
             transfer_runs.push(run_view.id);
         }
