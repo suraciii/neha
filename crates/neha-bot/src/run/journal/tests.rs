@@ -37,8 +37,9 @@ use std::time::Duration;
 use neha::record::RunOrigin;
 use neha::time::Timestamp;
 
-use super::{BudgetExceeded, exceeded_budget};
+use super::exceeded_budget;
 use neha::config::LimitsConfig;
+use neha_loop::BudgetExceeded;
 
 #[test]
 fn a_draining_computer_names_the_reason_its_run_must_stop() {
@@ -427,7 +428,7 @@ impl super::super::ReasoningRedactor for FakeSummaryRedactor {
 async fn a_builtin_summary_and_a_process_label_are_cleaned_for_the_event_copy() {
     use serde_json::json;
 
-    use super::record_arguments;
+    use super::recorder::record_arguments;
 
     let redactor = FakeSummaryRedactor::new(Some("cleaned intent"));
     let shell = json!({
@@ -480,7 +481,7 @@ async fn a_builtin_summary_and_a_process_label_are_cleaned_for_the_event_copy() 
 async fn a_rejected_or_missing_display_summary_is_dropped_from_the_event_copy() {
     use serde_json::json;
 
-    use super::record_arguments;
+    use super::recorder::record_arguments;
 
     let refusing = FakeSummaryRedactor::new(None);
     let arguments = json!({"command": "true", "summary": "secret value"});
@@ -506,7 +507,7 @@ async fn an_mcp_calls_summary_is_never_cleaned_or_dropped() {
     use neha::id::Id;
     use serde_json::json;
 
-    use super::record_arguments;
+    use super::recorder::record_arguments;
 
     let redactor = FakeSummaryRedactor::new(Some("must not be used"));
     let server = Id::new();
@@ -531,7 +532,7 @@ async fn an_mcp_calls_summary_is_never_cleaned_or_dropped() {
 async fn tools_without_a_display_summary_keep_their_arguments_unchanged() {
     use serde_json::json;
 
-    use super::record_arguments;
+    use super::recorder::record_arguments;
 
     let redactor = FakeSummaryRedactor::new(Some("must not be used"));
     let arguments = json!({"path": "notes.md", "summary": "not a summary tool"});
@@ -563,7 +564,8 @@ mod space_management_boundaries {
     use serde_json::{Value, json};
 
     use super::super::answers::{
-        management_review_fallback, management_review_stale, space_management_summary,
+        ManagementReview, management_review_fallback, management_review_stale,
+        space_management_summary,
     };
     use super::super::{
         ManagementGate, created_bots_in_run, management_gate, new_bot_initial_instructions,
@@ -761,17 +763,18 @@ mod space_management_boundaries {
         ) -> ManagementGate {
             let call = loop_call(tool, arguments.clone());
             let management = space_management_call(tool, &arguments).unwrap();
-            management_gate(
-                &self.state,
-                self.acting,
-                &self.run,
-                &self.bot_view,
-                &call,
-                &management,
-                created,
-                tainted,
-                None,
-            )
+            let review = ManagementReview {
+                state: &self.state,
+                acting: self.acting,
+                run: &self.run,
+                bot: &self.bot_view,
+                call: &call,
+                management: &management,
+                created_bots: created,
+                external_taint: tainted,
+                cwd: None,
+            };
+            management_gate(&review)
         }
     }
 
@@ -1627,18 +1630,18 @@ mod space_management_boundaries {
         let call = loop_call(SPACE_CREATE_BOT, arguments.clone());
         let management = space_management_call(SPACE_CREATE_BOT, &arguments).unwrap();
         let stale = |fixture: &Fixture, approval_mode| {
-            management_review_stale(
-                &fixture.state,
-                fixture.acting,
-                &fixture.run,
-                &fixture.bot_view,
-                &call,
-                &management,
-                &created,
-                true,
-                None,
-                approval_mode,
-            )
+            let review = ManagementReview {
+                state: &fixture.state,
+                acting: fixture.acting,
+                run: &fixture.run,
+                bot: &fixture.bot_view,
+                call: &call,
+                management: &management,
+                created_bots: &created,
+                external_taint: true,
+                cwd: None,
+            };
+            management_review_stale(&review, approval_mode)
         };
         assert!(
             !stale(&fixture, ApprovalMode::Auto),
@@ -1675,15 +1678,17 @@ mod space_management_boundaries {
             .owner = Id::new();
         assert!(
             management_review_stale(
-                &foreign.state,
-                foreign.acting,
-                &foreign.run,
-                &foreign.bot_view,
-                &call,
-                &management,
-                &created,
-                true,
-                None,
+                &ManagementReview {
+                    state: &foreign.state,
+                    acting: foreign.acting,
+                    run: &foreign.run,
+                    bot: &foreign.bot_view,
+                    call: &call,
+                    management: &management,
+                    created_bots: &created,
+                    external_taint: true,
+                    cwd: None,
+                },
                 ApprovalMode::Auto,
             ),
             "a Computer that stops belonging to the acting User is a hard boundary"
@@ -1701,19 +1706,18 @@ mod space_management_boundaries {
         let call = loop_call(SPACE_CREATE_BOT, arguments.clone());
         let management = space_management_call(SPACE_CREATE_BOT, &arguments).unwrap();
         let fallback = |fixture: &Fixture| {
-            management_review_fallback(
-                &fixture.state,
-                fixture.acting,
-                &fixture.run,
-                &fixture.bot_view,
-                &call,
-                &management,
-                &created,
-                true,
-                None,
-                ApprovalMode::Auto,
-                None,
-            )
+            let review = ManagementReview {
+                state: &fixture.state,
+                acting: fixture.acting,
+                run: &fixture.run,
+                bot: &fixture.bot_view,
+                call: &call,
+                management: &management,
+                created_bots: &created,
+                external_taint: true,
+                cwd: None,
+            };
+            management_review_fallback(&review, ApprovalMode::Auto, None)
         };
         assert!(
             fallback(&fixture).is_none(),

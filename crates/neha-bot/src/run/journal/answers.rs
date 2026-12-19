@@ -29,24 +29,39 @@ use neha_record::store::read::HistorySnapshot;
 
 use crate::approval::{decisive_rule, rule_matches_at_for};
 
+/// The identity and content of one queued Subagent Run.
+pub struct QueuedSubagent {
+    /// The child Run this call queues.
+    pub run: Id,
+    pub chat: Id,
+    pub bot: Id,
+    /// The parent Message the child answers.
+    pub message: Id,
+    pub session_time_zone: Option<String>,
+    pub subagent: Id,
+    pub title: String,
+    /// The Run that owns the child.
+    pub parent: Id,
+    /// The prompt the child answers.
+    pub input: String,
+}
+
 /// Builds the `RunQueued` record of one Subagent Run.
 ///
 /// Spawning and continuing a Subagent queue the same Run shape; only the
 /// Message it answers, its title, and the input differ between the two.
-// The record's fields are the wire contract; grouping them would add a type
-// that only forwards back into this constructor.
-#[allow(clippy::too_many_arguments)]
-pub fn queued_subagent(
-    run: Id,
-    chat: Id,
-    bot: Id,
-    message: Id,
-    session_time_zone: Option<String>,
-    subagent: Id,
-    title: String,
-    parent: Id,
-    input: String,
-) -> neha::record::RunQueued {
+pub fn queued_subagent(parts: QueuedSubagent) -> neha::record::RunQueued {
+    let QueuedSubagent {
+        run,
+        chat,
+        bot,
+        message,
+        session_time_zone,
+        subagent,
+        title,
+        parent,
+        input,
+    } = parts;
     neha::record::RunQueued {
         run,
         chat,
@@ -72,6 +87,23 @@ pub fn queued_subagent(
     }
 }
 
+/// One credential request a Bot asks its User to save or replace.
+pub struct CredentialRequest<'a> {
+    /// The User whose Vault the request checks.
+    pub acting: Id,
+    /// The Bot asking for the credential.
+    pub bot: Id,
+    pub kind: VaultKind,
+    pub name: &'a str,
+    pub label: &'a str,
+    pub purpose: &'a str,
+    pub replace: bool,
+    pub ephemeral_only: bool,
+    pub template: Option<VaultTemplate>,
+    pub schema: Option<&'a VaultSchema>,
+    pub defaults: Option<&'a std::collections::BTreeMap<String, serde_json::Value>>,
+}
+
 /// Checks one credential request against the acting User's Vault.
 ///
 /// It returns the entry the request replaces when the name is taken and the
@@ -81,22 +113,24 @@ pub fn queued_subagent(
 /// to reuse an entry or to save a one-off value, and `vault_submit` refuses only
 /// a persistent save that would cross the entry limit. The refusal text is the
 /// Model's own tool error.
-#[allow(clippy::too_many_arguments)]
 pub fn plan_credential_request_with_pending(
     state: &State,
     pending_requests: &[neha_record::state::VaultRequestView],
-    acting: Id,
-    bot: Id,
-    kind: VaultKind,
-    name: &str,
-    label: &str,
-    purpose: &str,
-    replace: bool,
-    ephemeral_only: bool,
-    template: Option<VaultTemplate>,
-    schema: Option<&VaultSchema>,
-    defaults: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    request: CredentialRequest<'_>,
 ) -> Result<Option<Id>, String> {
+    let CredentialRequest {
+        acting,
+        bot,
+        kind,
+        name,
+        label,
+        purpose,
+        replace,
+        ephemeral_only,
+        template,
+        schema,
+        defaults,
+    } = request;
     check_kind_usable(kind).map_err(|error| error.to_string())?;
     check_name(name).map_err(|error| error.to_string())?;
     check_label(label).map_err(|error| error.to_string())?;
@@ -200,17 +234,19 @@ pub fn plan_credential_request(
     plan_credential_request_with_pending(
         state,
         &pending,
-        acting,
-        bot,
-        kind,
-        name,
-        label,
-        purpose,
-        replace,
-        ephemeral_only,
-        template,
-        schema,
-        defaults,
+        CredentialRequest {
+            acting,
+            bot,
+            kind,
+            name,
+            label,
+            purpose,
+            replace,
+            ephemeral_only,
+            template,
+            schema,
+            defaults,
+        },
     )
 }
 
@@ -458,18 +494,40 @@ fn instruction_written_in_run(run: &RunView, bot: Id) -> bool {
     })
 }
 
+/// One Space management call as its approval gate reads it.
+pub struct ManagementReview<'a> {
+    /// The projected Space state the call is judged against.
+    pub state: &'a State,
+    /// The acting User.
+    pub acting: Id,
+    /// The Run that records the call.
+    pub run: &'a RunView,
+    /// The Bot whose management call this is.
+    pub bot: &'a BotView,
+    /// The Model call being approved.
+    pub call: &'a LoopCall,
+    /// The typed management call the arguments name.
+    pub management: &'a SpaceManagementCall,
+    /// The Bots this Run created through successful `space_create_bot` calls.
+    pub created_bots: &'a HashSet<Id>,
+    /// Whether the Run already read content from outside the Space's own machines.
+    pub external_taint: bool,
+    /// The Run's working directory, when it has one.
+    pub cwd: Option<&'a str>,
+}
+
 /// Builds the contextual approval facts of one Space management call.
-#[allow(clippy::too_many_arguments)]
 pub fn management_approval(
-    state: &State,
-    acting: Id,
-    call: &SpaceManagementCall,
-    created_bots: &HashSet<Id>,
-    run: &RunView,
+    review: &ManagementReview<'_>,
     attended: bool,
     private_chat: bool,
-    external_taint: bool,
 ) -> SpaceManagementApproval {
+    let state = review.state;
+    let acting = review.acting;
+    let call = review.management;
+    let created_bots = review.created_bots;
+    let run = review.run;
+    let external_taint = review.external_taint;
     let target = management_target_computer(state, acting, call);
     let target_executes_without_asking = target.is_some_and(|computer| match call {
         SpaceManagementCall::GrantComputer(arguments) => {
@@ -523,33 +581,21 @@ pub struct ManagementCard {
 ///
 /// This is the pure decision the Run records: it reads Hot state and the
 /// side-effect-free classification helpers, never locks, appends, or touches a
-/// clock. `created_bots` is the Run's own set of Bots its successful
+/// clock. `review.created_bots` is the Run's own set of Bots its successful
 /// `space_create_bot` calls returned.
-#[allow(clippy::too_many_arguments)]
-pub fn management_gate(
-    state: &State,
-    acting: Id,
-    run: &RunView,
-    bot: &BotView,
-    call: &LoopCall,
-    management: &SpaceManagementCall,
-    created_bots: &HashSet<Id>,
-    external_taint: bool,
-    cwd: Option<&str>,
-) -> ManagementGate {
+pub fn management_gate(review: &ManagementReview<'_>) -> ManagementGate {
+    let state = review.state;
+    let acting = review.acting;
+    let run = review.run;
+    let bot = review.bot;
+    let call = review.call;
+    let management = review.management;
+    let external_taint = review.external_taint;
+    let cwd = review.cwd;
     let attended = state.attended_for_management(run);
     let private_chat = StateAccess::container_kind(state, run.chat) == Some(ContainerKind::Chat);
     let may_skip = super::approval::minimal_prompts_may_skip(state, run);
-    let approval = management_approval(
-        state,
-        acting,
-        management,
-        created_bots,
-        run,
-        attended,
-        private_chat,
-        external_taint,
-    );
+    let approval = management_approval(review, attended, private_chat);
     let risk = space_management_risk(management, approval);
     let always_asks = space_management_always_asks(management, approval);
     let rules_may_cover = space_management_rule_may_cover(management, approval);
@@ -619,19 +665,13 @@ pub fn management_gate(
 /// flight, or the call became a hard boundary) sends the write back to the
 /// User. The fresh gate is computed from the latest State by the same pure
 /// helpers the first decision used.
-#[allow(clippy::too_many_arguments)]
-pub fn management_review_stale(
-    state: &State,
-    acting: Id,
-    run: &RunView,
-    bot: &BotView,
-    call: &LoopCall,
-    management: &SpaceManagementCall,
-    created_bots: &HashSet<Id>,
-    external_taint: bool,
-    cwd: Option<&str>,
-    approval_mode: ApprovalMode,
-) -> bool {
+pub fn management_review_stale(review: &ManagementReview<'_>, approval_mode: ApprovalMode) -> bool {
+    let state = review.state;
+    let acting = review.acting;
+    let run = review.run;
+    let bot = review.bot;
+    let call = review.call;
+    let management = review.management;
     if state.approval_mode(acting) != approval_mode {
         return true;
     }
@@ -644,31 +684,12 @@ pub fn management_review_stale(
     }
     let attended = state.attended_for_management(run);
     let private_chat = StateAccess::container_kind(state, run.chat) == Some(ContainerKind::Chat);
-    let approval = management_approval(
-        state,
-        acting,
-        management,
-        created_bots,
-        run,
-        attended,
-        private_chat,
-        external_taint,
-    );
+    let approval = management_approval(review, attended, private_chat);
     if space_management_always_asks(management, approval) {
         return true;
     }
     !matches!(
-        management_gate(
-            state,
-            acting,
-            run,
-            bot,
-            call,
-            management,
-            created_bots,
-            external_taint,
-            cwd,
-        ),
+        management_gate(review),
         ManagementGate::Ask(card) if card.reviewable
     )
 }
@@ -692,50 +713,25 @@ pub struct ManagementReviewFallback {
 /// the human card instead of reusing the pre-review text. A fresh gate that
 /// would run without a card keeps the fallback card one-shot: no Ask rule and
 /// no lasting answer are carried over from the stale plan.
-#[allow(clippy::too_many_arguments)]
 pub fn management_review_fallback(
-    state: &State,
-    acting: Id,
-    run: &RunView,
-    bot: &BotView,
-    call: &LoopCall,
-    management: &SpaceManagementCall,
-    created_bots: &HashSet<Id>,
-    external_taint: bool,
-    cwd: Option<&str>,
+    review: &ManagementReview<'_>,
     approval_mode: ApprovalMode,
     ssh_create: Option<&crate::run::ssh_plan::SshCreatePlan>,
 ) -> Option<ManagementReviewFallback> {
-    if !management_review_stale(
-        state,
-        acting,
-        run,
-        bot,
-        call,
-        management,
-        created_bots,
-        external_taint,
-        cwd,
-        approval_mode,
-    ) {
+    if !management_review_stale(review, approval_mode) {
         return None;
     }
-    let (rule, lasting_scope) = match management_gate(
-        state,
-        acting,
-        run,
-        bot,
-        call,
-        management,
-        created_bots,
-        external_taint,
-        cwd,
-    ) {
+    let (rule, lasting_scope) = match management_gate(review) {
         ManagementGate::Ask(card) => (card.rule, card.lasting_scope),
         ManagementGate::Allow => (None, None),
     };
     Some(ManagementReviewFallback {
-        summary: space_management_summary(state, acting, management, ssh_create),
+        summary: space_management_summary(
+            review.state,
+            review.acting,
+            review.management,
+            ssh_create,
+        ),
         rule,
         lasting_scope,
     })
