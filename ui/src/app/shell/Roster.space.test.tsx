@@ -686,7 +686,7 @@ describe("the roster's account menu", () => {
       "Your Spaces",
       "Invitations",
       "Administration",
-      "Space settings",
+      "Settings",
       "Sign out",
     ]);
     expect(items.map((item) => item.getAttribute("href"))).toEqual([
@@ -717,7 +717,7 @@ describe("the roster's account menu", () => {
     expect(accountLabels(openAccountMenu(view))).toEqual([
       "Account & security",
       "Your Spaces",
-      "Space settings",
+      "Settings",
       "Sign out",
     ]);
   });
@@ -738,7 +738,7 @@ describe("the roster's account menu", () => {
       "Your Spaces",
       "Invitations2",
       "Administration",
-      "Space settings",
+      "Settings",
       "Sign out",
     ]);
   });

@@ -1851,7 +1851,7 @@ describe("a standalone Board", () => {
     );
   });
 
-  it("manages an archived Board's name and Grants without restoring it", async () => {
+  it("keeps an archived Board read-only while allowing existing Grants to be revoked", async () => {
     space.boards = [boardFixture({ archived: true })];
     space.extraBots = [space.otherBot];
     const view = renderApp();
@@ -1862,15 +1862,12 @@ describe("a standalone Board", () => {
     flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
     expect(element(view, ".board-view__note").textContent).toContain("archived");
-    flush(() => fireEvent.click(button(view, "Share")));
+    await boardAction(view, "Board settings");
     const name = view.baseElement.querySelector<HTMLInputElement>('input[name="settings_name"]')!;
-    expect(name.disabled).toBe(false);
-    flush(() => fireEvent.input(name, { target: { value: "Renamed Board" } }));
-    flush(() =>
-      fireEvent.submit(view.baseElement.querySelector<HTMLFormElement>(".board-settings__form")!),
-    );
-    await waitFor(() => expect(space.boardUpdates.at(-1)?.name).toBe("Renamed Board"));
+    expect(name.disabled).toBe(true);
     expect(space.boardArchives).toEqual([]);
+    const dialog = document.querySelector<HTMLElement>(".board-settings")!;
+    flush(() => fireEvent.click(within(dialog).getByRole("tab", { name: "Share" })));
 
     await drain();
     const botRow = [
@@ -1939,17 +1936,23 @@ describe("a standalone Board", () => {
     ).toBeNull();
   });
 
-  it("grants Post when a claimant Bot is not yet a Board member", async () => {
+  it("grants Post and saves the claimant only when the Board settings are saved", async () => {
     space.extraBots = [space.thirdBot];
     space.boards = [boardFixture()];
     const view = await openBoard();
-    flush(() => fireEvent.click(button(view, "Share")));
+    await boardAction(view, "Board settings");
     const label = [...view.baseElement.querySelectorAll<HTMLLabelElement>("label")].find((known) =>
       known.textContent?.includes("Sage"),
     );
     const checkbox = label?.querySelector<HTMLInputElement>('input[type="checkbox"]');
     expect(checkbox).toBeTruthy();
     flush(() => fireEvent.click(checkbox!));
+    expect(space.boardGrants).toEqual([]);
+    const save = within(document.querySelector<HTMLElement>(".board-settings")!).getByRole(
+      "button",
+      { name: "Grant and save" },
+    );
+    flush(() => fireEvent.click(save));
     await waitFor(() =>
       expect(space.boardGrants.at(-1)).toEqual({
         board: "board1",
@@ -1957,6 +1960,7 @@ describe("a standalone Board", () => {
         role: "post",
       }),
     );
+    await waitFor(() => expect(space.boardUpdates.at(-1)?.claimants).toContain("b3"));
   });
 
   it("clears an armed delete when the reader opens another Board", async () => {
@@ -1994,7 +1998,7 @@ describe("a standalone Board", () => {
 
     flush(() => fireEvent.click(rosterRow(view, "Delivery")));
     await waitFor(() => expect(element(view, ".board-view h1").textContent).toBe("Delivery"));
-    flush(() => fireEvent.click(button(view, "Share")));
+    await boardAction(view, "Board settings");
     const settings = view.baseElement.querySelector<HTMLFormElement>(".board-settings__form")!;
     const settingsName = settings.querySelector<HTMLInputElement>('input[name="settings_name"]')!;
     flush(() => fireEvent.input(settingsName, { target: { value: "Launch Delivery" } }));
@@ -2053,7 +2057,7 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(element(view, ".board-view h1").textContent).toBe("Delivery"));
 
     // Emptying the field clears the description through the Space's own flag.
-    flush(() => fireEvent.click(button(view, "Share")));
+    await boardAction(view, "Board settings");
     await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
     const description = document.querySelector<HTMLInputElement>('[name="settings_description"]')!;
     expect(description.value).toBe("Ships launch work.");
@@ -2677,9 +2681,13 @@ describe("a standalone Board", () => {
     );
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-    expect(items.map((item) => item.textContent?.trim())).toEqual(["Archive", "Delete Board"]);
-    expect(items[1]?.classList.contains("action-menu__item--danger")).toBe(true);
-    flush(() => fireEvent.click(items[0]!));
+    expect(items.map((item) => item.textContent?.trim())).toEqual([
+      "Board settings",
+      "Archive",
+      "Delete Board",
+    ]);
+    expect(items[2]?.classList.contains("action-menu__item--danger")).toBe(true);
+    flush(() => fireEvent.click(items[1]!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
     await waitFor(() =>
       expect(view.container.querySelector(".board-view__confirm fieldset")).toBeTruthy(),
@@ -2884,10 +2892,14 @@ describe("a standalone Board", () => {
     expect(ownerRows[0]?.querySelector(".board-settings__remove")).toBeNull();
 
     // Revoking Bot b2 immediately unchecks it from local claimants.
-    const claimantBox = [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")]
-      .find((label) => label.textContent?.includes("Quill"))!
-      .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(claimantBox.checked).toBe(true);
+    const dialog = document.querySelector<HTMLElement>(".board-settings")!;
+    flush(() => fireEvent.click(within(dialog).getByRole("tab", { name: "Board settings" })));
+    const claimantBox = () =>
+      [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")]
+        .find((label) => label.textContent?.includes("Quill"))!
+        .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(claimantBox().checked).toBe(true);
+    flush(() => fireEvent.click(within(dialog).getByRole("tab", { name: "Share" })));
     const botRow = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
       (row) => row.textContent?.includes("Quill"),
     )!;
@@ -2900,7 +2912,15 @@ describe("a standalone Board", () => {
     flush(() =>
       fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
     );
-    await waitFor(() => expect(claimantBox.checked).toBe(false));
+    await waitFor(() =>
+      expect(space.boardGrantRevokes).toContainEqual({
+        board: "board1",
+        principal: { kind: "bot", id: "b2" },
+      }),
+    );
+    await waitFor(() => expect(document.querySelector(".inline-confirm")).toBeNull());
+    flush(() => fireEvent.click(within(dialog).getByRole("tab", { name: "Board settings" })));
+    await waitFor(() => expect(claimantBox().checked).toBe(false));
   });
 
   it("offers New Board in Roster +, keeps single active highlight, hides unused filter, and shows Board states", async () => {

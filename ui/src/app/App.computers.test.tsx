@@ -1211,28 +1211,31 @@ describe("terminal sign-in", () => {
     expect(location.search).toBe("");
   });
 
-  it("changes a Local Computer's execution policy from Settings → Approvals and shows it in Personal Computers", async () => {
+  it("changes a Local Computer's execution policy from the Computer page linked by Approvals", async () => {
     const view = await openSettings("Approvals", "approvals");
-    const select = view.baseElement.querySelector<HTMLSelectElement>(
-      'select[name="approval_execution_policy_p1"]',
+    flush(() => fireEvent.click(button(view, "Open computer settings")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.computers-detail[data-computer="p1"]')).toBeTruthy(),
     );
-    if (!select) throw new Error("no execution policy control in Approvals");
-    expect(select.value).toBe("ask_first");
+    const group = within(element(view, '.computers-detail[data-computer="p1"]')).getByRole(
+      "radiogroup",
+      { name: "Execution policy" },
+    );
+    const current = group.querySelector<HTMLInputElement>('input[type="radio"]:checked');
+    expect(current?.value).toBe("ask_first");
 
-    flush(() => fireEvent.change(select, { target: { value: "ask_every" } }));
+    const askEvery = group.querySelector<HTMLInputElement>(
+      'input[type="radio"][value="ask_every"]',
+    );
+    if (!askEvery) throw new Error("no ask-every policy control");
+    flush(() => fireEvent.click(askEvery));
     await waitFor(() =>
       expect(space.computerPolicies).toEqual([{ computer: "p1", policy: "ask_every" }]),
     );
-    await waitFor(() => expect(select.value).toBe("ask_every"));
-
-    // The Personal Computers detail keeps its own control and reads the same
-    // confirmed value from the shared Computers state.
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
-    await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toBeTruthy());
-    await openComputer(view, "p1");
-    const group = within(detail(view)).getByRole("radiogroup", { name: "Execution policy" });
-    expect(group.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value).toBe(
-      "ask_every",
+    await waitFor(() =>
+      expect(group.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value).toBe(
+        "ask_every",
+      ),
     );
   });
 

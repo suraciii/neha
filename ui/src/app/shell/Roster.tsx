@@ -1213,9 +1213,18 @@ export default function Roster(props: RosterProps) {
                         }}
                       >
                         <MenuItem
-                          icon="info"
-                          label={t("roster.menu.details")}
-                          ariaLabel={t("roster.menu.detailsFor", { name: bot.name })}
+                          icon="gear"
+                          label={t(
+                            bot.owner === props.account.id
+                              ? "roster.menu.details"
+                              : "roster.menu.viewDetails",
+                          )}
+                          ariaLabel={t(
+                            bot.owner === props.account.id
+                              ? "roster.menu.detailsFor"
+                              : "roster.menu.detailsFor",
+                            { name: bot.name },
+                          )}
                           onSelect={() => {
                             closeBotMenu();
                             props.onDetails(bot);

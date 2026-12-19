@@ -583,6 +583,14 @@
     padding-top: var(--sp-1);
   }
 
+  .bot-settings__risk {
+    display: grid;
+    gap: var(--sp-1);
+    padding: var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+  }
+
   /* The Library: kind filters over hairline rows, grouped by when the Space last
    reported the item. A row is the item's own control with its pin beside it. */
 

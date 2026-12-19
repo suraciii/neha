@@ -2547,6 +2547,10 @@ export default function App() {
                             spaceMuted={notificationMuted({ kind: "space" })}
                             onSpaceMuted={(muted) => setNotificationMuted({ kind: "space" }, muted)}
                             loadMutes={loadMutes}
+                            notificationMuted={notificationMuted}
+                            notificationBusy={notificationBusy}
+                            onNotificationMute={setNotificationMuted}
+                            boards={allBoards()}
                             readInFlightMode={readInFlightMode}
                             writeInFlightMode={writeInFlightMode}
                             readApprovalMode={readApprovalMode}

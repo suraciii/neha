@@ -139,7 +139,9 @@ describe("AutomationsPage", () => {
     ));
 
     await waitFor(() =>
-      expect(view.container.textContent).toContain("Automations are paused for this Space."),
+      expect(view.container.textContent).toContain(
+        "Automations for this Space are paused. Individual settings are kept.",
+      ),
     );
     expect(view.container.textContent).toContain("No Automations yet.");
   });

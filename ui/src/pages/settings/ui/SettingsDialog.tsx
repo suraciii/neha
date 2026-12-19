@@ -5,6 +5,7 @@ import type {
   Account,
   ApprovalMode,
   AuthenticatorSetup,
+  BoardView,
   Bot,
   CatalogPreview,
   CatalogStatus,
@@ -24,6 +25,7 @@ import type {
   Model,
   ModelOverrideField,
   ModelOverrides,
+  NotificationScope,
   Provider,
   ProviderPreviewResult,
   ProviderProtocol,
@@ -107,18 +109,18 @@ const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] =
     group: "personal",
     sections: [
       "preferences",
-      "approvals",
-      "usage",
       "notifications",
       "channels",
-      "vault",
       "computers",
+      "vault",
+      "approvals",
+      "usage",
       "account",
     ],
   },
   {
     group: "space",
-    sections: ["general", "models", "space-usage", "space-computers", "members"],
+    sections: ["general", "members", "models", "space-computers", "space-usage"],
   },
 ];
 
@@ -470,6 +472,11 @@ export interface SettingsDialogProps {
   onHostIdentityChange?: (identity: HostMe | null) => void;
   /** From SettingsPage's shell-owned sign-out self-lockout guard. */
   lockedOutIfSignedOut?: boolean;
+  /** Reads and changes individual notification mutes through the same store as the menus. */
+  notificationMuted?: (scope: NotificationScope) => boolean;
+  notificationBusy?: (scope: NotificationScope) => boolean;
+  onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  boards?: BoardView[];
 }
 
 // Keep section feedback and scrolling on the content side of the split. The
@@ -543,6 +550,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const [usageHead, setUsageHead] = createSignal<SettingsSectionHead | null>(null);
   const [spaceUsageHead, setSpaceUsageHead] = createSignal<SettingsSectionHead | null>(null);
   const [modelsHead, setModelsHead] = createSignal<SettingsSectionHead | null>(null);
+  const [reviewModelFocus, setReviewModelFocus] = createSignal(0);
   const [channelsHead, setChannelsHead] = createSignal<SettingsSectionHead | null>(null);
   const [accountHead, setAccountHead] = createSignal<SettingsSectionHead | null>(null);
   // The one note above the panes. Sections keep their drafts and confirmations,
@@ -774,6 +782,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // returns the keyboard to the row that opened the section.
   function openSection(section: SettingsSection) {
     disarmSettingsConfirmations(sections);
+    if (section !== "models") setReviewModelFocus(0);
     props.onSection(section);
     if (props.mobile) {
       queueMicrotask(() => panel?.querySelector<HTMLElement>(".settings__back")?.focus());
@@ -942,6 +951,14 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onApprovalMode={props.actions.onApprovalMode}
               onReviewModel={props.actions.onReviewModel}
               onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
+              onOpenReviewModel={() => {
+                setReviewModelFocus((current) => current + 1);
+                openSection("models");
+              }}
+              onOpenComputer={(computer) => {
+                sections.computers.setSelectedComputer(computer);
+                openSection("computers");
+              }}
               onRefreshRules={props.actions.onRefreshRules}
               onRemoveRules={props.actions.onRemoveRules}
             />
@@ -977,7 +994,14 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onHead={setModelsHead}
                 allowPersonalProviders={allowPersonal()}
                 memberCount={memberCount()}
-                initialScope={shown() === "personal-models" ? "personal" : undefined}
+                initialScope={
+                  shown() === "personal-models"
+                    ? "personal"
+                    : reviewModelFocus() > 0
+                      ? "space"
+                      : undefined
+                }
+                reviewModelFocus={reviewModelFocus()}
                 lastProviderDefault={props.state.lastProviderDefault}
                 failure={props.state.error}
                 state={sections.models}
@@ -991,6 +1015,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 catalog={props.state.catalog}
                 admin={props.state.account.is_admin}
                 busy={props.state.busy}
+                reviewModelConfigured={props.state.reviewModelConfigured}
+                onReviewModel={props.actions.onReviewModel}
                 onConnect={props.actions.onConnect}
                 onProvider={props.actions.onProvider}
                 onProviderEdit={props.actions.onProviderEdit}
@@ -1126,6 +1152,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               spaceMuted={props.state.spaceMuted}
               onSpaceMuted={props.actions.onSpaceMuted}
               devicePush={props.devicePush}
+              bots={props.state.bots}
+              boards={props.boards}
+              notificationMuted={props.notificationMuted}
+              notificationBusy={props.notificationBusy}
+              onNotificationMute={props.onNotificationMute}
             />
 
             <ChannelsSection shown={shown() === "channels"} onHead={setChannelsHead} />

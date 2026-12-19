@@ -155,13 +155,14 @@ describe("the Bot details panel", () => {
     await drain();
   });
 
-  it("keeps advanced settings and run diagnostics out of the everyday controls", async () => {
+  it("keeps low-frequency tools folded while automations and usage stay visible", async () => {
     const view = await openChat();
     await openBotPanel(view);
     expect(element(view, "[data-bot-advanced]").getAttribute("aria-expanded")).toBe("false");
     expect(element(view, '[data-bot-tab="memory"]')).toBeTruthy();
     expect(element(view, '[data-bot-tab="share"]')).toBeTruthy();
-    expect(view.queryByText("Usage & runs")).toBeNull();
+    expect(view.queryByText("Usage & runs")).toBeTruthy();
+    expect(element(view, '[data-bot-tab="standing"]')).toBeTruthy();
     expect(view.container.querySelector(".bot-usage")).toBeNull();
     await openBotTab(view, "activity");
     expect(element(view, ".bot-usage")).toBeTruthy();

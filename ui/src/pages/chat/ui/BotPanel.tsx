@@ -619,6 +619,17 @@ export default function BotPanel(props: BotPanelProps) {
   const sharingRisk = () =>
     isOwner() && computerIsOwnMachine(props.computer) && draft().access.kind !== "owner_only";
 
+  const personalModelInUse = () => {
+    const selectedId = draft().model;
+    if (selectedId === "") return false;
+    const model = props.models.find((known) => known.id === selectedId);
+    if (model === undefined) return false;
+    const provider = props.providers.find((known) => known.id === model.provider);
+    return (model.scope ?? provider?.scope ?? "space") === "personal";
+  };
+  const personalModelConflict = () =>
+    isOwner() && draft().access.kind !== "owner_only" && personalModelInUse();
+
   function setAccess(kind: BotAccess["kind"]) {
     if (kind === "named") {
       const held = props.bot?.access;
@@ -645,7 +656,7 @@ export default function BotPanel(props: BotPanelProps) {
   }
 
   async function saveAccess() {
-    if (props.busy || !accessChanged()) return;
+    if (props.busy || !accessChanged() || personalModelConflict()) return;
     const access = chosenAccess();
     // A named access that names nobody is the same as the owner alone, and the
     // Space refuses it: the control asks for a name instead.
@@ -1355,6 +1366,18 @@ export default function BotPanel(props: BotPanelProps) {
                         </Show>
                       </div>
                     </div>
+                    <Show when={props.standing.supported}>
+                      <button
+                        class="bot-settings__row"
+                        type="button"
+                        data-bot-tab="standing"
+                        onClick={() => openSection("standing")}
+                      >
+                        <Icon name="repeat" size="sm" />
+                        <span class="bot-settings__row-label">{t("bot.tab.standing")}</span>
+                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                      </button>
+                    </Show>
                   </div>
                   <Show when={isOwner() && props.models.length === 0}>
                     <p class="field__hint field__hint--warn bot-settings__hint">
@@ -1382,6 +1405,22 @@ export default function BotPanel(props: BotPanelProps) {
                     )}
                   </Show>
 
+                  <Show when={!props.soloLocal}>
+                    <div class="bot-settings__group">
+                      <button
+                        class="bot-settings__row"
+                        type="button"
+                        data-bot-tab="share"
+                        onClick={() => openSection("share")}
+                      >
+                        <Icon name="users" size="sm" />
+                        <span class="bot-settings__row-label">{t("bot.settings.access")}</span>
+                        <span class="bot-settings__row-value">{accessRowLabel()}</span>
+                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                      </button>
+                    </div>
+                  </Show>
+
                   <div class="bot-settings__group">
                     <div class="bot-settings__row bot-settings__row--switch">
                       <Icon name="bell" size="sm" />
@@ -1404,19 +1443,6 @@ export default function BotPanel(props: BotPanelProps) {
                           {message()}
                         </p>
                       )}
-                    </Show>
-                    <Show when={!props.soloLocal}>
-                      <button
-                        class="bot-settings__row"
-                        type="button"
-                        data-bot-tab="share"
-                        onClick={() => openSection("share")}
-                      >
-                        <Icon name="users" size="sm" />
-                        <span class="bot-settings__row-label">{t("bot.settings.access")}</span>
-                        <span class="bot-settings__row-value">{accessRowLabel()}</span>
-                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
-                      </button>
                     </Show>
                   </div>
 
@@ -1459,16 +1485,6 @@ export default function BotPanel(props: BotPanelProps) {
                         <span class="bot-settings__row-label">{t("bot.settings.tools")}</span>
                         <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
                       </button>
-                      <button
-                        class="bot-settings__row"
-                        type="button"
-                        data-bot-tab="activity"
-                        onClick={() => openSection("activity")}
-                      >
-                        <Icon name="chart" size="sm" />
-                        <span class="bot-settings__row-label">{t("bot.settings.usage")}</span>
-                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
-                      </button>
                       <Show when={isOwner()}>
                         <button
                           class="bot-settings__row"
@@ -1481,20 +1497,20 @@ export default function BotPanel(props: BotPanelProps) {
                           <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
                         </button>
                       </Show>
-                      <Show when={props.standing.supported}>
-                        <button
-                          class="bot-settings__row"
-                          type="button"
-                          data-bot-tab="standing"
-                          onClick={() => openSection("standing")}
-                        >
-                          <Icon name="repeat" size="sm" />
-                          <span class="bot-settings__row-label">{t("bot.tab.standing")}</span>
-                          <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
-                        </button>
-                      </Show>
                     </div>
                   </Show>
+                  <div class="bot-settings__group">
+                    <button
+                      class="bot-settings__row"
+                      type="button"
+                      data-bot-tab="activity"
+                      onClick={() => openSection("activity")}
+                    >
+                      <Icon name="chart" size="sm" />
+                      <span class="bot-settings__row-label">{t("bot.settings.usage")}</span>
+                      <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                    </button>
+                  </div>
                 </div>
               }
             >
@@ -1594,12 +1610,33 @@ export default function BotPanel(props: BotPanelProps) {
                               </Show>
                             </div>
                           </Show>
+                          <Show when={personalModelConflict()}>
+                            <div class="bot-settings__risk" role="note">
+                              <p class="bot-section__note">
+                                {t("bot.access.personalModelWarning")}
+                              </p>
+                            </div>
+                          </Show>
+                          {/* W96: opening a Bot on a Local Computer to other
+                              Users carries the machine risk, and the record
+                              cannot limit what they make it do there. */}
+                          <Show when={sharingRisk()}>
+                            <div class="bot-settings__risk" role="note">
+                              <p class="bot-section__note">
+                                {t("bot.access.risk", { owner: props.account.display_name })}
+                              </p>
+                              <Show when={props.computer?.kind === "local"}>
+                                <p class="bot-section__note">{t("bot.access.collaboration")}</p>
+                              </Show>
+                            </div>
+                          </Show>
                           <div class="bot-section__foot">
                             <Button
                               variant="primary"
                               disabled={
                                 props.busy ||
                                 !accessChanged() ||
+                                personalModelConflict() ||
                                 (draft().access.kind === "named" && namedUsers().length === 0)
                               }
                               onClick={() => void saveAccess()}
@@ -1607,17 +1644,6 @@ export default function BotPanel(props: BotPanelProps) {
                               {props.busy ? t("bot.access.saving") : t("bot.access.save")}
                             </Button>
                           </div>
-                          {/* W96: opening a Bot on a Local Computer to other
-                              Users carries the machine risk, and the record
-                              cannot limit what they make it do there. */}
-                          <Show when={sharingRisk()}>
-                            <p class="bot-section__note">
-                              {t("bot.access.risk", { owner: props.account.display_name })}
-                            </p>
-                            <Show when={props.computer?.kind === "local"}>
-                              <p class="bot-section__note">{t("bot.access.collaboration")}</p>
-                            </Show>
-                          </Show>
                           <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
                             <span>{ownerName()}</span>
                           </Row>

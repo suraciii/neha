@@ -75,7 +75,7 @@ describe("the Bot row menu", () => {
 
     flush(() => fireEvent.contextMenu(shared, { button: 2 }));
     expect(menuItems(view).map((item) => item.textContent?.trim())).toEqual([
-      "Bot settings",
+      "View Bot settings",
       "Mute notifications",
     ]);
     expect(menuItems(view)[0]?.getAttribute("aria-label")).toBe("Bot settings for Aria");

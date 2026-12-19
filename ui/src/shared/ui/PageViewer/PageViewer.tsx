@@ -593,7 +593,18 @@ export default function PageViewer(props: PageViewerProps) {
                       <span class="page-viewer__dot" aria-hidden="true">
                         ·
                       </span>
-                      <span>{accessLabel()}</span>
+                      <span>{t("page.meta.scope", { access: accessLabel() })}</span>
+                      {/* The Space only reports the public link to the Page's
+                          owner, so another reader must not read a missing
+                          value as "public link off". */}
+                      <Show when={owner()}>
+                        <span class="page-viewer__dot" aria-hidden="true">
+                          ·
+                        </span>
+                        <span>
+                          {t(publicLink() ? "page.meta.publicOn" : "page.meta.publicOff")}
+                        </span>
+                      </Show>
                     </Show>
                   </>
                 )}
@@ -709,6 +720,11 @@ export default function PageViewer(props: PageViewerProps) {
             }}
           >
             <div class="page-share__body">
+              <Show when={publicLink() !== null}>
+                <p class="page-share__public-note" role="note">
+                  {t("page.share.publicNote")}
+                </p>
+              </Show>
               <div class="page-share__choices">
                 <Show when={boardOfPage() !== null || shareKind() === "board"}>
                   <Radio

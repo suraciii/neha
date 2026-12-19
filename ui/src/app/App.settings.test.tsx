@@ -74,7 +74,7 @@ describe("the Settings dialog", () => {
     expect(panelText(view, "Approvals")).toContain("Approval mode");
   });
 
-  it("saves the Space review Model from Settings → Approvals", async () => {
+  it("saves the Space review Model from the Models section linked by Approvals", async () => {
     const base = space.models[0];
     if (!base) throw new Error("no default Model");
     space.approvalMode = "auto";
@@ -86,17 +86,69 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    flush(() => fireEvent.click(button(view, "Open model settings")));
+    await waitFor(() => expect(panelText(view, "Models")).toContain("Approval model"));
+    const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
+      name: "Review model",
+    }) as HTMLSelectElement;
+    await waitFor(() => expect(select.options).toHaveLength(3));
+    await waitFor(() => expect(document.activeElement).toBe(select));
+
+    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
+    await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
+    flush(() => fireEvent.click(settingsSection(view, "Approvals", "approvals")));
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
+    );
+    expect(space.reviewModelConfigured).toBe("m2");
+  });
+
+  it("restores the saved approval Model when saving the new one is refused", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    space.approvalMode = "auto";
+    space.models = [
+      base,
+      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    flush(() => fireEvent.click(button(view, "Open model settings")));
+    await waitFor(() => expect(panelText(view, "Models")).toContain("Approval model"));
     const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
       name: "Review model",
     }) as HTMLSelectElement;
     await waitFor(() => expect(select.options).toHaveLength(3));
 
+    space.refuse.space_review_model_set = new Error("denied");
     flush(() => fireEvent.change(select, { target: { value: "m2" } }));
-    await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
+      expect(panelText(view, "Models")).toContain("The review model was not saved."),
     );
-    expect(space.reviewModelConfigured).toBe("m2");
+    await waitFor(() => expect(select.value).toBe(""));
+    expect(space.reviewModelSets).toEqual([]);
+    expect(space.reviewModelConfigured).toBeNull();
+  });
+
+  it("shows the Space approval Model even when the only Provider is personal", async () => {
+    const base = space.models[0];
+    const provider = space.providers[0];
+    if (!base || !provider) throw new Error("no default Model and Provider");
+    space.approvalMode = "auto";
+    space.providers = [{ ...provider, scope: "personal" }];
+    space.models = [{ ...base, scope: "personal" }];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    flush(() => fireEvent.click(button(view, "Open model settings")));
+    await waitFor(() => expect(panelText(view, "Models")).toContain("Approval model"));
+    const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
+      name: "Review model",
+    }) as HTMLSelectElement;
+    await waitFor(() => expect(document.activeElement).toBe(select));
   });
 
   it("keeps Approvals working for an older Space that omits the review Model fields", async () => {
@@ -265,6 +317,8 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    flush(() => fireEvent.click(button(view, "Open model settings")));
+    await waitFor(() => expect(panelText(view, "Models")).toContain("Approval model"));
     const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
       name: "Review model",
     }) as HTMLSelectElement;
@@ -286,9 +340,7 @@ describe("the Settings dialog", () => {
 
     releaseSave();
     await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
-    await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("Current: Mini · Space model"),
-    );
+    await waitFor(() => expect((select as HTMLSelectElement).value).toBe("m2"));
   });
 
   it("follows another client's switch to Auto review while Approvals is open", async () => {
@@ -517,22 +569,22 @@ describe("the Settings dialog", () => {
         title: "Personal",
         sections: [
           "Preferences",
-          "Approvals",
-          "Usage",
           "Notifications",
           "Channels",
-          "Vault",
           "Personal Computers",
+          "Vault",
+          "Approvals",
+          "Usage",
         ],
       },
       {
         title: "Space",
         sections: [
           "General",
-          "Models",
-          "Usage & Limits",
-          "Space Computers",
           "Members & invitations",
+          "Models",
+          "Space Computers",
+          "Usage & Limits",
         ],
       },
     ]);
@@ -594,7 +646,7 @@ describe("the Settings dialog", () => {
       Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
       ),
-    ).toEqual(["General", "Models", "Members"]);
+    ).toEqual(["General", "Members", "Models"]);
     expect(view.baseElement.querySelector('[data-section="space-usage"]')).toBeNull();
     expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
     expect(view.baseElement.querySelector('[data-section="invitations"]')).toBeNull();

@@ -126,6 +126,7 @@ export default function BoardView(props: BoardViewProps) {
   const [threadSnapshot, setThreadSnapshot] = createSignal<TaskView | null>(null);
   const [taskFormOpen, setTaskFormOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsTab, setSettingsTab] = createSignal<"settings" | "share">("settings");
   const [requestNotice, setRequestNotice] = createSignal<string | null>(null);
   const [infoOpen, setInfoOpen] = createSignal(false);
   // The Task narrowing lives above the lanes so opening a Thread and coming
@@ -647,24 +648,51 @@ export default function BoardView(props: BoardViewProps) {
     return items;
   }
 
+  function openBoardSettings(tab: "settings" | "share"): void {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }
+
   function overflowItems(): ActionMenuItem[] {
-    const items: ActionMenuItem[] = [
-      {
+    const items: ActionMenuItem[] = [];
+    if (!manage()) {
+      items.push({
         label: t("boards.info"),
         icon: "info",
         onSelect: () => setInfoOpen(true),
-      },
-      {
-        label: muted() ? t("boards.unmute") : t("boards.mute"),
-        icon: "bell",
-        disabled: props.notificationBusy(muteScope()),
-        onSelect: () => void toggleMute(),
-      },
-    ];
+      });
+    }
+    items.push({
+      label: muted() ? t("boards.unmute") : t("boards.mute"),
+      icon: "bell",
+      disabled: props.notificationBusy(muteScope()),
+      onSelect: () => void toggleMute(),
+    });
     if (manage()) {
+      if (!props.soloLocal) {
+        items.push({
+          label: t("boards.share"),
+          icon: "users",
+          onSelect: () => openBoardSettings("share"),
+        });
+      }
       items.push({
-        label: props.soloLocal ? t("boards.settings.title") : t("boards.share"),
-        onSelect: () => setSettingsOpen(true),
+        label: t("boards.settings.title"),
+        icon: "gear",
+        onSelect: () => openBoardSettings("settings"),
+      });
+    }
+    items.push(...lifecycleItems());
+    return items;
+  }
+
+  function headerMenuItems(): ActionMenuItem[] {
+    const items: ActionMenuItem[] = [];
+    if (manage() && !props.soloLocal) {
+      items.push({
+        label: t("boards.settings.title"),
+        icon: "gear",
+        onSelect: () => openBoardSettings("settings"),
       });
     }
     items.push(...lifecycleItems());
@@ -787,11 +815,13 @@ export default function BoardView(props: BoardViewProps) {
                       }
                     >
                       <div class="board-view__actions">
-                        <IconButton
-                          icon="info"
-                          label={t("boards.info")}
-                          onClick={() => setInfoOpen(true)}
-                        />
+                        <Show when={!manage()}>
+                          <IconButton
+                            icon="info"
+                            label={t("boards.info")}
+                            onClick={() => setInfoOpen(true)}
+                          />
+                        </Show>
                         <IconButton
                           icon="bell"
                           label={muted() ? t("boards.unmute") : t("boards.mute")}
@@ -800,14 +830,19 @@ export default function BoardView(props: BoardViewProps) {
                           onClick={() => void toggleMute()}
                         />
                         <Show when={manage()}>
-                          <Button variant="quiet" onClick={() => setSettingsOpen(true)}>
+                          <Button
+                            variant="quiet"
+                            onClick={() =>
+                              openBoardSettings(props.soloLocal ? "settings" : "share")
+                            }
+                          >
                             {props.soloLocal ? t("boards.settings.title") : t("boards.share")}
                           </Button>
                         </Show>
-                        <Show when={lifecycleItems().length > 0}>
+                        <Show when={headerMenuItems().length > 0}>
                           <ActionMenu
                             label={t("boards.more", { name: current().name })}
-                            items={lifecycleItems()}
+                            items={headerMenuItems()}
                             disabled={actionBusy()}
                             onTrigger={(trigger) => {
                               moreTrigger = trigger;
@@ -1188,6 +1223,7 @@ export default function BoardView(props: BoardViewProps) {
                 bots={props.bots}
                 computers={props.computers}
                 commands={props.commands}
+                initialTab={settingsTab()}
                 onRefresh={async () => {
                   await loadBoard();
                 }}

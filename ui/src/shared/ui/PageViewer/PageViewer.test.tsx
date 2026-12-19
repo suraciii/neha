@@ -954,6 +954,28 @@ describe("the Page's public link", () => {
     await waitFor(() => expect(element(local.view.container, ".page-viewer__frame")).toBeTruthy());
     expect((await openExport(local.view)).querySelector(".page-link")).toBeNull();
   });
+
+  it("names the Space range and the public link separately on the Page and in Share", async () => {
+    const h = setup(linked, () => linked, { publicPagesEnabled: true });
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    const meta = element(h.view.container, ".page-viewer__meta").textContent ?? "";
+    expect(meta).toContain("In this Space: Only you");
+    expect(meta).toContain("Public link on");
+
+    await openShare(h.view);
+    expect(document.querySelector(".page-share__public-note")?.textContent).toContain(
+      "stays active",
+    );
+  });
+
+  it("does not report a missing public link status to a Page reader", async () => {
+    const shared = page({ owner: "u2", access: { kind: "space" } });
+    const h = setup(shared, () => shared, { publicPagesEnabled: true });
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+    const meta = element(h.view.container, ".page-viewer__meta").textContent ?? "";
+    expect(meta).toContain("In this Space");
+    expect(meta).not.toContain("Public link");
+  });
 });
 
 describe("the presentation and the docked pane", () => {

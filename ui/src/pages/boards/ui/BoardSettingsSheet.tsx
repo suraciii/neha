@@ -14,6 +14,7 @@ import { t } from "@/shared/i18n";
 import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { canManageBoard, taskTags } from "@/shared/lib/domain";
+import { dateTimeLabel } from "@/shared/lib/format";
 import { freshRequestId } from "@/shared/lib/uuid";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
@@ -22,6 +23,7 @@ import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import TabBar from "@/shared/ui/TabBar";
 import { boardCommandError } from "../model/errors";
 
 interface BoardSettingsSheetProps {
@@ -34,27 +36,37 @@ interface BoardSettingsSheetProps {
   bots: Bot[];
   computers: Computer[];
   commands: Commands;
+  /** Entry names the panel the reader came for; both share one sheet. */
+  initialTab?: "settings" | "share";
   // Re-reads the Board after a write so the sheet shows the record's answer.
   onRefresh: () => Promise<void>;
   onClose: () => void;
 }
 
+type BoardSettingsTab = "settings" | "share";
+
 const ROLES: GroupRole[] = ["read", "post", "manage"];
 
-// One Board's management sheet: its name, labels, claimant Bots, and Grants.
-// Every Grant write is immediate; the name and labels save together. An
-// archived Board keeps these writes: the Space only withholds Messages,
-// Canvas, and Task changes, so a manager can still revoke a leaked Grant
-// without restoring the Board's scheduling.
+function sameSet(left: readonly string[], right: readonly string[]): boolean {
+  return [...left].sort().join("\u0000") === [...right].sort().join("\u0000");
+}
+
+// One Board's management sheet: Profile and Claimants save together on the
+// settings tab, while Grants on the share tab are immediate. A manager reaches
+// either tab without walking through the other form first.
 export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   // Seed editable fields once when the sheet opens so member grant refreshes do
-  // not overwrite unsaved edits to the Board's name, description, or labels.
+  // not overwrite unsaved edits to the Board's name, description, labels, or
+  // claimants. Only an explicit save or discard replaces that draft.
   const initial = untrack(() => props.board());
+  const initialTab = untrack<BoardSettingsTab>(() =>
+    props.soloLocal ? "settings" : (props.initialTab ?? "settings"),
+  );
   const [name, setName] = createSignal(initial.name);
   const [description, setDescription] = createSignal(initial.description ?? "");
   const [claimants, setClaimants] = createSignal<string[]>([...initial.claimants]);
-  const [pendingClaimant, setPendingClaimant] = createSignal<string | null>(null);
   const [tags, setTags] = createSignal(initial.tags.join(", "));
+  const [tab, setTab] = createSignal<BoardSettingsTab>(initialTab);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [addUser, setAddUser] = createSignal("");
@@ -62,10 +74,17 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   // One Grant row asks for confirmation at a time; Cancel or a successful
   // revoke closes it.
   const [revokeArmed, setRevokeArmed] = createSignal<string | null>(null);
+  // These Bots were granted Post by an earlier save attempt whose Board update
+  // failed. Keep them visible until the save is retried or the grant revoked.
+  const [partialGrants, setPartialGrants] = createSignal<string[]>([]);
+  const [partialArmed, setPartialArmed] = createSignal(false);
+  const [closeArmed, setCloseArmed] = createSignal(false);
   // The invite link is fetched and copied in one gesture; its URL never enters
-  // the sheet's text.
+  // the sheet's text. A failed clipboard write keeps this URL so the retry does
+  // not create a second invitation.
   const [inviting, setInviting] = createSignal(false);
   const [inviteError, setInviteError] = createSignal<string | null>(null);
+  let pendingInviteUrl: string | null = null;
   const inviteCopy = createCopyFeedback();
   // Outside-Space invitations are created by a Space Owner or Admin, and only
   // for a Board that caller also manages. A Member's container Grant alone is
@@ -77,6 +96,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     canManageBoard(props.board(), props.account);
 
   const owner = () => props.board().owner;
+  const archived = () => props.board().archived;
   const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
   // The sheet names Bots without their Computers, so same-named Bots are told
   // apart by ID tail.
@@ -85,11 +105,16 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     const known = props.bots.find((bot) => bot.id === id);
     return known ? botLabel(known) : id;
   };
+  const memberIds = () =>
+    props
+      .board()
+      .members.filter((known) => known.member.kind === "bot")
+      .map((known) => known.member.id);
+  const botMembers = () => props.board().members.filter((known) => known.member.kind === "bot");
   const userMembers = () =>
     props
       .board()
       .members.filter((known) => known.member.kind === "user" && known.member.id !== owner());
-  const botMembers = () => props.board().members.filter((known) => known.member.kind === "bot");
   const grantableUsers = () =>
     props.users.filter(
       (known) =>
@@ -129,37 +154,28 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         (known) => known.member.kind === "user" && known.member.id !== props.account.id,
       );
 
-  async function toggleClaimant(id: string): Promise<void> {
-    if (claimants().includes(id)) {
-      setClaimants(claimants().filter((known) => known !== id));
-      return;
-    }
-    // A claimant only schedules when it also holds a Board Post Grant. Checking
-    // a Bot that is not yet a member grants it Post first, so the choice takes
-    // effect instead of naming a Bot the scheduler never sees.
-    const member = botMembers().some(
-      (known) => known.member.kind === "bot" && known.member.id === id,
+  const dirty = () => {
+    const current = props.board();
+    return (
+      name().trim() !== current.name ||
+      description().trim() !== (current.description ?? "") ||
+      !sameSet(taskTags(tags()), current.tags) ||
+      !sameSet(claimants(), current.claimants)
     );
-    if (!member) {
-      setPendingClaimant(id);
-      try {
-        const granted = await apply(() =>
-          props.commands.command("board_grant_set", {
-            board: props.board().board,
-            principal: { kind: "bot", id },
-            role: "post",
-          }),
-        );
-        if (!granted) return;
-      } finally {
-        setPendingClaimant(null);
-      }
+  };
+  const pendingGrantIds = () => claimants().filter((id) => !memberIds().includes(id));
+  const changedPermissions = () => pendingGrantIds().filter((id) => !partialGrants().includes(id));
+
+  async function refreshQuietly(): Promise<void> {
+    try {
+      await props.onRefresh();
+    } catch {
+      // The write already has a clear error; a stale list can be retried next.
     }
-    setClaimants([...claimants(), id]);
   }
 
-  // Runs one management write and re-reads the Board on success. The sheet
-  // treats every refusal the same way: it stays open with the reason.
+  // Runs one immediate Grant write and re-reads the Board on success. The
+  // sheet treats every refusal the same way: it stays open with the reason.
   async function apply(write: () => Promise<unknown>): Promise<boolean> {
     if (busy()) return false;
     setBusy(true);
@@ -176,53 +192,76 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     }
   }
 
-  async function copyInvite(): Promise<void> {
-    const board = props.board();
-    if (inviting() || !canShareOutside()) return;
-    setInviting(true);
-    setInviteError(null);
-    try {
-      const label = Array.from(board.name.trim()).slice(0, 64).join("");
-      const answer = await api.createSpaceInvitation(label, freshRequestId(), 1, undefined, {
-        kind: "board",
-        id: board.board,
-      });
-      const url = typeof answer?.url === "string" ? answer.url.trim() : "";
-      if (url === "") {
-        setInviteError(t("settings.invite.createFailed"));
-        return;
-      }
-      const outcome = await inviteCopy.copy(url);
-      if (outcome === "failed") setInviteError(t("settings.invite.copyFailed"));
-    } catch {
-      setInviteError(t("settings.invite.createFailed"));
-    } finally {
-      setInviting(false);
-    }
+  function toggleClaimant(id: string): void {
+    if (archived() || partialGrants().includes(id)) return;
+    setClaimants((known) =>
+      known.includes(id) ? known.filter((candidate) => candidate !== id) : [...known, id],
+    );
   }
 
-  async function save(event: SubmitEvent) {
+  async function save(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (name().trim() === "") return;
-    const trimmedDescription = description().trim();
-    const heldDescription = props.board().description ?? "";
-    const saved = await apply(() =>
-      props.commands.command("board_update", {
-        board: props.board().board,
-        name: name().trim(),
+    if (busy() || archived() || name().trim() === "") return;
+    setBusy(true);
+    setError(null);
+    setCloseArmed(false);
+    const board = props.board().board;
+    const grants = changedPermissions();
+    const grantedNow: string[] = [];
+    let wrote = false;
+    try {
+      for (const id of grants) {
+        await props.commands.command("board_grant_set", {
+          board,
+          principal: { kind: "bot", id },
+          role: "post",
+        });
+        grantedNow.push(id);
+      }
+      const trimmedDescription = description().trim();
+      const heldDescription = props.board().description ?? "";
+      const trimmedName = name().trim();
+      const normalizedTags = taskTags(tags());
+      await props.commands.command("board_update", {
+        board,
+        name: trimmedName,
         ...(trimmedDescription === heldDescription
           ? {}
           : trimmedDescription === ""
             ? { clear_description: true }
             : { description: trimmedDescription }),
         claimants: claimants(),
-        tags: taskTags(tags()),
-      }),
-    );
-    if (saved) {
-      setName(name().trim());
+        tags: normalizedTags,
+      });
+      setName(trimmedName);
       setDescription(trimmedDescription);
-      setTags(taskTags(tags()).join(", "));
+      setTags(normalizedTags.join(", "));
+      setPartialGrants((known) => known.filter((id) => !claimants().includes(id)));
+      setPartialArmed(false);
+      wrote = true;
+    } catch (reason) {
+      const stillPending = [...new Set([...partialGrants(), ...grantedNow])].filter((id) =>
+        claimants().includes(id),
+      );
+      setPartialGrants(stillPending);
+      setError(
+        stillPending.length > 0
+          ? `${t("boards.settings.partialTitle")} ${boardCommandError(reason)}`
+          : boardCommandError(reason),
+      );
+    } finally {
+      setBusy(false);
+    }
+    // Re-read after releasing the busy state so a read failure is never
+    // mistaken for a failed write or mistaken for a granted permission.
+    if (wrote) {
+      try {
+        await props.onRefresh();
+      } catch {
+        setError(t("settings.read.error"));
+      }
+    } else {
+      await refreshQuietly();
     }
   }
 
@@ -247,15 +286,79 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     setRevokeArmed(null);
     if (principal.kind === "bot") {
       setClaimants((known) => known.filter((id) => id !== principal.id));
+      setPartialGrants((known) => known.filter((id) => id !== principal.id));
     }
   }
 
-  function revokeKey(principal: GroupPrincipal): string {
-    return principal.kind === "everyone" ? "everyone" : `${principal.kind}:${principal.id}`;
+  async function revokeNewGrants(): Promise<void> {
+    if (busy()) return;
+    setBusy(true);
+    setError(null);
+    const remaining: string[] = [];
+    try {
+      for (const id of partialGrants()) {
+        try {
+          await props.commands.command("board_grant_revoke", {
+            board: props.board().board,
+            principal: { kind: "bot", id },
+          });
+          setClaimants((known) => known.filter((candidate) => candidate !== id));
+        } catch (reason) {
+          remaining.push(id);
+          setError(boardCommandError(reason));
+        }
+      }
+      setPartialGrants(remaining);
+      setPartialArmed(false);
+      await refreshQuietly();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyInvite(): Promise<void> {
+    if (inviting() || !canShareOutside()) return;
+    setInviting(true);
+    setInviteError(null);
+    try {
+      if (pendingInviteUrl === null) {
+        const board = props.board();
+        const label = Array.from(board.name.trim()).slice(0, 64).join("");
+        const answer = await api.createSpaceInvitation(label, freshRequestId(), 1, undefined, {
+          kind: "board",
+          id: board.board,
+        });
+        const url = typeof answer?.url === "string" ? answer.url.trim() : "";
+        if (url === "") {
+          setInviteError(t("settings.invite.createFailed"));
+          return;
+        }
+        pendingInviteUrl = url;
+      }
+      const outcome = await inviteCopy.copy(pendingInviteUrl);
+      if (outcome === "failed") {
+        setInviteError(t("settings.invite.copyFailed"));
+        return;
+      }
+      pendingInviteUrl = null;
+    } catch {
+      setInviteError(t("settings.invite.createFailed"));
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  function requestClose(): void {
+    if (busy()) return;
+    if (dirty() || partialGrants().length > 0) {
+      setCloseArmed(true);
+      return;
+    }
+    props.onClose();
   }
 
   function revokeConfirm(name: string, principal: GroupPrincipal) {
-    const key = revokeKey(principal);
+    const key = principal.kind === "everyone" ? "everyone" : `${principal.kind}:${principal.id}`;
     return (
       <InlineConfirm
         armed={revokeArmed() === key}
@@ -275,7 +378,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
   function addMember(kind: "user" | "bot") {
     const id = kind === "user" ? addUser() : addBot();
-    if (id === "") return;
+    if (id === "" || archived()) return;
     void apply(() =>
       props.commands.command("board_grant_set", {
         board: props.board().board,
@@ -291,111 +394,21 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
   function everyoneRole(value: string) {
     if (value === "none") {
-      revoke({ kind: "everyone" });
+      void revoke({ kind: "everyone" });
       return;
     }
+    if (archived()) return;
     if (value === "read" || value === "post") grant({ kind: "everyone" }, value);
   }
 
-  return (
-    <DialogShell
-      title={t("boards.settings.title")}
-      closeLabel={t("common.close")}
-      size="md"
-      class="board-settings"
-      busy={busy()}
-      onClose={props.onClose}
-      footer={{ cancel: { label: t("common.close"), onClick: props.onClose, disabled: busy() } }}
-    >
-      <Show when={props.board().archived}>
-        <Banner tone="info" class="board-settings__note">
-          {t("boards.archivedManage")}
-        </Banner>
-      </Show>
-
-      <form class="board-settings__form" onSubmit={(event) => void save(event)}>
-        <Field label={t("boards.name")}>
-          <Input
-            name="settings_name"
-            value={name()}
-            disabled={busy()}
-            onInput={(event) => setName(event.currentTarget.value)}
-          />
-        </Field>
-        <Field label={t("boards.description")}>
-          <Input
-            name="settings_description"
-            maxlength={280}
-            value={description()}
-            disabled={busy()}
-            placeholder={t("boards.descriptionPlaceholder")}
-            onInput={(event) => setDescription(event.currentTarget.value)}
-          />
-        </Field>
-        <fieldset class="board-settings__choices">
-          <legend class="field__label">{t("boards.claimants")}</legend>
-          <span class="field__hint">{t("boards.claimantsHint")}</span>
-          <For each={props.bots}>
-            {(bot) => (
-              <Checkbox
-                class="board-settings__choice"
-                checked={claimants().includes(bot.id) || pendingClaimant() === bot.id}
-                disabled={busy()}
-                onChange={() => void toggleClaimant(bot.id)}
-              >
-                <span>{botLabel(bot)}</span>
-              </Checkbox>
-            )}
-          </For>
-        </fieldset>
-        <Field label={t("boards.tags")}>
-          <Input
-            name="settings_tags"
-            value={tags()}
-            disabled={busy()}
-            placeholder={t("boards.tagsPlaceholder")}
-            onInput={(event) => setTags(event.currentTarget.value)}
-          />
-        </Field>
-        <div class="board-settings__actions">
-          <Button variant="primary" type="submit" disabled={busy() || name().trim() === ""}>
-            {busy() ? t("boards.saving") : t("boards.save")}
-          </Button>
-        </div>
-      </form>
-
-      <Show when={canShareOutside()}>
-        <div class="board-settings__invite">
-          <Button
-            variant="quiet"
-            icon={inviteCopy.state() === "copied" ? "check" : "copy"}
-            loading={inviting()}
-            disabled={busy() || inviting()}
-            onClick={() => void copyInvite()}
-          >
-            {inviteCopy.state() === "copied"
-              ? t("settings.people.copied")
-              : t("settings.invite.copy")}
-          </Button>
-          <Show when={inviteError()}>
-            {(message) => (
-              <p class="board-settings__invite-note" role="status">
-                {message()}
-              </p>
-            )}
-          </Show>
-          <span class="sr-only" role="status" aria-live="polite">
-            {inviteCopy.state() === "copied" ? t("settings.people.copied") : ""}
-          </span>
-        </div>
-      </Show>
-
+  function grantsSection() {
+    return (
       <section
         class="board-settings__grants"
         aria-label={props.soloLocal ? t("group.members.bots") : t("boards.grants")}
       >
         <h3 class="board-settings__title">
-          {props.soloLocal ? t("group.members.bots") : t("boards.grants")}
+          {props.soloLocal ? t("boards.settings.bots") : t("boards.grants")}
         </h3>
 
         <Show when={!props.soloLocal}>
@@ -411,12 +424,16 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
               class="board-settings__role"
               ariaLabel={t("boards.grants.roleFor", { name: t("boards.grants.everyone") })}
               value={props.board().everyone ?? "none"}
-              disabled={busy()}
+              disabled={busy() || (archived() && (props.board().everyone ?? "none") === "none")}
               onChange={(event) => everyoneRole(event.currentTarget.value)}
             >
               <option value="none">{t("boards.grants.noneRole")}</option>
-              <option value="read">{t("group.role.read")}</option>
-              <option value="post">{t("group.role.post")}</option>
+              <option value="read" disabled={archived()}>
+                {t("group.role.read")}
+              </option>
+              <option value="post" disabled={archived()}>
+                {t("group.role.post")}
+              </option>
             </Select>
             <span class="field__hint board-settings__hint">{t("boards.grants.everyoneHint")}</span>
           </div>
@@ -429,8 +446,9 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                   class="board-settings__role"
                   ariaLabel={t("boards.grants.roleFor", { name: userName(member.member.id) })}
                   value={member.role ?? "read"}
-                  disabled={busy()}
+                  disabled={busy() || archived()}
                   onChange={(event) => {
+                    if (archived()) return;
                     const role = event.currentTarget.value;
                     if (role === "read" || role === "post" || role === "manage") {
                       grant({ kind: "user", id: member.member.id }, role);
@@ -476,7 +494,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
               <Select
                 id="board-add-user"
                 value={addUser()}
-                disabled={busy()}
+                disabled={busy() || archived()}
                 onChange={(event) => setAddUser(event.currentTarget.value)}
               >
                 <option value="">{t("boards.grants.chooseUser")}</option>
@@ -488,7 +506,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             <Button
               variant="quiet"
               ariaLabel={t("boards.grants.addUser")}
-              disabled={busy() || addUser() === ""}
+              disabled={busy() || archived() || addUser() === ""}
               onClick={() => addMember("user")}
             >
               {t("boards.grants.add")}
@@ -501,7 +519,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             <Select
               id="board-add-bot"
               value={addBot()}
-              disabled={busy()}
+              disabled={busy() || archived()}
               onChange={(event) => setAddBot(event.currentTarget.value)}
             >
               <option value="">{t("boards.grants.chooseBot")}</option>
@@ -513,19 +531,317 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           <Button
             variant="quiet"
             ariaLabel={t("boards.grants.addBot")}
-            disabled={busy() || addBot() === ""}
+            disabled={busy() || archived() || addBot() === ""}
             onClick={() => addMember("bot")}
           >
             {t("boards.grants.add")}
           </Button>
         </div>
       </section>
+    );
+  }
 
-      <Show when={error()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
-      <Show when={!props.soloLocal && localBotInvolved() && boardShared()}>
-        <p class="field__hint" data-local-bot-note>
-          {t("collaboration.localBotNote")}
-        </p>
+  return (
+    <DialogShell
+      title={t("boards.settings.title")}
+      closeLabel={t("common.close")}
+      size="md"
+      class="board-settings"
+      busy={busy()}
+      onClose={requestClose}
+      onEscape={() => {
+        if (closeArmed()) {
+          setCloseArmed(false);
+          return false;
+        }
+        if (dirty() || partialGrants().length > 0) {
+          setCloseArmed(true);
+          return false;
+        }
+        return true;
+      }}
+      footer={{
+        cancel: { label: t("common.close"), onClick: requestClose, disabled: busy() },
+      }}
+    >
+      <Show when={archived()}>
+        <Banner tone="info" class="board-settings__note">
+          {t("boards.archivedManage")}
+        </Banner>
+      </Show>
+
+      <Show when={closeArmed()}>
+        <Banner
+          tone="warning"
+          class="board-settings__leave"
+          action={
+            <div class="board-settings__leave-actions">
+              <Button variant="quiet" size="sm" onClick={() => setCloseArmed(false)}>
+                {t("boards.settings.keepEditing")}
+              </Button>
+              <Button variant="danger" size="sm" onClick={props.onClose}>
+                {t("boards.settings.discard")}
+              </Button>
+            </div>
+          }
+        >
+          <strong>{t("boards.settings.closeDirtyTitle")}</strong>
+          <small class="field__hint">
+            {partialGrants().length > 0
+              ? t("boards.settings.closePartialHint")
+              : t("boards.settings.closeDirtyHint")}
+          </small>
+        </Banner>
+      </Show>
+
+      <Show when={!props.soloLocal}>
+        <TabBar class="board-settings__tabs" label={t("boards.settings.title")}>
+          <button
+            type="button"
+            role="tab"
+            class="tab-pill"
+            aria-selected={tab() === "settings" ? "true" : "false"}
+            tabindex={tab() === "settings" ? 0 : -1}
+            onClick={() => {
+              setTab("settings");
+              setCloseArmed(false);
+            }}
+          >
+            {t("boards.settings.tabSettings")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="tab-pill"
+            aria-selected={tab() === "share" ? "true" : "false"}
+            tabindex={tab() === "share" ? 0 : -1}
+            onClick={() => {
+              setTab("share");
+              setCloseArmed(false);
+            }}
+          >
+            {t("boards.settings.tabShare")}
+          </button>
+        </TabBar>
+      </Show>
+
+      <Show when={tab() === "settings"}>
+        <form class="board-settings__form" onSubmit={(event) => void save(event)}>
+          <p class="field__hint board-settings__meta">
+            <Show when={!props.soloLocal}>
+              {t("boards.owner")}: {userName(owner())} ·{" "}
+            </Show>
+            {t("boards.created", { when: dateTimeLabel(props.board().created) })}
+          </p>
+          <Field label={t("boards.name")}>
+            <Input
+              name="settings_name"
+              value={name()}
+              disabled={busy() || archived()}
+              onInput={(event) => setName(event.currentTarget.value)}
+            />
+          </Field>
+          <Field label={t("boards.description")}>
+            <Input
+              name="settings_description"
+              maxlength={280}
+              value={description()}
+              disabled={busy() || archived()}
+              placeholder={t("boards.descriptionPlaceholder")}
+              onInput={(event) => setDescription(event.currentTarget.value)}
+            />
+          </Field>
+          <fieldset class="board-settings__choices">
+            <legend class="field__label">{t("boards.claimants")}</legend>
+            <span class="field__hint">{t("boards.claimantsHint")}</span>
+            <For each={props.bots}>
+              {(bot) => {
+                const pending = () => partialGrants().includes(bot.id);
+                const member = () => memberIds().includes(bot.id);
+                return (
+                  <Checkbox
+                    class="board-settings__choice"
+                    checked={claimants().includes(bot.id) || pending()}
+                    disabled={busy() || archived() || pending()}
+                    onChange={() => toggleClaimant(bot.id)}
+                  >
+                    <span>
+                      {botLabel(bot)}
+                      <Show when={member() && !pending()}>
+                        <span class="field__hint"> {t("boards.claimantsGrantedHint")}</span>
+                      </Show>
+                      <Show when={!member() && !pending() && claimants().includes(bot.id)}>
+                        <span class="field__hint">
+                          {" "}
+                          {t("boards.claimantsGrantHint", { name: botLabel(bot) })}
+                        </span>
+                      </Show>
+                    </span>
+                  </Checkbox>
+                );
+              }}
+            </For>
+            <Show when={archived()}>
+              <span class="field__hint">{t("boards.archivedManage")}</span>
+            </Show>
+          </fieldset>
+          <Field label={t("boards.tags")}>
+            <Input
+              name="settings_tags"
+              value={tags()}
+              disabled={busy() || archived()}
+              placeholder={t("boards.tagsPlaceholder")}
+              onInput={(event) => setTags(event.currentTarget.value)}
+            />
+          </Field>
+
+          <Show
+            when={partialGrants().length > 0}
+            fallback={
+              <Show
+                when={changedPermissions().length > 0}
+                fallback={
+                  <div class="board-settings__actions">
+                    <span class="field__hint">
+                      {dirty() ? t("boards.settings.unsaved") : t("boards.settings.saved")}
+                    </span>
+                    <Button
+                      variant="primary"
+                      type="submit"
+                      disabled={busy() || archived() || !dirty() || name().trim() === ""}
+                    >
+                      {busy() ? t("boards.saving") : t("boards.save")}
+                    </Button>
+                  </div>
+                }
+              >
+                <div class="board-settings__grant-warning" role="note">
+                  <strong>
+                    {t("boards.claimantsGrantHint", {
+                      name: changedPermissions().map(botName).join("、"),
+                    })}
+                  </strong>
+                </div>
+                <div class="board-settings__actions">
+                  <span class="field__hint">
+                    {dirty() ? t("boards.settings.unsaved") : t("boards.settings.saved")}
+                  </span>
+                  <Button
+                    variant="primary"
+                    type="submit"
+                    disabled={busy() || archived() || !dirty() || name().trim() === ""}
+                  >
+                    {busy() ? t("boards.saving") : t("boards.settings.saveGrant")}
+                  </Button>
+                </div>
+              </Show>
+            }
+          >
+            <Banner tone="warning" class="board-settings__partial">
+              <strong>{t("boards.settings.partialTitle")}</strong>
+              <small class="field__hint">{t("boards.settings.partialHint")}</small>
+            </Banner>
+            <Show when={changedPermissions().length > 0}>
+              <div class="board-settings__grant-warning" role="note">
+                <strong>
+                  {t("boards.claimantsGrantHint", {
+                    name: changedPermissions().map(botName).join("、"),
+                  })}
+                </strong>
+              </div>
+            </Show>
+            <div class="board-settings__actions">
+              <span class="field__hint">{t("boards.settings.partialHint")}</span>
+              <Button
+                variant={changedPermissions().length > 0 ? "primary" : "quiet"}
+                type="button"
+                disabled={busy() || archived() || name().trim() === ""}
+                onClick={() => {
+                  const form = document.querySelector<HTMLFormElement>(".board-settings__form");
+                  form?.requestSubmit();
+                }}
+              >
+                {busy()
+                  ? t("boards.saving")
+                  : changedPermissions().length > 0
+                    ? t("boards.settings.saveGrant")
+                    : t("boards.settings.retrySave")}
+              </Button>
+            </div>
+            <Show
+              when={partialArmed()}
+              fallback={
+                <Button
+                  variant="quiet"
+                  type="button"
+                  disabled={busy()}
+                  onClick={() => setPartialArmed(true)}
+                >
+                  {t("boards.settings.revokeGranted")}
+                </Button>
+              }
+            >
+              <fieldset class="confirm board-settings__partial-confirm">
+                <legend class="sr-only">{t("boards.settings.revokeGrantedConfirm")}</legend>
+                <strong aria-hidden="true">{t("boards.settings.revokeGrantedConfirm")}</strong>
+                <small class="field__hint">{t("boards.settings.revokeGrantedHint")}</small>
+                <div class="actions">
+                  <Button variant="quiet" size="sm" onClick={() => setPartialArmed(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button variant="danger" size="sm" onClick={() => void revokeNewGrants()}>
+                    {t("boards.settings.revokeGranted")}
+                  </Button>
+                </div>
+              </fieldset>
+            </Show>
+          </Show>
+
+          <Show when={props.soloLocal}>{grantsSection()}</Show>
+        </form>
+      </Show>
+
+      <Show when={tab() === "share" && !props.soloLocal}>
+        <Show when={canShareOutside()}>
+          <div class="board-settings__invite">
+            <p class="field__hint board-settings__invite-note">{t("settings.invite.boardNote")}</p>
+            <Button
+              variant="quiet"
+              icon={inviteCopy.state() === "copied" ? "check" : "copy"}
+              loading={inviting()}
+              disabled={busy() || inviting()}
+              onClick={() => void copyInvite()}
+            >
+              {inviteCopy.state() === "copied"
+                ? t("settings.people.copied")
+                : t("settings.invite.copy")}
+            </Button>
+            <Show when={inviteError()}>
+              {(message) => (
+                <p class="board-settings__invite-note" role="status">
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <span class="sr-only" role="status" aria-live="polite">
+              {inviteCopy.state() === "copied" ? t("settings.people.copied") : ""}
+            </span>
+          </div>
+        </Show>
+        {grantsSection()}
+        <Show when={localBotInvolved() && boardShared()}>
+          <p class="field__hint" data-local-bot-note>
+            {t("collaboration.localBotNote")}
+          </p>
+        </Show>
+      </Show>
+
+      <Show when={error()}>
+        {(said) => (
+          <Banner tone="error" class="board-settings__error">
+            {said()}
+          </Banner>
+        )}
       </Show>
     </DialogShell>
   );

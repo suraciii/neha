@@ -749,15 +749,15 @@ describe("App roster", () => {
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
 
-    // A Hosted Space's account menu links to the Console pages and names the
-    // Space's own settings "Space settings"; the Account has left Settings.
+    // A Hosted Space's account menu links to the Console pages and opens the
+    // shared Settings dialog as "Settings"; the Account has left Settings.
     flush(() => fireEvent.click(element(view, ".roster__account")));
     const items = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item"));
     expect(items.map((item) => item.textContent)).toEqual([
       "Account & security",
       "Your Spaces",
       "Administration",
-      "Space settings",
+      "Settings",
       "Sign out",
     ]);
     const hrefOf = (label: string) => {
