@@ -871,7 +871,11 @@ pub(crate) fn recovery_input<'a>(
     run: &crate::state::RunView,
     mcp: &'a McpCatalog,
 ) -> RecoveryInput<'a> {
-    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, state), state);
+    let replay = neha_record::state::ReplayState::from_snapshot(
+        state.clone(),
+        neha_record::state::ColdSnapshot::default(),
+    );
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, state), &replay);
     recovery_input_from_snapshot(snapshot, state, run, mcp, &HashMap::new())
 }
 
@@ -892,8 +896,7 @@ pub(crate) fn prepare_resume_replay_for_test(
     ),
     neha_bot::error::BotError,
 > {
-    let snapshot =
-        HistorySnapshot::from_state(HistoryRequest::for_run(run, state.hot()), state.hot());
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, state.hot()), state);
     let input = recovery_input_from_snapshot(snapshot, state.hot(), run, mcp, &HashMap::new());
     plan_resume(state, run, input, pictures)
 }
@@ -906,12 +909,12 @@ pub(crate) fn prepare_recovery_for_test(
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
     let state = state.read().map_err(|_| "the state is locked".to_owned())?;
-    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
-    let input = recovery_input_from_snapshot(snapshot, &state, run, mcp, &HashMap::new());
     let replay = neha_record::state::ReplayState::from_snapshot(
         (*state).clone(),
         neha_record::state::ColdSnapshot::default(),
     );
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &replay);
+    let input = recovery_input_from_snapshot(snapshot, &state, run, mcp, &HashMap::new());
     plan_recovery(&replay, run, input, pictures)
 }
 
@@ -923,8 +926,7 @@ pub(crate) fn prepare_recovery_replay_for_test(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
-    let snapshot =
-        HistorySnapshot::from_state(HistoryRequest::for_run(run, state.hot()), state.hot());
+    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, state.hot()), state);
     let input = recovery_input_from_snapshot(snapshot, state.hot(), run, mcp, &HashMap::new());
     plan_recovery(state, run, input, pictures)
 }
@@ -984,10 +986,11 @@ mod tests {
         // The quiet check owns no client command to settle.
         run.settles_command = false;
         run.status = crate::state::RunStatus::Waiting;
+        let chat_id = chat.id;
         {
             let mut state = space.state.write().unwrap();
             state.bots.insert(bot.id, bot);
-            state.chats.insert(chat.id, chat);
+            state.chats.insert(chat_id, chat);
             state.runs.insert(run.id, run.clone());
         }
 
@@ -1020,7 +1023,14 @@ mod tests {
             stored.error
         );
         assert!(
-            space.state.read().unwrap().messages.is_empty(),
+            space
+                .plane
+                .store
+                .reader()
+                .messages_after(chat_id, None, neha::seq::Seq::ZERO, None)
+                .await
+                .unwrap()
+                .is_empty(),
             "a quiet check never posts its failure to the Chat"
         );
     }

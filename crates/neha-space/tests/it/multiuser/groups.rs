@@ -1102,10 +1102,6 @@ async fn a_steered_handoff_state_survives_a_space_restart() {
     {
         let state = restarted.test_fields().state.read().unwrap();
         assert!(
-            state.messages.is_empty(),
-            "the restart hydrates cold History"
-        );
-        assert!(
             state.run_addressed_by_steer(run_handoff_then_steer),
             "the addressed steer is hydrated"
         );
@@ -1179,16 +1175,41 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
         group_message(fixture.group, "other thread"),
     )
     .await;
-    let before = {
-        let state = fixture.running.test_fields().state.read().unwrap();
-        (state.messages.len(), state.runs.len())
-    };
+    let before_events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events
+        .len();
+    let before_runs = fixture
+        .running
+        .test_fields()
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .len();
     let refused = bot_handoff(&fixture, &scout_token, helper, "three").await;
     assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
     {
         let state = fixture.running.test_fields().state.read().unwrap();
-        assert_eq!((state.messages.len(), state.runs.len()), before);
+        assert_eq!(state.runs.len(), before_runs);
     }
+    assert_eq!(
+        fixture
+            .running
+            .test_fields()
+            .store
+            .events_from(neha::seq::Seq::ZERO, 100_000)
+            .await
+            .unwrap()
+            .events
+            .len(),
+        before_events
+    );
 
     // A human Message in this Thread resets the budget.
     group_send(

@@ -272,29 +272,32 @@ pub fn message_model_text(message: &MessageView, file: Option<&FileView>) -> Str
 }
 
 impl HistorySnapshot {
-    /// Builds the same bundle from Hot state for synchronous unit-test fixtures.
+    /// Builds the same bundle from a complete replay projection for synchronous
+    /// unit-test fixtures.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn from_state(request: HistoryRequest, state: &State) -> Self {
+    pub fn from_state(request: HistoryRequest, state: &crate::state::ReplayState) -> Self {
         Self::from_state_with_compactions(request, state, Vec::new())
     }
 
-    /// Builds the same bundle from Hot state and cold Compact boundaries for
-    /// synchronous unit-test fixtures.
+    /// Builds the same bundle from a replay projection and cold Compact
+    /// boundaries for synchronous unit-test fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_state_with_compactions(
         request: HistoryRequest,
-        state: &State,
+        state: &crate::state::ReplayState,
         compactions: Vec<CompactionView>,
     ) -> Self {
+        let hot = state.hot();
+        let cold = state.cold();
         let message_matches = |message: &MessageView| {
             message.chat == request.chat
                 && (!request.group || message.thread_id == request.thread)
                 && (message.seq > request.after && message.seq <= request.cutoff
                     || request.message_ids.contains(&message.id))
         };
-        let mut messages: Vec<_> = state
-            .messages
-            .iter()
+        let mut messages: Vec<_> = cold
+            .message_values()
+            .into_iter()
             .filter(|message| message_matches(message))
             .cloned()
             .collect();
@@ -302,7 +305,7 @@ impl HistorySnapshot {
         let files = messages
             .iter()
             .flat_map(MessageView::file_ids)
-            .filter_map(|file| state.files.get_keyed(&(file, request.chat)))
+            .filter_map(|file| cold.file_value(request.chat, file))
             .map(|file| ((file.id, file.chat), file.clone()))
             .collect();
         let compactions = compactions
@@ -315,15 +318,15 @@ impl HistorySnapshot {
             })
             .collect();
         let mut runs = HashMap::new();
-        if let Some(run) = state.runs.get(&request.run) {
+        if let Some(run) = hot.runs.get(&request.run) {
             runs.insert(run.id, run.clone());
         }
         for id in &request.run_ids {
-            if let Some(run) = state.runs.get(id) {
+            if let Some(run) = hot.runs.get(id) {
                 runs.insert(run.id, run.clone());
             }
         }
-        for run in state.runs.values() {
+        for run in hot.runs.values() {
             let prior = request.subagent.is_some()
                 && run.subagent == request.subagent
                 && run.chat == request.chat
@@ -335,7 +338,7 @@ impl HistorySnapshot {
                 && run.chat == request.chat
                 && run.bot == request.bot
                 && run.acting == request.acting
-                && state.run_thread_id(run) == request.thread;
+                && hot.run_thread_id(run) == request.thread;
             if prior || catalog {
                 runs.insert(run.id, run.clone());
             }

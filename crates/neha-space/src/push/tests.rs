@@ -6,9 +6,16 @@ use super::*;
 use crate::home::Home;
 use crate::secrets::Secrets;
 use crate::state::{
-    BoardView, BotView, ChatView, GroupMemberView, GroupView, MessageView, RunView, TaskView,
-    UserView,
+    BoardView, BotView, ChatView, ColdAccess as _, ColdStore, GroupMemberView, GroupView,
+    MessageLog, MessageView, ReadSet, ReplayState, RunView, TaskView, UserView,
 };
+
+/// Replaces the replay Messages with one complete snapshot.
+fn set_messages(state: &mut ReplayState, messages: impl IntoIterator<Item = MessageView>) {
+    let mut snapshot = state.cold_snapshot();
+    snapshot.messages = MessageLog::from_complete(messages);
+    *state.cold_mut() = ColdStore::from_snapshot(snapshot, ReadSet::all());
+}
 
 const P256DH: &str =
     "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
@@ -55,7 +62,7 @@ async fn push() -> (tempfile::TempDir, Arc<Push>) {
 }
 
 /// A state with one Bot, Chat, and acting User.
-fn state() -> (State, Id, Id, Id, Id) {
+fn state() -> (ReplayState, Id, Id, Id, Id) {
     let user = Id::new();
     let bot = Id::new();
     let chat = Id::new();
@@ -63,7 +70,7 @@ fn state() -> (State, Id, Id, Id, Id) {
     let message = Id::new();
     let reply = Id::new();
     let computer = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state.bots.insert(
         bot,
         BotView {
@@ -112,7 +119,7 @@ fn state() -> (State, Id, Id, Id, Id) {
         (message, Author::User(user), "hello"),
         (reply, Author::Bot(bot), "done"),
     ] {
-        state.messages.push(crate::state::MessageView {
+        state.cold_mut().push_message(crate::state::MessageView {
             id,
             chat,
             author,
@@ -1427,13 +1434,14 @@ async fn a_group_question_notices_its_acting_member() {
     state.chats.clear();
     let source_id = state.runs[&run].message;
     let mut source = state
-        .messages
-        .iter()
+        .cold()
+        .message_values()
+        .into_iter()
         .find(|message| message.id == source_id)
         .unwrap()
         .clone();
     source.thread_id = Some(chat);
-    state.messages = crate::state::HistoryCollection::from_complete([source]);
+    set_messages(&mut state, [source]);
     state.runs.get_mut(&run).unwrap().reply = None;
     state.groups.insert(
         chat,
@@ -1638,7 +1646,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     let (mut state, owner, bot, group, run) = state();
     let other = Id::new();
     state.chats.clear();
-    state.messages = crate::state::HistoryCollection::default();
+    *state.cold_mut() = ColdStore::complete();
     state.runs.get_mut(&run).unwrap().reply = None;
     state.groups.insert(
         group,
@@ -1681,7 +1689,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     );
     let source = Id::new();
     state.runs.get_mut(&run).unwrap().message = source;
-    state.messages.push(crate::state::MessageView {
+    state.cold_mut().push_message(crate::state::MessageView {
         id: source,
         chat: group,
         author: Author::User(owner),
@@ -1730,26 +1738,28 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     assert!(notices[0].url.contains(&format!("chat={group}")));
     let source_id = state.runs[&run].message;
     let mut source = state
-        .messages
-        .iter()
+        .cold()
+        .message_values()
+        .into_iter()
         .find(|message| message.id == source_id)
         .unwrap()
         .clone();
     source.mentions.clear();
-    state.messages.push(source.clone());
+    state.cold_mut().push_message(source.clone());
     assert!(push.notices(&finished, &state).is_empty());
     let bot_reply = Id::new();
     let mut replied = source.clone();
     replied.id = bot_reply;
     replied.author = Author::Bot(bot);
-    state.messages.push(replied);
+    state.cold_mut().push_message(replied);
     source.reply_to = Some(bot_reply);
-    state.messages.push(source);
+    state.cold_mut().push_message(source);
     assert_eq!(push.notices(&finished, &state)[0].account, owner);
 
     let mut mentioned_message = state
-        .messages
-        .iter()
+        .cold()
+        .message_values()
+        .into_iter()
         .find(|message| message.id == source_id)
         .unwrap()
         .clone();
@@ -1757,7 +1767,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     mentioned_message.thread_id = Some(mentioned_message.id);
     mentioned_message.mentions = vec![other];
     let mentioned_id = mentioned_message.id;
-    state.messages.push(mentioned_message);
+    state.cold_mut().push_message(mentioned_message);
     let mut mentioned = event(
         EventKind::MessageAdded,
         owner,
@@ -1950,8 +1960,9 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
     let reply = state.runs[&run].reply.unwrap();
     state.chats.clear();
     let messages: Vec<_> = state
-        .messages
-        .iter()
+        .cold()
+        .message_values()
+        .into_iter()
         .cloned()
         .map(|mut message| {
             message.chat = group;
@@ -1959,7 +1970,7 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
             message
         })
         .collect();
-    state.messages = crate::state::HistoryCollection::from_complete(messages);
+    set_messages(&mut state, messages);
     state.runs.get_mut(&run).unwrap().chat = group;
     state.groups.insert(
         group,
@@ -1988,13 +1999,14 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
     );
     let source_id = state.runs[&run].message;
     let mut source = state
-        .messages
-        .iter()
+        .cold()
+        .message_values()
+        .into_iter()
         .find(|message| message.id == source_id)
         .unwrap()
         .clone();
     source.mentions.push(bot);
-    state.messages.push(source);
+    state.cold_mut().push_message(source);
     let mut finished = event(
         EventKind::RunFinished,
         owner,
@@ -2380,10 +2392,10 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
 }
 
 /// A standalone Board, its Task Root, and a Run that claimed the Task.
-fn board_state() -> (State, Id, Id, Id, Id, Id) {
+fn board_state() -> (ReplayState, Id, Id, Id, Id, Id) {
     let (mut state, owner, bot, _chat, run) = state();
     state.chats.clear();
-    state.messages = crate::state::HistoryCollection::default();
+    *state.cold_mut() = ColdStore::complete();
     let board = Id::new();
     let root = Id::new();
     state.boards.insert(
@@ -2411,8 +2423,8 @@ fn board_state() -> (State, Id, Id, Id, Id, Id) {
         },
     );
     state
-        .messages
-        .push(board_message(root, board, Author::User(owner), Vec::new()));
+        .cold_mut()
+        .push_message(board_message(root, board, Author::User(owner), Vec::new()));
     let run_view = state.runs.get_mut(&run).unwrap();
     run_view.chat = board;
     run_view.message = root;
@@ -2441,10 +2453,10 @@ fn board_state() -> (State, Id, Id, Id, Id, Id) {
 }
 
 /// A legacy Group Task whose Root addresses the Bot that claims it.
-fn group_task_state() -> (State, Id, Id, Id, Id, Id, Id) {
+fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
     let (mut state, owner, bot, _chat, run) = state();
     state.chats.clear();
-    state.messages = crate::state::HistoryCollection::default();
+    *state.cold_mut() = ColdStore::complete();
     let group = Id::new();
     let root = Id::new();
     state.groups.insert(
@@ -2481,8 +2493,8 @@ fn group_task_state() -> (State, Id, Id, Id, Id, Id, Id) {
         },
     );
     state
-        .messages
-        .push(board_message(root, group, Author::User(owner), vec![bot]));
+        .cold_mut()
+        .push_message(board_message(root, group, Author::User(owner), vec![bot]));
     let run_view = state.runs.get_mut(&run).unwrap();
     run_view.chat = group;
     run_view.message = root;
@@ -2829,7 +2841,7 @@ async fn a_board_address_reaches_its_grantees_and_everyone_but_not_outsiders() {
         });
     let (_directory, push) = push().await;
     let addressed_id = Id::new();
-    state.messages.push(board_message(
+    state.cold_mut().push_message(board_message(
         addressed_id,
         board,
         Author::User(owner),
@@ -2913,8 +2925,8 @@ fn a_process_wake_answers_in_a_board_thread_without_addressing_the_bot() {
     let (mut state, owner, bot, board, run, _root) = board_state();
     let reply = Id::new();
     state
-        .messages
-        .push(board_message(reply, board, Author::Bot(bot), Vec::new()));
+        .cold_mut()
+        .push_message(board_message(reply, board, Author::Bot(bot), Vec::new()));
     {
         let view = state.runs.get_mut(&run).unwrap();
         view.origin = neha::record::RunOrigin::ProcessEvent;

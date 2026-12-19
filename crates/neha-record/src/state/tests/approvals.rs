@@ -4,13 +4,7 @@ use super::*;
 
 /// A ReplayState over the Hot fixture, with a complete cold projection.
 fn replay_bot_state(seq: i64) -> (ReplayState, Id, Id, Id) {
-    let (state, owner, bot, chat) = bot_state(seq);
-    (
-        ReplayState::from_snapshot(state, ColdSnapshot::default()),
-        owner,
-        bot,
-        chat,
-    )
+    bot_state(seq)
 }
 
 #[test]

@@ -3,7 +3,7 @@
 
 use super::super::*;
 use super::test_support::*;
-use crate::state::{RunStatus, TaskView};
+use crate::state::{ReplayState, RunStatus, TaskView};
 
 /// One Group Thread that holds a Board Task and the Bot that works it.
 struct ClaimSpace {
@@ -261,7 +261,7 @@ impl ClaimSpace {
             .unwrap()
             .expect("the projection holds the Task");
         let hot = sql.clone();
-        let mut replayed = State::default();
+        let mut replayed = ReplayState::default();
         for event in self
             .space
             .plane
@@ -516,7 +516,7 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
         Id::new(),
         Id::new(),
     );
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let mut seq = 0i64;
     let user = Author::User(owner);
     let bot_author = Author::Bot(bot);

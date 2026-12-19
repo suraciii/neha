@@ -1666,9 +1666,17 @@ mod standing_work {
         ops.maybe_auto_pause(work.work).await.unwrap();
         assert!(ops.view(work.work).unwrap().paused);
         assert_eq!(ops.view(work.work).unwrap().failures, 5);
-        assert_eq!(state.read().unwrap().messages.len(), 1);
+        let auto_pause_messages = |store_events: &[neha::record::Event]| {
+            store_events
+                .iter()
+                .filter(|event| event.kind == EventKind::MessageAdded)
+                .count()
+        };
+        let events = store.events_from(Seq::ZERO, 1_000).await.unwrap().events;
+        assert_eq!(auto_pause_messages(&events), 1);
         ops.maybe_auto_pause(work.work).await.unwrap();
-        assert_eq!(state.read().unwrap().messages.len(), 1);
+        let events = store.events_from(Seq::ZERO, 1_000).await.unwrap().events;
+        assert_eq!(auto_pause_messages(&events), 1);
 
         ops.update(
             user,
@@ -1724,8 +1732,8 @@ mod standing_work {
                 .unwrap();
         }
         ops.maybe_auto_pause(work.work).await.unwrap();
-        assert_eq!(state.read().unwrap().messages.len(), 2);
         let events = store.events_from(Seq::ZERO, 1_000).await.unwrap().events;
+        assert_eq!(auto_pause_messages(&events), 2);
         assert_eq!(
             events
                 .iter()

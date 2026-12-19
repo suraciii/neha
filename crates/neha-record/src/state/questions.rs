@@ -8,13 +8,15 @@ use super::waits::{self, WaitTransition};
 use super::*;
 
 /// Records a Bot's Question and parks its Run until the acting User answers.
-pub(super) fn apply_requested<S>(
+pub(super) fn apply_requested<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: QuestionRequested,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let run = required(
         state.run(&data.run),
@@ -37,7 +39,7 @@ where
     let input = serde_json::to_value(&data.input)
         .map_err(|error| format!("a Question's input cannot be encoded: {error}"))?;
     let message = required(
-        state.message(data.message, data.chat),
+        cold.message(data.message, data.chat),
         "a Question must name its Bot Message",
     )?;
     if message.chat != data.chat
@@ -83,13 +85,15 @@ where
 }
 
 /// Records the acting User's answer and resumes the Run.
-pub(super) fn apply_decided<S>(
+pub(super) fn apply_decided<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: QuestionDecided,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let question = required(
         state.question(&data.question),
@@ -131,7 +135,7 @@ where
     let mut answer_app_context = None;
     if let Some(answer_id) = data.message {
         let answer = required(
-            state.message(answer_id, question.chat),
+            cold.message(answer_id, question.chat),
             "a Question's answer Message must exist",
         )?;
         if answer.chat != question.chat
@@ -238,15 +242,6 @@ impl State {
                         .is_some_and(|run| run.steps.iter().any(|step| step.index == question.step))
             })
             .max_by_key(|question| question.seq)
-    }
-
-    /// Returns the exact answer recorded for one Question call.
-    #[must_use]
-    pub fn question_answer(&self, run: Id, step: u32, call: &str) -> Option<String> {
-        self.question_answer_with(run, step, call, |answer, chat| {
-            self.message(answer, chat)
-                .map(|message| self.model_text(message))
-        })
     }
 
     /// Returns the exact answer recorded for one Question call, resolving an

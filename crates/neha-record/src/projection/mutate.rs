@@ -53,7 +53,6 @@ pub trait ProjectionBase {
     fn state(&self) -> &State;
     fn run(&self, id: &Id) -> Option<&RunView>;
     fn screenshot_generation(&self, id: &Id) -> Option<&u64>;
-    fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>>;
     fn is_threaded_container(&self, group: &Id) -> bool;
     fn chat(&self, id: &Id) -> Option<&ChatView>;
     fn group(&self, id: &Id) -> Option<&GroupView>;
@@ -72,10 +71,6 @@ impl ProjectionBase for State {
 
     fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
         self.screenshot_generations.get(id)
-    }
-
-    fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>> {
-        self.group_threads.get(group)
     }
 
     fn is_threaded_container(&self, group: &Id) -> bool {
@@ -110,8 +105,8 @@ impl ProjectionPlanner {
     ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
         let mut output = MutationSet::default();
         let mut event_rows = EventRows::from_events(events)?;
-        collect_messages(delta, &mut output)?;
-        collect_files(delta, &mut output)?;
+        collect_messages(cold_delta, &mut output)?;
+        collect_files(cold_delta, &mut output)?;
         collect_pages(delta, events, &mut output)?;
         collect_runs(base, delta, &mut event_rows, scopes, &mut output)?;
         for scope in scopes {
@@ -157,9 +152,13 @@ impl ProjectionPlanner {
         }
         let is_deleted_standalone_board = |board: &Id| {
             base.is_threaded_container(board)
-                || delta.group_threads.groups.iter().any(|(group, change)| {
-                    group == board && matches!(change, GroupChange::Delete { .. })
-                })
+                || cold_delta
+                    .group_threads
+                    .groups
+                    .iter()
+                    .any(|(group, change)| {
+                        group == board && matches!(change, GroupChange::Delete { .. })
+                    })
         };
         for board in &event_rows.deleted_boards {
             if is_deleted_standalone_board(board) {
@@ -181,9 +180,9 @@ impl ProjectionPlanner {
         collect_approvals_and_questions(base, delta, cold_delta, &mut output)?;
         collect_compactions(cold_base, cold_delta, &mut event_rows, &mut output)?;
         collect_tasks(delta, &mut output)?;
-        collect_threads(base, delta, &mut output)?;
+        collect_threads(cold_base, cold_delta, &mut output)?;
         collect_standing_firings(cold_delta, &mut event_rows, &mut output)?;
-        collect_group_bot_activity(base, delta, &event_rows, &mut output)?;
+        collect_group_bot_activity(base, delta, cold_delta, &event_rows, &mut output)?;
         collect_memories(cold_delta, &mut output)?;
         collect_vault_requests(cold_delta, &mut output)?;
         collect_vault_uses(cold_delta, &mut output)?;
@@ -421,14 +420,14 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
 }
 
 fn collect_messages(
-    delta: &StateDelta,
+    cold_delta: &ColdDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     // `messages.message_id` is a single-column primary key. The history
     // keeps every `(id, seq)` entry, while this log keeps the last actual
     // write or deletion for the ID, so the single row follows the latest
     // cursor whether the writes share a batch or not.
-    for (id, change) in &delta.messages.projection {
+    for (id, change) in &cold_delta.messages.projection {
         match &change.value {
             Some(message) => {
                 debug_assert_eq!(message.id, *id);
@@ -473,13 +472,13 @@ fn file_scope_row(file: &FileView) -> Result<FileScopeRow, ProjectionMaterialize
 }
 
 fn collect_files(
-    delta: &StateDelta,
+    cold_delta: &ColdDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     // `files.file_id` is the existing single-column primary key. Hot
     // history keeps `(file_id, chat)` keys; this independent log preserves the
     // last actual write or deletion even when the net Hot change is empty.
-    for (id, change) in &delta.files.projection {
+    for (id, change) in &cold_delta.files.projection {
         match &change.value {
             Some(file) => output.upsert(&file_row(file)?, true)?,
             None => output.delete(ProjectionMutation::FileDelete(*id)),
@@ -489,7 +488,7 @@ fn collect_files(
     // row, so the per-Conversation rows come from the batch's final compound
     // changes: an upsert or recreation writes this Chat's after-image, and a
     // tombstone removes only this Chat's row.
-    for ((file_id, chat_id), change) in &delta.files.changes {
+    for ((file_id, chat_id), change) in &cold_delta.files.changes {
         match change {
             HistoryChange::Upsert(file) | HistoryChange::Recreate(file) => {
                 debug_assert_eq!(file.id, *file_id);
@@ -1059,11 +1058,11 @@ fn thread_row(thread: &ThreadView) -> Result<ThreadRow, ProjectionMaterializeErr
 }
 
 fn collect_threads(
-    base: &dyn ProjectionBase,
-    delta: &StateDelta,
+    cold_base: &ColdSnapshot,
+    cold_delta: &ColdDelta,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
-    for (group, change) in &delta.group_threads.groups {
+    for (group, change) in &cold_delta.group_threads.groups {
         match change {
             GroupChange::Replace { removed, .. } => {
                 for thread in removed {
@@ -1072,7 +1071,7 @@ fn collect_threads(
             }
             GroupChange::Delete { .. } => {
                 output.delete(ProjectionMutation::GroupThreadsDelete { group_id: *group });
-                if let Some(threads) = base.group_threads(group) {
+                if let Some(threads) = cold_base.group_threads.get(group) {
                     for thread in threads.keys() {
                         output.delete(ProjectionMutation::ThreadDelete(*thread));
                     }
@@ -1080,7 +1079,7 @@ fn collect_threads(
             }
         }
     }
-    for ((_group, thread), change) in &delta.group_threads.threads {
+    for ((_group, thread), change) in &cold_delta.group_threads.threads {
         match change {
             Change::Upsert(touch) => {
                 output.insert(ProjectionMutation::RefreshThreadRunStatus {
@@ -1095,14 +1094,18 @@ fn collect_threads(
     // Threads first created and then removed with their Group in this batch do
     // not appear in the nested-map delta. Their retained Messages still name
     // the final thread IDs, so delete those explicitly as well.
-    for change in delta.messages.changes.values() {
+    for change in cold_delta.messages.changes.values() {
         let (HistoryChange::Upsert(message) | HistoryChange::Recreate(message)) = change else {
             continue;
         };
         if let Some(thread) = message.thread_id
-            && delta.group_threads.groups.iter().any(|(group, change)| {
-                *group == message.chat && matches!(change, GroupChange::Delete { .. })
-            })
+            && cold_delta
+                .group_threads
+                .groups
+                .iter()
+                .any(|(group, change)| {
+                    *group == message.chat && matches!(change, GroupChange::Delete { .. })
+                })
         {
             output.delete(ProjectionMutation::ThreadDelete(thread));
         }
@@ -1160,6 +1163,7 @@ fn collect_standing_firings(
 fn collect_group_bot_activity(
     base: &dyn ProjectionBase,
     delta: &StateDelta,
+    cold_delta: &ColdDelta,
     event_rows: &EventRows,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
@@ -1179,7 +1183,7 @@ fn collect_group_bot_activity(
     // Every MessageAdded contributes to its Group's Bot activity, including a
     // repeated ID at a later cursor: the direct replay applies each event and
     // the row keeps the latest cursor either way.
-    for change in delta.messages.changes.values() {
+    for change in cold_delta.messages.changes.values() {
         let (HistoryChange::Upsert(message) | HistoryChange::Recreate(message)) = change else {
             continue;
         };

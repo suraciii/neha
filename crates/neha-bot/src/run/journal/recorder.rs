@@ -311,28 +311,14 @@ impl RunRecorder<'_> {
                     && *seq == view.seq
                 {
                     text.push_str(&neha_record::state::app_context_prompt(entries));
-                } else if let Some(hot) = state.message(view.id, view.chat)
-                    && hot.seq == view.seq
-                {
-                    text.push_str(&neha_record::state::app_context_prompt(&hot.app_context));
                 }
                 text
-            } else if let Some(hot) = state.message(message, run_chat) {
-                state.model_text(hot)
             } else {
                 continue;
             };
             let files = match projected.messages.get(&message) {
                 Some(view) => projected.file_views(view).into_iter().cloned().collect(),
-                None => state
-                    .message(message, run_chat)
-                    .map(|view| {
-                        view.file_ids()
-                            .into_iter()
-                            .filter_map(|file| state.files.get_keyed(&(file, run_chat)).cloned())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                None => continue,
             };
             steers.push((
                 neha_loop::Steer {
@@ -1931,16 +1917,11 @@ impl Recorder for RunRecorder<'_> {
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             let answer =
-                state.question_answer_with(self.log.run, step, &call.call, |answer_id, chat| {
+                state.question_answer_with(self.log.run, step, &call.call, |answer_id, _chat| {
                     answer_message
                         .messages
                         .get(&answer_id)
                         .map(|message| answer_message.model_text(message))
-                        .or_else(|| {
-                            state
-                                .message(answer_id, chat)
-                                .map(|message| state.model_text(message))
-                        })
                 });
             return Ok(match answer {
                 Some(answer) => QuestionAnswer::Answered(answer),

@@ -98,13 +98,15 @@ fn unlock<S: StateAccess>(state: &mut S) {
 }
 
 /// Applies one `neha.task.created` event.
-pub(super) fn apply_created<S>(
+pub(super) fn apply_created<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: TaskCreated,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     if !state.is_threaded_container(data.group) {
         return Err("a Task belongs to a known Group".to_owned());
@@ -113,7 +115,7 @@ where
         return Err("a Task is created once".to_owned());
     }
     let message = required(
-        state.message(data.root_message, data.group),
+        cold.message(data.root_message, data.group),
         "a Task belongs to a root Message of its Group",
     )?;
     let thread = message.thread_id.unwrap_or(message.id);
@@ -285,13 +287,15 @@ where
 }
 
 /// Applies one `neha.board.created` event.
-pub(super) fn apply_board_created<S>(
+pub(super) fn apply_board_created<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: BoardCreated,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: super::ColdAccess,
 {
     if state.board(&data.board).is_some() {
         return Err("a Board is created once".to_owned());
@@ -307,7 +311,7 @@ where
             role: GroupRole::Manage,
             subscription: None,
         });
-        state.create_group_threads(data.board);
+        cold.create_group_threads(data.board);
     }
     state.insert_board(
         data.board,
@@ -590,13 +594,9 @@ where
             return Err("a deleted Board has no active Runs".to_owned());
         }
         let chats = HashSet::from([data.board]);
-        state
-            .remove_messages_in_chats(&chats, event.seq)
-            .map_err(|error| error.to_string())?;
-        state
-            .remove_files_in_chats(&chats, event.seq)
-            .map_err(|error| error.to_string())?;
-        state.remove_group_threads(data.board);
+        cold.remove_messages_in_chats(&chats, event.seq);
+        cold.remove_files_in_chats(&chats, event.seq);
+        cold.remove_group_threads(data.board);
         state.remove_chat_runs(&data.board);
         state.retain_tasks(|_, task| task.group != data.board);
         cold.retain_approvals(|_, approval| approval.chat != data.board);
@@ -724,13 +724,14 @@ fn settle_historical_run_finished<S: StateAccess>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::ReplayState;
     use crate::state::tests::{a_bot, a_user, event};
     use neha::record::{EventKind, RunStatus};
     use serde_json::json;
 
     #[test]
     fn board_canvas_saves_advance_revision_and_fold_legacy_named_docs() {
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let (owner, board) = (Id::new(), Id::new());
         a_user(&mut state, owner, 1);
         let author = Author::User(owner);
@@ -814,7 +815,7 @@ mod tests {
 
     #[test]
     fn board_canvas_bot_saves_require_the_bot_grant_and_a_writing_acting_user() {
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let (owner, writer, board) = (Id::new(), Id::new(), Id::new());
         a_user(&mut state, owner, 1);
         a_user(&mut state, writer, 2);
@@ -884,7 +885,7 @@ mod tests {
 
     #[test]
     fn a_post_writer_saves_the_board_canvas() {
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let (owner, writer, reader, board) = (Id::new(), Id::new(), Id::new(), Id::new());
         for (id, seq) in [(owner, 1), (writer, 2), (reader, 3)] {
             a_user(&mut state, id, seq);
@@ -939,7 +940,7 @@ mod tests {
 
     #[test]
     fn board_grants_reject_invalid_principals_and_owner_changes() {
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let (owner, stranger, board) = (Id::new(), Id::new(), Id::new());
         a_user(&mut state, owner, 1);
         a_user(&mut state, stranger, 2);
@@ -1042,17 +1043,17 @@ mod tests {
         // means the claim continued, and any other value means the reactor
         // already settled it (or will, in this batch).
         let run = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         claimed_task(&mut state, run);
-        apply_run_finished(&mut state, run, RunStatus::Succeeded, Some(true));
+        apply_run_finished(state.hot_mut(), run, RunStatus::Succeeded, Some(true));
         let task = state.tasks.values().next().expect("the Task");
         assert_eq!(task.state, TaskState::Claimed);
         assert_eq!(task.active_run, Some(run));
 
         let run = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         claimed_task(&mut state, run);
-        apply_run_finished(&mut state, run, RunStatus::Succeeded, Some(false));
+        apply_run_finished(state.hot_mut(), run, RunStatus::Succeeded, Some(false));
         let task = state.tasks.values().next().expect("the Task");
         assert_eq!(
             task.state,
@@ -1062,9 +1063,9 @@ mod tests {
 
         // A record written before the field existed still settles here.
         let run = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         claimed_task(&mut state, run);
-        apply_run_finished(&mut state, run, RunStatus::Succeeded, None);
+        apply_run_finished(state.hot_mut(), run, RunStatus::Succeeded, None);
         let task = state.tasks.values().next().expect("the Task");
         assert_eq!(task.state, TaskState::Completed);
         assert_eq!(task.active_run, None);
@@ -1072,7 +1073,7 @@ mod tests {
 
     #[test]
     fn a_leaving_board_owner_leaves_the_board_manageable() {
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let space_owner = Id::new();
         let leaving = Id::new();
         let heir = Id::new();
@@ -1228,7 +1229,7 @@ mod tests {
 
     #[test]
     fn a_leaving_plain_board_member_loses_its_grant_without_changing_the_owner() {
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let space_owner = Id::new();
         let owner = Id::new();
         let leaving = Id::new();

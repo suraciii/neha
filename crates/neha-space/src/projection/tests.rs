@@ -135,34 +135,6 @@ async fn thread_status(pool: &sqlx::SqlitePool, thread: Id) -> String {
         .unwrap()
 }
 
-fn state_message(id: Id, chat: Id) -> MessageView {
-    MessageView {
-        id,
-        chat,
-        author: Author::User(chat),
-        acting: None,
-        text: "history".to_owned(),
-        file: None,
-        files: Vec::new(),
-        card: None,
-        at: Timestamp::UNIX_EPOCH,
-        seq: Seq::ZERO,
-        run: None,
-        runs: Vec::new(),
-        mentions: Vec::new(),
-        all_bots: false,
-        thread_id: None,
-        reply_to: None,
-        handoff: None,
-        compacted: Some(false),
-        compacted_summary: None,
-        run_summary: None,
-
-        automation: None,
-        app_context: Vec::new(),
-    }
-}
-
 fn state_page(id: Id, chat: Id) -> PageRecord {
     PageRecord {
         view: PageView {
@@ -2930,14 +2902,6 @@ impl ProjectionBase for CountingBase<'_> {
         self.state.screenshot_generations.get(id)
     }
 
-    fn group_threads(
-        &self,
-        group: &Id,
-    ) -> Option<&std::collections::HashMap<Id, crate::state::ThreadView>> {
-        self.reads.set(self.reads.get() + 1);
-        self.state.group_threads.get(group)
-    }
-
     fn is_threaded_container(&self, group: &Id) -> bool {
         self.reads.set(self.reads.get() + 1);
         crate::state::StateAccess::is_threaded_container(self.state, *group)
@@ -2968,11 +2932,6 @@ impl ProjectionBase for CountingBase<'_> {
 fn projection_planner_uses_constant_point_reads_with_large_base_history() {
     let chat = Id::new();
     let mut base = State::default();
-    base.messages = crate::state::HistoryCollection::from_complete((0..30_000_i64).map(|index| {
-        let mut message = state_message(Id::new(), chat);
-        message.seq = Seq::from_i64(index).unwrap();
-        message
-    }));
     base.pages = (0..5_000)
         .map(|_| {
             let page = Id::new();
@@ -5652,8 +5611,6 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
                 .unwrap()
                 .contains_key(&file)
         );
-        let shared = projected.shared_state();
-        assert!(shared.read().unwrap().files.is_empty());
     }
 }
 
@@ -5957,8 +5914,6 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
                 .unwrap()
                 .contains_key(&file)
         );
-        let shared = projected.shared_state();
-        assert!(shared.read().unwrap().files.is_empty());
     }
 }
 

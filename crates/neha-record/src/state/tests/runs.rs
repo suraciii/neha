@@ -9,7 +9,7 @@ fn a_queued_run_waits_its_turn() {
     let (computer, chat) = (Id::new(), Id::new());
     let (first, second) = (Id::new(), Id::new());
     let command = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -85,7 +85,7 @@ fn a_run_context_records_configuration_only_while_the_run_is_queued() {
     let computer = Id::new();
     let chat = Id::new();
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -200,7 +200,7 @@ fn an_old_record_without_a_queued_event_still_replays() {
     let bot_id = Id::new();
     let (computer, chat) = (Id::new(), Id::new());
     let (run, command, message) = (Id::new(), Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot_id, chat, computer);
     state
         .apply(&event(
@@ -252,7 +252,8 @@ fn an_old_record_without_a_queued_event_still_replays() {
 
 #[test]
 fn a_finished_run_releases_replay_only_state_but_keeps_history() {
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (state, owner, bot, chat) = bot_state(1);
+    let mut state = state;
     let computer = state.bots[&bot].computer;
     let (run, active) = (Id::new(), Id::new());
     let (command, message) = (Id::new(), Id::new());
@@ -510,13 +511,14 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
     assert_eq!(state.chats[&chat].plan, None);
     assert!(
         state
+            .cold_snapshot()
             .messages
             .iter()
             .any(|message| message.id == reply && message.run == Some(run)),
         "the final Bot Message remains readable"
     );
 
-    let mut replayed = State::default();
+    let mut replayed = ReplayState::default();
     bot_chat(&mut replayed, owner, bot, chat, computer);
     for event in &record {
         replayed.apply(event).unwrap();
@@ -530,7 +532,7 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
 #[test]
 fn pruning_finished_replay_state_keeps_active_runs_and_history() {
     let (state, owner, bot, chat) = vault_state();
-    let mut state = ReplayState::from_snapshot(state, ColdSnapshot::default());
+    let mut state = state;
     let computer = state.bots[&bot].computer;
     let usage = neha::usage::Usage {
         uncached_input: 10,
@@ -887,9 +889,9 @@ fn a_screen_handoff_generation_is_rebuilt_from_the_record() {
     let owner = Id::new();
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let mut events = Vec::new();
-    let mut apply = |state: &mut State, event: Event| {
+    let mut apply = |state: &mut ReplayState, event: Event| {
         state.apply(&event).unwrap();
         events.push(event);
     };
@@ -1192,7 +1194,7 @@ fn a_screen_handoff_generation_is_rebuilt_from_the_record() {
 
     // Replaying the same events derives the same generations at every
     // point.
-    let mut replayed = State::default();
+    let mut replayed = ReplayState::default();
     for event in &events {
         replayed.apply(event).unwrap();
     }
@@ -1210,9 +1212,9 @@ fn a_refused_input_leaves_a_requirement_the_record_replays_and_a_picture_ends() 
     let owner = Id::new();
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let mut events = Vec::new();
-    let mut apply = |state: &mut State, event: Event| {
+    let mut apply = |state: &mut ReplayState, event: Event| {
         state.apply(&event).unwrap();
         events.push(event);
     };
@@ -1461,7 +1463,7 @@ fn a_refused_input_leaves_a_requirement_the_record_replays_and_a_picture_ends() 
     assert!(!state.screen_input_is_stale(run, computer, bot));
 
     // A replay derives the same requirement at the same points.
-    let mut replayed = State::default();
+    let mut replayed = ReplayState::default();
     for (index, event) in events.iter().enumerate() {
         replayed.apply(event).unwrap();
         if index == 6 {
@@ -1502,7 +1504,7 @@ fn a_text_only_observation_ends_the_requirement_while_an_unobserved_batch_does_n
         let owner = Id::new();
         let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
         let run = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         bot_chat(&mut state, owner, bot, chat, computer);
         apply_run(
             &mut state,
@@ -1637,7 +1639,7 @@ fn a_screenshot_that_lands_after_a_handoff_keeps_the_look_it_took() {
     let owner = Id::new();
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot, chat, computer);
     apply_run(
         &mut state,
@@ -1761,9 +1763,9 @@ fn a_decision_without_a_picture_binds_the_generation_it_started_at() {
     let owner = Id::new();
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let mut events = Vec::new();
-    let mut apply = |state: &mut State, event: Event| {
+    let mut apply = |state: &mut ReplayState, event: Event| {
         state.apply(&event).unwrap();
         events.push(event);
     };
@@ -1887,7 +1889,7 @@ fn a_decision_without_a_picture_binds_the_generation_it_started_at() {
             9,
         ),
     );
-    let mut replayed = State::default();
+    let mut replayed = ReplayState::default();
     for event in &events {
         replayed.apply(event).unwrap();
     }
@@ -1917,7 +1919,7 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
     let owner = Id::new();
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot, chat, computer);
     state
         .apply(&event(
@@ -2763,7 +2765,7 @@ fn a_quiet_watcher_run_never_enters_chat_state_or_failure_count() {
 #[test]
 fn only_a_live_run_receives_a_token() {
     let owner = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     let bot = a_bot(&mut state, owner, 2);
     let chat = Id::new();
@@ -2824,7 +2826,7 @@ fn a_started_action_is_unknown_until_it_finishes() {
     let bot = Author::Bot(Id::new());
     let run = Id::new();
     let action = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::RunStarted,
@@ -2895,7 +2897,7 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
     let (computer, chat) = (Id::new(), Id::new());
     let (parent, child, subagent) = (Id::new(), Id::new(), Id::new());
     let message = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -3110,7 +3112,7 @@ fn space_reads_leave_a_run_clean_and_an_external_result_taints_it() {
     let bot_id = Id::new();
     let (computer, chat, group) = (Id::new(), Id::new(), Id::new());
     let (chat_run, group_run) = (Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -3348,7 +3350,7 @@ fn a_home_computer_mcp_action_is_aggregate_taint_but_not_external() {
     let owner = Id::new();
     let bot_id = Id::new();
     let (computer, chat, run) = (Id::new(), Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -3501,7 +3503,7 @@ fn a_queued_subagent_turn_does_not_hide_a_waiting_one() {
     let (computer, chat) = (Id::new(), Id::new());
     let (parent, first, second, subagent) = (Id::new(), Id::new(), Id::new(), Id::new());
     let message = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -3578,7 +3580,7 @@ fn a_reply_is_written_by_its_runs_bot_and_acting_user() {
     let owner = Id::new();
     let bot = Id::new();
     let (computer, chat, run, message) = (Id::new(), Id::new(), Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -3665,7 +3667,7 @@ fn a_cancelled_child_is_not_a_reconcile_candidate() {
     };
     let cancelled = Id::new();
     let succeeded = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .runs
         .insert(cancelled, view(cancelled, RunStatus::Cancelled));
@@ -4424,7 +4426,7 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
         }))
         .unwrap()
     };
-    let user_message = |state: &mut State, message: Id, text: &str, at: i64| {
+    let user_message = |state: &mut ReplayState, message: Id, text: &str, at: i64| {
         state
             .apply(&event(
                 EventKind::MessageAdded,
@@ -4435,7 +4437,7 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
             .unwrap();
     };
     // One User Message that steers the Run, and the steer binding.
-    let steer = |state: &mut State, run: Id, message: Id, mentions: Vec<Id>, at: i64| {
+    let steer = |state: &mut ReplayState, run: Id, message: Id, mentions: Vec<Id>, at: i64| {
         state
             .apply(&event(
                 EventKind::MessageAdded,
@@ -4460,7 +4462,7 @@ fn a_handoff_suppresses_a_trailing_reply_until_a_newer_steer() {
             .unwrap();
     };
     // One Handoff Message the source Bot writes for its Run.
-    let handoff = |state: &mut State,
+    let handoff = |state: &mut ReplayState,
                    source: Id,
                    run: Id,
                    root: Id,
@@ -4704,7 +4706,7 @@ fn a_silent_run_stops_being_silent_when_a_steer_addresses_it_or_it_acts() {
         view
     };
     state.runs.insert(run, run_view());
-    let steer = |state: &mut State, id: Id, at: i64, mentions: Vec<Id>, all_bots: bool| {
+    let steer = |state: &mut ReplayState, id: Id, at: i64, mentions: Vec<Id>, all_bots: bool| {
         state
             .apply(&event(
                 EventKind::MessageAdded,
@@ -4829,7 +4831,7 @@ fn a_process_wake_names_its_thread_in_the_recorded_input() {
     let (computer, chat) = (Id::new(), Id::new());
     let run = Id::new();
     let thread = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,

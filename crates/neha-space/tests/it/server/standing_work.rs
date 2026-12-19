@@ -3113,7 +3113,7 @@ async fn removing_queued_work_cancels_it_and_releases_its_slot() {
     assert_eq!(full.runs[&run].status, RunStatus::Cancelled);
     assert!(!fixture.state().standing_work.contains_key(&work));
     assert_eq!(fixture.state().standing_active_count(), 0);
-    assert!(full.messages.iter().any(|message| {
+    assert!(full.cold_snapshot().messages.iter().any(|message| {
         message.run == Some(run) && message.text.contains("removed before the run started")
     }));
     fixture.local.device = connect_computer(

@@ -7,7 +7,7 @@ fn a_group_grants_users_and_bots_independently() {
     let owner = Id::new();
     let member = Id::new();
     let outsider = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     a_user(&mut state, member, 2);
     a_user(&mut state, outsider, 3);
@@ -97,7 +97,7 @@ fn a_group_grants_users_and_bots_independently() {
 #[test]
 fn an_old_all_response_mode_replays_as_mentions() {
     let owner = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     let bot = a_bot(&mut state, owner, 2);
     state
@@ -140,7 +140,7 @@ fn an_old_all_response_mode_replays_as_mentions() {
 fn revoking_a_user_grant_keeps_work_when_everyone_still_posts() {
     let owner = Id::new();
     let member = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     a_user(&mut state, member, 2);
     let bot = a_bot(&mut state, owner, 3);
@@ -207,7 +207,7 @@ fn revoking_a_user_grant_keeps_work_when_everyone_still_posts() {
 
 #[test]
 fn a_group_canvas_saves_in_order_and_old_groups_read_it_as_absent() {
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     a_user(&mut state, owner, 1);
     let group = Id::new();
@@ -264,7 +264,7 @@ fn a_group_canvas_saves_in_order_and_old_groups_read_it_as_absent() {
 
 #[test]
 fn a_group_update_replays_its_name_and_description() {
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let owner = Id::new();
     a_user(&mut state, owner, 1);
     let group = Id::new();

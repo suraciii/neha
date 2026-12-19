@@ -1993,7 +1993,7 @@ mod tests {
 
     #[tokio::test]
     async fn catch_up_page_visibility_matches_the_full_oracle_for_every_kind() {
-        use crate::state::MessageView;
+        use crate::state::{ColdAccess as _, MessageView};
 
         assert_eq!(every_event_kind(), EventKind::ALL);
 
@@ -2004,7 +2004,7 @@ mod tests {
             (run.message, run.chat)
         };
         let thread = Id::new();
-        fixture.state.messages.push(MessageView {
+        fixture.state.cold_mut().push_message(MessageView {
             id: run_message,
             chat: run_chat,
             author: Author::User(fixture.member),

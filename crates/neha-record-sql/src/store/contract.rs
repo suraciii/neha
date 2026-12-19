@@ -6744,15 +6744,8 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     let batch = reader.preload(preload_req).await.unwrap();
     assert!(!batch.stale);
     assert_eq!(batch.watermark, last_seq);
-    assert!(batch.files.get_keyed(&(file_id, group)).is_some());
-    assert!(
-        batch
-            .messages
-            .as_ref()
-            .unwrap()
-            .get_first(root_msg, group)
-            .is_some()
-    );
+    assert!(batch.cold.files.get_keyed(&(file_id, group)).is_some());
+    assert!(batch.cold.messages.get_first(root_msg, group).is_some());
     assert!(batch.pages[&page].versions.contains_key(&1));
     assert_eq!(batch.runs[&finished_run].actions.len(), 1);
     assert!(batch.questions.contains_key(&question));
@@ -6766,7 +6759,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
             .compactions
             .contains_key(&(group, Some(root_msg), bot))
     );
-    assert!(batch.group_threads.contains_key(&(group, root_msg)));
+    assert!(batch.cold.group_threads[&group].contains_key(&root_msg));
     assert_eq!(
         batch.active_run_ids[&bot_scope],
         BTreeSet::from([queued_run, running_run, question_run, approval_run])

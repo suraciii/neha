@@ -19,7 +19,7 @@ fn empty_history_snapshot() -> crate::store::read::HistorySnapshot {
             run_ids: Vec::new(),
             include_subagent_catalog: false,
         },
-        &State::default(),
+        &crate::state::ReplayState::default(),
     )
 }
 
@@ -2323,8 +2323,8 @@ fn a_recovery_continues_at_the_step_after_the_completed_one() {
         &[(action, "write_file", json!({"path": "a", "content": "a"}))],
         None,
     );
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2365,8 +2365,8 @@ fn a_recovery_replays_a_completed_step_with_a_memory_call() {
     );
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 1, "call-1", recorded, 100);
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2420,8 +2420,8 @@ fn a_recovery_resumes_after_a_memory_call_before_a_recorded_action() {
     );
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 2, "call-2", recorded, 200);
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2466,8 +2466,8 @@ fn a_recovery_restarts_at_a_memory_call_that_never_ran() {
             Vec::new(),
         )),
     );
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2518,8 +2518,8 @@ fn a_recovery_resumes_after_a_recorded_memory_answer() {
     );
     let recorded = "{\"memory\":\"recorded\"}";
     answer(&mut state, &run, 2, "call-2", recorded, 200);
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2563,8 +2563,8 @@ fn a_recovery_resumes_after_a_recorded_load_tools_answer() {
     );
     let recorded = "{\"loaded\":[\"mcp__docs__tool-7\"]}";
     answer(&mut state, &run, 2, "call-2", recorded, 200);
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2610,8 +2610,8 @@ fn a_recovery_resumes_after_a_recorded_legacy_load_mcp_tools_answer() {
     );
     let recorded = "{\"loaded\":[\"mcp__docs__tool-7\"]}";
     answer(&mut state, &run, 2, "call-2", recorded, 200);
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2655,8 +2655,8 @@ fn a_recovery_restarts_at_a_load_tools_call_that_never_ran() {
             Vec::new(),
         )),
     );
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -2686,8 +2686,8 @@ fn a_recovery_replays_a_step_whose_actions_all_finished() {
             )],
         )),
     );
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3094,7 +3094,7 @@ fn a_recovery_replays_a_plan_call_from_before_the_tool_existed() {
     let run = Id::new();
     let command = Id::new();
     let action = Id::new();
-    let mut state = State::default();
+    let mut state = crate::state::ReplayState::default();
     for event in [
         event(
             EventKind::UserJoined,
@@ -3189,8 +3189,8 @@ fn a_recovery_replays_a_plan_call_from_before_the_tool_existed() {
         state.apply(&event).expect("the fabricated record applies");
     }
     let view = state.runs.get(&run).expect("the run").clone();
-    let plan = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let plan = prepare_recovery_replay(
+        &state,
         &view,
         &super::super::McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3224,8 +3224,8 @@ fn a_recovery_finishes_from_a_recorded_final_step() {
         usage,
         record_step,
         ..
-    } = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    } = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3253,8 +3253,8 @@ fn a_recovery_records_a_final_reply_whose_step_was_not_recorded() {
         record_step,
         succeeded,
         ..
-    } = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    } = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3284,8 +3284,8 @@ fn a_recovery_does_not_rerun_a_write_that_may_have_happened() {
             )],
         )),
     );
-    let RecoveryPlan::Continue(plan) = prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3323,8 +3323,8 @@ fn a_recovery_never_verifies_a_granted_computers_write_from_home() {
         .expect("the interrupted action")
         .computer = Some(Id::new());
 
-    let error = match prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let error = match prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3360,8 +3360,8 @@ fn a_recovery_does_not_turn_a_recorded_unknown_result_into_success() {
         .unwrap();
     action.finished = true;
     action.status = neha::record::ActionStatus::Unknown;
-    let error = match prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let error = match prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -3383,8 +3383,8 @@ fn a_recovery_refuses_an_unverifiable_action() {
             vec![(unknown, "shell", json!({"command": "true"}), false)],
         )),
     );
-    let error = match prepare_recovery(
-        &crate::state::SharedState::from_state(state),
+    let error = match prepare_recovery_replay(
+        &state,
         &run,
         &McpCatalog::default(),
         &std::collections::HashMap::new(),
@@ -5348,7 +5348,7 @@ async fn recorder_deliveries_match_the_hot_pending_subagents() {
     );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let read = recorder.deliveries().await.unwrap();
-    let mut replayed = State::default();
+    let mut replayed = crate::state::ReplayState::default();
     for event in space
         .plane
         .store
@@ -5963,7 +5963,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         assert!(state.tasks.is_empty());
     };
 
-    let mut replayed = State::default();
+    let mut replayed = crate::state::ReplayState::default();
     for event in space
         .plane
         .store
@@ -5980,6 +5980,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .find(|task| task.active_run == Some(binding))
         .map(|task| task.task);
     let hot_last_user = replayed
+        .cold_snapshot()
         .messages
         .iter()
         .filter(|msg| {
@@ -6080,13 +6081,8 @@ async fn recorder_steers_point_reads_projected_message_and_file_after_hot_evicti
     assert!(live[0].text.contains("focus on the log"));
     assert!(live[0].text.contains("name=\"notes.md\""));
 
-    // Hot Messages and Files are already evicted on commit; verify they are
-    // absent from Hot and point-read projection still produces the identical Steer.
-    {
-        let state = space.plane.state.read().unwrap();
-        assert!(state.messages.is_empty());
-        assert!(state.files.is_empty());
-    }
+    // Hot State carries no Message or File history; point-reading the
+    // projection still produces the identical Steer.
     let after_evict = recorder.steers().await.unwrap();
     assert_eq!(after_evict.len(), 1);
     assert_eq!(after_evict[0].message, steer_msg);

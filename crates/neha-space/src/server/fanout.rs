@@ -738,7 +738,7 @@ mod tests {
         let bot = Id::new();
         let group = Id::new();
         let finished_run = Id::new();
-        let mut hot = crate::state::HotControlState::default();
+        let mut hot = crate::state::ReplayState::default();
         let mut apply = |seq: i64, kind: EventKind, author: Author, data: serde_json::Value| {
             hot.apply(&Event {
                 seq: Seq::from_i64(seq).unwrap(),
@@ -785,7 +785,7 @@ mod tests {
         // The terminal Run is already evicted from Hot state; only CommitRoutingMeta names its Group.
         assert!(!hot.runs.contains_key(&finished_run));
 
-        let state = crate::state::SharedState::from_state(hot);
+        let state = crate::state::SharedState::from_state(hot.hot().clone());
         let router = FanoutRouter::default();
         let (internal, _) = broadcast::channel(8);
         let member_conn = ConnectionId::new();

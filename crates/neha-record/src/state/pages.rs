@@ -507,7 +507,8 @@ impl State {
 #[cfg(test)]
 mod acl_tests {
     use super::*;
-    use crate::state::{OverlayState, ReadSet, apply_event};
+    use crate::state::tests::ApplyEventTest;
+    use crate::state::{OverlayState, ReadSet, ReplayState, apply_event};
     use neha::record::{EventDataError, EventDraft, EventKind, KIND_VERSION};
     use neha::seq::Seq;
     use neha::time::Timestamp;
@@ -537,9 +538,9 @@ mod acl_tests {
         event
     }
 
-    fn user(state: &mut State, id: Id, is_admin: bool, seq: i64) {
+    fn user(state: &mut impl ApplyEventTest, id: Id, is_admin: bool, seq: i64) {
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::UserJoined,
                 Author::User(id),
                 serde_json::json!({"display_name": id.to_string(), "is_admin": is_admin}),
@@ -548,10 +549,10 @@ mod acl_tests {
             .unwrap();
     }
 
-    fn add_bot(state: &mut State, owner: Id, bot: Id, seq: i64) -> Id {
+    fn add_bot(state: &mut impl ApplyEventTest, owner: Id, bot: Id, seq: i64) -> Id {
         let computer = Id::new();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::ComputerCreated,
                 Author::User(owner),
                 serde_json::json!({
@@ -564,7 +565,7 @@ mod acl_tests {
             ))
             .unwrap();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::BotCreated,
                 Author::User(owner),
                 serde_json::json!({
@@ -580,10 +581,10 @@ mod acl_tests {
         computer
     }
 
-    fn chat(state: &mut State, owner: Id, bot: Id, seq: i64) -> Id {
+    fn chat(state: &mut impl ApplyEventTest, owner: Id, bot: Id, seq: i64) -> Id {
         let chat = Id::new();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::ChatCreated,
                 Author::User(owner),
                 serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
@@ -593,10 +594,10 @@ mod acl_tests {
         chat
     }
 
-    fn page(state: &mut State, owner: Id, bot: Id, chat: Id, seq: i64) -> Id {
+    fn page(state: &mut impl ApplyEventTest, owner: Id, bot: Id, chat: Id, seq: i64) -> Id {
         let page = Id::new();
         state
-            .apply(&acted(
+            .apply_event_test(&acted(
                 EventKind::PageCreated,
                 Author::Bot(bot),
                 owner,
@@ -634,7 +635,7 @@ mod acl_tests {
         assert_eq!(state.page_acls[&page], created);
 
         state
-            .apply(&acted(
+            .apply_event_test(&acted(
                 EventKind::PageSaved,
                 Author::Bot(bot),
                 owner,
@@ -649,7 +650,7 @@ mod acl_tests {
             ))
             .unwrap();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageRenamed,
                 Author::User(owner),
                 serde_json::json!({"page": page, "title": "Renamed"}),
@@ -659,7 +660,7 @@ mod acl_tests {
         assert_eq!(state.page_acls[&page], created);
 
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageAccessChanged,
                 Author::User(owner),
                 serde_json::json!({
@@ -685,7 +686,7 @@ mod acl_tests {
         assert!(state.page_readable(page, member));
 
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageDeleted,
                 Author::User(owner),
                 serde_json::json!({
@@ -704,12 +705,12 @@ mod acl_tests {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         user(&mut state, owner, true, 1);
         user(&mut state, member, false, 2);
         add_bot(&mut state, owner, bot, 3);
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::BotAccessChanged,
                 Author::User(owner),
                 serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
@@ -720,7 +721,7 @@ mod acl_tests {
         let owner_chat = chat(&mut state, owner, bot, 7);
         let archived = page(&mut state, member, bot, member_chat, 8);
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageArchived,
                 Author::User(owner),
                 serde_json::json!({"page": archived, "bot": bot, "archived_by": owner}),
@@ -740,7 +741,7 @@ mod acl_tests {
 
         let transferred = page(&mut state, member, bot, member_chat, 10);
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageAccessChanged,
                 Author::User(member),
                 serde_json::json!({
@@ -752,7 +753,7 @@ mod acl_tests {
             ))
             .unwrap();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageTransferred,
                 Author::User(member),
                 serde_json::json!({
@@ -777,7 +778,7 @@ mod acl_tests {
 
         let group = Id::new();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::GroupCreated,
                 Author::User(owner),
                 serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
@@ -788,7 +789,7 @@ mod acl_tests {
         assert_eq!(state.page_acls[&group_page].access, PageAccess::Group);
         let deleted = page(&mut state, owner, bot, owner_chat, 15);
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::BotDeleted,
                 Author::User(owner),
                 serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
@@ -817,7 +818,7 @@ mod acl_tests {
         user(&mut state, member, false, 2);
         add_bot(&mut state, owner, bot, 3);
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::BotAccessChanged,
                 Author::User(owner),
                 serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
@@ -830,7 +831,7 @@ mod acl_tests {
         let other_chat = chat(&mut state, owner, bot, 9);
         let other = page(&mut state, owner, bot, other_chat, 10);
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageAccessChanged,
                 Author::User(member),
                 serde_json::json!({
@@ -842,7 +843,7 @@ mod acl_tests {
             ))
             .unwrap();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::UserRemoved,
                 Author::User(member),
                 serde_json::json!({"user": member, "owner": owner}),
@@ -880,13 +881,13 @@ mod acl_tests {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         user(&mut state, owner, true, 1);
         user(&mut state, member, false, 2);
         add_bot(&mut state, owner, bot, 3);
         let group = Id::new();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::GroupCreated,
                 Author::User(owner),
                 serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
@@ -894,7 +895,7 @@ mod acl_tests {
             ))
             .unwrap();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::GroupGrantSet,
                 Author::User(owner),
                 serde_json::json!({
@@ -910,7 +911,7 @@ mod acl_tests {
         let mut members = vec![owner, member];
         members.sort_unstable();
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::GroupDeleted,
                 Author::User(owner),
                 serde_json::json!({
@@ -1012,7 +1013,7 @@ mod acl_tests {
         let member = Id::new();
         let bot = Id::new();
         let survivor_bot = Id::new();
-        let mut complete = State::default();
+        let mut complete = ReplayState::default();
         user(&mut complete, owner, true, 1);
         user(&mut complete, member, false, 2);
         add_bot(&mut complete, owner, bot, 3);
@@ -1063,7 +1064,7 @@ mod acl_tests {
         // absent from the base while the ACL index stays complete.
         let mut partial = complete.clone();
         partial.pages.retain(|page, _| *page == archived);
-        let mut overlay = OverlayState::new(&partial, ReadSet::all());
+        let mut overlay = OverlayState::new(partial.hot(), ReadSet::all());
         apply_event(
             &mut overlay,
             &mut crate::state::ColdStore::complete(),
@@ -1071,10 +1072,10 @@ mod acl_tests {
         )
         .unwrap();
         let delta = overlay.into_delta();
-        let mut patched = complete.clone();
+        let mut patched = complete.hot().clone();
         delta.apply_to(&mut patched);
 
-        assert_eq!(patched, direct);
+        assert_eq!(&patched, direct.hot());
         assert!(!patched.pages.contains_key(&deleted));
         assert!(!patched.pages.contains_key(&group_page));
         assert!(patched.pages.contains_key(&archived));
@@ -1240,7 +1241,7 @@ mod acl_tests {
         // Enabling twice changes nothing the State keeps: the link lives in the
         // projection, which the event stream alone rebuilds.
         state
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PagePublicLinkRevoked,
                 Author::User(owner),
                 serde_json::json!({"page": page, "token_hash": digest}),
@@ -1285,7 +1286,7 @@ mod acl_tests {
                     .is_some_and(|error| error.contains("must exist")),
                 "{kind:?}: {missing:?}"
             );
-            let bad_token = state.apply(&event(
+            let bad_token = state.apply_event_test(&event(
                 kind,
                 Author::User(owner),
                 serde_json::json!({"page": page, "token_hash": "AB".repeat(32)}),

@@ -15,9 +15,8 @@ use super::chats::ChatRuns;
 use super::container::{ContainerKind, HasGrants};
 use super::standing::StandingWorkView;
 use super::{
-    BotView, ChatStatus, ChatView, ComputerView, FileView, GroupView, MessageView, ModelView,
-    PageAcl, PageRecord, PlanProgress, ProviderView, RunReply, RunUsage, RunView, State,
-    ThreadView, Usage, UserView,
+    BotView, ChatStatus, ChatView, ComputerView, GroupView, ModelView, PageAcl, PageRecord,
+    PlanProgress, ProviderView, RunReply, RunUsage, RunView, State, Usage, UserView,
 };
 use neha::time::Timestamp;
 
@@ -50,7 +49,7 @@ pub enum ReadEntity {
     /// cursor entries, so the point read is gated by the Conversation too.
     Message((Id, Id)),
     /// A File in one Conversation.
-    File(super::history::HistoryKey),
+    File(super::HistoryKey),
     /// A Page and its versions.
     Page(Id),
     /// A Run and its retained history.
@@ -470,15 +469,6 @@ pub trait StateAccess: StateCollections {
         self.vault().find(|entry| {
             entry.owner == owner && entry.name == name && entry.ephemeral_run.is_none()
         })
-    }
-
-    /// Returns a File in a Conversation without hiding an unloaded point read.
-    fn file_of(&self, chat: Id, file: Id) -> Lookup<&FileView, super::access::Files> {
-        match self.file(&(file, chat)) {
-            Lookup::Loaded(view) if view.chat == chat => Lookup::Loaded(view),
-            Lookup::Loaded(_) => Lookup::Absent,
-            missing => missing,
-        }
     }
 
     /// Returns whether a Memory entry's Conversation is gone.
@@ -928,14 +918,6 @@ macro_rules! define_state_access {
             $(retain $hvretain:ident;)?
             $(update_where $hvupdate_where:ident;)?
         } $hvread:expr;)*
-        $(history $histfield:ident : $histkind:ident, $histkey:ty => $histvalue:ty {
-            $(get $histget:ident;)?
-            $(first $histfirst:ident;)?
-            $(at $histat:ident;)?
-            push $histpush:ident;
-            $(remove $histremove:ident;)?
-            remove_scopes $histremove_scopes:ident;
-        } $histread:expr;)*
         $(set $sfield:ident : $skind:ident, $skey:ty {
             $(contains $scontains:ident;)?
             $(iter $siter:ident;)?
@@ -956,7 +938,6 @@ macro_rules! define_state_access {
         $(entity_kind!($bkind, $bkey);)*
         $(entity_kind!($vkind, $vkey);)*
         $(entity_kind!($hvkind, $hvkey, $hvread);)*
-        $(entity_kind!($histkind, $histkey, $histread);)*
         $(entity_kind!($skind, $skey);)*
 
         #[allow(dead_code)]
@@ -1017,14 +998,6 @@ macro_rules! define_state_access {
                 $(fn $hvupdate_where(&mut self, filter: impl FnMut(&$hvvalue) -> bool, update: impl FnMut(&mut $hvvalue));)?
             )*
             $(
-                $(fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind>;)?
-                $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind>;)?
-                $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError>;)?
-                fn $histpush(&mut self, value: $histvalue);
-                $(fn $histremove(&mut self, key: &$histkey, seq: Seq) -> bool;)?
-                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError>;
-            )*
-            $(
                 $(fn $scontains(&self, key: &$skey) -> bool;)?
                 $(fn $siter(&self) -> impl Iterator<Item = &$skey>;)?
                 $(fn $sinsert(&mut self, key: $skey);)?
@@ -1040,11 +1013,6 @@ macro_rules! define_state_access {
                 fn $cset(&mut self, value: $ctype);
             )*
 
-            fn group_thread(&self, group: Id, thread: Id) -> Lookup<&ThreadView, super::overlay::GroupThreads>;
-            fn group_thread_mut(&mut self, group: Id, thread: Id) -> Lookup<&mut ThreadView, super::overlay::GroupThreads>;
-            fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView);
-            fn create_group_threads(&mut self, group: Id);
-            fn remove_group_threads(&mut self, group: Id) -> bool;
             fn resident_run(&self, run: &Id) -> Option<&RunView>;
         }
 
@@ -1126,14 +1094,6 @@ macro_rules! define_state_access {
                 })?
             )*
             $(
-                $(fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_keyed(key).map_or(Lookup::Absent, Lookup::Loaded) })?
-                $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_first(id, chat).map_or(Lookup::Absent, Lookup::Loaded) })?
-                $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError> { self.$histfield.get_at(chat, seq) })?
-                fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
-                $(fn $histremove(&mut self, key: &$histkey, _seq: Seq) -> bool { self.$histfield.remove(key).is_some() })?
-                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, _seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes).map(|_| ()) }
-            )*
-            $(
                 $(fn $scontains(&self, key: &$skey) -> bool { self.$sfield.contains(key) })?
                 $(fn $siter(&self) -> impl Iterator<Item = &$skey> { self.$sfield.iter() })?
                 $(fn $sinsert(&mut self, key: $skey) { self.$sfield.insert(key); })?
@@ -1151,19 +1111,6 @@ macro_rules! define_state_access {
                 fn $cfield(&self) -> $ctype { self.$cfield.clone() }
                 fn $cset(&mut self, value: $ctype) { self.$cfield = value; }
             )*
-            fn group_thread(&self, group: Id, thread: Id) -> Lookup<&ThreadView, super::overlay::GroupThreads> {
-                self.group_threads.get(&group).and_then(|threads| threads.get(&thread)).map_or(Lookup::Absent, Lookup::Loaded)
-            }
-            fn group_thread_mut(&mut self, group: Id, thread: Id) -> Lookup<&mut ThreadView, super::overlay::GroupThreads> {
-                self.group_threads.get_mut(&group).and_then(|threads| threads.get_mut(&thread)).map_or(Lookup::Absent, Lookup::Loaded)
-            }
-            fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView) {
-                self.group_threads.entry(group).or_default().insert(thread, value);
-            }
-            fn create_group_threads(&mut self, group: Id) {
-                self.group_threads.insert(group, HashMap::new());
-            }
-            fn remove_group_threads(&mut self, group: Id) -> bool { self.group_threads.remove(&group).is_some() }
             fn resident_run(&self, run: &Id) -> Option<&RunView> { self.runs.get(run) }
         }
 
@@ -1203,10 +1150,6 @@ macro_rules! define_state_access {
                 pub $hvfield: super::overlay::VecDelta<$hvvalue>,
             )*
             $(
-                /// Touched identifiers in `State::$histfield`.
-                pub $histfield: super::history::HistoryDelta<$histvalue>,
-            )*
-            $(
                 /// Touched membership in `State::$sfield`.
                 pub $sfield: super::overlay::SetDelta<$skey>,
             )*
@@ -1218,8 +1161,6 @@ macro_rules! define_state_access {
                 /// The final value of `State::$cfield` when touched.
                 pub $cfield: super::overlay::ScalarDelta<$ctype>,
             )*
-            /// Touched Group Threads and group structure.
-            pub group_threads: super::overlay::GroupThreadsDelta,
         }
 
         impl StateDelta {
@@ -1239,7 +1180,6 @@ macro_rules! define_state_access {
                         self.$hvfield.apply_to(&mut state.$hvfield);
                     }
                 )*
-                $(self.$histfield.apply_to(&mut state.$histfield);)*
                 $(self.$sfield.apply_to(&mut state.$sfield);)*
                 $(
                     if !self.$ofield.is_empty() {
@@ -1247,7 +1187,6 @@ macro_rules! define_state_access {
                     }
                 )*
                 $(self.$cfield.apply_to(&mut state.$cfield);)*
-                self.group_threads.apply_to(&mut state.group_threads);
             }
 
             /// Reports duplicate positional entity IDs without changing the
@@ -1294,11 +1233,9 @@ macro_rules! define_state_access {
             $($bfield: super::overlay::OverlayBTreeMap<'a, $bkey, $bvalue, $bkind>,)*
             $($vfield: super::overlay::OverlayVec<'a, $vvalue, $vkind>,)*
             $($hvfield: super::overlay::OverlayVec<'a, $hvvalue, $hvkind>,)*
-            $($histfield: super::history::HistoryOverlay<'a, $histvalue, $histkind>,)*
             $($sfield: super::overlay::OverlaySet<'a, $skey>,)*
             $($ofield: super::overlay::OverlayOrder<'a>,)*
             $($cfield: super::overlay::OverlayScalar<$ctype>,)*
-            group_threads: super::overlay::OverlayNestedMap<'a, ThreadView, super::overlay::GroupThreads>,
         }
 
         impl<'a> OverlayState<'a> {
@@ -1311,11 +1248,9 @@ macro_rules! define_state_access {
                     $($bfield: super::overlay::OverlayBTreeMap::new(&base.$bfield),)*
                     $($vfield: super::overlay::OverlayVec::new(&base.$vfield, super::overlay::id_of::<$vkind>),)*
                     $($hvfield: super::overlay::OverlayVec::new(&base.$hvfield, super::overlay::id_of::<$hvkind>),)*
-                    $($histfield: super::history::HistoryOverlay::new(&base.$histfield),)*
                     $($sfield: super::overlay::OverlaySet::new(&base.$sfield),)*
                     $($ofield: super::overlay::OverlayOrder::new(&base.$ofield),)*
                     $($cfield: super::overlay::OverlayScalar::default(),)*
-                    group_threads: super::overlay::OverlayNestedMap::new(&base.group_threads),
                     read_set,
                     preloaded_run_ids: None,
                     preloaded_active_run_ids: None,
@@ -1331,11 +1266,9 @@ macro_rules! define_state_access {
                 $(state.$bfield = self.$bfield.materialize(&self.base.$bfield);)*
                 $(state.$vfield = self.$vfield.materialize(&self.base.$vfield);)*
                 $(state.$hvfield = self.$hvfield.materialize(&self.base.$hvfield);)*
-                $(state.$histfield = self.$histfield.materialize();)*
                 $(state.$sfield = self.$sfield.materialize(&self.base.$sfield);)*
                 $(state.$ofield = self.$ofield.materialize(&self.base.$ofield);)*
                 $(state.$cfield = self.$cfield.get(&self.base.$cfield);)*
-                state.group_threads = self.group_threads.materialize(&self.base.group_threads);
             }
 
             /// Consumes the overlay and exports only touched after-images,
@@ -1347,25 +1280,12 @@ macro_rules! define_state_access {
                     $($bfield: self.$bfield.into_delta(),)*
                     $($vfield: self.$vfield.into_delta(),)*
                     $($hvfield: self.$hvfield.into_delta(),)*
-                    $($histfield: self.$histfield.into_delta(),)*
                     $($sfield: self.$sfield.into_delta(),)*
                     $($ofield: self.$ofield.into_delta(),)*
                     $($cfield: self.$cfield.into_delta(),)*
-                    group_threads: self.group_threads.into_delta(),
                 }
             }
 
-            #[cfg(any(test, feature = "test-support"))]
-            pub fn message_change_count(&self) -> usize {
-                self.messages.changed_len()
-            }
-
-            #[cfg(any(test, feature = "test-support"))]
-            pub fn checkpoint_message_change_count(&self) -> usize {
-                self.checkpoint
-                    .as_ref()
-                    .map_or(0, |checkpoint| checkpoint.messages.changed_len())
-            }
         }
 
         #[cfg(any(test, feature = "test-support"))]
@@ -1377,11 +1297,9 @@ macro_rules! define_state_access {
                 $(state.$bfield = self.$bfield.materialize(&base.$bfield);)*
                 $(state.$vfield = self.$vfield.materialize(&base.$vfield);)*
                 $(state.$hvfield = self.$hvfield.materialize(&base.$hvfield);)*
-                $(state.$histfield = self.$histfield.materialize(&base.$histfield);)*
                 $(state.$sfield = self.$sfield.materialize(&base.$sfield);)*
                 $(state.$ofield = self.$ofield.materialize(&base.$ofield);)*
                 $(state.$cfield = self.$cfield.get(&base.$cfield);)*
-                state.group_threads = self.group_threads.materialize(&base.group_threads);
                 state
             }
         }
@@ -1445,14 +1363,6 @@ macro_rules! define_state_access {
                 $(fn $hvupdate_where(&mut self, filter: impl FnMut(&$hvvalue) -> bool, update: impl FnMut(&mut $hvvalue)) { self.$hvfield.update_where(filter, update, self.current_seq); })?
             )*
             $(
-                $(fn $histget(&self, key: &$histkey) -> Lookup<&$histvalue, $histkind> { self.$histfield.get(key, &self.read_set) })?
-                $(fn $histfirst(&self, id: Id, chat: Id) -> Lookup<&$histvalue, $histkind> { self.$histfield.get_first(id, chat, &self.read_set) })?
-                $(fn $histat(&self, chat: Id, seq: Seq) -> Result<Option<&$histvalue>, super::history::HistoryError> { self.$histfield.get_at(chat, seq) })?
-                fn $histpush(&mut self, value: $histvalue) { self.$histfield.push(value) }
-                $(fn $histremove(&mut self, key: &$histkey, seq: Seq) -> bool { self.$histfield.remove_key(key, seq) })?
-                fn $histremove_scopes(&mut self, scopes: &HashSet<Id>, seq: Seq) -> Result<(), super::history::HistoryError> { self.$histfield.remove_scopes(scopes, seq) }
-            )*
-            $(
                 $(fn $scontains(&self, key: &$skey) -> bool { self.$sfield.contains(key) })?
                 $(fn $siter(&self) -> impl Iterator<Item = &$skey> { self.$sfield.iter() })?
                 $(fn $sinsert(&mut self, key: $skey) { self.$sfield.insert(key, self.current_seq); })?
@@ -1467,21 +1377,6 @@ macro_rules! define_state_access {
                 fn $cfield(&self) -> $ctype { self.$cfield.get(&self.base.$cfield) }
                 fn $cset(&mut self, value: $ctype) { self.$cfield.set(value, self.current_seq); }
             )*
-            fn group_thread(&self, group: Id, thread: Id) -> Lookup<&ThreadView, super::overlay::GroupThreads> {
-                self.group_threads.get(&(group, thread), &self.read_set)
-            }
-            fn group_thread_mut(&mut self, group: Id, thread: Id) -> Lookup<&mut ThreadView, super::overlay::GroupThreads> {
-                self.group_threads.get_mut(&(group, thread), &self.read_set, self.current_seq)
-            }
-            fn insert_group_thread(&mut self, group: Id, thread: Id, value: ThreadView) {
-                self.group_threads.insert(group, thread, value, self.current_seq);
-            }
-            fn create_group_threads(&mut self, group: Id) {
-                self.group_threads.replace_group(group, HashMap::new(), self.current_seq);
-            }
-            fn remove_group_threads(&mut self, group: Id) -> bool {
-                self.group_threads.remove_group(group, self.current_seq).is_some()
-            }
             fn resident_run(&self, run: &Id) -> Option<&RunView> {
                 self.runs.get_resident(run)
             }
@@ -1647,13 +1542,6 @@ define_state_access! {
         get vault_entry; mut vault_entry_mut; iter vault;
         push push_vault_entry; remove remove_vault_entry; retain retain_vault;
     };
-    history messages : Messages, (Id, Id) => MessageView {
-        first message; at message_at; push push_message;
-        remove_scopes remove_messages_in_chats;
-    } |key: &(Id, Id)| ReadEntity::Message(*key);
-    history files : Files, (Id, Id) => FileView {
-        get file; push push_file; remove remove_file; remove_scopes remove_files_in_chats;
-    } |key: &(Id, Id)| ReadEntity::File(*key);
     set primary_bot_initialized : PrimaryBotInitialized, Id {
         contains primary_bot_initialized_contains; insert insert_primary_bot_initialized;
         remove remove_primary_bot_initialized;
@@ -1741,19 +1629,6 @@ impl StateAccess for OverlayState<'_> {
 }
 
 impl<'a> OverlayState<'a> {
-    /// Reads File history from a preloaded partial collection instead of the
-    /// base State, so a batch can reduce over a State that does not carry every
-    /// historical File.
-    pub fn use_preloaded_files(&mut self, files: &'a super::HistoryCollection<FileView>) {
-        self.files = super::history::HistoryOverlay::new(files);
-    }
-
-    /// Reads Message history from a preloaded partial collection instead of the
-    /// base State.
-    pub fn use_preloaded_messages(&mut self, messages: &'a super::HistoryCollection<MessageView>) {
-        self.messages = super::history::HistoryOverlay::new(messages);
-    }
-
     /// Makes preloaded Pages readable alongside Hot base state.
     pub fn use_preloaded_pages(&mut self, pages: &'a HashMap<Id, PageRecord>) {
         self.pages.use_preloaded(pages);
@@ -1777,14 +1652,6 @@ impl<'a> OverlayState<'a> {
     /// Makes preloaded historical Questions readable alongside Hot Questions.
     pub fn use_preloaded_questions(&mut self, questions: &'a HashMap<Id, super::QuestionView>) {
         self.questions.use_preloaded(questions);
-    }
-
-    /// Makes preloaded Group Threads readable.
-    pub fn use_preloaded_group_threads(
-        &mut self,
-        group_threads: &'a HashMap<(Id, Id), ThreadView>,
-    ) {
-        self.group_threads.use_preloaded(group_threads);
     }
 
     /// Restricts a batch's cascade reads to the Runs one projection snapshot

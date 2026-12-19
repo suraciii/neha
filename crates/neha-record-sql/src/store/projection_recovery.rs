@@ -1786,7 +1786,6 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
 
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert!(projected.shared_state().read().unwrap().files.is_empty());
     assert!(
         projected
             .reader()
@@ -1950,7 +1949,6 @@ async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
     // the projected open then rebuilds from seq0.
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert!(projected.shared_state().read().unwrap().files.is_empty());
     assert!(
         projected
             .reader()
@@ -2363,17 +2361,9 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
         .await
         .unwrap();
     assert_eq!(snapshot_seq, rebuilt_seq);
-    assert!(incremental_state.files.is_empty());
-    // Batched rebuild evicts cold history between pages to keep RSS bounded;
-    // multi-chat File visibility lives in the rebuilt `file_scopes` table.
-    assert!(rebuilt_state.files.is_empty());
-    assert!(snapshot_state.files.get_keyed(&(file, chat)).is_some());
-    assert!(
-        snapshot_state
-            .files
-            .get_keyed(&(file, second_chat))
-            .is_some()
-    );
+    let _ = (&incremental_state, &rebuilt_state);
+    assert!(snapshot_state.file_of(chat, file).is_some());
+    assert!(snapshot_state.file_of(second_chat, file).is_some());
     assert!(
         record
             .reader()
@@ -3513,7 +3503,6 @@ async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
         .unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert!(projected.shared_state().read().unwrap().files.is_empty());
     assert!(
         projected
             .reader()
@@ -4303,8 +4292,6 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     );
     let hot = metadata.hot_projections.as_ref().unwrap();
     let hydrated = neha_record::entities::hydrate_hot_state(hot).unwrap();
-    assert!(hydrated.messages.is_empty());
-    assert!(hydrated.files.is_empty());
     assert!(hydrated.pages.is_empty());
     assert!(hydrated.tasks.is_empty());
     assert!(hydrated.page_acls.is_empty());

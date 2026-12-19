@@ -4,13 +4,7 @@ use super::*;
 
 /// A ReplayState over the Hot fixture, with a complete cold projection.
 fn replay_vault_state() -> (ReplayState, Id, Id, Id) {
-    let (state, owner, bot, chat) = vault_state();
-    (
-        ReplayState::from_snapshot(state, ColdSnapshot::default()),
-        owner,
-        bot,
-        chat,
-    )
+    vault_state()
 }
 
 #[test]

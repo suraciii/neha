@@ -355,12 +355,8 @@ where
     for chat in &chats {
         state.remove_chat_runs(chat);
     }
-    state
-        .remove_messages_in_chats(&chats, event.seq)
-        .map_err(|error| error.to_string())?;
-    state
-        .remove_files_in_chats(&chats, event.seq)
-        .map_err(|error| error.to_string())?;
+    cold.remove_messages_in_chats(&chats, event.seq);
+    cold.remove_files_in_chats(&chats, event.seq);
     // The ACL index names the Pages this Bot leaves no read-only archive for,
     // so deleting them never scans Page bodies a later batch may not load.
     super::pages::sync_bot_deleted_page_acls(state, data.bot);

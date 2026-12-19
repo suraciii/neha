@@ -33,7 +33,7 @@ fn canvas_space_with(space: TestSpace) -> CanvasSpace {
     let run = Id::new();
     let command = Id::new();
     {
-        let mut state = space.plane.state.write().unwrap();
+        let mut state = crate::state::ReplayState::default();
         state
             .apply(&event(
                 EventKind::UserJoined,
@@ -107,6 +107,7 @@ fn canvas_space_with(space: TestSpace) -> CanvasSpace {
                 ))
                 .unwrap();
         }
+        *space.plane.state.write().unwrap() = state.hot().clone();
     }
 
     CanvasSpace {

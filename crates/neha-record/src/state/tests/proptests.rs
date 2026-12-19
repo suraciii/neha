@@ -10,7 +10,10 @@ use serde_json::json;
 
 use crate::audience::{Audience, AudienceContext, candidate_accounts};
 use crate::commit::CommitPlan;
-use crate::state::{ChatStatus, OverlayState, ReadSet, State, WakeupState, apply_event};
+use crate::state::{
+    ChatStatus, ColdSnapshot, ColdStore, OverlayState, ReadSet, ReplayState, WakeupState,
+    apply_event,
+};
 
 use super::{acted_event, chat_projection, event, message_added};
 
@@ -75,30 +78,60 @@ proptest! {
         let chats = [chat_a, chat_b];
 
         let mut history: Vec<Event> = Vec::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let mut seq = 0_i64;
 
-        let push_apply = |ev: Event, state: &mut State, history: &mut Vec<Event>| {
+        let push_apply = |ev: Event, state: &mut ReplayState, history: &mut Vec<Event>| {
             // Check OverlayState + CommitPlan parity at every single step.
             let before = state.clone();
-            let wakeup = WakeupState::from_state(&before, &crate::state::ColdStore::complete()).unwrap();
-            let mut overlay = OverlayState::new(&before, ReadSet::all());
-            let direct_res = apply_event::<State, crate::state::ColdStore>(state, &mut crate::state::ColdStore::complete(), &ev);
-            let overlay_res = apply_event::<OverlayState<'_>, crate::state::ColdStore>(&mut overlay, &mut crate::state::ColdStore::complete(), &ev);
+            let wakeup = WakeupState::from_state(before.hot(), before.cold()).unwrap();
+            let mut overlay = OverlayState::new(before.hot(), ReadSet::all());
+            let mut cold = ColdStore::from_snapshot(before.cold_snapshot(), ReadSet::all());
+            let direct_res = state.apply(&ev);
+            let overlay_res = apply_event(&mut overlay, &mut cold, &ev);
             assert_eq!(direct_res, overlay_res);
             assert!(direct_res.is_ok(), "valid op failed: {direct_res:?}");
-            assert_eq!(&overlay.materialize(), state);
+            assert_eq!(&overlay.materialize(), state.hot());
+            let overlay_cold = cold.snapshot();
+            let direct_cold = state.cold_snapshot();
+            assert_eq!(overlay_cold.messages, direct_cold.messages);
+            assert_eq!(overlay_cold.files, direct_cold.files);
+            assert_eq!(overlay_cold.group_threads, direct_cold.group_threads);
 
             if ev.seq.as_i64() > 0 {
                 let base_seq = Seq::from_i64(ev.seq.as_i64() - 1).unwrap();
-                let plan = CommitPlan::build(&before, base_seq, vec![ev.clone()], &wakeup, ev.at)
-                    .expect("CommitPlan must accept valid event");
-                let mut planned = before;
+                let cold_base = ColdSnapshot {
+                    watermark: base_seq,
+                    ..before.cold_snapshot()
+                };
+                let plan = CommitPlan::build_with_snapshot(
+                    before.hot(),
+                    base_seq,
+                    vec![ev.clone()],
+                    &wakeup,
+                    ev.at,
+                    Some(cold_base.clone()),
+                )
+                .expect("CommitPlan must accept valid event");
+                let cold_delta = plan.cold_delta().clone();
+                let mut planned = before.hot().clone();
                 let mut planned_wakeup = wakeup;
                 plan.apply(base_seq, &mut planned, &mut planned_wakeup)
                     .expect("CommitPlan apply must succeed");
-                assert_eq!(&planned, state);
-                assert_eq!(planned_wakeup, WakeupState::from_state(state, &crate::state::ColdStore::complete()).unwrap());
+                let mut planned_cold = cold_base;
+                cold_delta.apply_to(&mut planned_cold);
+                assert_eq!(&planned, state.hot());
+                let state_cold = state.cold_snapshot();
+                assert_eq!(planned_cold.messages, state_cold.messages);
+                assert_eq!(planned_cold.files, state_cold.files);
+                assert_eq!(
+                    planned_cold.group_threads,
+                    state_cold.group_threads
+                );
+                assert_eq!(
+                    planned_wakeup,
+                    WakeupState::from_state(state.hot(), state.cold()).unwrap()
+                );
             }
             history.push(ev);
         };
@@ -317,7 +350,7 @@ proptest! {
         }
 
         // Full replay from seq 0 MUST match incremental state bit-for-bit.
-        let mut replayed = State::default();
+        let mut replayed = ReplayState::default();
         for ev in &history {
             replayed.apply(ev).unwrap();
         }

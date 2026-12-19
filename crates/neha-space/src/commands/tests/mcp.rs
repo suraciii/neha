@@ -3564,7 +3564,15 @@ async fn an_mcp_image_with_invalid_media_type_is_skipped_without_storing_a_file(
         "kept\n[an image had an invalid media type]"
     );
     assert!(
-        space.plane.state.read().unwrap().files.is_empty(),
+        space
+            .plane
+            .store
+            .events_from(neha::seq::Seq::ZERO, 1_000)
+            .await
+            .unwrap()
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::FileAdded),
         "an invalid MCP image media type must not record a FileAdded event"
     );
     assert!(
@@ -5152,7 +5160,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         // escaped data after the reader's text.
         let mut with_context = recorded.clone();
         with_context.app_context = run_context.to_vec();
-        let model_text = state.model_text(&with_context);
+        let model_text = crate::state::ColdStore::complete().model_text(&with_context);
         assert!(
             model_text.contains("latest state in an interactive app"),
             "{model_text}"
@@ -5171,7 +5179,11 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         // the Hot row supplies the context for the Message this Run owns.
         let run_view = state.runs.get(&run).unwrap();
         let request = crate::store::read::HistoryRequest::for_run(run_view, &state);
-        let mut snapshot = crate::store::read::HistorySnapshot::from_state(request, &state);
+        let replay = crate::state::ReplayState::from_snapshot(
+            (*state).clone(),
+            crate::state::ColdSnapshot::default(),
+        );
+        let mut snapshot = crate::store::read::HistorySnapshot::from_state(request, &replay);
         snapshot.messages.push(recorded.clone());
         let history = neha_bot::run::history_messages_from_snapshot(
             &snapshot,
@@ -5473,9 +5485,9 @@ async fn a_group_send_scopes_app_context_to_its_thread() {
     .expect("a read-only Group member cannot post");
     assert_eq!(read_only.code(), ErrorCode::Forbidden);
 
-    // After Hot Message eviction, a cold Group reply still validates both its
-    // target Thread and its app Card through the durable lookup path.
-    space.plane.state.write().unwrap().messages = crate::state::HistoryCollection::default();
+    // Hot State carries no Message history; a cold Group reply still
+    // validates both its target Thread and its app Card through the durable
+    // lookup path.
     send_group(
         &context,
         group,

@@ -38,7 +38,7 @@ use neha::vault::VaultTemplate;
 use serde_json::Value;
 
 use crate::commit::CommitRoutingMeta;
-use crate::state::{ApprovalView, HasGrants, ReplayState, State, VaultRequestView};
+use crate::state::{ApprovalView, HasGrants, MessageView, ReplayState, State, VaultRequestView};
 use crate::store::{Routing, RoutingIds};
 
 /// Where Hot State no longer has the facts an event names.
@@ -82,6 +82,10 @@ pub trait AudienceState {
     fn cold_vault_request(&self, _request: Id) -> Option<&VaultRequestView> {
         None
     }
+    /// Returns a cold Message, when the oracle has one loaded.
+    fn cold_message(&self, _message: Id, _chat: Id) -> Option<&MessageView> {
+        None
+    }
 }
 
 impl AudienceState for State {
@@ -101,6 +105,10 @@ impl AudienceState for ReplayState {
 
     fn cold_vault_request(&self, request: Id) -> Option<&VaultRequestView> {
         self.cold().vault_request_value(&request)
+    }
+
+    fn cold_message(&self, message: Id, chat: Id) -> Option<&MessageView> {
+        self.message(message, chat)
     }
 }
 
@@ -586,6 +594,14 @@ impl AudienceContext<'_> {
         }
     }
 
+    /// Returns a cold Message when this context is a complete oracle.
+    fn cold_message(&self, message: Id, chat: Id) -> Option<&MessageView> {
+        match self {
+            Self::FullState(state) => state.cold_message(message, chat),
+            Self::Live { .. } | Self::CatchUp { .. } => None,
+        }
+    }
+
     /// Resolves one Run's placement and Subagent facts.
     ///
     /// Hot State wins when it still holds the Run. Otherwise Live uses the
@@ -626,7 +642,11 @@ impl AudienceContext<'_> {
                 thread: route
                     .as_ref()
                     .and_then(|route| route.thread)
-                    .or_else(|| state.run_thread_id(view)),
+                    .or_else(|| state.run_thread_id(view))
+                    .or_else(|| {
+                        self.cold_message(view.message, view.chat)
+                            .and_then(|message| message.thread_id)
+                    }),
                 computer: view
                     .computer
                     .or_else(|| route.as_ref().and_then(|route| route.computer)),

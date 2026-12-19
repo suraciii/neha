@@ -20,8 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ChatStatus, ChatView, ColdAccess, CompactionView, FileView, Lookup, MessageView, RunStatus,
-    State, StateAccess, ThreadReplyView, ThreadSummary, ThreadView, optional, required,
-    speaks_to_the_model,
+    State, StateAccess, ThreadReplyView, ThreadView, optional, required,
 };
 
 /// The runs one Chat follows, for the state the projection shows.
@@ -109,18 +108,20 @@ pub(super) fn apply_created<S: StateAccess>(
 }
 
 /// Adds a File to an existing Chat or Group.
-pub(super) fn apply_file_added<S>(
+pub(super) fn apply_file_added<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: FileAdded,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     if state.container_kind(data.chat).is_none() {
         return Err("a File must belong to an existing Conversation".to_owned());
     }
-    state.push_file(FileView {
+    cold.push_file(FileView {
         id: data.file,
         chat: data.chat,
         name: data.name,
@@ -136,13 +137,15 @@ where
 }
 
 /// Removes one File from a standalone Board's Library.
-pub(super) fn apply_file_deleted<S>(
+pub(super) fn apply_file_deleted<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: FileDeleted,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let Author::User(actor) = event.author else {
         return Err("only a User removes a Library File".to_owned());
@@ -150,7 +153,7 @@ where
     if event.acting.is_some() {
         return Err("a Library File deletion cannot carry an acting User".to_owned());
     }
-    let file_author = match state.file(&(data.file, data.chat)) {
+    let file_author = match cold.file(&(data.file, data.chat)) {
         Lookup::Loaded(file) => file.author,
         Lookup::Absent => return Err("no such File".to_owned()),
         Lookup::NotLoaded(_) => return Err("the File was not loaded".to_owned()),
@@ -160,18 +163,20 @@ where
             "only the uploader or a Board manager removes a File from an active Board".to_owned(),
         );
     }
-    state.remove_file(&(data.file, data.chat), event.seq);
+    cold.remove_file(&(data.file, data.chat), event.seq);
     Ok(())
 }
 
 /// Adds a Message and validates its Conversation, Reply, Files, and Page Card.
-pub(super) fn apply_message_added<S>(
+pub(super) fn apply_message_added<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: MessageAdded,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     if state.container_kind(data.chat).is_none() {
         return Err("a Message must belong to an existing Conversation".to_owned());
@@ -187,7 +192,7 @@ where
             return Err("a handoff names its source Bot".to_owned());
         };
         let root = required(
-            state.message(handoff.root, data.chat),
+            cold.message(handoff.root, data.chat),
             "a handoff root Message must exist",
         )?;
         let Some(target) = handoff.path.last() else {
@@ -204,7 +209,7 @@ where
         if let Some(run_id) = data.run {
             let run = required(state.run(&run_id), "a handoff names its source Run")?;
             let source_message = required(
-                state.message(run.message, data.chat),
+                cold.message(run.message, data.chat),
                 "a handoff source Message must exist",
             )?;
             let continues = match &source_message.handoff {
@@ -229,18 +234,18 @@ where
         }
     }
     if let Some(reply) = data.reply_to
-        && optional(state.message(reply, data.chat))?.is_none()
+        && optional(cold.message(reply, data.chat))?.is_none()
     {
         return Err("a Reply must name a Message in the same Conversation".to_owned());
     }
     let files = neha::record::canonical_message_files(data.file, &data.files);
     for file in &files {
-        if optional(state.file_of(data.chat, *file))?.is_none() {
+        if optional(cold.file_of(data.chat, *file))?.is_none() {
             return Err("a Message's File must belong to its Chat".to_owned());
         }
     }
     if let Some(file) = data.card.as_ref().and_then(|card| card.file)
-        && optional(state.file_of(data.chat, file))?.is_none()
+        && optional(cold.file_of(data.chat, file))?.is_none()
     {
         return Err("a Card's File must belong to its Message's Chat".to_owned());
     }
@@ -270,13 +275,13 @@ where
                     None => None,
                 };
                 match source {
-                    Some(run) => optional(state.message(run.message, data.chat))?
+                    Some(run) => optional(cold.message(run.message, data.chat))?
                         .and_then(|message| message.thread_id)
                         .unwrap_or(data.message),
                     None => data.message,
                 }
             }
-            Some(parent) => optional(state.message(parent, data.chat))?
+            Some(parent) => optional(cold.message(parent, data.chat))?
                 .and_then(|message| message.thread_id)
                 .unwrap_or(parent),
         })
@@ -313,7 +318,7 @@ where
     {
         state.insert_handed_off_run(run_id);
     }
-    state.push_message(message.clone());
+    cold.push_message(message.clone());
     if let Some(tid) = message.thread_id {
         for run_id in message.run.into_iter().chain(message.runs.iter().copied()) {
             let needs_thread = optional(state.run(&run_id))?.is_some_and(|run| {
@@ -324,13 +329,13 @@ where
             }
         }
     }
-    apply_thread_message(state, &message)?;
+    apply_thread_message(cold, &message)?;
     Ok(())
 }
 
 /// Records a Group Message in its Thread's summary.
-pub(super) fn apply_thread_message<S: StateAccess>(
-    state: &mut S,
+pub(super) fn apply_thread_message<C: ColdAccess>(
+    cold: &mut C,
     message: &MessageView,
 ) -> Result<(), String> {
     let Some(thread) = message.thread_id else {
@@ -339,7 +344,7 @@ pub(super) fn apply_thread_message<S: StateAccess>(
     let preview = preview_line(&message.text);
     let card = message.card.as_ref().map(|card| card.kind.clone());
     if message.id == thread {
-        state.insert_group_thread(
+        cold.insert_group_thread(
             message.chat,
             thread,
             ThreadView {
@@ -360,7 +365,7 @@ pub(super) fn apply_thread_message<S: StateAccess>(
         );
         return Ok(());
     }
-    let Some(view) = optional(state.group_thread_mut(message.chat, thread))? else {
+    let Some(view) = optional(cold.group_thread_mut(message.chat, thread))? else {
         return Ok(());
     };
     view.reply_count = view.reply_count.saturating_add(1);
@@ -422,7 +427,7 @@ where
         {
             return Err("a Group compaction names an existing Bot and User".to_owned());
         }
-        let message = compaction_boundary_message(state, cold, data.chat, data.up_to_seq)?
+        let message = compaction_boundary_message(cold, data.chat, data.up_to_seq)?
             .ok_or("a compaction ends at one of the Group's Messages")?;
         if message.thread_id != Some(thread) {
             return Err("a Group compaction ends inside its Thread".to_owned());
@@ -441,7 +446,7 @@ where
         if chat.owner != acting {
             return Err("a compaction is written for the Chat's owner".to_owned());
         }
-        if compaction_boundary_message(state, cold, data.chat, data.up_to_seq)?.is_none() {
+        if compaction_boundary_message(cold, data.chat, data.up_to_seq)?.is_none() {
             return Err("a compaction ends at one of the Chat's Messages".to_owned());
         }
         (data.chat, None, data.bot)
@@ -468,19 +473,14 @@ where
 /// Reads the Message a compaction boundary must end at.
 ///
 /// The projection snapshot carries the cursor rows preloaded for the batch;
-/// Messages still live in Hot State during M1.2b, so a same-batch Message or
-/// a complete Hot State answers when the snapshot has nothing to show.
-fn compaction_boundary_message<'a, S: StateAccess, C: ColdAccess>(
-    state: &'a S,
-    cold: &'a C,
+/// the cold store answers from the snapshot and any same-batch Message when
+/// the snapshot has nothing to show.
+fn compaction_boundary_message<C: ColdAccess>(
+    cold: &C,
     chat: Id,
     up_to_seq: Seq,
-) -> Result<Option<&'a MessageView>, String> {
-    if let Ok(Some(message)) = cold.message_at(chat, up_to_seq) {
-        return Ok(Some(message));
-    }
-    state
-        .message_at(chat, up_to_seq)
+) -> Result<Option<&MessageView>, String> {
+    cold.message_at(chat, up_to_seq)
         .map_err(|error| error.to_string())
 }
 
@@ -499,167 +499,6 @@ impl State {
         self.chats
             .values()
             .find(|chat| chat.bot == bot && chat.owner == account)
-    }
-
-    /// Returns a File in a Conversation the User can read.
-    #[must_use]
-    pub fn owned_file(&self, file: Id, owner: Id) -> Option<&FileView> {
-        self.files.iter().find(|view| {
-            view.id == file
-                && (self.owned_chat(view.chat, owner).is_some()
-                    || self.reads_group(view.chat, owner).is_some())
-        })
-    }
-
-    /// Returns a File of a Chat.
-    #[must_use]
-    pub fn file_of(&self, chat: Id, file: Id) -> Option<&FileView> {
-        match StateAccess::file_of(self, chat, file) {
-            Lookup::Loaded(view) => Some(view),
-            Lookup::Absent | Lookup::NotLoaded(_) => None,
-        }
-    }
-
-    /// Returns a Chat's Messages after a cursor.
-    ///
-    /// Every Message stays in the collection; the one a compaction ends at carries
-    /// `compacted: true` so a reader sees where the summary starts, and
-    /// carries that summary as `compacted_summary`.
-    #[must_use]
-    pub fn messages_of(&self, chat: Id, from: Option<Seq>) -> Vec<MessageView> {
-        self.messages_of_with_boundary(chat, from, None)
-    }
-
-    /// Returns a Chat's Messages after a cursor, marking the compaction
-    /// boundary a caller resolved from the cold store.
-    #[must_use]
-    pub fn messages_of_with_boundary(
-        &self,
-        chat: Id,
-        from: Option<Seq>,
-        compaction: Option<&CompactionView>,
-    ) -> Vec<MessageView> {
-        let after = from.unwrap_or(Seq::ZERO);
-        // A threaded container never shares a compaction across Threads.
-        let boundary = if self.is_threaded_container(chat) {
-            None
-        } else {
-            compaction
-        };
-        self.messages
-            .iter()
-            .filter(|message| message.chat == chat && message.seq > after)
-            .map(|message| {
-                let at_boundary = boundary.is_some_and(|view| view.up_to_seq == message.seq);
-                MessageView {
-                    compacted: Some(at_boundary),
-                    compacted_summary: boundary
-                        .filter(|_| at_boundary)
-                        .map(|view| view.summary.clone()),
-                    ..message.clone()
-                }
-            })
-            .collect()
-    }
-
-    /// Returns one Message in a Conversation.
-    ///
-    /// A repeated Message ID may name several cursors. This is the old
-    /// positional read: the earliest entry, in cursor order.
-    #[must_use]
-    pub fn message(&self, id: Id, chat: Id) -> Option<&MessageView> {
-        self.messages.get_first(id, chat)
-    }
-
-    /// Returns one Thread of a Group.
-    #[must_use]
-    pub fn thread(&self, group: Id, root: Id) -> Option<&ThreadView> {
-        self.group_threads
-            .get(&group)
-            .and_then(|threads| threads.get(&root))
-    }
-
-    /// Returns a Group's Threads, most recently active first.
-    #[must_use]
-    pub fn threads_of(&self, group: Id) -> Vec<ThreadSummary> {
-        let mut threads = self
-            .group_threads
-            .get(&group)
-            .map(|threads| threads.values().collect::<Vec<_>>())
-            .unwrap_or_default();
-        threads.sort_by(|left, right| {
-            right
-                .last_activity_seq
-                .cmp(&left.last_activity_seq)
-                .then_with(|| right.id.cmp(&left.id))
-        });
-        threads
-            .into_iter()
-            .map(|thread| ThreadSummary {
-                thread: thread.clone(),
-                status: self.thread_status(group, thread.id),
-                background: Some(self.background_for_thread(group, thread.id, None)),
-            })
-            .collect()
-    }
-
-    /// Returns a Chat's Files after a cursor.
-    #[must_use]
-    pub fn files_of(&self, chat: Id, from: Option<Seq>) -> Vec<&FileView> {
-        let after = from.unwrap_or(Seq::ZERO);
-        self.files
-            .iter()
-            .filter(|file| file.chat == chat && file.seq > after)
-            .collect()
-    }
-
-    /// Builds the Model history for a Chat between two cursors.
-    ///
-    /// The span starts after `after` and ends at `until`, both inclusive of
-    /// the text a request already projects: a compaction replaces everything
-    /// up to its boundary with one summary, so the Messages after it are the
-    /// ones a request reads.
-    #[must_use]
-    pub fn history_between(&self, chat: Id, after: Seq, until: Seq) -> Vec<(Author, String)> {
-        self.messages
-            .iter()
-            .filter(|message| message.chat == chat && message.seq > after && message.seq <= until)
-            .filter(|message| speaks_to_the_model(message))
-            .map(|message| (message.author, self.model_text(message)))
-            .collect()
-    }
-
-    /// Builds the Model history for a Chat, oldest first.
-    ///
-    /// A Message that carries a File ends with a line that names the File, so
-    /// the Model can take it into its Workspace. A Message that carries only
-    /// a Card says nothing the Model could read, so it is left out.
-    #[must_use]
-    pub fn history(&self, chat: Id) -> Vec<(Author, String)> {
-        self.messages
-            .iter()
-            .filter(|message| message.chat == chat)
-            .filter(|message| speaks_to_the_model(message))
-            .map(|message| (message.author, self.model_text(message)))
-            .collect()
-    }
-
-    /// Returns what the Model reads for one Message.
-    pub fn model_text(&self, message: &MessageView) -> String {
-        let mut text = self.message_text(message.chat, &message.text, &message.file_ids());
-        // The context travels with this Message, so a steer or a history read
-        // sees it exactly when it consumes the Message.
-        text.push_str(&super::app_context_prompt(&message.app_context));
-
-        text
-    }
-
-    /// Renders Message text and its Files from the same Conversation.
-    pub fn message_text(&self, chat: Id, text: &str, file_ids: &[Id]) -> String {
-        format_message_text(
-            text,
-            file_ids.iter().filter_map(|file| self.file_of(chat, *file)),
-        )
     }
 }
 

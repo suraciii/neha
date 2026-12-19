@@ -1186,12 +1186,7 @@ pub fn run_is_attended(state: &State, run: &RunView) -> bool {
         | RunOrigin::Subagent
         | RunOrigin::SubagentDelivery
         | RunOrigin::ProcessEvent => false,
-        RunOrigin::User | RunOrigin::BoardTask => {
-            state.attended_runs.contains(&run.id)
-                || state
-                    .message(run.message, run.chat)
-                    .is_some_and(|message| matches!(message.author, Author::User(_)))
-        }
+        RunOrigin::User | RunOrigin::BoardTask => state.attended_runs.contains(&run.id),
     }
 }
 
@@ -1337,9 +1332,7 @@ mod tests {
     use neha::vault::VaultKind;
 
     use super::*;
-    use crate::state::{
-        ApprovalView, MessageView, QuestionView, RunView, VaultRequestView, WakeupState,
-    };
+    use crate::state::{ApprovalView, QuestionView, RunView, VaultRequestView, WakeupState};
 
     fn blank_run(status: RunStatus) -> RunView {
         RunView {
@@ -1836,36 +1829,6 @@ mod tests {
         let chat = Id::new();
         let user_msg = Id::new();
         let bot_msg = Id::new();
-        for (id, author, seq) in [
-            (user_msg, Author::User(user), 1),
-            (bot_msg, Author::Bot(bot), 2),
-        ] {
-            state.messages.push(MessageView {
-                id,
-                chat,
-                author,
-                acting: Some(user),
-                text: "hi".to_owned(),
-                file: None,
-                files: Vec::new(),
-                card: None,
-                app_context: Vec::new(),
-                at: Timestamp::UNIX_EPOCH,
-                seq: Seq::from_i64(seq).unwrap(),
-                run: None,
-                runs: Vec::new(),
-                mentions: Vec::new(),
-                all_bots: false,
-                thread_id: None,
-                reply_to: None,
-                handoff: None,
-                compacted: None,
-                compacted_summary: None,
-                run_summary: None,
-                automation: None,
-            });
-        }
-
         let make = |origin, message| {
             let mut run = blank_run(RunStatus::Running);
             run.chat = chat;
@@ -1874,8 +1837,10 @@ mod tests {
             run
         };
 
+        let attended_user = make(RunOrigin::User, user_msg);
+        state.attended_runs.insert(attended_user.id);
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, user_msg), None),
+            WaitExpiryPolicy::for_run(&state, &attended_user, None),
             WaitExpiryPolicy::NoExpiry
         );
         assert_eq!(

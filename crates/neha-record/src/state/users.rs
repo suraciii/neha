@@ -149,7 +149,7 @@ where
         if remove_group {
             state.remove_group(&group);
             state.retain_group_order(|known| *known != group);
-            state.remove_group_threads(group);
+            cold.remove_group_threads(group);
             state.remove_chat_runs(&group);
             state.retain_notification_mutes(|(_, scope), _| {
                 *scope != neha::record::NotificationScope::Group { group }
@@ -171,7 +171,7 @@ where
     for board in boards {
         if solo_boards.contains(&board) {
             state.remove_board(&board);
-            state.remove_group_threads(board);
+            cold.remove_group_threads(board);
             state.remove_chat_runs(&board);
             state.retain_tasks(|_, task| task.group != board);
             cold.retain_vault_requests(|_, request| request.chat != board);
@@ -243,12 +243,8 @@ where
         .filter_map(|(id, chat)| (chat.owner == user).then_some(*id))
         .collect::<std::collections::HashSet<_>>();
     state.retain_chats(|id, _| !chats.contains(id));
-    state
-        .remove_messages_in_chats(&chats, event.seq)
-        .map_err(|error| error.to_string())?;
-    state
-        .remove_files_in_chats(&chats, event.seq)
-        .map_err(|error| error.to_string())?;
+    cold.remove_messages_in_chats(&chats, event.seq);
+    cold.remove_files_in_chats(&chats, event.seq);
     let mut scope_chats = chats.iter().copied().collect::<Vec<_>>();
     scope_chats.sort_unstable();
     let preloaded_runs = match state.preloaded_run_ids() {

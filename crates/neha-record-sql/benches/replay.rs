@@ -711,7 +711,7 @@ async fn run_replay(events: usize) -> Result<ReplayReport, Box<dyn Error>> {
         second_millis: 0,
         rss_kib: rss_after.saturating_sub(rss_before),
         peak_kib: peak,
-        messages: state.messages.len(),
+        messages: state.cold_snapshot().messages.len(),
         runs: state.runs.len(),
         steps: state.runs.values().map(|run| run.steps.len()).sum(),
         actions: state.runs.values().map(|run| run.actions.len()).sum(),
@@ -758,7 +758,7 @@ async fn run_cold_open(events: usize) -> Result<ColdOpenReport, Box<dyn Error>> 
     let (hot_messages, hot_runs) = {
         let state = projected.shared_state();
         let guard = state.read().expect("state lock");
-        (guard.messages.len(), guard.runs.len())
+        (0, guard.runs.len())
     };
     let passivate_started = Instant::now();
     projected.checkpoint().await?;

@@ -120,7 +120,7 @@ fn a_group_page_reads_to_its_group_members() {
     let owner = Id::new();
     let member = Id::new();
     let outsider = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     for (id, seq) in [(owner, 1), (member, 2), (outsider, 3)] {
         a_user(&mut state, id, seq);
     }

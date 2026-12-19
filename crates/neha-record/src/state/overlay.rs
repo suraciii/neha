@@ -25,7 +25,7 @@ use neha::id::Id;
 use neha::seq::Seq;
 
 use super::access::{EntityKind, Lookup, ReadSet};
-use super::{MessageView, State, ThreadView};
+use super::{State, ThreadView};
 
 pub use super::access::OverlayState;
 pub use super::access::StateDelta;
@@ -38,15 +38,11 @@ pub mod probes {
     thread_local! {
         static VEC_APPLY_CALLS: Cell<usize> = const { Cell::new(0) };
         static ORDER_APPLY_CALLS: Cell<usize> = const { Cell::new(0) };
-        static HISTORY_BASE_ITERATIONS: Cell<usize> = const { Cell::new(0) };
-        static HISTORY_SCOPE_IDS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub fn reset() {
         VEC_APPLY_CALLS.with(|count| count.set(0));
         ORDER_APPLY_CALLS.with(|count| count.set(0));
-        HISTORY_BASE_ITERATIONS.with(|count| count.set(0));
-        HISTORY_SCOPE_IDS.with(|count| count.set(0));
     }
 
     pub fn record_vec_apply() {
@@ -57,28 +53,12 @@ pub mod probes {
         ORDER_APPLY_CALLS.with(|count| count.set(count.get() + 1));
     }
 
-    pub fn record_history_base_iteration() {
-        HISTORY_BASE_ITERATIONS.with(|count| count.set(count.get() + 1));
-    }
-
-    pub fn record_history_scope_id() {
-        HISTORY_SCOPE_IDS.with(|count| count.set(count.get() + 1));
-    }
-
     pub fn vec_apply_calls() -> usize {
         VEC_APPLY_CALLS.with(Cell::get)
     }
 
     pub fn order_apply_calls() -> usize {
         ORDER_APPLY_CALLS.with(Cell::get)
-    }
-
-    pub fn history_base_iterations() -> usize {
-        HISTORY_BASE_ITERATIONS.with(Cell::get)
-    }
-
-    pub fn history_scope_ids() -> usize {
-        HISTORY_SCOPE_IDS.with(Cell::get)
     }
 }
 
@@ -1647,289 +1627,6 @@ impl<T: Clone> OverlayScalar<T> {
     }
 }
 
-/// The typed key for one Group Thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GroupThreads;
-
-impl EntityKind for GroupThreads {
-    type Key = (Id, Id);
-    const NAME: &'static str = "group_threads";
-    const HISTORY: bool = true;
-    fn read_key(key: &Self::Key) -> Option<super::access::ReadEntity> {
-        Some(super::access::ReadEntity::GroupThread {
-            group: key.0,
-            thread: key.1,
-        })
-    }
-}
-
-#[derive(Clone)]
-enum GroupDelta<V> {
-    Replace {
-        threads: HashMap<Id, V>,
-        touched: HashMap<Id, Seq>,
-        seq: Seq,
-    },
-    Delete {
-        seq: Seq,
-    },
-}
-
-/// A nested map overlay that clones one Thread rather than a Group's whole
-/// thread map.
-#[derive(Clone)]
-pub struct OverlayNestedMap<'a, V, H: EntityKind> {
-    base: &'a HashMap<Id, HashMap<Id, V>>,
-    preloaded: Option<&'a HashMap<(Id, Id), V>>,
-    changes: HashMap<(Id, Id), Change<V>>,
-    groups: HashMap<Id, GroupDelta<V>>,
-    kind: std::marker::PhantomData<H>,
-}
-
-impl<'a, V, H: EntityKind<Key = (Id, Id)>> OverlayNestedMap<'a, V, H>
-where
-    V: Clone,
-{
-    pub fn new(base: &'a HashMap<Id, HashMap<Id, V>>) -> Self {
-        Self {
-            base,
-            preloaded: None,
-            changes: HashMap::new(),
-            groups: HashMap::new(),
-            kind: std::marker::PhantomData,
-        }
-    }
-
-    pub fn use_preloaded(&mut self, preloaded: &'a HashMap<(Id, Id), V>) {
-        self.preloaded = Some(preloaded);
-    }
-
-    fn source_get(&self, key: &(Id, Id)) -> Option<&'a V> {
-        self.base
-            .get(&key.0)
-            .and_then(|threads| threads.get(&key.1))
-            .or_else(|| self.preloaded.and_then(|map| map.get(key)))
-    }
-
-    pub fn get(&self, key: &(Id, Id), read_set: &ReadSet) -> Lookup<&V, H> {
-        if let Some(GroupDelta::Delete { .. }) = self.groups.get(&key.0) {
-            return Lookup::Absent;
-        }
-        if let Some(GroupDelta::Replace { threads, .. }) = self.groups.get(&key.0) {
-            return threads.get(&key.1).map_or(Lookup::Absent, Lookup::Loaded);
-        }
-        if let Some(change) = self.changes.get(key) {
-            return match change {
-                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
-                Change::Delete { .. } => Lookup::Absent,
-            };
-        }
-        if !read_set.contains::<H>(key) {
-            return Lookup::NotLoaded(super::access::EntityKey { key: *key });
-        }
-        self.source_get(key).map_or(Lookup::Absent, Lookup::Loaded)
-    }
-
-    pub fn get_mut(&mut self, key: &(Id, Id), read_set: &ReadSet, seq: Seq) -> Lookup<&mut V, H> {
-        if self.groups.contains_key(&key.0) {
-            return match self.groups.get_mut(&key.0) {
-                Some(GroupDelta::Delete { .. }) => Lookup::Absent,
-                Some(GroupDelta::Replace {
-                    threads, touched, ..
-                }) => match threads.get_mut(&key.1) {
-                    Some(value) => {
-                        touched.insert(key.1, seq);
-                        Lookup::Loaded(value)
-                    }
-                    None => Lookup::Absent,
-                },
-                None => unreachable!(),
-            };
-        }
-        if !self.changes.contains_key(key) {
-            if !read_set.contains::<H>(key) {
-                return Lookup::NotLoaded(super::access::EntityKey { key: *key });
-            }
-            if let Some(value) = self.source_get(key) {
-                self.changes
-                    .insert(*key, Change::upsert(value.clone(), seq));
-            }
-        }
-        if let Some(Change::Upsert(touch)) = self.changes.get_mut(key) {
-            touch.seq = seq;
-        }
-        match self.changes.get_mut(key) {
-            Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
-            Some(Change::Delete { .. }) | None => Lookup::Absent,
-        }
-    }
-
-    pub fn insert(&mut self, group: Id, thread: Id, value: V, seq: Seq) {
-        if matches!(self.groups.get(&group), Some(GroupDelta::Delete { .. })) {
-            self.groups.insert(
-                group,
-                GroupDelta::Replace {
-                    threads: HashMap::new(),
-                    touched: HashMap::new(),
-                    seq,
-                },
-            );
-        }
-        if let Some(GroupDelta::Replace {
-            threads, touched, ..
-        }) = self.groups.get_mut(&group)
-        {
-            threads.insert(thread, value);
-            touched.insert(thread, seq);
-            return;
-        }
-        self.changes
-            .insert((group, thread), Change::upsert(value, seq));
-    }
-
-    pub fn replace_group(&mut self, group: Id, threads: HashMap<Id, V>, seq: Seq) {
-        self.changes.retain(|(known, _), _| *known != group);
-        self.groups.insert(
-            group,
-            GroupDelta::Replace {
-                threads,
-                touched: HashMap::new(),
-                seq,
-            },
-        );
-    }
-
-    pub fn remove_group(&mut self, group: Id, seq: Seq) -> Option<HashMap<Id, V>> {
-        let existed = match self.groups.get(&group) {
-            Some(GroupDelta::Delete { .. }) => false,
-            Some(GroupDelta::Replace { .. }) => true,
-            None => {
-                self.base.contains_key(&group)
-                    || self.changes.keys().any(|(known, _)| *known == group)
-            }
-        };
-        if !existed {
-            if self.preloaded.is_some()
-                && !matches!(self.groups.get(&group), Some(GroupDelta::Delete { .. }))
-            {
-                self.groups.insert(group, GroupDelta::Delete { seq });
-            }
-            return None;
-        }
-        let mut threads = self.base.get(&group).cloned().unwrap_or_default();
-        if let Some(GroupDelta::Replace {
-            threads: replacement,
-            ..
-        }) = self.groups.get(&group)
-        {
-            threads = replacement.clone();
-        }
-        for ((known, thread), change) in &self.changes {
-            if *known == group {
-                match change {
-                    Change::Upsert(touch) => {
-                        threads.insert(*thread, touch.value.clone());
-                    }
-                    Change::Delete { .. } => {
-                        threads.remove(thread);
-                    }
-                }
-            }
-        }
-        self.changes.retain(|(known, _), _| *known != group);
-        self.groups.insert(group, GroupDelta::Delete { seq });
-        Some(threads)
-    }
-
-    pub fn materialize(&self, base: &HashMap<Id, HashMap<Id, V>>) -> HashMap<Id, HashMap<Id, V>> {
-        let mut state = base.clone();
-        for (group, delta) in &self.groups {
-            match delta {
-                GroupDelta::Replace { threads, .. } => {
-                    state.insert(*group, threads.clone());
-                }
-                GroupDelta::Delete { .. } => {
-                    state.remove(group);
-                }
-            }
-        }
-        for ((group, thread), change) in &self.changes {
-            if matches!(
-                self.groups.get(group),
-                Some(GroupDelta::Replace { .. } | GroupDelta::Delete { .. })
-            ) {
-                continue;
-            }
-            match change {
-                Change::Upsert(touch) => {
-                    state
-                        .entry(*group)
-                        .or_default()
-                        .insert(*thread, touch.value.clone());
-                }
-                Change::Delete { .. } => {
-                    if let Some(threads) = state.get_mut(group) {
-                        threads.remove(thread);
-                    }
-                }
-            }
-        }
-        state
-    }
-}
-
-impl OverlayNestedMap<'_, ThreadView, GroupThreads> {
-    pub fn into_delta(self) -> GroupThreadsDelta {
-        let Self {
-            base,
-            preloaded,
-            changes,
-            mut groups,
-            ..
-        } = self;
-        let mut group_ids = groups.keys().copied().collect::<Vec<_>>();
-        group_ids.sort_unstable();
-        let mut group_changes = Vec::with_capacity(group_ids.len());
-        let mut thread_changes = changes.into_iter().collect::<Vec<_>>();
-        for group in group_ids {
-            match groups.remove(&group).expect("a listed group exists") {
-                GroupDelta::Delete { seq } => {
-                    thread_changes.retain(|(known, _)| known.0 != group);
-                    if base.contains_key(&group) || preloaded.is_some() {
-                        group_changes.push((group, GroupChange::Delete { seq }));
-                    }
-                }
-                GroupDelta::Replace {
-                    threads,
-                    touched,
-                    seq,
-                } => {
-                    let mut removed = base
-                        .get(&group)
-                        .into_iter()
-                        .flat_map(|threads| threads.keys())
-                        .copied()
-                        .filter(|thread| !threads.contains_key(thread))
-                        .collect::<Vec<_>>();
-                    removed.sort_unstable();
-                    group_changes.push((group, GroupChange::Replace { seq, removed }));
-                    for (thread, value) in threads {
-                        thread_changes.push((
-                            (group, thread),
-                            Change::upsert(value, touched.get(&thread).copied().unwrap_or(seq)),
-                        ));
-                    }
-                }
-            }
-        }
-        thread_changes.sort_by_key(|((group, thread), _)| (*group, *thread));
-        GroupThreadsDelta {
-            threads: thread_changes,
-            groups: group_changes,
-        }
-    }
-}
-
 /// Extracts the stable identifier of an ordered State entity.
 pub fn id_of<K: EntityKind>(value: &impl IdOf<K>) -> Id {
     value.id()
@@ -1938,12 +1635,6 @@ pub fn id_of<K: EntityKind>(value: &impl IdOf<K>) -> Id {
 /// Implemented by ordered State entities through the collection specification.
 pub trait IdOf<K: EntityKind> {
     fn id(&self) -> Id;
-}
-
-impl IdOf<super::access::Messages> for MessageView {
-    fn id(&self) -> Id {
-        self.id
-    }
 }
 
 impl IdOf<super::access::Rules> for super::RuleView {

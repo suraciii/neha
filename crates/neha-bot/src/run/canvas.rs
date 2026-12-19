@@ -381,14 +381,14 @@ mod tests {
     use neha::time::Timestamp;
 
     use super::*;
-    use neha_record::state::State;
+    use neha_record::state::ReplayState;
 
     /// A State holding one Group whose owner may post and whose Bot may read.
-    fn canvas_state(canvas: Option<&str>) -> (State, HistoryScope) {
+    fn canvas_state(canvas: Option<&str>) -> (ReplayState, HistoryScope) {
         let owner = Id::new();
         let bot = Id::new();
         let group = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         let mut apply = |kind, author, data, seq| {
             state
                 .apply(&neha::record::Event {

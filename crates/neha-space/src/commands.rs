@@ -2878,6 +2878,8 @@ mod prompt_tests {
             Seq::ZERO,
             "do the work",
         );
+        let state =
+            crate::state::ReplayState::from_snapshot(state, crate::state::ColdSnapshot::default());
         assert_eq!(
             super::model_message(&state, &acting, bot, Some(actor)).role,
             super::LoopRole::User
@@ -2917,7 +2919,7 @@ mod prompt_tests {
 
     #[test]
     fn a_target_bot_reads_its_current_handoff_as_the_instruction() {
-        use crate::state::{ChatStatus, MessageView, State};
+        use crate::state::{ChatStatus, ColdAccess as _, MessageView, ReplayState};
         #[cfg(test)]
         use neha::record::Author;
         use neha::seq::Seq;
@@ -2952,7 +2954,7 @@ mod prompt_tests {
         let actor = Id::new();
         let source = Id::new();
         let target = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         state.groups.insert(
             group,
             crate::state::GroupView {
@@ -2987,7 +2989,7 @@ mod prompt_tests {
             path: vec![source, target],
             command: Id::new(),
         });
-        state.messages.push(handoff.clone());
+        state.cold_mut().push_message(handoff.clone());
         let current = super::history_messages_for_run(
             &state,
             group,
@@ -3005,6 +3007,7 @@ mod prompt_tests {
 
     #[test]
     fn a_group_run_reads_only_its_threads_messages() {
+        use crate::state::ColdAccess as _;
         use neha::seq::Seq;
         use neha::time::Timestamp;
 
@@ -3042,7 +3045,7 @@ mod prompt_tests {
         let reply = message(Id::new(), "reply one", root, 2);
         let other_message = message(other, "root two", other, 3);
         let other_reply = message(Id::new(), "reply two", other, 4);
-        let mut state = State::default();
+        let mut state = crate::state::ReplayState::default();
         state.groups.insert(
             group,
             crate::state::GroupView {
@@ -3064,12 +3067,9 @@ mod prompt_tests {
             },
         );
         let reply_id = reply.id;
-        state.messages = crate::state::HistoryCollection::from_complete([
-            root_message,
-            reply,
-            other_message,
-            other_reply,
-        ]);
+        for message in [root_message, reply, other_message, other_reply] {
+            state.cold_mut().push_message(message);
+        }
         let history = super::history_messages_for_run(
             &state,
             group,

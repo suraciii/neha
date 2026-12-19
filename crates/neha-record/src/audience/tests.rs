@@ -15,8 +15,9 @@ use crate::commit::{
 };
 use crate::state::{
     ApprovalView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot, CompactionView,
-    FileView, GroupView, MessageView, PageAcl, PageRecord, QuestionView, ReplayState, RunView,
-    StandingWorkFireView, State, TaskView, ThreadView, UserView, VaultRequestView,
+    FileLog, FileView, GroupView, MessageLog, MessageView, PageAcl, PageRecord, QuestionView,
+    ReplayState, RunView, StandingWorkFireView, State, TaskView, ThreadView, UserView,
+    VaultRequestView,
 };
 use crate::store::{ApprovalRouting, PageRouting, Routing, RunRouting, TaskRouting};
 
@@ -192,30 +193,6 @@ fn fixture() -> Fixture {
     }))
     .unwrap();
     state.runs.insert(group_run, group_run_view);
-    state.messages.push(MessageView {
-        id: group_run_message,
-        chat: group,
-        author: Author::User(member),
-        acting: None,
-        text: "start".to_owned(),
-        file: None,
-        files: Vec::new(),
-        card: None,
-        at: Timestamp::UNIX_EPOCH,
-        seq: Seq::from_i64(1).unwrap(),
-        run: Some(group_run),
-        runs: vec![group_run],
-        mentions: Vec::new(),
-        all_bots: false,
-        thread_id: Some(thread),
-        reply_to: None,
-        handoff: None,
-        compacted: None,
-        compacted_summary: None,
-        run_summary: None,
-        automation: None,
-        app_context: Vec::new(),
-    });
     let approval_view: ApprovalView = serde_json::from_value(json!({
         "approval": approval,
         "run": group_run,
@@ -307,7 +284,31 @@ fn fixture() -> Fixture {
     }))
     .unwrap();
     state.boards.insert(board, board_view);
-    state.files.push(FileView {
+    let message_view = MessageView {
+        id: group_run_message,
+        chat: group,
+        author: Author::User(member),
+        acting: None,
+        text: "start".to_owned(),
+        file: None,
+        files: Vec::new(),
+        card: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::from_i64(1).unwrap(),
+        run: Some(group_run),
+        runs: vec![group_run],
+        mentions: Vec::new(),
+        all_bots: false,
+        thread_id: Some(thread),
+        reply_to: None,
+        handoff: None,
+        compacted: None,
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+        app_context: Vec::new(),
+    };
+    let file_view = FileView {
         id: file,
         chat: group,
         name: "notes.md".to_owned(),
@@ -318,26 +319,29 @@ fn fixture() -> Fixture {
         acting: None,
         at: Timestamp::UNIX_EPOCH,
         seq: Seq::from_i64(7).unwrap(),
-    });
-    state.group_threads.entry(group).or_default().insert(
-        thread,
-        ThreadView {
-            id: thread,
-            chat: group,
-            author: Author::User(member),
-            preview: "start".to_owned(),
-            card: None,
-            file: None,
-            created: Timestamp::UNIX_EPOCH,
-            created_seq: Seq::from_i64(1).unwrap(),
-            reply_count: 0,
-            latest: None,
-            participants: vec![Author::User(member)],
-            last_activity: Timestamp::UNIX_EPOCH,
-            last_activity_seq: Seq::from_i64(1).unwrap(),
-        },
-    );
-    let mut cold = ColdSnapshot::default();
+    };
+    let thread_view = ThreadView {
+        id: thread,
+        chat: group,
+        author: Author::User(member),
+        preview: "start".to_owned(),
+        card: None,
+        file: None,
+        created: Timestamp::UNIX_EPOCH,
+        created_seq: Seq::from_i64(1).unwrap(),
+        reply_count: 0,
+        latest: None,
+        participants: vec![Author::User(member)],
+        last_activity: Timestamp::UNIX_EPOCH,
+        last_activity_seq: Seq::from_i64(1).unwrap(),
+    };
+    let mut cold = ColdSnapshot {
+        messages: MessageLog::from_complete([message_view]),
+        files: FileLog::from_complete([file_view]),
+        ..ColdSnapshot::default()
+    };
+    cold.group_threads
+        .insert(group, HashMap::from([(thread, thread_view)]));
     cold.approvals.insert(approval, approval_view);
     cold.compactions.insert(
         (group, Some(thread), bot),
@@ -429,7 +433,11 @@ fn catch_up_routing(state: &State, cold: &ColdSnapshot) -> Routing {
                 computer: view.computer,
                 message: view.message,
                 subagent_title: view.subagent_title.clone(),
-                thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
+                thread_id: view.thread_id.or_else(|| {
+                    cold.messages
+                        .get_first(view.message, view.chat)
+                        .and_then(|message| message.thread_id)
+                }),
             },
         );
     }
@@ -481,7 +489,11 @@ fn commit_routing(state: &State, cold: &ColdSnapshot) -> CommitRoutingMeta {
                 chat: view.chat,
                 acting: view.acting,
                 computer: view.computer,
-                thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
+                thread_id: view.thread_id.or_else(|| {
+                    cold.messages
+                        .get_first(view.message, view.chat)
+                        .and_then(|message| message.thread_id)
+                }),
                 subagent_title: view.subagent_title.clone(),
             },
         );
@@ -822,7 +834,6 @@ fn live_catch_up_and_full_state_agree_for_every_kind() {
     let routing = catch_up_routing(fixture.state.hot(), &fixture.state.cold_snapshot());
     let mut hot = fixture.state.hot().clone();
     hot.evict_cold_history();
-    assert!(hot.messages.is_empty(), "history is evicted for the test");
     assert!(hot.pages.is_empty(), "page content is evicted for the test");
     let authority = RoutingAuthority {
         routing,
@@ -911,12 +922,9 @@ fn cold_eviction_reconstructs_run_and_approval_audiences() {
 
     // The control rows and every historical collection the cold path drops.
     assert!(!hot.runs.contains_key(&fixture.group_run));
-    assert!(hot.messages.is_empty());
-    assert!(hot.files.is_empty());
     assert!(hot.pages.is_empty());
     assert!(hot.page_acls.is_empty());
     assert!(hot.tasks.is_empty());
-    assert!(hot.group_threads.is_empty());
 
     let authority = RoutingAuthority {
         routing,

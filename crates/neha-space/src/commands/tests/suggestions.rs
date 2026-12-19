@@ -15,7 +15,6 @@ use neha::id::Id;
 use neha::record::{Author, ComputerSharing, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::surface::{CommandCall, SpaceCreditSummary};
-use neha::time::Timestamp;
 use neha::usage::{ProviderScope, UsageCallKind};
 use serde_json::{Value, json};
 
@@ -28,9 +27,7 @@ use crate::seam::{
     BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
     DeploymentUsageDebit,
 };
-use crate::state::{
-    ChatView, HistoryCollection, MessageView, ModelView, ProviderView, State, UserView, VaultView,
-};
+use crate::state::{ChatView, ModelView, ProviderView, State, UserView, VaultView};
 
 const ZH_REPLY: &str =
     r#"["帮我整理发布前的检查清单","用这台电脑把文件归档并命名","把本周的整理安排成定时提醒"]"#;
@@ -252,7 +249,7 @@ fn connect_screen(space: &TestSpace, computer: Id) {
     drop(incoming);
 }
 
-fn seed_secrets(state: &mut State, owner: Id, chat: Id) {
+fn seed_secrets(state: &mut State, owner: Id) {
     state.vault.push(
         serde_json::from_value::<VaultView>(json!({
             "entry": Id::new(),
@@ -271,35 +268,6 @@ fn seed_secrets(state: &mut State, owner: Id, chat: Id) {
         }))
         .expect("a Vault view"),
     );
-    state.messages =
-        HistoryCollection::from_complete([serde_json::from_value::<MessageView>(json!({
-            "id": Id::new(),
-            "chat": chat,
-            "author": {"kind": "user", "id": owner},
-            "acting": null,
-            "text": "CHAT-BODY-SENTINEL do not read this sentence",
-            "file": null,
-            "at": Timestamp::UNIX_EPOCH,
-            "seq": Seq::from_i64(1).unwrap(),
-            "run": null,
-            "runs": [],
-        }))
-        .expect("a Message view")]);
-    state.files = HistoryCollection::from_complete([serde_json::from_value::<
-        crate::state::FileView,
-    >(json!({
-        "id": Id::new(),
-        "chat": chat,
-        "name": "FILE-NAME-SENTINEL.txt",
-        "media_type": "text/plain",
-        "size": 12,
-        "sha256": "a".repeat(64),
-        "author": {"kind": "user", "id": owner},
-        "acting": null,
-        "at": Timestamp::UNIX_EPOCH,
-        "seq": Seq::from_i64(1).unwrap(),
-    }))
-    .expect("a File view")]);
 }
 
 fn draft(kind: EventKind, author: Author, data: Value) -> EventDraft {
@@ -596,12 +564,46 @@ async fn context_is_redacted_bounded_and_carries_the_callers_own_view() {
     .await;
     {
         let mut state = space.plane.state.write().unwrap();
-        seed_secrets(&mut state, owner.id, private);
+        seed_secrets(&mut state, owner.id);
         // Production evicts Tasks from Hot state after commit; the command
         // must still read both Tasks and Memories from the Store.
         state.evict_cold_history();
         assert!(state.tasks.is_empty(), "Tasks are evicted from Hot state");
     }
+    // A real Message and File in another User's private Board must never leak
+    // into the suggestion context either.
+    let sentinel_file = Id::new();
+    space
+        .record(
+            Id::new(),
+            "suggestion-sentinels",
+            vec![
+                draft(
+                    EventKind::FileAdded,
+                    Author::User(other.id),
+                    json!({
+                        "file": sentinel_file,
+                        "chat": private,
+                        "name": "FILE-NAME-SENTINEL.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": "a".repeat(64),
+                    }),
+                ),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(other.id),
+                    json!({
+                        "message": Id::new(),
+                        "chat": private,
+                        "text": "CHAT-BODY-SENTINEL do not read this sentence",
+                        "file": sentinel_file,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
 
     let result = result_of(&space, &owner, command(bot, "zh")).await;
     assert_eq!(result.suggestions.len(), 3);

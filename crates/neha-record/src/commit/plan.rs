@@ -21,7 +21,7 @@ use neha::time::Timestamp;
 use crate::projection::{ProjectionBase, ProjectionMutation, ProjectionPlanner};
 use crate::state::{
     Change, ColdDelta, ColdSnapshot, ColdStore, OverlayState, ReadSet, RunView, State, StateDelta,
-    ThreadView, WakeupState, apply_event,
+    WakeupState, apply_event,
 };
 use crate::store::preload::PreloadBatch;
 
@@ -134,10 +134,6 @@ impl ProjectionBase for PlanProjectionBase<'_> {
 
     fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
         self.state.screenshot_generations.get(id)
-    }
-
-    fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>> {
-        self.state.group_threads.get(group)
     }
 
     fn is_threaded_container(&self, group: &Id) -> bool {
@@ -358,16 +354,11 @@ impl CommitPlan {
         }
         let mut overlay = OverlayState::new(base, read_set);
         if let Some(batch) = preloaded.as_ref() {
-            overlay.use_preloaded_files(&batch.files);
-            if let Some(messages) = batch.messages.as_ref() {
-                overlay.use_preloaded_messages(messages);
-            }
             overlay.use_preloaded_pages(&batch.pages);
             overlay.use_preloaded_page_acls(&batch.page_acls);
             overlay.use_preloaded_tasks(&batch.tasks);
             overlay.use_preloaded_runs(&batch.runs);
             overlay.use_preloaded_questions(&batch.questions);
-            overlay.use_preloaded_group_threads(&batch.group_threads);
             overlay.use_preloaded_run_ids(&batch.run_ids);
             overlay.use_preloaded_active_run_ids(&batch.active_run_ids);
         }
@@ -375,9 +366,10 @@ impl CommitPlan {
             .as_ref()
             .map(|batch| batch.read_set.clone())
             .unwrap_or_else(ReadSet::all);
-        let mut cold = match cold_snapshot {
-            Some(snapshot) => ColdStore::from_snapshot(snapshot, read_set),
-            None => ColdStore::complete(),
+        let mut cold = match (preloaded.is_some(), cold_snapshot) {
+            (true, Some(snapshot)) => ColdStore::from_preloaded_snapshot(snapshot, read_set),
+            (false, Some(snapshot)) => ColdStore::from_snapshot(snapshot, read_set),
+            (_, None) => ColdStore::complete(),
         };
         let mutates_wakeup = events
             .iter()
@@ -562,15 +554,11 @@ fn capture_routing_meta(
         chat: run.chat,
         acting: run.acting,
         computer: run.computer,
-        thread_id: run
-            .thread_id
-            .or_else(|| base.run_thread_id(run))
-            .or_else(|| {
-                preload
-                    .and_then(|batch| batch.messages.as_ref())
-                    .and_then(|messages| messages.get_first(run.message, run.chat))
-                    .and_then(|message| message.thread_id)
-            }),
+        thread_id: run.thread_id.or_else(|| {
+            cold_base
+                .and_then(|cold| cold.messages.get_first(run.message, run.chat))
+                .and_then(|message| message.thread_id)
+        }),
         subagent_title: run.subagent_title.clone(),
     };
 
@@ -911,10 +899,12 @@ mod tests {
     use neha::record::{Author, EventDraft, KIND_VERSION};
 
     use super::*;
-    use std::collections::{BTreeSet, HashSet};
+    use std::collections::BTreeSet;
 
     use crate::projection::RunScope;
-    use crate::state::{Change, ChatStatus, ChatView, FileView, RunStatus, StateCollections};
+    use crate::state::{
+        Change, ChatStatus, ChatView, ColdSnapshot, FileLog, FileView, RunStatus, StateCollections,
+    };
     use crate::store::preload::PreloadRequest;
 
     fn event(kind: EventKind, author: Author, seq: i64, data: serde_json::Value) -> Event {
@@ -1385,20 +1375,14 @@ mod tests {
         active_run_ids: &[(RunScope, BTreeSet<Id>)],
     ) -> PreloadBatch {
         let request = PreloadRequest::for_batch(base, expected, std::slice::from_ref(draft));
-        let complete_scopes = request.file_scopes.iter().copied().collect::<HashSet<_>>();
-        PreloadBatch::new(
-            expected,
-            request.read_set,
-            std::iter::empty::<FileView>(),
-            complete_scopes,
-        )
-        .with_run_ids(run_ids.iter().cloned())
-        .with_active_run_ids(active_run_ids.iter().cloned())
+        PreloadBatch::new(expected, request.read_set)
+            .with_run_ids(run_ids.iter().cloned())
+            .with_active_run_ids(active_run_ids.iter().cloned())
     }
 
     fn apply_all(base: &mut State, events: &[Event]) {
         for event in events {
-            base.apply(event).unwrap();
+            apply_event(base, &mut crate::state::ColdStore::complete(), event).unwrap();
         }
     }
 
@@ -1407,12 +1391,7 @@ mod tests {
         let base = State::default();
         let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
         let user = Id::new();
-        let batch = PreloadBatch::new(
-            at(6),
-            ReadSet::default(),
-            std::iter::empty::<FileView>(),
-            HashSet::new(),
-        );
+        let batch = PreloadBatch::new(at(6), ReadSet::default());
         let error = CommitPlan::build_with_preload(
             &base,
             at(5),
@@ -1437,34 +1416,32 @@ mod tests {
         let owner = Id::new();
         let group = Id::new();
         let root = Id::new();
-        let mut base = State::default();
-        apply_all(
-            &mut base,
-            &[
-                joined_with_role(owner, 1, true),
-                event(
-                    EventKind::GroupCreated,
-                    Author::User(owner),
-                    2,
-                    serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
-                ),
-                event(
-                    EventKind::MessageAdded,
-                    Author::User(owner),
-                    3,
-                    serde_json::json!({"message": root, "chat": group, "text": "root"}),
-                ),
-            ],
+        let root_event = event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            3,
+            serde_json::json!({"message": root, "chat": group, "text": "root"}),
         );
+        let mut replay = crate::state::ReplayState::default();
+        for event in [
+            joined_with_role(owner, 1, true),
+            group_created(owner, group, 2),
+            root_event,
+        ] {
+            replay.apply(&event).unwrap();
+        }
+        let base = replay.hot().clone();
+        let snapshot = replay.cold_snapshot();
         let reply = message(owner, group, None, Some(root), 4);
-        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
+        let wakeup = WakeupState::from_state(&base, replay.cold()).unwrap();
 
-        CommitPlan::build(
+        CommitPlan::build_with_snapshot(
             &base,
             at(3),
             vec![reply.clone()],
             &wakeup,
             Timestamp::UNIX_EPOCH,
+            Some(snapshot.clone()),
         )
         .unwrap();
 
@@ -1474,12 +1451,10 @@ mod tests {
             reply.data.clone(),
         );
         let request = PreloadRequest::for_batch(&base, at(3), &[draft]);
-        let batch = PreloadBatch::new(
-            at(3),
-            request.read_set,
-            std::iter::empty::<FileView>(),
-            HashSet::new(),
-        );
+        let batch = PreloadBatch::new(at(3), request.read_set).with_cold(ColdSnapshot {
+            messages: snapshot.messages.clone(),
+            ..ColdSnapshot::new(at(3))
+        });
         let error = CommitPlan::build_with_preload(
             &base,
             at(3),
@@ -1526,12 +1501,7 @@ mod tests {
 
         // The projection has no row for the requested File: the read is
         // allowed, so the point read reports it absent rather than unloaded.
-        let missing = PreloadBatch::new(
-            at(4),
-            request.read_set,
-            std::iter::empty::<FileView>(),
-            HashSet::new(),
-        );
+        let missing = PreloadBatch::new(at(4), request.read_set);
         let error = CommitPlan::build_with_preload(
             &base,
             at(4),
@@ -1552,12 +1522,7 @@ mod tests {
 
         // Without the read-set entry the reducer reports the File as unloaded
         // instead of claiming it does not exist.
-        let unloaded = PreloadBatch::new(
-            at(4),
-            ReadSet::default(),
-            std::iter::empty::<FileView>(),
-            HashSet::new(),
-        );
+        let unloaded = PreloadBatch::new(at(4), ReadSet::default());
         let error = CommitPlan::build_with_preload(
             &base,
             at(4),
@@ -1605,12 +1570,10 @@ mod tests {
             carried.data.clone(),
         );
         let request = PreloadRequest::for_batch(&base, at(2), &[draft]);
-        let batch = PreloadBatch::new(
-            at(2),
-            request.read_set,
-            [file_view(chat_a, file)],
-            HashSet::new(),
-        );
+        let batch = PreloadBatch::new(at(2), request.read_set).with_cold(ColdSnapshot {
+            files: FileLog::from_complete([file_view(chat_a, file)]),
+            ..ColdSnapshot::new(at(2))
+        });
         let error = CommitPlan::build_with_preload(
             &base,
             at(2),
@@ -1642,78 +1605,104 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_file_scope_never_commits_a_partial_cascade() {
+    fn a_user_removal_removes_the_files_preloaded_for_its_chats() {
         let owner = Id::new();
         let member = Id::new();
         let (computer, bot) = (Id::new(), Id::new());
         let (chat, file) = (Id::new(), Id::new());
-        let mut base = State::default();
-        apply_all(
-            &mut base,
-            &[
-                joined_with_role(owner, 1, true),
-                joined_with_role(member, 2, false),
-                computer_created(owner, computer, 3),
-                bot_created(owner, bot, computer, chat, 4),
-            ],
-        );
-        base.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
-        apply_all(
-            &mut base,
-            &[
-                chat_created(member, chat, member, bot, 5),
-                file_added(member, file, chat, 6),
-            ],
-        );
-        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
+        let mut replay = crate::state::ReplayState::default();
+        for event in [
+            joined_with_role(owner, 1, true),
+            joined_with_role(member, 2, false),
+            computer_created(owner, computer, 3),
+            bot_created(owner, bot, computer, chat, 4),
+        ] {
+            replay.apply(&event).unwrap();
+        }
+        replay.hot_mut().bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Everyone;
+        for event in [
+            chat_created(member, chat, member, bot, 5),
+            file_added(member, file, chat, 6),
+        ] {
+            replay.apply(&event).unwrap();
+        }
+        let base = replay.hot().clone();
+        let snapshot = replay.cold_snapshot();
+        assert!(snapshot.files.get(chat, file).is_some());
+        let wakeup = WakeupState::from_state(&base, replay.cold()).unwrap();
         let removed = event(
             EventKind::UserRemoved,
             Author::User(member),
             7,
             serde_json::json!({"user": member, "owner": owner}),
         );
-        let stored = base.files.get_keyed(&(file, chat)).unwrap().clone();
-        let rows = [stored.clone()];
+        let draft = EventDraft::new(
+            EventKind::UserRemoved,
+            Author::User(member),
+            removed.data.clone(),
+        );
+        let request = PreloadRequest::for_batch(&base, at(6), &[draft]);
+        assert!(request.file_scopes.contains(&chat));
+        let scope = crate::projection::RunScope::Chats(vec![chat]);
+        let run_ids = [(scope.clone(), std::collections::BTreeSet::new())];
 
-        let partial = PreloadBatch::new(at(6), ReadSet::default(), rows.clone(), HashSet::new());
-        let error = CommitPlan::build_with_preload(
+        // Without the File rows the cascade removes no File row through the
+        // File mutations.
+        let empty =
+            PreloadBatch::new(at(6), request.read_set.clone()).with_run_ids(run_ids.clone());
+        let with_empty = CommitPlan::build_with_preload(
             &base,
             at(6),
             vec![removed.clone()],
             &wakeup,
             Timestamp::UNIX_EPOCH,
-            Some(partial),
+            Some(empty),
         )
-        .unwrap_err();
+        .unwrap();
         assert!(
-            matches!(
-                error,
-                CommitPlanError::Event { ref message, .. }
-                    if message.contains("incomplete")
-            ),
-            "{error:?}"
+            !with_empty
+                .projection_mutations()
+                .iter()
+                .any(|mutation| matches!(
+                    mutation,
+                    crate::projection::ProjectionMutation::FileDelete(_)
+                        | crate::projection::ProjectionMutation::FileScopeDelete { .. }
+                ))
         );
-        assert_eq!(base.files.get_keyed(&(file, chat)), Some(&stored));
 
-        let complete = PreloadBatch::new(at(6), ReadSet::default(), rows, HashSet::from([chat]))
-            .with_run_ids([(
-                crate::projection::RunScope::Chats(vec![chat]),
-                std::collections::BTreeSet::new(),
-            )]);
+        // The preloaded File rows produce the per-File projection deletes.
+        let preloaded = PreloadBatch::new(at(6), request.read_set)
+            .with_run_ids(run_ids)
+            .with_cold(ColdSnapshot {
+                files: snapshot.files.clone(),
+                ..ColdSnapshot::new(at(6))
+            });
         let plan = CommitPlan::build_with_preload(
             &base,
             at(6),
             vec![removed],
             &wakeup,
             Timestamp::UNIX_EPOCH,
-            Some(complete),
+            Some(preloaded),
         )
         .unwrap();
+        assert!(plan.projection_mutations().iter().any(|mutation| matches!(
+            mutation,
+            crate::projection::ProjectionMutation::FileDelete(id) if *id == file
+        )));
+        assert!(plan.projection_mutations().iter().any(|mutation| matches!(
+            mutation,
+            crate::projection::ProjectionMutation::FileScopeDelete { chat_id, file_id }
+                if *chat_id == chat && *file_id == file
+        )));
+        assert!(plan.cold_delta().files.changes.contains_key(&(file, chat)));
+        let mut cold = snapshot.clone();
+        plan.cold_delta().apply_to(&mut cold);
+        assert!(cold.files.get(chat, file).is_none());
         let mut applied = base.clone();
         let mut applied_wakeup = wakeup;
         plan.apply(at(6), &mut applied, &mut applied_wakeup)
             .unwrap();
-        assert!(applied.files.get_keyed(&(file, chat)).is_none());
         assert!(!applied.chats.contains_key(&chat));
     }
 
@@ -1791,15 +1780,9 @@ mod tests {
             }]
         );
         let scope = request.run_scopes[0].clone();
-        let complete_scopes = request.file_scopes.iter().copied().collect::<HashSet<_>>();
-        let batch = PreloadBatch::new(
-            expected,
-            request.read_set,
-            std::iter::empty::<FileView>(),
-            complete_scopes,
-        )
-        .with_run_ids([(scope.clone(), BTreeSet::from([removed_run]))])
-        .with_active_run_ids([(scope, BTreeSet::new())]);
+        let batch = PreloadBatch::new(expected, request.read_set)
+            .with_run_ids([(scope.clone(), BTreeSet::from([removed_run]))])
+            .with_active_run_ids([(scope, BTreeSet::new())]);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
@@ -2259,21 +2242,15 @@ mod tests {
             request.run_scopes,
             vec![first_scope.clone(), second_scope.clone()]
         );
-        let complete_scopes = request.file_scopes.iter().copied().collect::<HashSet<_>>();
-        let batch = PreloadBatch::new(
-            expected,
-            request.read_set,
-            std::iter::empty::<FileView>(),
-            complete_scopes,
-        )
-        .with_run_ids([
-            (first_scope.clone(), BTreeSet::from([first_run])),
-            (second_scope.clone(), BTreeSet::from([second_run])),
-        ])
-        .with_active_run_ids([
-            (first_scope, BTreeSet::new()),
-            (second_scope, BTreeSet::new()),
-        ]);
+        let batch = PreloadBatch::new(expected, request.read_set)
+            .with_run_ids([
+                (first_scope.clone(), BTreeSet::from([first_run])),
+                (second_scope.clone(), BTreeSet::from([second_run])),
+            ])
+            .with_active_run_ids([
+                (first_scope, BTreeSet::new()),
+                (second_scope, BTreeSet::new()),
+            ]);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
@@ -2400,21 +2377,15 @@ mod tests {
         );
         let first_scope = request.run_scopes[0].clone();
         let second_scope = request.run_scopes[1].clone();
-        let complete_scopes = request.file_scopes.iter().copied().collect::<HashSet<_>>();
-        let batch = PreloadBatch::new(
-            expected,
-            request.read_set,
-            std::iter::empty::<FileView>(),
-            complete_scopes,
-        )
-        .with_run_ids([
-            (first_scope.clone(), BTreeSet::from([run])),
-            (second_scope.clone(), BTreeSet::from([run])),
-        ])
-        .with_active_run_ids([
-            (first_scope, BTreeSet::new()),
-            (second_scope, BTreeSet::new()),
-        ]);
+        let batch = PreloadBatch::new(expected, request.read_set)
+            .with_run_ids([
+                (first_scope.clone(), BTreeSet::from([run])),
+                (second_scope.clone(), BTreeSet::from([run])),
+            ])
+            .with_active_run_ids([
+                (first_scope, BTreeSet::new()),
+                (second_scope, BTreeSet::new()),
+            ]);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(
@@ -2619,19 +2590,13 @@ mod tests {
         );
         let chat_scope = request.run_scopes[0].clone();
         let bot_scope = request.run_scopes[1].clone();
-        let complete_scopes = request.file_scopes.iter().copied().collect::<HashSet<_>>();
-        let batch = PreloadBatch::new(
-            expected,
-            request.read_set,
-            std::iter::empty::<FileView>(),
-            complete_scopes,
-        )
-        .with_run_ids([
-            (chat_scope, BTreeSet::from([run])),
-            (bot_scope.clone(), BTreeSet::from([run])),
-        ])
-        // The projection named the Run as active when the batch began.
-        .with_active_run_ids([(bot_scope, BTreeSet::from([run]))]);
+        let batch = PreloadBatch::new(expected, request.read_set)
+            .with_run_ids([
+                (chat_scope, BTreeSet::from([run])),
+                (bot_scope.clone(), BTreeSet::from([run])),
+            ])
+            // The projection named the Run as active when the batch began.
+            .with_active_run_ids([(bot_scope, BTreeSet::from([run]))]);
         let partial_wakeup =
             WakeupState::from_state(&partial, &crate::state::ColdStore::complete()).unwrap();
         let partial_plan = CommitPlan::build_with_preload(

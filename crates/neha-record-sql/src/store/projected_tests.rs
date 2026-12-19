@@ -1644,9 +1644,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
     {
         let shared = projected.shared_state();
         let hot = shared.read().unwrap();
-        assert!(hot.messages.is_empty());
         assert!(hot.pages.is_empty());
-        assert!(hot.group_threads.is_empty());
         assert!(!hot.runs.contains_key(&finished_run));
         assert!(hot.page_acls.is_empty());
     }
@@ -1738,10 +1736,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
     drop(projected);
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
-    assert!(hydrated.messages.is_empty());
-    assert!(hydrated.files.is_empty());
     assert!(hydrated.pages.is_empty());
-    assert!(hydrated.group_threads.is_empty());
     assert!(!hydrated.runs.contains_key(&finished_run));
     assert!(hydrated.runs.contains_key(&active_run));
     assert_eq!(hydrated.run_activity.get(&active_run), Some(&t2));
