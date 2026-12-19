@@ -518,3 +518,174 @@ fn assert_no_credential(value: &Value, package: &str, path: &str) {
         _ => {}
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn email_mail_read_sh_parses_attachment_json_safely_without_globbing() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::Command;
+
+    let package = find("email").expect("email built-in package");
+    let package_files = files(package);
+    let script_bytes = &package_files["skills/email/scripts/mail-read.sh"];
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let bin_dir = temp.path().join("bin");
+    let work_dir = temp.path().join("work");
+    let tmp_dir = temp.path().join("tmp");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    let script_path = temp.path().join("mail-read.sh");
+    fs::write(&script_path, script_bytes).unwrap();
+    fs::write(work_dir.join("himalaya.toml"), "# stub config\n").unwrap();
+    // Decoy files in cwd catch accidental pathname expansion if `set -f` regresses.
+    fs::write(work_dir.join("decoy-a.txt"), "a").unwrap();
+    fs::write(work_dir.join("decoy-b.txt"), "b").unwrap();
+
+    let stub_himalaya = bin_dir.join("himalaya");
+    fs::write(
+        &stub_himalaya,
+        r#"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "list" ]; then
+    cat "$STUB_LIST_FILE"
+    exit 0
+  fi
+  if [ "$arg" = "download" ]; then
+    : > "$STUB_DOWNLOAD_ARGS"
+    for a in "$@"; do
+      printf '%s\n' "$a" >> "$STUB_DOWNLOAD_ARGS"
+    done
+    printf '{"downloaded":true}\n'
+    exit 0
+  fi
+done
+exit 99
+"#,
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&stub_himalaya).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&stub_himalaya, perms).unwrap();
+
+    let list_file = temp.path().join("list.json");
+    let download_args = temp.path().join("download.args");
+    let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned());
+    let path_env = format!("{}:{base_path}", bin_dir.display());
+
+    let run_attachments = |payload: &str| {
+        let _ = fs::remove_file(&download_args);
+        fs::write(&list_file, payload).unwrap();
+        let output = Command::new("/bin/sh")
+            .arg(&script_path)
+            .args(["attachments", "msg-42"])
+            .current_dir(&work_dir)
+            .env("PATH", &path_env)
+            .env("TMPDIR", &tmp_dir)
+            .env("STUB_LIST_FILE", &list_file)
+            .env("STUB_DOWNLOAD_ARGS", &download_args)
+            .output()
+            .expect("run /bin/sh mail-read.sh");
+        let recorded = fs::read_to_string(&download_args).ok();
+        (output, recorded)
+    };
+
+    // 1. Malicious filenames with fake "id" pairs, nested objects with "id",
+    //    escaped quotes/backslashes, UTF-8 text, and a literal "*" ID.
+    let tricky_json = r#"{
+  "meta": {"id": "outer-spoof"},
+  "attachments": [
+    {
+      "filename": "evil \"id\":\"*\" and \"id\":\"spoof\" \\ Übersicht.pdf",
+      "nested": {"id": "nested-spoof"},
+      "size": 1234,
+      "inline": false,
+      "id": "part-1.2"
+    },
+    {
+      "id": "*",
+      "filename": "literal-star.txt"
+    }
+  ]
+}"#;
+    let (out, recorded) = run_attachments(tricky_json);
+    assert!(
+        out.status.success(),
+        "valid JSON with tricky filenames must succeed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let args: Vec<&str> = recorded
+        .as_deref()
+        .expect("himalaya download ran")
+        .lines()
+        .collect();
+    let sep = args
+        .iter()
+        .position(|arg| *arg == "--")
+        .expect("download passes -- separator");
+    assert_eq!(
+        &args[sep + 1..],
+        &["msg-42", "part-1.2", "*"],
+        "only top-level attachment IDs pass through without glob expansion: {args:?}"
+    );
+
+    // 2. Empty attachments array (with whitespace) succeeds with zero IDs.
+    let (out, recorded) = run_attachments(r#"{"attachments": []}"#);
+    assert!(
+        out.status.success(),
+        "empty attachments list must succeed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let args: Vec<&str> = recorded
+        .as_deref()
+        .expect("himalaya download ran")
+        .lines()
+        .collect();
+    let sep = args.iter().position(|arg| *arg == "--").unwrap();
+    assert_eq!(&args[sep + 1..], &["msg-42"]);
+
+    // 3. More than 32 attachments are refused before download.
+    let many_items: Vec<Value> = (1..=33)
+        .map(|i| json!({"id": format!("att-{i}"), "filename": format!("f{i}.txt")}))
+        .collect();
+    let many_json = json!({"attachments": many_items}).to_string();
+    let (out, recorded) = run_attachments(&many_json);
+    assert!(!out.status.success(), "33 attachments must be refused");
+    assert!(
+        recorded.is_none(),
+        "download must not run when attachment cap is exceeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("32"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 4. Malformed JSON, non-array attachments, missing/empty/control-char IDs fail closed.
+    for bad in [
+        "not json at all",
+        r#"{"attachments":[]}{"trailing":1}"#,
+        r#"{"other":[]}"#,
+        r#"{"attachments":{}}"#,
+        r#"{"attachments":null}"#,
+        r#"{"attachments":[{"filename":"missing-id.txt"}]}"#,
+        r#"{"attachments":[{"id":""}]}"#,
+        r#"{"attachments":[{"id":"line1\nline2"}]}"#,
+        r#"{"attachments":[{"id":"nul\u0000byte"}]}"#,
+        r#"{"attachments":[{"id":"del\u007fchar"}]}"#,
+        r#"{"attachments":[{"id":123}]}"#,
+    ] {
+        let (out, recorded) = run_attachments(bad);
+        assert!(
+            !out.status.success(),
+            "malformed/unsafe payload must fail closed: {bad}"
+        );
+        assert!(
+            recorded.is_none(),
+            "download must not run on bad payload: {bad}"
+        );
+    }
+}

@@ -12,6 +12,10 @@ use neha::record::{
 
 use super::*;
 
+/// The most distinct protective `(script_name, sha256)` entries one Skill's
+/// immutable safety history may accumulate through live commands.
+pub const MAX_SCRIPT_SAFETY_HISTORY_ENTRIES: usize = 256;
+
 /// The immutable history key for one script name and content digest.
 pub(crate) fn script_safety_key(name: &str, sha256: &str) -> String {
     format!("{name}\u{0}{sha256}")
@@ -87,6 +91,27 @@ pub fn apply_script_safety_history(
             script.outgoing_draft = Some(spec.clone());
         }
     }
+}
+
+/// Returns how many entries `script_safety_history` would hold after applying
+/// `incoming_scripts` onto a Skill with `existing` history and `current_scripts`.
+///
+/// Replay (`apply_added` / `apply_updated`) stays permissive so historical
+/// records always rebuild; command handlers call this before `append` to fail
+/// closed when an update would grow history past
+/// [`MAX_SCRIPT_SAFETY_HISTORY_ENTRIES`].
+#[must_use]
+pub fn script_safety_history_len_after(
+    existing: &BTreeMap<String, ScriptSafetyRecord>,
+    current_scripts: &[neha::record::SkillScript],
+    incoming_scripts: &[neha::record::SkillScript],
+) -> usize {
+    let mut next = existing.clone();
+    record_script_safety_history(&mut next, current_scripts);
+    let mut merged = incoming_scripts.to_vec();
+    neha::record::preserve_script_safety_metadata(current_scripts, &mut merged);
+    record_script_safety_history(&mut next, &merged);
+    next.len()
 }
 
 /// Adds a Skill to the Space or one Bot's library.
@@ -285,5 +310,138 @@ impl State {
         self.script_runs.iter().any(|(_, owner, skill_run, name)| {
             *owner == acting && *skill_run == skill && name == script
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::record::{EventKind, SkillScript};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+
+    fn protective_script(name: &str, index: usize) -> SkillScript {
+        SkillScript {
+            name: name.to_owned(),
+            sha256: format!("{index:064x}"),
+            external_read: true,
+            always_ask: false,
+            outgoing_draft: None,
+        }
+    }
+
+    #[test]
+    fn script_safety_history_helper_tracks_growth_and_replay_stays_permissive() {
+        let mut history = BTreeMap::new();
+        for index in 0..MAX_SCRIPT_SAFETY_HISTORY_ENTRIES {
+            record_script_safety_history(&mut history, &[protective_script("read.sh", index)]);
+        }
+        assert_eq!(history.len(), MAX_SCRIPT_SAFETY_HISTORY_ENTRIES);
+
+        let existing_script = protective_script("read.sh", 0);
+        // Repeating an existing hash or passing a non-protective script does not grow history.
+        assert_eq!(
+            script_safety_history_len_after(&history, std::slice::from_ref(&existing_script), &[]),
+            MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+        );
+        assert_eq!(
+            script_safety_history_len_after(
+                &history,
+                std::slice::from_ref(&existing_script),
+                std::slice::from_ref(&existing_script),
+            ),
+            MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+        );
+        let non_protective = SkillScript {
+            name: "helper.sh".to_owned(),
+            sha256: "f".repeat(64),
+            external_read: false,
+            always_ask: false,
+            outgoing_draft: None,
+        };
+        assert_eq!(
+            script_safety_history_len_after(
+                &history,
+                std::slice::from_ref(&existing_script),
+                &[non_protective],
+            ),
+            MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+        );
+
+        // A 257th distinct protective hash reports growth to 257.
+        let overflow_script = protective_script("read.sh", MAX_SCRIPT_SAFETY_HISTORY_ENTRIES);
+        assert_eq!(
+            script_safety_history_len_after(
+                &history,
+                std::slice::from_ref(&existing_script),
+                std::slice::from_ref(&overflow_script),
+            ),
+            MAX_SCRIPT_SAFETY_HISTORY_ENTRIES + 1
+        );
+
+        // Replay (`apply_updated`) remains 100% permissive and never evicts earlier entries.
+        let skill_id = Id::new();
+        let author = Id::new();
+        let mut state = State::default();
+        let add_event = Event {
+            seq: Seq::from_i64(1).unwrap(),
+            command: Some(Id::new()),
+            at: Timestamp::UNIX_EPOCH,
+            kind: EventKind::SkillAdded,
+            version: 3,
+            author: Author::User(author),
+            acting: None,
+            data: serde_json::to_value(SkillAdded {
+                skill: skill_id,
+                library: SkillLibrary::Space,
+                bot: None,
+                name: "email".to_owned(),
+                description: "Email.".to_owned(),
+                body: "Body.".to_owned(),
+                scripts: vec![existing_script],
+                references: Vec::new(),
+                assets: Vec::new(),
+                plugin: None,
+            })
+            .unwrap(),
+        };
+        state.apply(&add_event).unwrap();
+        state.skills[0].script_safety_history = history;
+
+        let update_event = Event {
+            seq: Seq::from_i64(2).unwrap(),
+            command: Some(Id::new()),
+            at: Timestamp::UNIX_EPOCH,
+            kind: EventKind::SkillUpdated,
+            version: 3,
+            author: Author::User(author),
+            acting: None,
+            data: serde_json::to_value(SkillUpdated {
+                skill: skill_id,
+                library: SkillLibrary::Space,
+                bot: None,
+                name: "email".to_owned(),
+                description: "Email v2.".to_owned(),
+                body: "Body v2.".to_owned(),
+                scripts: vec![overflow_script],
+                references: Vec::new(),
+                assets: Vec::new(),
+                plugin: None,
+            })
+            .unwrap(),
+        };
+        state
+            .apply(&update_event)
+            .expect("replay must stay permissive past MAX_SCRIPT_SAFETY_HISTORY_ENTRIES");
+        let view = state.skill(skill_id).unwrap();
+        assert_eq!(
+            view.script_safety_history.len(),
+            MAX_SCRIPT_SAFETY_HISTORY_ENTRIES + 1,
+            "existing entries are never evicted during replay"
+        );
+        assert!(
+            view.script_safety_history
+                .contains_key(&script_safety_key("read.sh", &format!("{:064x}", 0)))
+        );
     }
 }

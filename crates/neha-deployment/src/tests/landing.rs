@@ -1648,3 +1648,254 @@ async fn demoted_creator_keeps_invitation_control_while_role_authority_follows_s
     assert!(lookup.get("landing_title").is_none());
     let _ = other_host;
 }
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
+    let Some(database_url) = neha_space::postgres::test_database_url() else {
+        eprintln!(
+            "skipping PostgreSQL Cluster Owner remote landing test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
+    let control = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    let config = |root: &std::path::Path| Config {
+        root: root.to_path_buf(),
+        storage: Storage::Local,
+        domain: DOMAIN.to_owned(),
+        origin: ORIGIN.to_owned(),
+        external_origin: None,
+        ui: None,
+        multi_space: true,
+        worker_config: None,
+        mailer: None,
+    };
+    let host_directory = tempfile::tempdir().unwrap();
+    let host_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = Hosting::start_postgres_for_test(
+        config(host_directory.path()),
+        host_listener,
+        neha_host::Role::Host,
+        (*pool).clone(),
+        control.clone(),
+        [1; 32],
+        "cluster-landing-secret",
+        "127.0.0.1/32",
+    )
+    .await
+    .expect("stateless Host starts");
+    let space_directory = tempfile::tempdir().unwrap();
+    let space_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let space_pod = Hosting::start_postgres_for_test(
+        config(space_directory.path()),
+        space_listener,
+        neha_host::Role::Space,
+        (*pool).clone(),
+        control.clone(),
+        [1; 32],
+        "cluster-landing-secret",
+        "127.0.0.1/32",
+    )
+    .await
+    .expect("Space Pod starts");
+
+    let token = std::fs::read_to_string(host_directory.path().join("host/operator-token"))
+        .expect("operator token");
+    let (owner, _) = host
+        .hosting
+        .cp
+        .setup_operator(
+            token.trim(),
+            Some("owner@example.com"),
+            None,
+            "Owner",
+            "correct horse battery",
+        )
+        .await
+        .expect("Owner account");
+    let owner_session = host
+        .hosting
+        .cp
+        .store
+        .create_session(owner.id, "browser", "", &[7; 32])
+        .await
+        .expect("Owner session");
+
+    let created = host
+        .hosting
+        .create_space(&owner, "Cluster Landing", Some("cluster-landing"))
+        .await
+        .expect("Cluster Space created");
+    assert!(
+        host.hosting.spaces.lock().await.is_empty(),
+        "stateless Host holds no local runtime"
+    );
+
+    // Open the Space on the Space Pod and provision an Admin who creates a
+    // private Group that the Owner is not initially a member of.
+    let runtime = space_pod
+        .hosting
+        .open_runtime(&created.address)
+        .await
+        .expect("Space Pod opens Space");
+    let owner_subject = host.hosting.cp.subject(created.id, owner.id);
+    let owner_local = runtime
+        .server
+        .identity
+        .delegated_account(neha_space::server::DELEGATED_ISSUER, &owner_subject)
+        .await
+        .unwrap()
+        .expect("Owner local account");
+
+    let admin_account = host
+        .hosting
+        .cp
+        .store
+        .create_account("admin@example.com", "Admin", "unused", false, 1)
+        .await
+        .expect("Admin account");
+    let (join_token, _) = host
+        .hosting
+        .cp
+        .store
+        .create_space_invitation(
+            owner.id,
+            created.id,
+            Duration::from_secs(300),
+            None,
+            1,
+            None,
+            None,
+            &host.hosting.cp.key,
+        )
+        .await
+        .expect("Member join invitation");
+    host.hosting
+        .cp
+        .store
+        .accept_space_invitation(&join_token, admin_account.id)
+        .await
+        .expect("Admin joins Host Space");
+    let admin_subject = host.hosting.cp.subject(created.id, admin_account.id);
+    let admin_local = runtime
+        .server
+        .provision_delegated_member(&admin_subject, "Admin")
+        .await
+        .expect("Admin local account");
+    execute_test_command(
+        &runtime.server,
+        &owner_local,
+        CommandCall::UserSetRole {
+            user: admin_local.id,
+            role: Role::Admin,
+        },
+    )
+    .await
+    .expect("promote Admin");
+
+    let group_created = execute_test_command(
+        &runtime.server,
+        &admin_local,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
+            name: "Admin Private".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            public: false,
+        }),
+    )
+    .await
+    .expect("Admin creates private Group");
+    let group_id: Id = serde_json::from_value(group_created["group"].clone()).unwrap();
+    {
+        let state = runtime.server.state.read().unwrap();
+        assert!(
+            state.group_role(group_id, owner_local.id).is_none(),
+            "Owner starts outside Admin's private Group"
+        );
+    }
+
+    // Create a Group-landing invitation on the Host store as the Admin.
+    let (_inv_token, invitation) = host
+        .hosting
+        .cp
+        .store
+        .create_space_invitation(
+            admin_account.id,
+            created.id,
+            Duration::from_secs(300),
+            Some("admin-group"),
+            2,
+            Some("group"),
+            Some(group_id),
+            &host.hosting.cp.key,
+        )
+        .await
+        .expect("Group-landing invitation");
+
+    // Entering through the stateless Host Pod (local_runtime == None) as the
+    // Space Owner must forward the landing via `provision_cluster_member` to
+    // the remote Owner Space Pod and grant the Owner membership in the Group.
+    let handoff_url = host
+        .hosting
+        .enter_space_from_invitation(
+            &owner,
+            &owner_session,
+            created.id,
+            None,
+            Some(invitation.id),
+            Some("group"),
+            Some(group_id),
+            Some(&admin_subject),
+        )
+        .await
+        .expect("Owner remote landing forwards cleanly");
+    assert!(
+        handoff_url.contains(&format!("landing=group%3A{group_id}")),
+        "handoff URL carries landing query: {handoff_url}"
+    );
+    {
+        let state = runtime.server.state.read().unwrap();
+        assert!(
+            state.group_role(group_id, owner_local.id).is_some(),
+            "Owner must be granted access to the remote landing Group"
+        );
+    }
+
+    // When the Space is cold (unloaded on the Space Pod) with no Gateway,
+    // Owner remote landing returns MemberProvisionPending rather than silently
+    // dropping the landing grant.
+    space_pod.hosting.stop_space_runtime(created.id).await;
+    let pending = host
+        .hosting
+        .enter_space_from_invitation(
+            &owner,
+            &owner_session,
+            created.id,
+            None,
+            Some(invitation.id),
+            Some("group"),
+            Some(group_id),
+            Some(&admin_subject),
+        )
+        .await
+        .expect_err("cold Cluster Space returns MemberProvisionPending for remote Owner landing");
+    assert!(
+        matches!(
+            pending,
+            neha_host::types::HostingError::MemberProvisionPending
+        ),
+        "unexpected error: {pending:?}"
+    );
+
+    host.shutdown().await;
+    space_pod.shutdown().await;
+    drop(control);
+    drop(pool);
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
+}

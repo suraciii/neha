@@ -221,19 +221,94 @@ impl DeploymentRuntime {
         Ok(ran)
     }
 
+    /// Removes every database, File store, and local-directory artifact for a
+    /// `creating` Space whose import or bootstrap did not complete.
+    pub(super) async fn cleanup_creating_space_artifacts(&self, space_id: Id) -> bool {
+        let mut cleaned = true;
+        #[cfg(feature = "postgres")]
+        let is_postgres = self.cp.cluster_pool.is_some();
+        #[cfg(not(feature = "postgres"))]
+        let is_postgres = false;
+        if is_postgres {
+            #[cfg(feature = "postgres")]
+            if let Some(pool) = self.cp.cluster_pool.as_ref()
+                && let Err(error) =
+                    neha_space::transfer::cleanup_postgres_space_rows(pool, space_id).await
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.import.row_cleanup_failed",
+                    space = %space_id,
+                    error = %error,
+                    "a creating Space's database rows could not be removed"
+                );
+                cleaned = false;
+            }
+            match &self.cp.storage {
+                Storage::S3(base) => {
+                    if let Err(error) = neha_space::blobs::purge_s3_space(base, space_id).await {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.space.import.blob_cleanup_failed",
+                            space = %space_id,
+                            error_kind = error.kind(),
+                            "a creating Space's File store objects could not be purged"
+                        );
+                        cleaned = false;
+                    }
+                }
+                Storage::Local => {}
+            }
+        } else {
+            neha_space::transfer::cleanup_sqlite_space_dir(&self.space_path(space_id));
+            self.cleanup_sqlite_import_staging_dirs(space_id);
+        }
+        if self.remove_space_directory(space_id).await.is_err() {
+            cleaned = false;
+        }
+        cleaned
+    }
+
+    /// Removes any sibling `<space_id>.import-*` staging directories left behind
+    /// by a crashed SQLite import.
+    fn cleanup_sqlite_import_staging_dirs(&self, space_id: Id) {
+        let spaces_root = self.cp.config.root.join("spaces");
+        let prefix = format!("{space_id}.import-");
+        let Ok(entries) = std::fs::read_dir(&spaces_root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|name| name.starts_with(&prefix)) {
+                neha_space::transfer::cleanup_sqlite_space_dir(&entry.path());
+            }
+        }
+    }
+
     /// Forgets `creating` Space rows older than the orphan window.
     ///
-    /// A live create finishes well inside the window. A Space-hosting Pod
-    /// cleans only its own compute pool, because another pool's rows belong to
-    /// that pool's Pods; a stateless Host cleans only the pools it may place
-    /// new Spaces in.
-    async fn forget_orphaned_creating_spaces(&self) -> Result<(), HostingError> {
+    /// A live create finishes well inside the window, and a long-running import
+    /// keeps both its local `in_flight_imports` entry and its `created_at`
+    /// heartbeat fresh. A Space-hosting Pod cleans only its own compute pool,
+    /// because another pool's rows belong to that pool's Pods; a stateless Host
+    /// cleans only the pools it may place new Spaces in. Residual database
+    /// rows, S3 objects, and local directories are purged before the Host row
+    /// is forgotten; if artifact cleanup fails, the row is kept for retry.
+    pub(crate) async fn forget_orphaned_creating_spaces(&self) -> Result<(), HostingError> {
         let now = Timestamp::now().as_microseconds();
         let age = i64::try_from(ORPHAN_CREATING_SPACE_AGE.as_micros()).unwrap_or(i64::MAX);
         let cutoff = now.saturating_sub(age);
         let creating = self.cp.store.spaces_by_status("creating").await?;
         for space in creating {
             if space.created_at >= cutoff {
+                continue;
+            }
+            if self
+                .in_flight_imports
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains(&space.id)
+            {
                 continue;
             }
             let managed = if self.placement.hosts_spaces() {
@@ -243,6 +318,23 @@ impl DeploymentRuntime {
                     && self.compute_pools.contains(&space.compute_pool)
             };
             if !managed {
+                continue;
+            }
+            // Re-check status and timestamp right before purging artifacts so a
+            // concurrent activation or heartbeat touch cannot be clobbered.
+            let Some(current) = self.cp.store.space(space.id).await? else {
+                continue;
+            };
+            if current.status != "creating" || current.created_at >= cutoff {
+                continue;
+            }
+            if !self.cleanup_creating_space_artifacts(space.id).await {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.orphan_creating_cleanup_failed",
+                    space = %space.id,
+                    "an orphaned creating Space's artifacts could not be purged; its row was retained for retry"
+                );
                 continue;
             }
             self.cp.store.forget_space(space.id).await?;

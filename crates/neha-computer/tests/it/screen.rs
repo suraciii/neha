@@ -840,6 +840,15 @@ async fn local_control_verifies_the_receiving_x11_application() {
             y: u32::from(point.1),
         })
         .expect("the test returns the pointer to the external client");
+    let move_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while driver.pointer_position().expect("the pointer is read") != point {
+        assert!(
+            tokio::time::Instant::now() < move_deadline,
+            "the pointer did not settle over the external client (at {:?}, want {point:?})",
+            driver.pointer_position()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     local
         .inject(
             "bot-1",
@@ -881,6 +890,15 @@ async fn local_control_verifies_the_receiving_x11_application() {
             y: u32::from(point.1),
         })
         .expect("the test returns the pointer to the original client");
+    let move_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while driver.pointer_position().expect("the pointer is read") != point {
+        assert!(
+            tokio::time::Instant::now() < move_deadline,
+            "the pointer did not settle back over the original client (at {:?}, want {point:?})",
+            driver.pointer_position()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     local
         .inject(
             "bot-1",

@@ -1738,6 +1738,348 @@ async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
 }
 
 #[tokio::test]
+async fn deleting_pages_files_boards_bots_and_users_cleans_up_library_pins() {
+    use neha::surface::LibraryPinKind;
+    use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
+
+    let space = TestSpace::open().await;
+    let f = pin_fixture(&space).await;
+    let extra: Vec<Id> = (0..MAX_LIBRARY_PINS_PER_SCOPE).map(|_| Id::new()).collect();
+    let drafts = extra
+        .iter()
+        .flat_map(|page| saved_page_drafts(*page, f.bot, f.chat, f.owner))
+        .collect();
+    space
+        .record_events(Id::new(), "library-pins-cleanup:pages", drafts, json!(null))
+        .await;
+    let pin = |scope, item_kind, item_id, pinned| CommandCall::LibraryPinSet {
+        scope,
+        item_kind,
+        item_id,
+        pinned,
+    };
+
+    // 1. Fill all 50 pin slots on the Bot Library; a 51st pin is refused.
+    for page in &extra {
+        run_as(
+            &space,
+            f.owner,
+            Id::new(),
+            pin(f.bot, LibraryPinKind::Page, *page, true),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        refused(
+            run_as(
+                &space,
+                f.owner,
+                Id::new(),
+                pin(f.bot, LibraryPinKind::Page, f.page, true),
+            )
+            .await
+        )
+        .code(),
+        ErrorCode::InvalidArgument
+    );
+
+    // Deleting one pinned Page removes its library_pins row and frees the slot.
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        CommandCall::PageDelete { page: extra[0] },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.owner, f.bot)
+            .await
+            .unwrap()
+            .len(),
+        MAX_LIBRARY_PINS_PER_SCOPE - 1,
+        "PageDelete removes the deleted Page's library_pins row"
+    );
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.bot, LibraryPinKind::Page, f.page, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.owner, f.bot)
+            .await
+            .unwrap()
+            .len(),
+        MAX_LIBRARY_PINS_PER_SCOPE
+    );
+
+    // 2. Pin items on the Board (both owner and member) and a File in a Group-delivered scope,
+    //    then test UserRemoved, FileDelete/FileScopeDelete, BoardDelete, and BotDelete/PageBotDelete.
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.board, LibraryPinKind::Page, f.board_page, true),
+    )
+    .await
+    .unwrap();
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.board, LibraryPinKind::File, f.board_file, true),
+    )
+    .await
+    .unwrap();
+    run_as(
+        &space,
+        f.member,
+        Id::new(),
+        pin(f.board, LibraryPinKind::Page, f.board_page, true),
+    )
+    .await
+    .unwrap();
+    run_as(
+        &space,
+        f.member,
+        Id::new(),
+        pin(f.bot, LibraryPinKind::Page, f.shared_page, true),
+    )
+    .await
+    .unwrap();
+
+    // Removing the Member clears every library_pins row belonging to that User across scopes.
+    space
+        .record_events(
+            Id::new(),
+            "library-pins-cleanup:user-removed",
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(f.member),
+                json!({"user": f.member, "owner": f.owner}),
+            )],
+            json!(null),
+        )
+        .await;
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.member, f.board)
+            .await
+            .unwrap()
+            .is_empty(),
+        "SpaceUserDelete removes the User's Board pins"
+    );
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.member, f.bot)
+            .await
+            .unwrap()
+            .is_empty(),
+        "SpaceUserDelete removes the User's Bot pins"
+    );
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.owner, f.board)
+            .await
+            .unwrap()
+            .len(),
+        2,
+        "other Users' pins remain intact"
+    );
+
+    // Pinning f.board_file on both f.board and f.bot, then deleting it with FileDeleted,
+    // removes both pins via FileDelete and FileScopeDelete.
+    let prepared_file_2 = super::super::prepare_file(
+        &space.plane.state,
+        &space.plane.blobs,
+        f.owner,
+        f.board,
+        super::super::FileUpload {
+            name: "brief-2.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            bytes: bytes::Bytes::from_static(b"brief-2"),
+        },
+    )
+    .await
+    .unwrap();
+    let board_file_2: Id = super::super::record_prepared_file(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        f.owner,
+        Author::Bot(f.bot),
+        f.board,
+        prepared_file_2,
+    )
+    .await
+    .unwrap()
+    .result["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(board_file_2, f.board_file);
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.board, LibraryPinKind::File, board_file_2, true),
+    )
+    .await
+    .unwrap();
+    // Free one slot on f.bot so we can also pin f.board_file in the Bot scope.
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.bot, LibraryPinKind::Page, extra[1], false),
+    )
+    .await
+    .unwrap();
+    run_as(
+        &space,
+        f.owner,
+        Id::new(),
+        pin(f.bot, LibraryPinKind::File, f.board_file, true),
+    )
+    .await
+    .unwrap();
+    space
+        .record_events(
+            Id::new(),
+            "library-pins-cleanup:file-delete",
+            vec![EventDraft::new(
+                EventKind::FileDeleted,
+                Author::User(f.owner),
+                json!({"file": f.board_file, "chat": f.board}),
+            )],
+            json!(null),
+        )
+        .await;
+    assert!(
+        !space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.owner, f.bot)
+            .await
+            .unwrap()
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::File && key.item_id == f.board_file),
+        "FileDelete removes Bot-scoped pins referencing the deleted File"
+    );
+    assert!(
+        !space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.owner, f.board)
+            .await
+            .unwrap()
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::File && key.item_id == f.board_file),
+        "FileScopeDelete removes Board-scoped pins referencing the deleted File"
+    );
+
+    // Clear the synthetic in-memory Runs created by `queue_run_for_test` so BotDeleted and BoardDeleted commit.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.runs.clear();
+        state.chat_runs.clear();
+    }
+
+    // Deleting a Bot removes both its Bot-scoped pins (BotDelete) and writable Pages pinned
+    // in a Board scope (PageBotDelete), while leaving unrelated Board pins (board_file_2) alone.
+    space
+        .record_events(
+            Id::new(),
+            "library-pins-cleanup:bot-delete",
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(f.owner),
+                json!({"bot": f.bot, "deleted_by": f.owner, "groups": []}),
+            )],
+            json!(null),
+        )
+        .await;
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.owner, f.bot)
+            .await
+            .unwrap()
+            .is_empty(),
+        "BotDelete clears all library_pins scoped to the deleted Bot"
+    );
+    let remaining_board_pins = space
+        .plane
+        .store
+        .reader()
+        .library_pins(f.owner, f.board)
+        .await
+        .unwrap();
+    assert!(
+        !remaining_board_pins
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::Page && key.item_id == f.board_page),
+        "PageBotDelete clears writable Page pins owned by the deleted Bot in Board scopes"
+    );
+    assert!(
+        remaining_board_pins
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::File && key.item_id == board_file_2),
+        "unrelated Board-scoped File pins survive BotDelete"
+    );
+
+    // Deleting the Board clears any remaining Board-scoped pins.
+    space
+        .record_events(
+            Id::new(),
+            "library-pins-cleanup:board-delete",
+            vec![EventDraft::new(
+                EventKind::BoardDeleted,
+                Author::User(f.owner),
+                json!({"board": f.board, "owner": f.owner, "members": [f.owner]}),
+            )],
+            json!(null),
+        )
+        .await;
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .library_pins(f.owner, f.board)
+            .await
+            .unwrap()
+            .is_empty(),
+        "BoardDelete clears all library_pins scoped to the deleted Board"
+    );
+}
+
+#[tokio::test]
 async fn deleting_a_bot_removes_the_public_snapshot_of_its_removed_pages() {
     use neha::surface::CommandCall;
 

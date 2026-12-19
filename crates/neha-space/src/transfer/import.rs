@@ -12,12 +12,15 @@
 //! * SQLite builds a complete new home in a sibling temporary directory and
 //!   renames it to `space_home_dir` only after verification succeeds; any
 //!   failure removes the temporary directory.
-//! * PostgreSQL writes every row under `new_space_id` in one Space-scoped
-//!   transaction with Row Level Security (`neha.space_id`); a failure rolls
-//!   the transaction back and calls `cleanup_postgres_space_rows` before
-//!   returning the error. Blob objects already uploaded to the supplied
-//!   [`Blobs`](crate::blobs::Blobs) store are left for the deployment to purge
-//!   from the new Space's blob prefix.
+//! * PostgreSQL writes business table rows in short batched Space-scoped
+//!   transactions with Row Level Security (`neha.space_id`) while holding a
+//!   temporary `space_leases` sentinel row, holds no database connection during
+//!   blob uploads, and commits the finalized identity/record markers in one
+//!   short final transaction. Any failure aborts the sentinel heartbeat and
+//!   calls `cleanup_postgres_space_rows` before returning the error. Blob
+//!   objects already uploaded to the supplied [`Blobs`](crate::blobs::Blobs)
+//!   store are left for the deployment to purge from the new Space's blob
+//!   prefix.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -43,6 +46,19 @@ use super::format::{
 
 /// The manifest marker this build writes for an imported Space.
 const HOT_STATE_MANIFEST_VERSION: &str = crate::projection::HOT_STATE_MANIFEST_VERSION;
+
+/// Maximum rows flushed in one PostgreSQL import batch transaction.
+#[cfg(feature = "postgres")]
+const POSTGRES_IMPORT_MAX_BATCH_ROWS: usize = 500;
+
+/// PostgreSQL wire-protocol bind parameter ceiling (`u16::MAX`).
+#[cfg(feature = "postgres")]
+const POSTGRES_MAX_BIND_PARAMS: usize = 65_535;
+
+/// Refresh cadence for the temporary `space_leases` sentinel row held during a
+/// PostgreSQL import (well inside `CLUSTER_LEASE_TTL_SECS = 15s`).
+#[cfg(feature = "postgres")]
+const IMPORT_LEASE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The RFC/non-secret fields of one imported table entry.
 #[derive(Clone, Debug)]
@@ -723,10 +739,85 @@ async fn postgres_put_content_blob<R: AsyncRead + Unpin>(
 // Database insertion and record markers
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "postgres")]
+fn postgres_batch_limit(schema: &TableSchema) -> usize {
+    let params_per_row = schema.columns.len().saturating_add(1).max(1);
+    POSTGRES_IMPORT_MAX_BATCH_ROWS
+        .min(POSTGRES_MAX_BIND_PARAMS / params_per_row)
+        .max(1)
+}
+
+#[cfg(feature = "postgres")]
+struct PostgresBatchInserter<'a> {
+    pool: &'a sqlx::PgPool,
+    space_id: Id,
+    current_schema: Option<TableSchema>,
+    buffer: Vec<Row>,
+}
+
+#[cfg(feature = "postgres")]
+impl<'a> PostgresBatchInserter<'a> {
+    fn new(pool: &'a sqlx::PgPool, space_id: Id) -> Self {
+        Self {
+            pool,
+            space_id,
+            current_schema: None,
+            buffer: Vec::new(),
+        }
+    }
+
+    async fn push(&mut self, schema: &TableSchema, row: Row) -> Result<(), TransferError> {
+        if row.cells.len() != schema.columns.len() {
+            return Err(database_error(format!(
+                "target table {} row is narrower than its schema",
+                schema.table
+            )));
+        }
+        if self
+            .current_schema
+            .as_ref()
+            .is_some_and(|current| current.table != schema.table)
+        {
+            self.flush().await?;
+        }
+        if self.current_schema.is_none() {
+            self.current_schema = Some(schema.clone());
+        }
+        let limit = postgres_batch_limit(schema);
+        self.buffer.push(row);
+        if self.buffer.len() >= limit {
+            self.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn flush(&mut self) -> Result<(), TransferError> {
+        let Some(schema) = self.current_schema.as_ref() else {
+            return Ok(());
+        };
+        if self.buffer.is_empty() {
+            self.current_schema = None;
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(self.space_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        postgres_insert_batch(&mut tx, schema, &self.buffer, self.space_id).await?;
+        tx.commit().await?;
+        self.buffer.clear();
+        self.current_schema = None;
+        Ok(())
+    }
+}
+
 enum Backend<'a> {
     Sqlite(&'a mut SqliteConnection),
     #[cfg(feature = "postgres")]
-    Postgres(&'a mut sqlx::postgres::PgConnection),
+    PostgresBatched(PostgresBatchInserter<'a>),
+    #[cfg(feature = "postgres")]
+    PostgresTx(&'a mut sqlx::postgres::PgConnection),
 }
 
 fn map_insert_error(schema: &TableSchema, error: sqlx::Error) -> TransferError {
@@ -799,18 +890,24 @@ async fn sqlite_insert_row(
 }
 
 #[cfg(feature = "postgres")]
-async fn postgres_insert_row(
+async fn postgres_insert_batch(
     conn: &mut sqlx::postgres::PgConnection,
     schema: &TableSchema,
-    row: &Row,
+    rows: &[Row],
     space_id: Id,
 ) -> Result<(), TransferError> {
-    if row.cells.len() != schema.columns.len() {
-        return Err(database_error(format!(
-            "target table {} row is narrower than its schema",
-            schema.table
-        )));
+    if rows.is_empty() {
+        return Ok(());
     }
+    for row in rows {
+        if row.cells.len() != schema.columns.len() {
+            return Err(database_error(format!(
+                "target table {} row is narrower than its schema",
+                schema.table
+            )));
+        }
+    }
+    let space_uuid = *space_id.as_uuid();
     let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new("INSERT INTO ");
     query.push(quote_ident(schema.table));
     query.push(" (space_id");
@@ -818,30 +915,31 @@ async fn postgres_insert_row(
         query.push(", ");
         query.push(quote_ident(&column.name));
     }
-    query.push(") VALUES (");
-    query.push_bind(*space_id.as_uuid());
-    for (cell, column) in row.cells.iter().zip(schema.columns.iter()) {
-        query.push(", ");
-        match cell {
-            Cell::Null => match column.kind {
-                ColumnKind::Text => {
-                    query.push_bind(None::<String>);
+    query.push(") ");
+    query.push_values(rows, |mut values, row| {
+        values.push_bind(space_uuid);
+        for (cell, column) in row.cells.iter().zip(schema.columns.iter()) {
+            match cell {
+                Cell::Null => match column.kind {
+                    ColumnKind::Text => {
+                        values.push_bind(None::<String>);
+                    }
+                    ColumnKind::Integer => {
+                        values.push_bind(None::<i64>);
+                    }
+                },
+                Cell::Text(text) => {
+                    values.push_bind(text.clone());
                 }
-                ColumnKind::Integer => {
-                    query.push_bind(None::<i64>);
+                Cell::Int(value) => {
+                    values.push_bind(*value);
                 }
-            },
-            Cell::Text(text) => {
-                query.push_bind(text.clone());
-            }
-            Cell::Int(value) => {
-                query.push_bind(*value);
             }
         }
-    }
-    query.push(")");
+    });
     query
         .build()
+        .persistent(false)
         .execute(&mut *conn)
         .await
         .map_err(|error| map_insert_error(schema, error))?;
@@ -895,27 +993,73 @@ impl Backend<'_> {
         match self {
             Self::Sqlite(_) => false,
             #[cfg(feature = "postgres")]
-            Self::Postgres(_) => true,
+            Self::PostgresBatched(_) | Self::PostgresTx(_) => true,
         }
     }
 
     async fn insert_row(
         &mut self,
         schema: &TableSchema,
-        row: &Row,
+        row: Row,
         new_space_id: Id,
     ) -> Result<(), TransferError> {
         let _ = new_space_id;
         match self {
             Self::Sqlite(conn) => {
                 let conn: &mut SqliteConnection = conn;
-                sqlite_insert_row(conn, schema, row).await
+                sqlite_insert_row(conn, schema, &row).await
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres(conn) => {
+            Self::PostgresBatched(batcher) => batcher.push(schema, row).await,
+            #[cfg(feature = "postgres")]
+            Self::PostgresTx(conn) => {
                 let conn: &mut sqlx::postgres::PgConnection = conn;
-                postgres_insert_row(conn, schema, row, new_space_id).await
+                postgres_insert_batch(conn, schema, std::slice::from_ref(&row), new_space_id).await
             }
+        }
+    }
+
+    async fn insert_rows(
+        &mut self,
+        schema: &TableSchema,
+        rows: &[Row],
+        new_space_id: Id,
+    ) -> Result<(), TransferError> {
+        let _ = new_space_id;
+        match self {
+            Self::Sqlite(conn) => {
+                let conn: &mut SqliteConnection = conn;
+                for row in rows {
+                    sqlite_insert_row(conn, schema, row).await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            Self::PostgresBatched(batcher) => {
+                for row in rows {
+                    batcher.push(schema, row.clone()).await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            Self::PostgresTx(conn) => {
+                let conn: &mut sqlx::postgres::PgConnection = conn;
+                let limit = postgres_batch_limit(schema);
+                for chunk in rows.chunks(limit) {
+                    postgres_insert_batch(conn, schema, chunk, new_space_id).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn flush_table(&mut self) -> Result<(), TransferError> {
+        match self {
+            Self::Sqlite(_) => Ok(()),
+            #[cfg(feature = "postgres")]
+            Self::PostgresBatched(batcher) => batcher.flush().await,
+            #[cfg(feature = "postgres")]
+            Self::PostgresTx(_) => Ok(()),
         }
     }
 
@@ -949,7 +1093,7 @@ impl Backend<'_> {
                 Ok(())
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres(conn) => {
+            Self::PostgresTx(conn) => {
                 let conn: &mut sqlx::postgres::PgConnection = conn;
                 let space_uuid = *new_space_id.as_uuid();
                 for (key, value) in markers {
@@ -973,6 +1117,10 @@ impl Backend<'_> {
                 .await?;
                 Ok(())
             }
+            #[cfg(feature = "postgres")]
+            Self::PostgresBatched(_) => Err(database_error(
+                "write_markers must run inside the final PostgreSQL transaction",
+            )),
         }
     }
 
@@ -1003,7 +1151,7 @@ impl Backend<'_> {
                 Ok(())
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres(_) => Ok(()),
+            Self::PostgresBatched(_) | Self::PostgresTx(_) => Ok(()),
         }
     }
 }
@@ -1517,9 +1665,10 @@ async fn consume_archive<R: AsyncRead + Unpin>(
                         "accounts" => accounts.push(row),
                         "space_users" => space_users.push(row),
                         "computers" | "computer_grants" | "account_identities" => {}
-                        _ => backend.insert_row(schema, &row, new_space_id).await?,
+                        _ => backend.insert_row(schema, row, new_space_id).await?,
                     }
                 }
+                backend.flush_table().await?;
                 let (bytes, sha256) = lines.finish();
                 if bytes != header.size {
                     return Err(archive_error(format!(
@@ -2006,14 +2155,12 @@ async fn finalize_parsed(
         &mut space_users,
         owner_display_name,
     )?;
-    for row in &accounts {
-        backend
-            .insert_row(schema_accounts, row, new_space_id)
-            .await?;
-    }
-    for row in &space_users {
-        backend.insert_row(schema_users, row, new_space_id).await?;
-    }
+    backend
+        .insert_rows(schema_accounts, &accounts, new_space_id)
+        .await?;
+    backend
+        .insert_rows(schema_users, &space_users, new_space_id)
+        .await?;
     let computer = build_computer_row(
         schema_computers,
         backend.is_postgres(),
@@ -2021,7 +2168,7 @@ async fn finalize_parsed(
         owner_account_id,
     )?;
     backend
-        .insert_row(schema_computers, &computer, new_space_id)
+        .insert_row(schema_computers, computer, new_space_id)
         .await?;
     let identity = build_identity_row(
         schema_identities,
@@ -2030,7 +2177,7 @@ async fn finalize_parsed(
         owner_created_at,
     )?;
     backend
-        .insert_row(schema_identities, &identity, new_space_id)
+        .insert_row(schema_identities, identity, new_space_id)
         .await?;
     backend.write_markers(new_space_id, &manifest).await?;
     backend.rebuild_fts().await?;
@@ -2317,14 +2464,145 @@ async fn postgres_space_has_rows(pool: &sqlx::PgPool, space_id: Id) -> Result<bo
     Ok(found)
 }
 
+/// Holds a temporary `space_leases` sentinel row (`owner_pod_id IS NULL`)
+/// while a PostgreSQL import streams table batches and S3 blobs, preventing a
+/// restarting Space Pod's `reconcile_spaces()` from opening the Space mid-import.
+#[cfg(feature = "postgres")]
+struct ImportLeaseHeartbeat {
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[cfg(feature = "postgres")]
+impl ImportLeaseHeartbeat {
+    async fn acquire(
+        pool: &sqlx::PgPool,
+        space_id: Id,
+    ) -> Result<(Self, uuid::Uuid), TransferError> {
+        let import_uuid = uuid::Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let inserted: Option<uuid::Uuid> = sqlx::query_scalar(
+            "INSERT INTO space_leases \
+             (space_id, owner_id, owner_pod_id, fencing_token, heartbeat_at, draining) \
+             VALUES ($1, $2, NULL, 1, now(), false) \
+             ON CONFLICT (space_id) DO NOTHING \
+             RETURNING space_id",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(import_uuid)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if inserted.is_none() {
+            let _ = tx.rollback().await;
+            return Err(TransferError::InvalidDestination(
+                "the target Space identifier already has persisted rows".to_owned(),
+            ));
+        }
+        tx.commit().await?;
+        let pool = pool.clone();
+        let handle = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(IMPORT_LEASE_HEARTBEAT_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let Ok(mut tx) = pool.begin().await else {
+                    continue;
+                };
+                if sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                    .bind(space_id.to_string())
+                    .execute(&mut *tx)
+                    .await
+                    .is_err()
+                {
+                    let _ = tx.rollback().await;
+                    continue;
+                }
+                let updated = sqlx::query(
+                    "UPDATE space_leases SET heartbeat_at = now() \
+                     WHERE space_id = $1 AND owner_id = $2 AND owner_pod_id IS NULL",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(import_uuid)
+                .execute(&mut *tx)
+                .await;
+                match updated {
+                    Ok(done) if done.rows_affected() > 0 => {
+                        let _ = tx.commit().await;
+                    }
+                    Ok(_) => {
+                        let _ = tx.rollback().await;
+                        break;
+                    }
+                    Err(_) => {
+                        let _ = tx.rollback().await;
+                        continue;
+                    }
+                }
+            }
+        });
+        Ok((
+            Self {
+                handle: Some(handle),
+            },
+            import_uuid,
+        ))
+    }
+
+    async fn stop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl Drop for ImportLeaseHeartbeat {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+async fn release_import_lease(
+    pool: &sqlx::PgPool,
+    space_id: Id,
+    import_uuid: uuid::Uuid,
+) -> Result<(), TransferError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+        .bind(space_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM space_leases \
+         WHERE space_id = $1 AND owner_id = $2 AND owner_pod_id IS NULL",
+    )
+    .bind(*space_id.as_uuid())
+    .bind(import_uuid)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Imports one archive into a new PostgreSQL Space.
 ///
 /// Refuses a `new_space_id` that already has any persisted row before writing
-/// or cleaning up anything. All rows are written under `new_space_id` inside
-/// one Space-scoped transaction with `set_config('neha.space_id',
-/// new_space_id, true)` (Row Level Security enforced). On failure the
-/// transaction rolls back and this function calls
-/// [`cleanup_postgres_space_rows`] before returning the error. Blobs already
+/// or cleaning up anything. Business rows are written in short batched
+/// Space-scoped transactions with `set_config('neha.space_id', new_space_id,
+/// true)` (Row Level Security enforced) while a temporary `space_leases`
+/// sentinel prevents concurrent Space open; zero database connection is held
+/// while uploading blobs, and finalized identity/record markers commit in one
+/// short final transaction before the sentinel row is removed. On any failure
+/// the sentinel heartbeat is stopped and [`cleanup_postgres_space_rows`]
+/// removes all committed rows before returning the error. Blobs already
 /// uploaded to `blobs` are left for the deployment to purge from the new
 /// Space's blob prefix.
 #[cfg(feature = "postgres")]
@@ -2342,18 +2620,19 @@ pub async fn import_postgres_archive(
             "the target Space identifier already has persisted rows".to_owned(),
         ));
     }
+    let schemas = {
+        let mut conn = pool.acquire().await?;
+        postgres_schemas(&mut conn).await?
+    };
+    let (mut lease_heartbeat, import_uuid) =
+        ImportLeaseHeartbeat::acquire(pool, new_space_id).await?;
     let new_computer_id = Id::new();
-    let outcome = async move {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
-            .bind(new_space_id.to_string())
-            .execute(&mut *tx)
-            .await?;
-        let schemas = postgres_schemas(&mut tx).await?;
-        let finalized = {
-            let mut backend = Backend::Postgres(&mut tx);
+    let outcome = async {
+        let parsed = {
+            let mut backend =
+                Backend::PostgresBatched(PostgresBatchInserter::new(pool, new_space_id));
             let blob_writer = BlobWriter::Postgres { blobs };
-            let parsed = consume_archive(
+            consume_archive(
                 &mut backend,
                 &blob_writer,
                 &schemas,
@@ -2361,7 +2640,15 @@ pub async fn import_postgres_archive(
                 new_space_id,
                 new_computer_id,
             )
+            .await?
+        };
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(new_space_id.to_string())
+            .execute(&mut *tx)
             .await?;
+        let finalized = {
+            let mut backend = Backend::PostgresTx(&mut tx);
             finalize_parsed(
                 &mut backend,
                 &schemas,
@@ -2376,12 +2663,15 @@ pub async fn import_postgres_archive(
         write_postgres_next_wakeup(&mut tx, new_space_id, finalized.last_seq).await?;
         verify_postgres_record(&mut tx, new_space_id, finalized.last_seq).await?;
         tx.commit().await?;
+        lease_heartbeat.stop().await;
+        release_import_lease(pool, new_space_id, import_uuid).await?;
         Ok::<FinalizedImport, TransferError>(finalized)
     }
     .await;
     let finalized = match outcome {
         Ok(finalized) => finalized,
         Err(error) => {
+            lease_heartbeat.stop().await;
             let _ = cleanup_postgres_space_rows(pool, new_space_id).await;
             return Err(error);
         }
@@ -2395,19 +2685,21 @@ pub async fn import_postgres_archive(
     })
 }
 
-/// Removes every row an import can write for one PostgreSQL Space.
+/// Removes every Space-scoped row for one PostgreSQL Space across all
+/// [`neha_record_sql::postgres::SPACE_TABLES`].
 ///
-/// Idempotent: deleting an absent Space removes nothing and succeeds. Callers
-/// use this after a failed import and before or after purging the Space's
-/// blobs. Tables without a `space_id` column (the shared schema catalog) are
-/// never touched.
+/// Idempotent: deleting an absent Space removes nothing and succeeds. When
+/// `events` holds rows for `space_id`, marks `space_leases.draining = true`
+/// and invokes `neha_purge_space_events($1::uuid)` so cleanup succeeds under
+/// the least-privilege `neha_runtime` role before removing every remaining
+/// Space table and finally `space_leases`. Tables without a `space_id` column
+/// (the shared schema catalog) are never touched.
 #[cfg(feature = "postgres")]
 pub async fn cleanup_postgres_space_rows(
     pool: &sqlx::PgPool,
     space_id: Id,
 ) -> Result<(), TransferError> {
-    let mut names: Vec<&str> = EXPORT_TABLES.to_vec();
-    names.extend(["meta", "space_cursors", "space_next_wakeups"]);
+    let space_tables = neha_record_sql::postgres::SPACE_TABLES;
     let space_uuid = *space_id.as_uuid();
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('neha.space_id', $1, true)")
@@ -2426,12 +2718,35 @@ pub async fn cleanup_postgres_space_rows(
            AND a.attnum > 0 \
            AND NOT a.attisdropped",
     )
-    .bind(names.as_slice())
+    .bind(space_tables)
     .fetch_all(&mut *tx)
     .await?;
     let existing: HashSet<&str> = existing.iter().map(String::as_str).collect();
-    for table in &names {
-        if !existing.contains(table) {
+    if existing.contains("events") {
+        let has_events: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM \"events\" WHERE space_id = $1::uuid)")
+                .bind(space_uuid)
+                .fetch_one(&mut *tx)
+                .await?;
+        if has_events {
+            if existing.contains("space_leases") {
+                sqlx::query(
+                    "INSERT INTO space_leases (space_id, fencing_token, draining) \
+                     VALUES ($1::uuid, 1, true) \
+                     ON CONFLICT (space_id) DO UPDATE SET draining = true",
+                )
+                .bind(space_uuid)
+                .execute(&mut *tx)
+                .await?;
+            }
+            sqlx::query_scalar::<_, i64>("SELECT neha_purge_space_events($1::uuid)")
+                .bind(space_uuid)
+                .fetch_one(&mut *tx)
+                .await?;
+        }
+    }
+    for &table in space_tables {
+        if table == "events" || table == "space_leases" || !existing.contains(table) {
             continue;
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -2441,6 +2756,12 @@ pub async fn cleanup_postgres_space_rows(
         .bind(space_uuid)
         .execute(&mut *tx)
         .await?;
+    }
+    if existing.contains("space_leases") {
+        sqlx::query("DELETE FROM \"space_leases\" WHERE space_id = $1::uuid")
+            .bind(space_uuid)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     Ok(())

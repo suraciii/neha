@@ -1507,8 +1507,10 @@ pub enum ReadRequest {
     SearchPages {
         needle_folded: String,
         chat: Option<Id>,
+        bot: Option<Id>,
         since: Option<Timestamp>,
         until: Option<Timestamp>,
+        limit: usize,
     },
     PageLibrary {
         bot: Id,

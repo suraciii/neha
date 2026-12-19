@@ -106,13 +106,16 @@ pub use prompt::{
     system_prompt,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use recovery::prepare_recovery as plan_recovery;
-#[cfg(any(test, feature = "test-support"))]
 pub use recovery::{
-    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay, is_memory_call,
-    is_plan_call, recorded_model_name,
+    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay,
+    append_replay_with, is_memory_call, is_plan_call, recorded_call_result,
+    recorded_call_result_with, recorded_model_name,
 };
 pub use recovery::{
     RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume,
     prepare_resume_with as plan_resume_with,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use recovery::{
+    prepare_recovery as plan_recovery, prepare_recovery_with as plan_recovery_with,
 };

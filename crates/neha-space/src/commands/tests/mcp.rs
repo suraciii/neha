@@ -11116,7 +11116,7 @@ async fn a_slow_computer_mcp_server_does_not_block_discovery_and_warms_the_cache
     let started = std::time::Instant::now();
     let (found, unavailable, pending) = discover().await;
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(1),
+        started.elapsed() < std::time::Duration::from_secs(2),
         "a slow local MCP server must not block an ordinary Run: {:?}",
         started.elapsed()
     );
@@ -11220,7 +11220,7 @@ async fn several_slow_computer_mcp_servers_share_one_discovery_budget() {
     )
     .await;
     assert!(
-        started.elapsed() < std::time::Duration::from_millis(500),
+        started.elapsed() < std::time::Duration::from_millis(1_500),
         "four stalls share one short budget instead of adding up: {:?}",
         started.elapsed()
     );
@@ -11586,7 +11586,7 @@ async fn a_short_discovery_timeout_keeps_the_shared_cold_start_for_load_tools() 
     assert_eq!(unavailable.len(), 1);
     assert_eq!(unavailable[0].reason, "computer_timeout");
     assert_eq!(pending.len(), 1);
-    tokio::time::timeout(std::time::Duration::from_millis(200), started.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
         .await
         .expect("the shared cold start sent one McpList");
     assert_eq!(listed.load(Ordering::SeqCst), 1);

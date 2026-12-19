@@ -1,10 +1,11 @@
 //! The Space Owner or Admin's live export of this Space's portable archive.
 //!
-//! The archive is written to a unique file under this Space's own temporary
-//! directory and streamed back afterwards, so a large Space is never held in
-//! memory and a failed export leaves no partial file behind.
+//! Phase 1 spools the consistent database snapshot tables into a private
+//! staging directory and validates all export caps before sending HTTP
+//! headers. Phase 2 streams the gzip tar archive directly into an in-memory
+//! duplex pipe backed by the response body, bounded to one concurrent export
+//! per Space (`429 Too Many Requests` when busy).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -14,35 +15,39 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
 use neha::id::Id;
-use tokio::io::{AsyncReadExt as _, BufReader};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::error::ApiError;
 #[cfg(feature = "postgres")]
-use crate::transfer::export_postgres_snapshot;
-use crate::transfer::{SpaceExportMeta, export_sqlite_snapshot};
+use crate::transfer::prepare_postgres_export;
+use crate::transfer::{
+    ExportGuard, OwnedBlobSource, SpaceExportMeta, TransferError, prepare_sqlite_export,
+    write_archive_to_writer,
+};
 
 use super::{Authed, SPACE_EXPORT_HOST_SCHEMA_VERSION, SpaceServer};
 
-/// Removes the temporary export file when the response body finishes or drops.
-struct ExportFile {
-    path: Option<PathBuf>,
+const EXPORT_DUPLEX_BYTES: usize = 256 * 1024;
+const EXPORT_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Holds the streaming export reader, background writer handle, staging
+/// directory cleanup guard, and concurrency permit.
+struct ExportStreamState {
+    reader: tokio::io::DuplexStream,
+    writer_task: Option<tokio::task::JoinHandle<Result<(), TransferError>>>,
+    guard: Option<Arc<ExportGuard>>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    space_id: String,
+    done: bool,
 }
 
-impl ExportFile {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn remove_now(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-impl Drop for ExportFile {
+impl Drop for ExportStreamState {
     fn drop(&mut self) {
-        self.remove_now();
+        if let Some(handle) = self.writer_task.take() {
+            handle.abort();
+        }
+        self.guard.take();
+        self.permit.take();
     }
 }
 
@@ -56,6 +61,9 @@ pub(super) async fn export_space(
             "only the Space Owner or an Admin can export this Space",
         ));
     }
+    let permit = Arc::clone(&server.export_gate)
+        .try_acquire_owned()
+        .map_err(|_| ApiError::quota("a Space export is already in progress"))?;
     let space_id: Id = server
         .space_id
         .parse()
@@ -78,80 +86,135 @@ pub(super) async fn export_space(
     tokio::fs::create_dir_all(&tmp_dir)
         .await
         .map_err(|_| ApiError::internal("the Space export could not be started"))?;
-    let target = tmp_dir.join(format!("export-{}.tar.gz", Id::new()));
-    let mut cleanup = ExportFile::new(target.clone());
 
-    let exported = {
+    let (prepared, blobs) = {
         #[cfg(feature = "postgres")]
         {
             if let Some(pool) = server.pg_pool.as_ref() {
-                export_postgres_snapshot(pool, space_id, &server.plane.blobs, &meta, &target).await
-            } else {
-                export_sqlite_snapshot(
-                    &server.home.db_path(),
-                    &server.home.blobs_dir(),
-                    &meta,
-                    &target,
+                let prepared = prepare_postgres_export(pool, space_id, &meta, &tmp_dir).await;
+                (
+                    prepared,
+                    OwnedBlobSource::Store(Arc::clone(&server.plane.blobs)),
                 )
-                .await
+            } else {
+                let prepared = prepare_sqlite_export(&server.home.db_path(), &meta, &tmp_dir).await;
+                (
+                    prepared,
+                    OwnedBlobSource::Local {
+                        root: server.home.blobs_dir(),
+                    },
+                )
             }
         }
         #[cfg(not(feature = "postgres"))]
         {
-            export_sqlite_snapshot(
-                &server.home.db_path(),
-                &server.home.blobs_dir(),
-                &meta,
-                &target,
+            let prepared = prepare_sqlite_export(&server.home.db_path(), &meta, &tmp_dir).await;
+            (
+                prepared,
+                OwnedBlobSource::Local {
+                    root: server.home.blobs_dir(),
+                },
             )
-            .await
         }
     };
-    if let Err(error) = exported {
-        cleanup.remove_now();
-        tracing::warn!(
-            target: "neha::space",
-            event = "space.export.failed",
-            space = %server.space_id,
-            error_kind = export_error_kind(&error),
-            "a Space export failed before the response body started"
-        );
-        return Err(ApiError::internal(
-            "the Space export could not be completed",
-        ));
-    }
-    let file = tokio::fs::File::open(&target)
-        .await
-        .map_err(|_| ApiError::internal("the Space export could not be read"))?;
-    let reader = BufReader::new(file);
-    // The file stays alive with the stream state; dropping the body (finished
-    // or cancelled) removes it.
-    let stream = futures_util::stream::unfold(
-        (reader, cleanup, false),
-        |(mut reader, mut cleanup, done)| async move {
-            if done {
-                return None;
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::space",
+                event = "space.export.failed",
+                space = %server.space_id,
+                error_kind = export_error_kind(&error),
+                "a Space export failed before the response body started"
+            );
+            return Err(ApiError::internal(
+                "the Space export could not be completed",
+            ));
+        }
+    };
+
+    let (streaming, guard) = prepared.into_streaming();
+    let guard = Arc::new(guard);
+    let (duplex_writer, duplex_reader) = tokio::io::duplex(EXPORT_DUPLEX_BYTES);
+    let writer_guard = Arc::clone(&guard);
+    let writer_task = tokio::spawn(async move {
+        let _guard = writer_guard;
+        let (mut writer, _summary) =
+            write_archive_to_writer(streaming, blobs, duplex_writer).await?;
+        writer.shutdown().await?;
+        Ok(())
+    });
+
+    let state = ExportStreamState {
+        reader: duplex_reader,
+        writer_task: Some(writer_task),
+        guard: Some(guard),
+        permit: Some(permit),
+        space_id: server.space_id.clone(),
+        done: false,
+    };
+    let stream = futures_util::stream::unfold(state, |mut state| async move {
+        if state.done {
+            return None;
+        }
+        let mut buffer = vec![0_u8; EXPORT_STREAM_CHUNK_BYTES];
+        match state.reader.read(&mut buffer).await {
+            Ok(0) => {
+                state.done = true;
+                let writer_result = if let Some(handle) = state.writer_task.take() {
+                    handle.await
+                } else {
+                    Ok(Ok(()))
+                };
+                // The writer task has already exited and dropped its guard
+                // clone; drop our guard and permit now so the staging dir is
+                // removed before the HTTP response finishes.
+                state.guard.take();
+                state.permit.take();
+                match writer_result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => {
+                        tracing::warn!(
+                            target: "neha::space",
+                            event = "space.export.stream_failed",
+                            space = %state.space_id,
+                            error_kind = export_error_kind(&error),
+                            "a Space export failed while streaming the response body"
+                        );
+                        Some((
+                            Err(std::io::Error::other("the Space export stream failed")),
+                            state,
+                        ))
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            target: "neha::space",
+                            event = "space.export.stream_aborted",
+                            space = %state.space_id,
+                            "a Space export writer task terminated unexpectedly"
+                        );
+                        Some((
+                            Err(std::io::Error::other("the Space export stream failed")),
+                            state,
+                        ))
+                    }
+                }
             }
-            let mut buffer = vec![0_u8; 64 * 1024];
-            match reader.read(&mut buffer).await {
-                Ok(0) => {
-                    cleanup.remove_now();
-                    None
-                }
-                Ok(read) => {
-                    buffer.truncate(read);
-                    Some((
-                        Ok::<Bytes, std::io::Error>(Bytes::from(buffer)),
-                        (reader, cleanup, false),
-                    ))
-                }
-                Err(error) => {
-                    cleanup.remove_now();
-                    Some((Err(error), (reader, cleanup, true)))
-                }
+            Ok(read) => {
+                buffer.truncate(read);
+                Some((Ok::<Bytes, std::io::Error>(Bytes::from(buffer)), state))
             }
-        },
-    );
+            Err(error) => {
+                state.done = true;
+                if let Some(handle) = state.writer_task.take() {
+                    handle.abort();
+                }
+                state.guard.take();
+                state.permit.take();
+                Some((Err(error), state))
+            }
+        }
+    });
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
@@ -164,8 +227,7 @@ pub(super) async fn export_space(
     Ok(response)
 }
 
-fn export_error_kind(error: &crate::transfer::TransferError) -> &'static str {
-    use crate::transfer::TransferError;
+fn export_error_kind(error: &TransferError) -> &'static str {
     match error {
         TransferError::Io(_) => "io",
         TransferError::InvalidArchive(_) => "invalid_archive",

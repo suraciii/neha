@@ -20,6 +20,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "postgres")]
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "postgres")]
@@ -84,7 +86,7 @@ struct SpooledExport {
     active_runs: usize,
 }
 
-struct ExportGuard {
+pub(crate) struct ExportGuard {
     staging: PathBuf,
     partial: PathBuf,
 }
@@ -101,6 +103,34 @@ impl ExportGuard {
 
     fn partial_path(&self) -> &Path {
         &self.partial
+    }
+}
+
+/// Phase-1 validated snapshot spools and staging directory ready for Phase-2
+/// archive writing (either to a file or to an async HTTP response stream).
+pub(crate) struct PreparedExport {
+    meta: SpaceExportMeta,
+    spooled: SpooledExport,
+    guard: ExportGuard,
+}
+
+/// Owned snapshot metadata and spool paths passed to [`write_archive_to_writer`].
+pub(crate) struct StreamingExport {
+    meta: SpaceExportMeta,
+    spooled: SpooledExport,
+}
+
+impl PreparedExport {
+    /// Separates the staging guard so callers can share ownership between a
+    /// background archive writer and a streaming response body.
+    pub(crate) fn into_streaming(self) -> (StreamingExport, ExportGuard) {
+        (
+            StreamingExport {
+                meta: self.meta,
+                spooled: self.spooled,
+            },
+            self.guard,
+        )
     }
 }
 
@@ -261,12 +291,7 @@ fn validate_export_destination(to: &Path) -> Result<(), TransferError> {
     Ok(())
 }
 
-fn prepare_destination(to: &Path) -> Result<ExportGuard, TransferError> {
-    validate_export_destination(to)?;
-    let parent = to
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+fn prepare_staging_dir(parent: &Path) -> Result<ExportGuard, TransferError> {
     std::fs::create_dir_all(parent).map_err(|error| {
         TransferError::InvalidDestination(format!(
             "cannot create export directory {}: {error}",
@@ -274,7 +299,7 @@ fn prepare_destination(to: &Path) -> Result<ExportGuard, TransferError> {
         ))
     })?;
     for _ in 0..16 {
-        let staging = parent.join(format!(".neha-space-export-{}.tmp", Id::new()));
+        let staging = parent.join(format!(".export-staging-{}", Id::new()));
         match create_private_staging_dir(&staging) {
             Ok(()) => return Ok(ExportGuard::new(staging)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -290,6 +315,15 @@ fn prepare_destination(to: &Path) -> Result<ExportGuard, TransferError> {
         "cannot allocate a private export staging directory in {}",
         parent.display()
     )))
+}
+
+fn prepare_destination(to: &Path) -> Result<ExportGuard, TransferError> {
+    validate_export_destination(to)?;
+    let parent = to
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    prepare_staging_dir(parent)
 }
 
 fn validate_sensitive_columns(
@@ -967,6 +1001,25 @@ fn resolve_export_meta(
     })
 }
 
+/// Owned source blob handle for background streaming archive assembly.
+pub(crate) enum OwnedBlobSource {
+    Local {
+        root: PathBuf,
+    },
+    #[cfg(feature = "postgres")]
+    Store(Arc<Blobs>),
+}
+
+impl OwnedBlobSource {
+    fn as_ref(&self) -> BlobSource<'_> {
+        match self {
+            Self::Local { root } => BlobSource::Local { root },
+            #[cfg(feature = "postgres")]
+            Self::Store(blobs) => BlobSource::Store(blobs.as_ref()),
+        }
+    }
+}
+
 /// The source blob store an export reads from.
 enum BlobSource<'a> {
     Local {
@@ -1245,13 +1298,7 @@ fn validate_import_caps(tables: &[ExportTable], active_runs: usize) -> Result<()
     Ok(())
 }
 
-async fn write_archive(
-    meta: &SpaceExportMeta,
-    spooled: SpooledExport,
-    blobs: BlobSource<'_>,
-    guard: ExportGuard,
-    to: &Path,
-) -> Result<ExportSummary, TransferError> {
+fn validate_spooled_caps(spooled: &SpooledExport) -> Result<(), TransferError> {
     let blob_count = spooled
         .content_blobs
         .len()
@@ -1271,12 +1318,17 @@ async fn write_archive(
             "export needs more than {MAX_ARCHIVE_ENTRIES} archive entries"
         )));
     }
-    validate_import_caps(&spooled.tables, spooled.active_runs)?;
-    let partial = guard.partial_path().to_path_buf();
-    let file = create_new_export_file(&partial).await.map_err(|error| {
-        TransferError::InvalidDestination(format!("cannot create {}: {error}", partial.display()))
-    })?;
-    let mut writer = ArchiveWriter::new(tokio::io::BufWriter::new(file)).await?;
+    validate_import_caps(&spooled.tables, spooled.active_runs)
+}
+
+async fn write_archive_body<W: tokio::io::AsyncWrite + Unpin>(
+    meta: &SpaceExportMeta,
+    spooled: SpooledExport,
+    blobs: &BlobSource<'_>,
+    output: W,
+) -> Result<(W, ExportSummary), TransferError> {
+    validate_spooled_caps(&spooled)?;
+    let mut writer = ArchiveWriter::new(output).await?;
     for (table, spool_path) in spooled.tables.iter().zip(spooled.spool_paths.iter()) {
         let mut file = tokio::fs::File::open(spool_path).await?;
         let metadata = file.metadata().await?;
@@ -1308,7 +1360,7 @@ async fn write_archive(
     }
     let mut blob_entries = Vec::new();
     for (sha, recorded_size) in &spooled.content_blobs {
-        let size = write_content_blob(&blobs, &mut writer, sha, *recorded_size).await?;
+        let size = write_content_blob(blobs, &mut writer, sha, *recorded_size).await?;
         blob_entries.push(ExportBlob {
             path: content_blob_path(sha).expect("validated content digest"),
             sha256: sha.clone(),
@@ -1319,7 +1371,7 @@ async fn write_archive(
     }
     for digest in &spooled.plugin_digests {
         let rel = plugin_blob_path(digest).expect("validated plugin digest");
-        let bytes = read_plugin_archive(&blobs, digest, &rel).await?;
+        let bytes = read_plugin_archive(blobs, digest, &rel).await?;
         let size = bytes.len() as u64;
         let archive_sha = sha256_hex(&bytes);
         writer.begin_entry(&blob_archive_path(&rel), size).await?;
@@ -1355,7 +1407,43 @@ async fn write_archive(
     };
     format::validate_manifest(&manifest)?;
     writer.append_manifest(&manifest).await?;
-    let buffered = writer.finish().await?;
+    let output = writer.finish().await?;
+    let summary = ExportSummary {
+        tables: manifest.tables.len(),
+        rows,
+        blobs: manifest.blobs.len(),
+        blob_bytes,
+        manifest,
+    };
+    Ok((output, summary))
+}
+
+/// Phase-2 streaming export: writes spooled tables, blobs, and `manifest.json`
+/// directly into `writer` without assembling an on-disk `.tar.gz` copy.
+pub(crate) async fn write_archive_to_writer<W: tokio::io::AsyncWrite + Unpin>(
+    export: StreamingExport,
+    blobs: OwnedBlobSource,
+    writer: W,
+) -> Result<(W, ExportSummary), TransferError> {
+    write_archive_body(&export.meta, export.spooled, &blobs.as_ref(), writer).await
+}
+
+async fn write_archive(
+    prepared: PreparedExport,
+    blobs: BlobSource<'_>,
+    to: &Path,
+) -> Result<ExportSummary, TransferError> {
+    let PreparedExport {
+        meta,
+        spooled,
+        guard,
+    } = prepared;
+    let partial = guard.partial_path().to_path_buf();
+    let file = create_new_export_file(&partial).await.map_err(|error| {
+        TransferError::InvalidDestination(format!("cannot create {}: {error}", partial.display()))
+    })?;
+    let (buffered, summary) =
+        write_archive_body(&meta, spooled, &blobs, tokio::io::BufWriter::new(file)).await?;
     let file = buffered.into_inner();
     file.sync_all().await?;
     drop(file);
@@ -1365,13 +1453,7 @@ async fn write_archive(
     validate_export_destination(to)?;
     tokio::fs::rename(&partial, to).await?;
     drop(guard);
-    Ok(ExportSummary {
-        tables: manifest.tables.len(),
-        rows,
-        blobs: manifest.blobs.len(),
-        blob_bytes,
-        manifest,
-    })
+    Ok(summary)
 }
 
 fn sqlite_row_to_map(
@@ -1584,6 +1666,61 @@ async fn spool_sqlite(
     })
 }
 
+async fn prepare_sqlite_export_in(
+    db_path: &Path,
+    meta: &SpaceExportMeta,
+    guard: ExportGuard,
+) -> Result<PreparedExport, TransferError> {
+    if meta.schema_version != SCHEMA_VERSION {
+        return Err(TransferError::source(format!(
+            "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
+            meta.schema_version
+        )));
+    }
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5));
+    let mut connection = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|error| {
+            TransferError::source(format!(
+                "cannot open source Space database {}: {error}",
+                db_path.display()
+            ))
+        })?;
+    sqlx::query("BEGIN").execute(&mut connection).await?;
+    let spooled = spool_sqlite(&mut connection, meta, &guard).await;
+    // Release the read snapshot before touching the output stream and blobs.
+    let _ = sqlx::query("ROLLBACK").execute(&mut connection).await;
+    let _ = connection.close().await;
+    let spooled = spooled?;
+    validate_spooled_caps(&spooled)?;
+    Ok(PreparedExport {
+        meta: meta.clone(),
+        spooled,
+        guard,
+    })
+}
+
+/// Phase-1 SQLite snapshot preparation: spools all 39 whitelisted tables into
+/// a private staging directory under `staging_parent` and validates all export
+/// caps before any HTTP response headers are committed.
+pub(crate) async fn prepare_sqlite_export(
+    db_path: &Path,
+    meta: &SpaceExportMeta,
+    staging_parent: &Path,
+) -> Result<PreparedExport, TransferError> {
+    if meta.schema_version != SCHEMA_VERSION {
+        return Err(TransferError::source(format!(
+            "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
+            meta.schema_version
+        )));
+    }
+    let guard = prepare_staging_dir(staging_parent)?;
+    prepare_sqlite_export_in(db_path, meta, guard).await
+}
+
 /// Exports one SQLite Space from a consistent read-only snapshot.
 ///
 /// A single read transaction pins the database snapshot (safe against a live
@@ -1613,26 +1750,9 @@ pub async fn export_sqlite_snapshot(
         )));
     }
     let guard = prepare_destination(to)?;
-    let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(db_path)
-        .read_only(true)
-        .busy_timeout(Duration::from_secs(5));
-    let mut connection = sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .map_err(|error| {
-            TransferError::source(format!(
-                "cannot open source Space database {}: {error}",
-                db_path.display()
-            ))
-        })?;
-    sqlx::query("BEGIN").execute(&mut connection).await?;
-    let spooled = spool_sqlite(&mut connection, meta, &guard).await;
-    // Release the read snapshot before touching the output file and blobs.
-    let _ = sqlx::query("ROLLBACK").execute(&mut connection).await;
-    let _ = connection.close().await;
-    let spooled = spooled?;
+    let prepared = prepare_sqlite_export_in(db_path, meta, guard).await?;
     let blobs = BlobSource::Local { root: blobs_dir };
-    write_archive(meta, spooled, blobs, guard, to).await
+    write_archive(prepared, blobs, to).await
 }
 
 #[cfg(feature = "postgres")]
@@ -1916,6 +2036,78 @@ async fn spool_postgres(
     })
 }
 
+#[cfg(feature = "postgres")]
+async fn prepare_postgres_export_in(
+    pool: &sqlx::PgPool,
+    space_id: Id,
+    meta: &SpaceExportMeta,
+    guard: ExportGuard,
+) -> Result<PreparedExport, TransferError> {
+    if meta.schema_version != SCHEMA_VERSION {
+        return Err(TransferError::source(format!(
+            "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
+            meta.schema_version
+        )));
+    }
+    if meta.space_id != space_id {
+        return Err(TransferError::source(format!(
+            "requested space_id {} does not match source Space {space_id}",
+            meta.space_id
+        )));
+    }
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query_scalar::<_, String>("SELECT set_config('neha.space_id', $1, true)")
+        .bind(space_id.to_string())
+        .fetch_one(&mut *transaction)
+        .await?;
+    let spooled = spool_postgres(&mut transaction, space_id, meta, &guard).await;
+    let spooled = match spooled {
+        Ok(spooled) => {
+            transaction.commit().await?;
+            spooled
+        }
+        Err(error) => {
+            let _ = transaction.rollback().await;
+            return Err(error);
+        }
+    };
+    validate_spooled_caps(&spooled)?;
+    Ok(PreparedExport {
+        meta: meta.clone(),
+        spooled,
+        guard,
+    })
+}
+
+/// Phase-1 PostgreSQL snapshot preparation: spools all 39 whitelisted tables
+/// inside one repeatable-read read-only transaction and validates all export
+/// caps before any HTTP response headers are committed.
+#[cfg(feature = "postgres")]
+pub(crate) async fn prepare_postgres_export(
+    pool: &sqlx::PgPool,
+    space_id: Id,
+    meta: &SpaceExportMeta,
+    staging_parent: &Path,
+) -> Result<PreparedExport, TransferError> {
+    if meta.schema_version != SCHEMA_VERSION {
+        return Err(TransferError::source(format!(
+            "requested source schema_version {} is not this build's {SCHEMA_VERSION}",
+            meta.schema_version
+        )));
+    }
+    if meta.space_id != space_id {
+        return Err(TransferError::source(format!(
+            "requested space_id {} does not match source Space {space_id}",
+            meta.space_id
+        )));
+    }
+    let guard = prepare_staging_dir(staging_parent)?;
+    prepare_postgres_export_in(pool, space_id, meta, guard).await
+}
+
 /// Exports one PostgreSQL Space from a repeatable-read read-only snapshot.
 ///
 /// The transaction sets `neha.space_id` session-locally and reads only
@@ -1944,27 +2136,9 @@ pub async fn export_postgres_snapshot(
         )));
     }
     let guard = prepare_destination(to)?;
-    let mut transaction = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *transaction)
-        .await?;
-    sqlx::query_scalar::<_, String>("SELECT set_config('neha.space_id', $1, true)")
-        .bind(space_id.to_string())
-        .fetch_one(&mut *transaction)
-        .await?;
-    let spooled = spool_postgres(&mut transaction, space_id, meta, &guard).await;
-    let spooled = match spooled {
-        Ok(spooled) => {
-            transaction.commit().await?;
-            spooled
-        }
-        Err(error) => {
-            let _ = transaction.rollback().await;
-            return Err(error);
-        }
-    };
+    let prepared = prepare_postgres_export_in(pool, space_id, meta, guard).await?;
     let blobs = BlobSource::Store(blobs);
-    write_archive(meta, spooled, blobs, guard, to).await
+    write_archive(prepared, blobs, to).await
 }
 
 #[cfg(test)]

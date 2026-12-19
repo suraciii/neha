@@ -2677,4 +2677,248 @@ mod postgres {
         }
         tx.commit().await.unwrap();
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cleanup_postgres_space_rows_removes_all_space_tables_including_events_and_leases() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL full cleanup test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let other = Id::new();
+        for target in [space, other] {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(target.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let uuid = *target.as_uuid();
+            sqlx::query(
+                "INSERT INTO space_master_keys (space_id, ciphertext, created_at) \
+                 VALUES ($1, $2, 1)",
+            )
+            .bind(uuid)
+            .bind(&b"wrapped-key"[..])
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO space_leases \
+                 (space_id, owner_id, owner_pod_id, fencing_token, heartbeat_at, draining) \
+                 VALUES ($1, $2, NULL, 2, now(), false)",
+            )
+            .bind(uuid)
+            .bind(*Id::new().as_uuid())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO space_secrets (space_id, name, ciphertext, updated_at) \
+                 VALUES ($1, 'provider:test', $2, 1)",
+            )
+            .bind(uuid)
+            .bind(&b"secret-bytes"[..])
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO space_worker_cleanups (space_id, epoch, keep_data, created_at) \
+                 VALUES ($1, 1, false, 1)",
+            )
+            .bind(uuid)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO events \
+                 (space_id, seq, kind, class, version, at, author, data) \
+                 VALUES ($1, 1, 'test', 'business', 1, 1, 'system', '{}')",
+            )
+            .bind(uuid)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, 'space_scope', $2)")
+                .bind(uuid)
+                .bind(target.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO messages \
+                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted) \
+                 VALUES ($1, 'msg-1', 'chat-1', 'user-1', 'hello', 'hello', 1, 1, \
+                  '[]', '[]', 0, 0)",
+            )
+            .bind(uuid)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        cleanup_postgres_space_rows(&pool, space).await.unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for &table in neha_record_sql::postgres::SPACE_TABLES {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM \"{table}\""
+            )))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(count, 0, "{table} must have zero rows after cleanup");
+        }
+        // Sibling Space rows must survive untouched.
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(other.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for table in [
+            "space_master_keys",
+            "space_leases",
+            "space_secrets",
+            "space_worker_cleanups",
+            "events",
+            "meta",
+            "messages",
+        ] {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM \"{table}\""
+            )))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(count, 1, "sibling Space row in {table} must survive");
+        }
+        tx.commit().await.unwrap();
+        cleanup_postgres_space_rows(&pool, other).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres_import_batched_over_500_rows_and_mid_blob_failure_cleans_committed_batches() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL batched import test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let mut fixture = Box::pin(fixture()).await;
+        // Add 550 extra messages (> 500 batch cap) so multiple short PG batch
+        // transactions commit before blob entries start streaming.
+        for i in 0..550_u128 {
+            let message_id = id(10_000 + i);
+            fixture.push_row(
+                "messages",
+                json!({
+                    "message_id": message_id.to_string(),
+                    "chat_id": fixture.ids.chat_owner.to_string(),
+                    "author": fixture.ids.owner.to_string(),
+                    "text": format!("batched message {i}"),
+                    "text_folded": format!("batched message {i}"),
+                    "at": 3_000_000_i64 + i as i64,
+                    "seq": 100 + i as i64,
+                    "runs_json": "[]",
+                    "mentions_json": "[]",
+                    "all_bots": 0,
+                    "compacted": 0,
+                }),
+            );
+        }
+        let expected_messages = fixture.rows["messages"].len() as i64;
+        assert!(expected_messages > 500);
+        let good_archive = Box::pin(build_archive(&fixture)).await;
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let blobs = Blobs::open(&directory.path().join("blobs"), &Storage::Local).unwrap();
+
+        // 1. Successful batched import persists all >500 rows and clears the sentinel lease.
+        let ok_space = Id::new();
+        let summary = Box::pin(import_postgres_archive(
+            &pool,
+            &blobs,
+            good_archive.as_slice(),
+            ok_space,
+            "host:batched-owner",
+            "Batched Owner",
+        ))
+        .await
+        .expect("batched >500-row PG import succeeds");
+        assert_eq!(summary.rows, fixture.row_count());
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(ok_space.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(count, expected_messages);
+        let sentinel_leases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_leases")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            sentinel_leases, 0,
+            "temporary import sentinel lease must be deleted before returning"
+        );
+        tx.commit().await.unwrap();
+        cleanup_postgres_space_rows(&pool, ok_space).await.unwrap();
+
+        // 2. Mid-blob failure AFTER the >500-row batches already committed cleans up every row.
+        let tables = render_tables(&fixture);
+        let manifest = render_manifest(&fixture, &tables, &fixture.blobs);
+        let mut corrupt_blobs = fixture.blobs.clone();
+        corrupt_blobs[0].1 = b"corrupted mid-blob bytes".to_vec();
+        let broken_archive = Box::pin(write_archive(
+            &tables,
+            EXPORT_TABLES,
+            &corrupt_blobs,
+            &manifest,
+        ))
+        .await;
+        let failed_space = Id::new();
+        let error = Box::pin(import_postgres_archive(
+            &pool,
+            &blobs,
+            broken_archive.as_slice(),
+            failed_space,
+            "host:batched-owner",
+            "Batched Owner",
+        ))
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, TransferError::InvalidArchive(_)),
+            "unexpected error: {error}"
+        );
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(failed_space.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for &table in neha_record_sql::postgres::SPACE_TABLES {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM \"{table}\""
+            )))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(
+                count, 0,
+                "{table} must have zero rows after mid-blob failure cleans committed batches"
+            );
+        }
+        tx.commit().await.unwrap();
+    }
 }

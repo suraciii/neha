@@ -168,7 +168,7 @@ pub(crate) fn activity() -> Arc<InputActivity> {
 }
 
 /// Records input from a Local viewer that reached the desktop.
-#[cfg(any(feature = "daemon", test))]
+#[cfg(feature = "daemon")]
 pub(crate) fn note_input() {
     ACTIVITY.note_input();
 }

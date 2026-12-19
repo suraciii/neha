@@ -308,6 +308,8 @@ impl Desktops {
         bot_folder: Option<&str>,
         command: &ScreenCommand,
     ) -> Result<ScreenOutput, String> {
+        #[cfg(not(feature = "daemon"))]
+        let _ = bot_folder;
         if command.is_app() {
             return Err("application refs require a Local Computer".into());
         }
@@ -1008,7 +1010,7 @@ impl LocalScreen {
     }
 
     /// Injects one viewer control event, settling any pending release first.
-    #[cfg(any(feature = "daemon", test))]
+    #[cfg(feature = "daemon")]
     pub(crate) fn inject_control_event(
         &self,
         owner: u64,

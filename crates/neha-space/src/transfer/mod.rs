@@ -18,6 +18,11 @@ pub mod import;
 #[cfg(feature = "postgres")]
 pub use export::export_postgres_snapshot;
 pub use export::export_sqlite_snapshot;
+#[cfg(feature = "postgres")]
+pub(crate) use export::prepare_postgres_export;
+pub(crate) use export::{
+    ExportGuard, OwnedBlobSource, prepare_sqlite_export, write_archive_to_writer,
+};
 pub use format::{
     BlobKind, EXPORT_FORMAT, EXPORT_TABLES, ExportBlob, ExportManifest, ExportMeta, ExportSource,
     ExportSummary, ExportTable, SpaceExportMeta, TransferError,

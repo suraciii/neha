@@ -357,6 +357,20 @@ pub(super) async fn skill_update(
         &view.script_safety_history,
         &mut scripts,
     );
+    let next_history_len = neha_record::state::skills::script_safety_history_len_after(
+        &view.script_safety_history,
+        &view.scripts,
+        &scripts,
+    );
+    if next_history_len > neha_record::state::skills::MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+        && next_history_len > view.script_safety_history.len()
+    {
+        return Err(ApiError::invalid_argument(format!(
+            "skill '{}' exceeds the maximum of {} protected script safety history entries",
+            view.name,
+            neha_record::state::skills::MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+        )));
+    }
     let safety_metadata = scripts
         .iter()
         .any(|script| script.external_read || script.always_ask || script.outgoing_draft.is_some());

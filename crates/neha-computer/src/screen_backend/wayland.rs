@@ -315,7 +315,7 @@ fn record_last_inject_epoch(epoch: u64) {
 /// Takes the portal session epoch the most recent `inject` call on this thread
 /// used or opened, so the daemon's input backend can target its close at that
 /// session.
-#[cfg(any(feature = "daemon", test))]
+#[cfg(feature = "daemon")]
 pub(crate) fn take_last_inject_epoch() -> Option<u64> {
     LAST_INJECT_EPOCH.with(|epoch| epoch.take())
 }

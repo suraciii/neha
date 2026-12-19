@@ -5,7 +5,7 @@
 - `page-viewer`: Every reader gets **Download HTML**, **Print or save as PDF**, and **Fullscreen**. The owner (non-solo: **Share & export**; solo Local: **Export**) also gets sharing settings and public-link controls in that popover and a `…` menu with **Rename** and **Delete**; non-owner readers get the **Export** popover with download/print only and no rename/delete/share/public-link controls.
 - `docked-page`: On a wide screen (at least 1080px), opening a Page Card docks the Page beside its Chat; the Chat composer and draft stay usable, and a saved new version refreshes the Page in place. **Fullscreen** from a docked Page covers the entire viewport (the Chat becomes inert) and Escape restores the docked split. A narrow screen or an open Thread uses the full overlay.
 - `page-print`: **Print or save as PDF** opens an overlay iframe at `/api/pages/<id>/print?v=<version>`: the Space serves the Page HTML with its controlled `window.print()` trigger before `</body>`/`</html>` (or appended to a fragment) under `sandbox allow-scripts allow-modals` and `frame-ancestors 'self'`. The viewer never renders Page HTML in the client document.
-- `page-public-link`: Only a hosted, non-Local Standalone `SingleOrigin` Space with `NEHA_PUBLIC_PAGES_ORIGIN` and `NEHA_ALLOW_PUBLIC_PAGE_LINKS=true` (or `[public_pages]`) shows **Public read-only link** in the popover. **Enable public link** publishes `public-pages/<sha256(token)>.html`, shows the link, **Copy link**, and its QR code; **Revoke public link** confirms twice and removes it. The raw token stays in the sealed secret `page-public-link:<page>` and is never in events or command results; the client refreshes `page_show` after enable/revoke. `/p/<token>` on the public origin is cookie-less, DB-free, sandboxed, `noindex`/`noarchive`, and visits no other Space route. Local, Cluster, and Subdomain deployments never show the control or accept the commands.
+- `page-public-link`: Only a hosted, non-Local Standalone `SingleOrigin` Space with `NEHA_PUBLIC_PAGES_ORIGIN` (which defaults `allow_public_page_links` to `true` unless `NEHA_ALLOW_PUBLIC_PAGE_LINKS=false` or `allow_public_page_links = false` is set in `[public_pages]`) shows **Public read-only link** in the popover. **Enable public link** publishes `public-pages/<sha256(token)>.html`, shows the link, **Copy link**, and its QR code; **Revoke public link** confirms twice and removes it. The raw token stays in the sealed secret `page-public-link:<page>` and is never in events or command results; the client refreshes `page_show` after enable/revoke. `/p/<token>` on the public origin is cookie-less, DB-free, sandboxed, `noindex`/`noarchive`, and visits no other Space route. Local, Cluster, and Subdomain deployments never show the control or accept the commands.
 - `page-exports`: Offline HTML downloads through `/api/pages/<id>/download`; rename/delete use the existing Page commands. Derived first-page previews live in the requester-scoped, first-writer-wins `derived/page-preview/<requester-id>-<sha256>.png` cache.
 
 ## How to get to it (user POV)
@@ -29,7 +29,7 @@
 
 ```bash
 STATE=/tmp/neha-pr2-state.json
-EVIDENCE=/data/workspaces/neha-project-context/evidence/2026-12-19-page-delivery-pr2
+EVIDENCE=/tmp/neha-pr2-evidence
 node .agents/skills/verify-neha/control-neha.mjs launch --state "$STATE" --binary target/debug/neha --ui ui/dist
 node .agents/skills/verify-neha/control-neha.mjs setup-owner --state "$STATE"
 node "$EVIDENCE/verify-pr2.mjs" "$STATE" "$EVIDENCE" "$PWD"

@@ -118,6 +118,8 @@ pub struct DeploymentRuntime {
     pub(crate) publish_gates: PublishGates,
     pub(crate) member_cleanups: MemberCleanupLocks,
     pub(crate) member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
+    /// Spaces whose portable archive import is currently executing in this process.
+    pub(crate) in_flight_imports: std::sync::Mutex<HashSet<Id>>,
     pub(crate) restores: RestoreLocks,
     pub(crate) control_retries:
         tokio::sync::Mutex<std::collections::VecDeque<control::PendingControl>>,
@@ -1839,6 +1841,7 @@ impl DeploymentRuntime {
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
             directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
@@ -2336,6 +2339,7 @@ impl DeploymentRuntime {
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
             directory_syncs: tokio::sync::Mutex::new(HashMap::new()),
@@ -2776,6 +2780,7 @@ impl DeploymentRuntime {
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
             control_retries: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
             directory_syncs: tokio::sync::Mutex::new(HashMap::new()),

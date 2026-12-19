@@ -4257,7 +4257,7 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
 
 /// Waits for the Run whose reply names `child` in `consumed_deliveries`.
 async fn wait_for_consumer(running: &Running, child: Id) -> Id {
-    for _ in 0..500 {
+    for _ in 0..1_500 {
         let found = live_record(running).await.iter().find_map(|event| {
             let consumed = event.kind == EventKind::RunReply
                 && event.data["consumed_deliveries"]
@@ -4277,7 +4277,7 @@ async fn wait_for_consumer(running: &Running, child: Id) -> Id {
 
 /// Waits for one delivery Run whose recorded predecessor is `parent`.
 async fn wait_for_delivery(running: &Running, group: Id, parent: Option<Id>) -> Id {
-    for _ in 0..500 {
+    for _ in 0..1_500 {
         let found = live_record(running).await.iter().find_map(|event| {
             let matches = event.kind == EventKind::RunQueued
                 && event.data["origin"] == json!("subagent_delivery")

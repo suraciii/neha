@@ -522,7 +522,6 @@ impl HostedSpace {
     }
 
     /// Returns whether all four passivity conditions held for `idle_window`.
-    #[cfg(feature = "postgres")]
     #[must_use]
     pub fn passivation_due(&self, idle_window: Duration) -> bool {
         self.server.passivation_due(idle_window)
@@ -1066,6 +1065,16 @@ impl Running {
         request: crate::store::AppendRequest,
     ) -> Result<crate::store::AppendResult, crate::store::StoreError> {
         self.server.plane.store.append(request).await
+    }
+
+    /// Acquires the single-Space export gate so tests can verify `429`
+    /// concurrency rejection deterministically without racing TCP buffers.
+    #[cfg(feature = "test-support")]
+    pub async fn acquire_export_gate_for_test(&self) -> tokio::sync::OwnedSemaphorePermit {
+        Arc::clone(&self.server.export_gate)
+            .acquire_owned()
+            .await
+            .expect("export gate stays open")
     }
 }
 

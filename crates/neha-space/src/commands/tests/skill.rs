@@ -753,3 +753,238 @@ async fn removing_a_standalone_skill_removes_the_rules_that_name_it() {
         "a rule not naming the skill stays"
     );
 }
+
+#[tokio::test]
+async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overflow() {
+    use neha_record::state::skills::{
+        MAX_SCRIPT_SAFETY_HISTORY_ENTRIES, record_script_safety_history,
+    };
+
+    let (mut space, owner, _bot, _computer) = space_with_bot().await;
+    let pkg_parent = tempfile::tempdir().unwrap();
+    let pkg_dir = pkg_parent.path().join("cap-plugin");
+    space.set_plugins_config(crate::config::PluginsConfig {
+        sources: vec![format!("{}/", pkg_parent.path().display())],
+        ..crate::config::PluginsConfig::default()
+    });
+
+    // 1. Custom Skill at 256 (and even >256 replayed) history entries still accepts
+    //    metadata-only updates without evicting any existing history entry.
+    let custom_skill = Id::new();
+    let initial_sha = space
+        .plane
+        .blobs
+        .put_slice(b"#!/bin/sh\necho ok\n")
+        .await
+        .unwrap();
+    space
+        .record(
+            Id::new(),
+            "custom-protected",
+            vec![
+                EventDraft::new(
+                    EventKind::SkillAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "skill": custom_skill,
+                        "library": "space",
+                        "name": "custom-cap",
+                        "description": "Initial.",
+                        "body": "Initial.",
+                        "scripts": [{
+                            "name": "read.sh",
+                            "sha256": initial_sha,
+                            "external_read": true,
+                        }],
+                    }),
+                )
+                .at_version(3),
+            ],
+            json!({}),
+        )
+        .await;
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let view = state
+            .skills
+            .iter_mut()
+            .find(|view| view.id == custom_skill)
+            .unwrap();
+        for index in 0..=MAX_SCRIPT_SAFETY_HISTORY_ENTRIES {
+            record_script_safety_history(
+                &mut view.script_safety_history,
+                &[neha::record::SkillScript {
+                    name: "read.sh".to_owned(),
+                    sha256: format!("{index:064x}"),
+                    external_read: true,
+                    always_ask: false,
+                    outgoing_draft: None,
+                }],
+            );
+        }
+        assert!(view.script_safety_history.len() > MAX_SCRIPT_SAFETY_HISTORY_ENTRIES);
+    }
+    let before_len = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .skill(custom_skill)
+        .unwrap()
+        .script_safety_history
+        .len();
+    super::super::skill_update(
+        &space.context(),
+        &owner,
+        Id::new(),
+        "meta-only".to_owned(),
+        update(custom_skill, None),
+    )
+    .await
+    .expect("metadata-only update succeeds even when history is already past 256");
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .skill(custom_skill)
+            .unwrap()
+            .script_safety_history
+            .len(),
+        before_len,
+        "metadata-only update never evicts existing history entries"
+    );
+
+    // 2. Plugin update at exactly 256 history entries allows a metadata-only update
+    //    and refuses a 257th distinct protective script hash before append.
+    let write_pkg = |version: &str, description: &str, script_body: &str| {
+        let scripts_dir = pkg_dir.join("skills/cap-skill/scripts");
+        std::fs::create_dir_all(&scripts_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("plugin.json"),
+            json!({
+                "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+                "name": "cap-plugin",
+                "version": version,
+                "description": description,
+                "extensions": {
+                    "ai.neha": {
+                        "engines": {"neha": ">=2026.12.0"},
+                        "scripts": {
+                            "cap-skill/read.sh": {"externalRead": true}
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("skills/cap-skill/SKILL.md"),
+            format!("---\nname: cap-skill\ndescription: {description}\n---\nBody.\n"),
+        )
+        .unwrap();
+        std::fs::write(scripts_dir.join("read.sh"), script_body).unwrap();
+    };
+
+    write_pkg("1.0.0", "First.", "#!/bin/sh\necho v1\n");
+    let installed = super::super::plugin_install(
+        &space.context(),
+        &owner,
+        Id::new(),
+        "install-v1".to_owned(),
+        pkg_dir.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let pkg_skill: Id = serde_json::from_value(installed.result["skills"][0]["skill"].clone())
+        .expect("installed skill id");
+
+    // Seed script_safety_history to exactly 256 distinct entries (1 already present + 255 more).
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let view = state
+            .skills
+            .iter_mut()
+            .find(|view| view.id == pkg_skill)
+            .unwrap();
+        assert_eq!(view.script_safety_history.len(), 1);
+        for index in 0..(MAX_SCRIPT_SAFETY_HISTORY_ENTRIES - 1) {
+            record_script_safety_history(
+                &mut view.script_safety_history,
+                &[neha::record::SkillScript {
+                    name: "read.sh".to_owned(),
+                    sha256: format!("{index:064x}"),
+                    external_read: true,
+                    always_ask: false,
+                    outgoing_draft: None,
+                }],
+            );
+        }
+        assert_eq!(
+            view.script_safety_history.len(),
+            MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+        );
+    }
+
+    // Metadata-only package update (same script bytes) succeeds and preserves all 256 entries.
+    write_pkg("1.0.1", "Updated metadata.", "#!/bin/sh\necho v1\n");
+    super::super::plugin_install(
+        &space.context(),
+        &owner,
+        Id::new(),
+        "install-v1-meta".to_owned(),
+        pkg_dir.display().to_string(),
+        None,
+    )
+    .await
+    .expect("metadata-only package update succeeds at 256 entries");
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .skill(pkg_skill)
+            .unwrap()
+            .script_safety_history
+            .len(),
+        MAX_SCRIPT_SAFETY_HISTORY_ENTRIES
+    );
+
+    // Changing the protected script bytes adds a 257th distinct hash and is refused before append.
+    let cursor = space.plane.store.last_seq().await.unwrap();
+    write_pkg("1.0.2", "New protected hash.", "#!/bin/sh\necho v2\n");
+    let error = refused(
+        super::super::plugin_install(
+            &space.context(),
+            &owner,
+            Id::new(),
+            "install-v2-overflow".to_owned(),
+            pkg_dir.display().to_string(),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        cursor,
+        "refused update appends no event"
+    );
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .skill(pkg_skill)
+            .unwrap()
+            .script_safety_history
+            .len(),
+        MAX_SCRIPT_SAFETY_HISTORY_ENTRIES,
+        "existing 256 entries remain intact"
+    );
+}

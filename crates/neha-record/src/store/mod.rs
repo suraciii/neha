@@ -2048,24 +2048,32 @@ impl StoreReader {
             .library_pins()
     }
 
-    /// Reads the Pages whose title holds `needle_folded`, case-insensitively,
-    /// newest update first.
+    /// Reads up to `limit` Pages whose title holds `needle_folded`,
+    /// case-insensitively, newest update first (`updated DESC, page_id ASC`).
     ///
-    /// `chat` narrows the read to one Conversation. The caller applies the
-    /// search fold and the Page ACL to every row before showing it.
+    /// `chat` narrows the read to one Conversation and `bot` narrows the read
+    /// to one authoring Bot. The caller applies the search fold and the Page
+    /// ACL to every row before showing it.
     pub async fn search_pages(
         &self,
         needle_folded: &str,
         chat: Option<Id>,
+        bot: Option<Id>,
         since: Option<neha::time::Timestamp>,
         until: Option<neha::time::Timestamp>,
+        limit: usize,
     ) -> Result<Vec<PageView>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         self.backend
             .projection_read(read::ReadRequest::SearchPages {
                 needle_folded: needle_folded.to_owned(),
                 chat,
+                bot,
                 since,
                 until,
+                limit,
             })
             .await?
             .pages()
