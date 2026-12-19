@@ -194,7 +194,7 @@ pub(crate) fn may_stop_run(
         run.chat,
         run.acting,
         run.origin,
-        state.run_is_board_claim(run),
+        crate::state::State::run_is_board_claim_for_task(run, None),
         account,
     )
 }

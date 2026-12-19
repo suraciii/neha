@@ -1458,8 +1458,6 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
     {
         let shared = reopened.shared_state();
         let state = shared.read().unwrap();
-        assert!(state.tasks.is_empty());
-        assert!(state.page_acls.is_empty());
         assert!(
             state
                 .chat_runs
@@ -4292,9 +4290,6 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     );
     let hot = metadata.hot_projections.as_ref().unwrap();
     let hydrated = neha_record::entities::hydrate_hot_state(hot).unwrap();
-    assert!(hydrated.pages.is_empty());
-    assert!(hydrated.tasks.is_empty());
-    assert!(hydrated.page_acls.is_empty());
     assert!(hydrated.attended_runs.contains(&active_run));
     assert!(hydrated.run_app_contexts.contains_key(&active_run));
     assert!(
@@ -5813,10 +5808,6 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
     let base_seq = projected.last_seq().await.unwrap();
     assert_eq!(base_seq, Seq::from_i64(5).unwrap());
     let expected_base_state = projected.shared_state().read().unwrap().clone();
-    assert!(
-        expected_base_state.page_acls.is_empty(),
-        "page_acls stays evicted from Hot State on schema 50"
-    );
     let base_page = projected
         .reader()
         .page_by_id(page)
@@ -5888,10 +5879,6 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
     {
         let shared = projected.shared_state();
         let rebuilt = shared.read().unwrap();
-        assert!(
-            rebuilt.page_acls.is_empty(),
-            "PG offline rebuild must keep page_acls evicted from Hot State"
-        );
         assert!(
             rebuilt.can_read_page(
                 &rebuilt_page.access,
@@ -5966,10 +5953,6 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
     {
         let caught_up = projected.shared_state().read().unwrap().clone();
         assert!(caught_up.users.contains_key(&extra));
-        assert!(
-            caught_up.page_acls.is_empty(),
-            "PG CatchUp must keep page_acls evicted from Hot State"
-        );
         assert!(
             caught_up.can_read_page(
                 &caught_up_page.access,
@@ -7668,8 +7651,6 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
     {
         let shared = reopened.shared_state();
         let hot = shared.read().unwrap();
-        assert!(hot.tasks.is_empty());
-        assert!(hot.page_acls.is_empty());
         assert!(
             hot.vault_run_grants.contains(&(grant_run, granted_entry)),
             "active Run one-off Vault grant must hydrate into Hot State"

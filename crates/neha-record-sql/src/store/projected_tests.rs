@@ -375,12 +375,6 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
-    {
-        let shared = reopened.shared_state();
-        let state = shared.read().unwrap();
-        assert!(state.page_acls.is_empty());
-        assert!(state.pages.is_empty());
-    }
     assert!(
         reopened.reader().page_by_id(page).await.is_err(),
         "a corrupt pages row must fail closed on SQL read"
@@ -395,7 +389,6 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
         .unwrap()
         .expect("rebuild repairs pages");
     assert_eq!(row.owner, owner);
-    assert!(rebuilt.shared_state().read().unwrap().page_acls.is_empty());
 }
 
 #[tokio::test]
@@ -1644,9 +1637,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
     {
         let shared = projected.shared_state();
         let hot = shared.read().unwrap();
-        assert!(hot.pages.is_empty());
         assert!(!hot.runs.contains_key(&finished_run));
-        assert!(hot.page_acls.is_empty());
     }
     assert!(
         projected.reader().page_by_id(page).await.unwrap().is_some(),
@@ -1736,11 +1727,9 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
     drop(projected);
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
-    assert!(hydrated.pages.is_empty());
     assert!(!hydrated.runs.contains_key(&finished_run));
     assert!(hydrated.runs.contains_key(&active_run));
     assert_eq!(hydrated.run_activity.get(&active_run), Some(&t2));
-    assert!(!hydrated.page_acls.contains_key(&page));
 
     let mut replayed = neha_record::state::ReplayState::default();
     record.replay(&mut replayed).await.unwrap();

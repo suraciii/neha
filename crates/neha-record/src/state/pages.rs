@@ -15,13 +15,15 @@ use neha::record::{
 use super::*;
 
 /// Creates a Page before its first saved version.
-pub(super) fn apply_created<S>(
+pub(super) fn apply_created<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PageCreated,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let Author::Bot(author) = event.author else {
         return Err("a Page must be authored by a Bot".to_owned());
@@ -50,10 +52,10 @@ where
     } else {
         return Err("a Page must come from an existing Chat or Group".to_owned());
     };
-    if present(state.page(&data.page))? {
+    if present(cold.page(&data.page))? {
         return Err("a Page cannot be created twice".to_owned());
     }
-    state.insert_page(
+    cold.insert_page(
         data.page,
         PageRecord {
             view: PageView {
@@ -80,8 +82,9 @@ where
 }
 
 /// Saves the next immutable version of a Page.
-pub(super) fn apply_saved<S: StateAccess>(
-    state: &mut S,
+pub(super) fn apply_saved<S: StateAccess, C: ColdAccess>(
+    _state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PageSaved,
 ) -> Result<(), String> {
@@ -92,7 +95,7 @@ pub(super) fn apply_saved<S: StateAccess>(
         .acting
         .ok_or("a Page version names the User it was made for")?;
     let page = required(
-        state.page_mut(&data.page),
+        cold.page_mut(&data.page),
         "a Page version must belong to an existing Page",
     )?;
     if page.view.bot != author || page.view.owner != acting {
@@ -126,18 +129,20 @@ pub(super) fn apply_saved<S: StateAccess>(
 }
 
 /// Renames a Page as its owner.
-pub(super) fn apply_renamed<S>(
-    state: &mut S,
+pub(super) fn apply_renamed<S, C>(
+    _state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PageRenamed,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let Author::User(author) = event.author else {
         return Err("a Page rename must be authored by a User".to_owned());
     };
-    let page = required(state.page_mut(&data.page), "a renamed Page must exist")?;
+    let page = required(cold.page_mut(&data.page), "a renamed Page must exist")?;
     if page.view.owner != author {
         return Err("only a Page's owner renames it".to_owned());
     }
@@ -148,18 +153,20 @@ where
 }
 
 /// Changes a Page's sharing as its owner.
-pub(super) fn apply_access_changed<S>(
+pub(super) fn apply_access_changed<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PageAccessChanged,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let Author::User(author) = event.author else {
         return Err("a Page sharing change must be authored by a User".to_owned());
     };
-    let page = required(state.page(&data.page), "a shared Page must exist")?;
+    let page = required(cold.page(&data.page), "a shared Page must exist")?;
     if page.view.owner != author {
         return Err("only a Page's owner changes its sharing".to_owned());
     }
@@ -183,7 +190,7 @@ where
             }
         }
     }
-    let page = required(state.page_mut(&data.page), "a shared Page must exist")?;
+    let page = required(cold.page_mut(&data.page), "a shared Page must exist")?;
     page.view.access = data.access;
     page.view.updated = event.at;
     page.view.seq = event.seq;
@@ -191,18 +198,20 @@ where
 }
 
 /// Deletes a Page as its owner.
-pub(super) fn apply_deleted<S>(
-    state: &mut S,
+pub(super) fn apply_deleted<S, C>(
+    _state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PageDeleted,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let Author::User(author) = event.author else {
         return Err("a Page delete must be authored by a User".to_owned());
     };
-    let page = required(state.page(&data.page), "a deleted Page must exist")?;
+    let page = required(cold.page(&data.page), "a deleted Page must exist")?;
     if page.view.owner != author {
         return Err("only a Page's owner deletes it".to_owned());
     }
@@ -212,19 +221,21 @@ where
     if data.source_chat.is_some_and(|chat| chat != page.view.chat) {
         return Err("a Page deletion names its own Conversation".to_owned());
     }
-    state.remove_page(&data.page);
+    cold.remove_page(&data.page);
     Ok(())
 }
 
 /// Transfers a departed User's shared Page to the Space Owner as a read-only
 /// archive. The existing People, Space, or Group audience stays unchanged.
-pub(super) fn apply_transferred<S>(
+pub(super) fn apply_transferred<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PageTransferred,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let Author::User(from) = event.author else {
         return Err("a Page transfer must be authored by a User".to_owned());
@@ -235,7 +246,7 @@ where
     if !state.user(&data.to).is_some_and(|user| user.role.owns()) {
         return Err("a Page transfers only to the Space Owner".to_owned());
     }
-    let page = required(state.page_mut(&data.page), "a transferred Page must exist")?;
+    let page = required(cold.page_mut(&data.page), "a transferred Page must exist")?;
     if page.view.owner != data.from || page.view.read_only {
         return Err("only a departing owner's editable Page transfers".to_owned());
     }
@@ -250,13 +261,15 @@ where
 }
 
 /// Keeps another User's Page when its author Bot's owner leaves the Space.
-pub(super) fn apply_archived<S>(
+pub(super) fn apply_archived<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PageArchived,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let Author::User(archived_by) = event.author else {
         return Err("a Page archive must be authored by a User".to_owned());
@@ -270,7 +283,7 @@ where
     if bot.owner != archived_by {
         return Err("only a Bot's owner archives its Pages on leave".to_owned());
     }
-    let page = required(state.page_mut(&data.page), "an archived Page must exist")?;
+    let page = required(cold.page_mut(&data.page), "an archived Page must exist")?;
     if page.view.bot != data.bot || page.view.owner == archived_by {
         return Err("only another User's Page outlives its Bot's owner".to_owned());
     }
@@ -286,15 +299,17 @@ where
 ///
 /// The link is projected straight from the events, so the State keeps nothing
 /// for it: only the owner of an existing Page may enable a public link.
-pub(super) fn apply_public_link_enabled<S>(
-    state: &mut S,
+pub(super) fn apply_public_link_enabled<S, C>(
+    _state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PagePublicLinkEnabled,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    check_public_link_owner(state, event, data.page)
+    check_public_link_owner(cold, event, data.page)
 }
 
 /// Validates that a Page's owner revokes its public link.
@@ -302,27 +317,29 @@ where
 /// The event names the token digest it retires. Whether that digest is still
 /// the Page's current link is a question for the projection, which sees every
 /// enable event of the batch, so the State only checks the owner here.
-pub(super) fn apply_public_link_revoked<S>(
-    state: &mut S,
+pub(super) fn apply_public_link_revoked<S, C>(
+    _state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: PagePublicLinkRevoked,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
-    check_public_link_owner(state, event, data.page)
+    check_public_link_owner(cold, event, data.page)
 }
 
 /// Checks that a public-link event is written by the Page's owner.
-fn check_public_link_owner<S: StateAccess>(
-    state: &mut S,
+fn check_public_link_owner<C: ColdAccess>(
+    cold: &mut C,
     event: &Event,
     page: Id,
 ) -> Result<(), String> {
     let Author::User(author) = event.author else {
         return Err("a public link must be managed by a User".to_owned());
     };
-    let record = required(state.page(&page), "a public link's Page must exist")?;
+    let record = required(cold.page(&page), "a public link's Page must exist")?;
     if record.view.owner != author {
         return Err("only a Page's owner manages its public link".to_owned());
     }
@@ -334,7 +351,7 @@ fn check_public_link_owner<S: StateAccess>(
 ///
 /// A Bot or User cascade maintains its own ACLs while it removes the resources,
 /// so this index refresh never runs after those events.
-pub(super) fn sync_event_acls<S: StateAccess>(state: &mut S, event: &Event) -> Result<(), String> {
+pub(super) fn sync_event_acls<C: ColdAccess>(cold: &mut C, event: &Event) -> Result<(), String> {
     match event.kind {
         EventKind::PageCreated
         | EventKind::PageAccessChanged
@@ -342,7 +359,7 @@ pub(super) fn sync_event_acls<S: StateAccess>(state: &mut S, event: &Event) -> R
         | EventKind::PageArchived
         | EventKind::PageDeleted => {
             let page = event_id(event, "page").ok_or("a Page event names its Page")?;
-            sync_page_acl(state, page)?;
+            sync_page_acl(cold, page)?;
         }
         EventKind::PageSaved
         | EventKind::PageRenamed
@@ -354,8 +371,8 @@ pub(super) fn sync_event_acls<S: StateAccess>(state: &mut S, event: &Event) -> R
     Ok(())
 }
 
-fn sync_page_acl<S: StateAccess>(state: &mut S, page: Id) -> Result<(), String> {
-    let acl = optional(state.page(&page))?.map(|record| PageAcl {
+fn sync_page_acl<C: ColdAccess>(cold: &mut C, page: Id) -> Result<(), String> {
+    let acl = optional(cold.page(&page))?.map(|record| PageAcl {
         owner: record.view.owner,
         access: record.view.access.clone(),
         source_chat: record.view.chat,
@@ -364,10 +381,10 @@ fn sync_page_acl<S: StateAccess>(state: &mut S, page: Id) -> Result<(), String> 
     });
     match acl {
         Some(acl) => {
-            state.insert_page_acl(page, acl);
+            cold.insert_page_acl(page, acl);
         }
         None => {
-            state.remove_page_acl(&page);
+            cold.remove_page_acl(&page);
         }
     }
     Ok(())
@@ -380,14 +397,14 @@ fn sync_page_acl<S: StateAccess>(state: &mut S, page: Id) -> Result<(), String> 
 /// drive the Page records and their ACLs: applying the delta to the committed
 /// State removes a Page even when the partial base did not carry it, and an
 /// ACL an unrelated Bot or a read-only archive owns is never touched.
-pub(super) fn sync_bot_deleted_page_acls<S: StateAccess>(state: &mut S, bot: Id) {
-    let removed = state
+pub(super) fn sync_bot_deleted_page_acls<C: ColdAccess>(cold: &mut C, bot: Id) {
+    let removed = cold
         .page_acl_entries()
         .filter_map(|(page, acl)| (acl.bot == bot && !acl.read_only).then_some(*page))
         .collect::<Vec<_>>();
     for page in removed {
-        state.remove_page_known(&page);
-        state.remove_page_acl(&page);
+        cold.remove_page_known(&page);
+        cold.remove_page_acl(&page);
     }
 }
 
@@ -399,14 +416,15 @@ pub(super) fn sync_bot_deleted_page_acls<S: StateAccess>(state: &mut S, bot: Id)
 /// alive. A shared Page's record still has to become the Owner's read-only
 /// archive, so a missing or unloaded record is an inconsistency the event
 /// fails closed on instead of dropping its ACL.
-pub(super) fn sync_removed_user_page_acls<S: StateAccess>(
-    state: &mut S,
+pub(super) fn sync_removed_user_page_acls<S: StateAccess, C: ColdAccess>(
+    _state: &mut S,
+    cold: &mut C,
     event: &Event,
     user: Id,
     owner: Id,
     solo_boards: &std::collections::HashSet<Id>,
 ) -> Result<(), String> {
-    let affected = state
+    let affected = cold
         .page_acl_entries()
         .filter_map(|(page, acl)| {
             (acl.owner == user).then_some((*page, acl.access.clone(), acl.source_chat))
@@ -416,12 +434,12 @@ pub(super) fn sync_removed_user_page_acls<S: StateAccess>(
         if access == PageAccess::OwnerOnly
             || (access == PageAccess::Board && solo_boards.contains(&source_chat))
         {
-            state.remove_page_known(&page);
-            state.remove_page_acl(&page);
+            cold.remove_page_known(&page);
+            cold.remove_page_acl(&page);
             continue;
         }
         let acl = {
-            let page = required(state.page_mut(&page), "a transferred Page must exist")?;
+            let page = required(cold.page_mut(&page), "a transferred Page must exist")?;
             page.view.owner = owner;
             page.view.read_only = true;
             page.view.updated = event.at;
@@ -434,7 +452,7 @@ pub(super) fn sync_removed_user_page_acls<S: StateAccess>(
                 read_only: page.view.read_only,
             }
         };
-        state.insert_page_acl(page, acl);
+        cold.insert_page_acl(page, acl);
     }
     Ok(())
 }
@@ -445,63 +463,6 @@ fn event_id(event: &Event, key: &str) -> Option<Id> {
         .get(key)
         .and_then(serde_json::Value::as_str)
         .and_then(|id| id.parse().ok())
-}
-
-impl State {
-    /// Returns a Page by identifier.
-    #[must_use]
-    pub fn page(&self, page: Id) -> Option<&PageView> {
-        self.pages.get(&page).map(|record| &record.view)
-    }
-
-    /// Returns the lightweight authorization facts for a Page.
-    #[must_use]
-    pub fn page_acl(&self, page: Id) -> Option<&PageAcl> {
-        self.page_acls.get(&page)
-    }
-
-    /// Returns a Page the account may read.
-    ///
-    /// Page access is independent of the Chat it came from and of the Bot
-    /// that authored it: the owner, the People the owner named, or every
-    /// member of a Space-shared Page may read it.
-    #[must_use]
-    pub fn reads_page(&self, page: Id, account: Id) -> Option<&PageView> {
-        self.page_readable(page, account)
-            .then(|| self.page(page))
-            .flatten()
-    }
-
-    /// Returns the Pages one Bot hosts that the account may read.
-    #[must_use]
-    pub fn pages_for(&self, bot: Id, account: Id) -> Vec<PageSummaryView> {
-        let mut pages: Vec<PageSummaryView> = self
-            .pages
-            .values()
-            .map(|record| &record.view)
-            .filter_map(|page| {
-                let acl = self.page_acls.get(&page.id)?;
-                (page.bot == bot && self.page_readable(page.id, account)).then(|| PageSummaryView {
-                    id: page.id,
-                    chat: acl.source_chat,
-                    title: page.title.clone(),
-                    current_version: page.current_version,
-                    owner: acl.owner,
-                    bot: page.bot,
-                    access: acl.access.clone(),
-                    shared: acl.owner != account,
-                    updated: page.updated,
-                })
-            })
-            .collect();
-        pages.sort_by(|left, right| {
-            right
-                .updated
-                .cmp(&left.updated)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        pages
-    }
 }
 
 #[cfg(test)]
@@ -615,11 +576,11 @@ mod acl_tests {
     }
 
     #[test]
-    fn page_acl_tracks_access_owner_source_chat_and_hot_fields() {
+    fn page_acl_tracks_access_owner_source_chat_and_read_only() {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         user(&mut state, owner, true, 1);
         user(&mut state, member, false, 2);
         add_bot(&mut state, owner, bot, 3);
@@ -632,7 +593,7 @@ mod acl_tests {
             bot,
             read_only: false,
         };
-        assert_eq!(state.page_acls[&page], created);
+        assert_eq!(state.page_acl(page), Some(&created));
 
         state
             .apply_event_test(&acted(
@@ -657,7 +618,7 @@ mod acl_tests {
                 8,
             ))
             .unwrap();
-        assert_eq!(state.page_acls[&page], created);
+        assert_eq!(state.page_acl(page), Some(&created));
 
         state
             .apply_event_test(&event(
@@ -672,8 +633,8 @@ mod acl_tests {
             ))
             .unwrap();
         assert_eq!(
-            state.page_acls[&page],
-            PageAcl {
+            state.page_acl(page),
+            Some(&PageAcl {
                 owner,
                 access: PageAccess::People {
                     users: vec![member]
@@ -681,7 +642,7 @@ mod acl_tests {
                 source_chat: chat,
                 bot,
                 read_only: false,
-            }
+            })
         );
         assert!(state.page_readable(page, member));
 
@@ -696,7 +657,7 @@ mod acl_tests {
                 10,
             ))
             .unwrap();
-        assert!(!state.page_acls.contains_key(&page));
+        assert!(state.page_acl(page).is_none());
         assert!(!state.page_readable(page, owner));
     }
 
@@ -729,14 +690,14 @@ mod acl_tests {
             ))
             .unwrap();
         assert_eq!(
-            state.page_acls[&archived],
-            PageAcl {
+            state.page_acl(archived),
+            Some(&PageAcl {
                 owner: member,
                 access: PageAccess::OwnerOnly,
                 source_chat: member_chat,
                 bot,
                 read_only: true,
-            }
+            })
         );
 
         let transferred = page(&mut state, member, bot, member_chat, 10);
@@ -766,14 +727,14 @@ mod acl_tests {
             ))
             .unwrap();
         assert_eq!(
-            state.page_acls[&transferred],
-            PageAcl {
+            state.page_acl(transferred),
+            Some(&PageAcl {
                 owner,
                 access: PageAccess::Space,
                 source_chat: member_chat,
                 bot,
                 read_only: true,
-            }
+            })
         );
 
         let group = Id::new();
@@ -786,7 +747,10 @@ mod acl_tests {
             ))
             .unwrap();
         let group_page = page(&mut state, owner, bot, group, 14);
-        assert_eq!(state.page_acls[&group_page].access, PageAccess::Group);
+        assert_eq!(
+            state.page_acl(group_page).unwrap().access,
+            PageAccess::Group
+        );
         let deleted = page(&mut state, owner, bot, owner_chat, 15);
         state
             .apply_event_test(&event(
@@ -796,16 +760,16 @@ mod acl_tests {
                 16,
             ))
             .unwrap();
-        assert!(state.page_acls.contains_key(&archived));
-        assert!(state.page_acls.contains_key(&transferred));
-        assert!(state.pages.contains_key(&archived));
-        assert!(state.pages.contains_key(&transferred));
-        assert!(state.page_acls[&archived].read_only);
-        assert!(state.page_acls[&transferred].read_only);
-        assert!(!state.page_acls.contains_key(&deleted));
-        assert!(!state.page_acls.contains_key(&group_page));
-        assert!(!state.pages.contains_key(&deleted));
-        assert!(!state.pages.contains_key(&group_page));
+        assert!(state.page_acl(archived).is_some());
+        assert!(state.page_acl(transferred).is_some());
+        assert!(state.page(archived).is_some());
+        assert!(state.page(transferred).is_some());
+        assert!(state.page_acl(archived).unwrap().read_only);
+        assert!(state.page_acl(transferred).unwrap().read_only);
+        assert!(state.page_acl(deleted).is_none());
+        assert!(state.page_acl(group_page).is_none());
+        assert!(state.page(deleted).is_none());
+        assert!(state.page(group_page).is_none());
     }
 
     #[test]
@@ -813,7 +777,7 @@ mod acl_tests {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         user(&mut state, owner, true, 1);
         user(&mut state, member, false, 2);
         add_bot(&mut state, owner, bot, 3);
@@ -850,30 +814,30 @@ mod acl_tests {
                 12,
             ))
             .unwrap();
-        assert!(!state.page_acls.contains_key(&private));
-        assert!(!state.pages.contains_key(&private));
+        assert!(state.page_acl(private).is_none());
+        assert!(state.page(private).is_none());
         assert_eq!(
-            state.page_acls[&shared],
-            PageAcl {
+            state.page_acl(shared),
+            Some(&PageAcl {
                 owner,
                 access: PageAccess::Space,
                 source_chat: member_chat,
                 bot,
                 read_only: true,
-            }
+            })
         );
-        assert!(state.pages[&shared].view.read_only);
+        assert!(state.page_record(shared).unwrap().view.read_only);
         assert_eq!(
-            state.page_acls[&other],
-            PageAcl {
+            state.page_acl(other),
+            Some(&PageAcl {
                 owner,
                 access: PageAccess::OwnerOnly,
                 source_chat: other_chat,
                 bot,
                 read_only: false,
-            }
+            })
         );
-        assert!(state.pages.contains_key(&other));
+        assert!(state.page_record(other).is_some());
     }
 
     #[test]
@@ -924,29 +888,29 @@ mod acl_tests {
             ))
             .unwrap();
         assert_eq!(
-            state.page_acls[&page],
-            PageAcl {
+            state.page_acl(page),
+            Some(&PageAcl {
                 owner,
                 access: PageAccess::Group,
                 source_chat: group,
                 bot,
                 read_only: false,
-            }
+            })
         );
         assert!(state.page_readable(page, owner));
         assert!(!state.page_readable(page, member));
     }
 
     #[test]
-    fn snapshot_restore_and_overlay_patch_rebuild_the_same_page_acls() {
+    fn page_cold_delta_applies_to_the_snapshot_like_direct_replay() {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
-        let mut base = State::default();
+        let mut base = ReplayState::default();
         user(&mut base, owner, true, 1);
         user(&mut base, member, false, 2);
         add_bot(&mut base, owner, bot, 3);
-        base.apply(&event(
+        base.apply_event_test(&event(
             EventKind::BotAccessChanged,
             Author::User(owner),
             serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
@@ -973,40 +937,41 @@ mod acl_tests {
             serde_json::json!({"page": archived, "bot": bot, "archived_by": owner}),
             11,
         );
+        let snapshot = base.cold_snapshot();
+        let mut hot = base.hot().clone();
+        let mut cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::all());
         let mut direct = base.clone();
-        direct.apply(&change).unwrap();
-        direct.apply(&archive).unwrap();
-        let mut overlay = OverlayState::new(&base, ReadSet::all());
-        apply_event(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &change,
-        )
-        .unwrap();
-        apply_event(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &archive,
-        )
-        .unwrap();
-        let delta = overlay.into_delta();
-        let mut patched = base.clone();
-        delta.apply_to(&mut patched);
-        assert_eq!(patched, direct);
-        assert_eq!(direct.page_acls[&changed_page].bot, bot);
-        assert!(direct.page_acls[&archived].read_only);
+        for event in [&change, &archive] {
+            apply_event(&mut hot, &mut cold, event).unwrap();
+            direct.apply(event).unwrap();
+        }
+        let mut patched = snapshot;
+        cold.into_delta().apply_to(&mut patched);
+        let expected = direct.cold_snapshot();
+        assert_eq!(patched.pages, expected.pages);
+        assert_eq!(patched.page_acls, expected.page_acls);
+        assert_eq!(
+            patched.page_acls[&changed_page].access,
+            PageAccess::People {
+                users: vec![member]
+            }
+        );
+        assert!(patched.page_acls[&archived].read_only);
 
-        let encoded = serde_json::to_vec(&direct).unwrap();
-        let mut decoded: State = serde_json::from_slice(&encoded).unwrap();
-        assert!(decoded.page_acls.is_empty());
-        decoded.prune_finished_replay_state();
-        assert_eq!(decoded.page_acls, direct.page_acls);
-        assert_eq!(decoded, direct);
+        // The Hot State snapshot no longer serializes any cold collection.
+        let encoded = serde_json::to_value(&direct.hot).unwrap();
+        for field in ["pages", "page_acls", "tasks"] {
+            assert!(
+                encoded.get(field).is_none(),
+                "State must not serialize cold field {field}"
+            );
+        }
     }
 
-    /// A partial Page base still carries the complete ACL index. A Bot deletion
-    /// reduced over it must emit the same delta as a direct apply on the
-    /// complete State, including the Page tombstones the partial base lacks.
+    /// A partial Page base still carries the complete ACL index. A Bot
+    /// deletion reduced over it must emit the same delta as a direct apply on
+    /// the complete State, including the Page tombstones the partial base
+    /// lacks.
     #[test]
     fn bot_deletion_cascades_from_the_complete_acl_over_a_partial_page_base() {
         let owner = Id::new();
@@ -1019,7 +984,7 @@ mod acl_tests {
         add_bot(&mut complete, owner, bot, 3);
         add_bot(&mut complete, owner, survivor_bot, 5);
         complete
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::BotAccessChanged,
                 Author::User(owner),
                 serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
@@ -1031,7 +996,7 @@ mod acl_tests {
         let survivor_chat = chat(&mut complete, owner, survivor_bot, 10);
         let group = Id::new();
         complete
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::GroupCreated,
                 Author::User(owner),
                 serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
@@ -1042,7 +1007,7 @@ mod acl_tests {
         let group_page = page(&mut complete, owner, bot, group, 13);
         let archived = page(&mut complete, member, bot, member_chat, 14);
         complete
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageArchived,
                 Author::User(owner),
                 serde_json::json!({"page": archived, "bot": bot, "archived_by": owner}),
@@ -1062,29 +1027,52 @@ mod acl_tests {
 
         // Only the read-only archive's body is loaded: the deleted Pages are
         // absent from the base while the ACL index stays complete.
-        let mut partial = complete.clone();
-        partial.pages.retain(|page, _| *page == archived);
-        let mut overlay = OverlayState::new(partial.hot(), ReadSet::all());
-        apply_event(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &deletion,
-        )
-        .unwrap();
-        let delta = overlay.into_delta();
-        let mut patched = complete.hot().clone();
-        delta.apply_to(&mut patched);
+        let mut snapshot = complete.cold_snapshot();
+        snapshot.pages.retain(|page, _| *page == archived);
+        let mut hot = complete.hot().clone();
+        let mut cold = ColdStore::from_snapshot(snapshot, ReadSet::all());
+        apply_event(&mut hot, &mut cold, &deletion).unwrap();
+        let snapshot = cold.snapshot();
+        let delta = cold.into_delta();
 
-        assert_eq!(&patched, direct.hot());
+        assert_eq!(&hot, direct.hot());
+        assert!(snapshot.pages.contains_key(&archived));
+        assert!(!snapshot.page_acls.contains_key(&deleted));
+        assert!(!snapshot.page_acls.contains_key(&group_page));
+        assert!(snapshot.page_acls[&archived].read_only);
+        // Another Bot's Page ACL is not part of the cascade.
+        assert_eq!(snapshot.page_acls[&survivor].bot, survivor_bot);
+        let mut patched = complete.cold_snapshot();
+        delta.apply_to(&mut patched);
+        let expected = direct.cold_snapshot();
+        assert_eq!(patched.pages, expected.pages);
+        assert_eq!(patched.page_acls, expected.page_acls);
         assert!(!patched.pages.contains_key(&deleted));
         assert!(!patched.pages.contains_key(&group_page));
         assert!(patched.pages.contains_key(&archived));
         assert!(patched.pages.contains_key(&survivor));
-        assert!(!patched.page_acls.contains_key(&deleted));
-        assert!(!patched.page_acls.contains_key(&group_page));
-        assert!(patched.page_acls[&archived].read_only);
-        // Another Bot's Page ACL is not part of the cascade.
-        assert_eq!(patched.page_acls[&survivor].bot, survivor_bot);
+        assert!(
+            delta.pages.changes.iter().any(|(page, change)| {
+                *page == deleted && matches!(change, Change::Delete { .. })
+            })
+        );
+        assert!(delta.pages.changes.iter().any(|(page, change)| {
+            *page == group_page && matches!(change, Change::Delete { .. })
+        }));
+        assert!(
+            !delta
+                .pages
+                .changes
+                .iter()
+                .any(|(page, _)| *page == archived)
+        );
+        assert!(
+            !delta
+                .page_acls
+                .changes
+                .iter()
+                .any(|(page, _)| { *page == archived || *page == survivor })
+        );
     }
 
     /// A departing User's private Page bodies may be unloaded, but their ACLs
@@ -1095,12 +1083,12 @@ mod acl_tests {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
-        let mut complete = State::default();
+        let mut complete = ReplayState::default();
         user(&mut complete, owner, true, 1);
         user(&mut complete, member, false, 2);
         add_bot(&mut complete, owner, bot, 3);
         complete
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::BotAccessChanged,
                 Author::User(owner),
                 serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
@@ -1112,7 +1100,7 @@ mod acl_tests {
         let private = page(&mut complete, member, bot, member_chat, 8);
         let shared = page(&mut complete, member, bot, member_chat, 9);
         complete
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageAccessChanged,
                 Author::User(member),
                 serde_json::json!({
@@ -1134,20 +1122,24 @@ mod acl_tests {
         let mut direct = complete.clone();
         direct.apply(&removal).unwrap();
 
-        let mut partial = complete.clone();
-        partial.pages.retain(|page, _| *page == shared);
-        let mut overlay = OverlayState::new(&partial, ReadSet::all());
-        apply_event(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &removal,
-        )
-        .unwrap();
-        let delta = overlay.into_delta();
-        let mut patched = complete.clone();
-        delta.apply_to(&mut patched);
+        let mut snapshot = complete.cold_snapshot();
+        snapshot.pages.retain(|page, _| *page == shared);
+        let mut hot = complete.hot().clone();
+        let mut cold = ColdStore::from_snapshot(snapshot, ReadSet::all());
+        apply_event(&mut hot, &mut cold, &removal).unwrap();
+        let snapshot = cold.snapshot();
+        let delta = cold.into_delta();
 
-        assert_eq!(patched, direct);
+        assert_eq!(&hot, direct.hot());
+        assert!(!snapshot.page_acls.contains_key(&private));
+        assert_eq!(snapshot.page_acls[&shared].owner, owner);
+        assert!(snapshot.page_acls[&shared].read_only);
+        assert_eq!(snapshot.page_acls[&other].owner, owner);
+        let mut patched = complete.cold_snapshot();
+        delta.apply_to(&mut patched);
+        let expected = direct.cold_snapshot();
+        assert_eq!(patched.pages, expected.pages);
+        assert_eq!(patched.page_acls, expected.page_acls);
         assert!(!patched.pages.contains_key(&private));
         assert!(!patched.page_acls.contains_key(&private));
         assert_eq!(patched.pages[&shared].view.owner, owner);
@@ -1163,12 +1155,12 @@ mod acl_tests {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
-        let mut complete = State::default();
+        let mut complete = ReplayState::default();
         user(&mut complete, owner, true, 1);
         user(&mut complete, member, false, 2);
         add_bot(&mut complete, owner, bot, 3);
         complete
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::BotAccessChanged,
                 Author::User(owner),
                 serde_json::json!({"bot": bot, "access": {"kind": "everyone"}}),
@@ -1179,7 +1171,7 @@ mod acl_tests {
         let private = page(&mut complete, member, bot, member_chat, 7);
         let shared = page(&mut complete, member, bot, member_chat, 8);
         complete
-            .apply(&event(
+            .apply_event_test(&event(
                 EventKind::PageAccessChanged,
                 Author::User(member),
                 serde_json::json!({
@@ -1197,22 +1189,16 @@ mod acl_tests {
             10,
         );
 
-        let mut partial = complete.clone();
-        partial.pages.clear();
-        let mut overlay = OverlayState::new(&partial, ReadSet::all());
-        assert!(
-            apply_event(
-                &mut overlay,
-                &mut crate::state::ColdStore::complete(),
-                &removal
-            )
-            .is_err()
-        );
-        let delta = overlay.into_delta();
+        let mut snapshot = complete.cold_snapshot();
+        snapshot.pages.clear();
+        let mut hot = complete.hot().clone();
+        let mut cold = ColdStore::from_snapshot(snapshot, ReadSet::all());
+        assert!(apply_event(&mut hot, &mut cold, &removal).is_err());
+        let delta = cold.clone().into_delta();
         assert!(delta.pages.changes.is_empty());
         assert!(delta.page_acls.changes.is_empty());
-        assert_eq!(partial.page_acls[&shared].owner, member);
-        assert_eq!(partial.page_acls[&private].owner, member);
+        assert_eq!(cold.page_acl_value(&shared).unwrap().owner, member);
+        assert_eq!(cold.page_acl_value(&private).unwrap().owner, member);
     }
 
     #[test]
@@ -1220,17 +1206,17 @@ mod acl_tests {
         let owner = Id::new();
         let member = Id::new();
         let bot = Id::new();
-        let mut state = State::default();
+        let mut state = ReplayState::default();
         user(&mut state, owner, true, 1);
         user(&mut state, member, false, 2);
         add_bot(&mut state, owner, bot, 3);
         let chat = chat(&mut state, owner, bot, 5);
         let page = page(&mut state, owner, bot, chat, 6);
         let digest = "ab".repeat(32);
-        let before = state.clone();
+        let before = state.cold_snapshot();
         for seq in 10..=11 {
             state
-                .apply(&event(
+                .apply_event_test(&event(
                     EventKind::PagePublicLinkEnabled,
                     Author::User(owner),
                     serde_json::json!({"page": page, "token_hash": digest}),
@@ -1238,8 +1224,8 @@ mod acl_tests {
                 ))
                 .unwrap();
         }
-        // Enabling twice changes nothing the State keeps: the link lives in the
-        // projection, which the event stream alone rebuilds.
+        // Enabling twice changes nothing the reducer keeps: the link lives in
+        // the projection, which the event stream alone rebuilds.
         state
             .apply_event_test(&event(
                 EventKind::PagePublicLinkRevoked,
@@ -1248,8 +1234,9 @@ mod acl_tests {
                 12,
             ))
             .unwrap();
-        assert_eq!(state.pages[&page], before.pages[&page]);
-        assert_eq!(state.page_acls[&page], before.page_acls[&page]);
+        let after = state.cold_snapshot();
+        assert_eq!(after.pages, before.pages);
+        assert_eq!(after.page_acls, before.page_acls);
 
         for kind in [
             EventKind::PagePublicLinkEnabled,
@@ -1257,7 +1244,7 @@ mod acl_tests {
         ] {
             let data = serde_json::json!({"page": page, "token_hash": digest});
             let other = state
-                .apply(&event(kind, Author::User(member), data.clone(), 13))
+                .apply_event_test(&event(kind, Author::User(member), data.clone(), 13))
                 .err();
             assert!(
                 other
@@ -1273,7 +1260,7 @@ mod acl_tests {
                 "{kind:?}: a Bot never manages a public link"
             );
             let missing = state
-                .apply(&event(
+                .apply_event_test(&event(
                     kind,
                     Author::User(owner),
                     serde_json::json!({"page": Id::new(), "token_hash": digest}),
@@ -1297,5 +1284,128 @@ mod acl_tests {
                 "{kind:?}: an uppercase digest is refused"
             );
         }
+    }
+
+    #[test]
+    fn a_page_read_outside_the_read_set_reports_not_loaded() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let mut base = ReplayState::default();
+        user(&mut base, owner, true, 1);
+        add_bot(&mut base, owner, bot, 2);
+        let chat = chat(&mut base, owner, bot, 4);
+        let page = page(&mut base, owner, bot, chat, 5);
+        let snapshot = base.cold_snapshot();
+        let mut cold = ColdStore::from_snapshot(snapshot, ReadSet::default());
+        let renamed = event(
+            EventKind::PageRenamed,
+            Author::User(owner),
+            serde_json::json!({"page": page, "title": "Renamed"}),
+            6,
+        );
+        assert_eq!(
+            apply_event(&mut State::default(), &mut cold, &renamed),
+            Err(format!("reducer read set omitted Pages {page:?}")),
+            "a reducer Page read outside the preload read set reports NotLoaded"
+        );
+    }
+
+    #[test]
+    fn page_created_saved_and_deleted_read_your_writes_in_one_batch() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let mut state = ReplayState::default();
+        user(&mut state, owner, true, 1);
+        add_bot(&mut state, owner, bot, 2);
+        let chat = chat(&mut state, owner, bot, 4);
+        let page = page(&mut state, owner, bot, chat, 5);
+        state
+            .apply_event_test(&acted(
+                EventKind::PageSaved,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "page": page,
+                    "version": 1,
+                    "media_type": "text/html",
+                    "size": 5,
+                    "sha256": "b".repeat(64),
+                }),
+                6,
+            ))
+            .unwrap();
+        let record = state.page_record(page).expect("the Page");
+        assert_eq!(record.view.current_version, 1);
+        assert!(record.versions.contains_key(&1));
+        state
+            .apply_event_test(&event(
+                EventKind::PageDeleted,
+                Author::User(owner),
+                serde_json::json!({"page": page, "access": {"kind": "owner_only"}}),
+                7,
+            ))
+            .unwrap();
+        assert!(state.page(page).is_none());
+        assert!(state.page_acl(page).is_none());
+        assert!(state.page_record(page).is_none());
+    }
+
+    #[test]
+    fn a_rejected_page_event_rolls_back_its_cold_writes() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let mut state = ReplayState::default();
+        user(&mut state, owner, true, 1);
+        add_bot(&mut state, owner, bot, 2);
+        let chat = chat(&mut state, owner, bot, 4);
+        let page = page(&mut state, owner, bot, chat, 5);
+        state
+            .apply_event_test(&event(
+                EventKind::PageRenamed,
+                Author::User(owner),
+                serde_json::json!({"page": page, "title": "Renamed"}),
+                6,
+            ))
+            .unwrap();
+        assert_eq!(state.page(page).unwrap().title, "Renamed");
+        let rejected = state.apply_event_test(&acted(
+            EventKind::PageSaved,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "page": page,
+                "version": 9,
+                "media_type": "text/html",
+                "size": 5,
+                "sha256": "b".repeat(64),
+            }),
+            7,
+        ));
+        assert!(rejected.is_err());
+        assert_eq!(
+            state.page(page).unwrap().title,
+            "Renamed",
+            "a rejected Page event rolls back its cold writes"
+        );
+    }
+
+    #[test]
+    fn overlay_page_reads_are_gated_by_the_cold_read_set() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let mut base = ReplayState::default();
+        user(&mut base, owner, true, 1);
+        add_bot(&mut base, owner, bot, 2);
+        let chat = chat(&mut base, owner, bot, 4);
+        let page = page(&mut base, owner, bot, chat, 5);
+        let snapshot = base.cold_snapshot();
+        let cold = ColdStore::from_snapshot(snapshot.clone(), ReadSet::default());
+        assert!(matches!(cold.page(&page), Lookup::NotLoaded(_)));
+        let cold = ColdStore::from_snapshot(snapshot, ReadSet::default().with_page(page));
+        assert!(matches!(cold.page(&page), Lookup::Loaded(_)));
+        // The overlay itself keeps no Page collection; its hot reads live on.
+        let hot = base.hot().clone();
+        let overlay = OverlayState::new(&hot, ReadSet::default());
+        assert!(matches!(overlay.run(&Id::new()), Lookup::NotLoaded(_)));
     }
 }

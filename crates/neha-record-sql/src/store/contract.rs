@@ -4247,6 +4247,221 @@ async fn page_public_links_follow_their_events_and_their_page<F: ContractFixture
     assert_eq!(rebuilt[0].token_hash, token('b'));
 }
 
+/// A deleted Bot removes the writable Pages it hosts while its read-only
+/// archives survive. The deletion preloads the Bot's Pages as one snapshot
+/// (`sql_pages_by_bot`), and a Page archived in the same batch is kept by
+/// `PageBotDelete` even though its SQL row still reads `read_only = 0`.
+async fn bot_deletion_keeps_read_only_page_archives<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let first_computer = Id::new();
+    let second_computer = Id::new();
+    let bot = Id::new();
+    let survivor_bot = Id::new();
+    let member_chat = Id::new();
+    let owner_chat = Id::new();
+    let writable = Id::new();
+    let archived = Id::new();
+    let survivor = Id::new();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "bot-pages:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Owner", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Member", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": first_computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/first",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": second_computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/second",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": first_computer,
+                        "chat": member_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": survivor_bot,
+                        "owner": owner,
+                        "name": "Keeper",
+                        "computer": second_computer,
+                        "chat": owner_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(owner),
+                    json!({"bot": bot, "access": {"kind": "everyone"}}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(member),
+                    json!({"chat": member_chat, "owner": member, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": owner_chat, "owner": owner, "bot": survivor_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": writable,
+                        "owner": member,
+                        "bot": bot,
+                        "source_chat": member_chat,
+                        "title": "Writable",
+                    }),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": archived,
+                        "owner": member,
+                        "bot": bot,
+                        "source_chat": member_chat,
+                        "title": "Archived",
+                    }),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(survivor_bot),
+                    json!({
+                        "page": survivor,
+                        "owner": owner,
+                        "bot": survivor_bot,
+                        "source_chat": owner_chat,
+                        "title": "Survivor",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let (_, last_seq) = fixture.rebuild_projections().await;
+    let reader = fixture.store.reader();
+    for page in [writable, archived, survivor] {
+        assert!(
+            reader.page_by_id(page).await.unwrap().is_some(),
+            "seed Page {page} projects"
+        );
+    }
+    // The Bot's Page snapshot carries both hosted Pages and derived ACLs.
+    let batch = reader
+        .preload(PreloadRequest {
+            expected_seq: last_seq,
+            sql_pages_by_bot: BTreeSet::from([bot]),
+            ..PreloadRequest::default()
+        })
+        .await
+        .unwrap();
+    assert!(!batch.stale);
+    assert_eq!(
+        batch.cold.pages.keys().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([writable, archived])
+    );
+    assert_eq!(
+        batch
+            .cold
+            .page_acls
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([writable, archived])
+    );
+    assert_eq!(batch.cold.page_acls[&archived].owner, member);
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "bot-pages:delete",
+            vec![
+                EventDraft::new(
+                    EventKind::PageArchived,
+                    Author::User(owner),
+                    json!({"page": archived, "bot": bot, "archived_by": owner}),
+                ),
+                EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(owner),
+                    json!({"bot": bot, "deleted_by": owner, "groups": []}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let (_, last_seq) = fixture.rebuild_projections().await;
+    let reader = fixture.store.reader();
+    assert!(
+        reader.page_by_id(writable).await.unwrap().is_none(),
+        "a writable Page of the deleted Bot is removed"
+    );
+    let batch = reader
+        .preload(PreloadRequest {
+            expected_seq: last_seq,
+            sql_pages_by_bot: BTreeSet::from([bot]),
+            ..PreloadRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        batch.cold.pages.keys().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([archived])
+    );
+    assert!(batch.cold.page_acls[&archived].read_only);
+    let kept = reader
+        .page_by_id(archived)
+        .await
+        .unwrap()
+        .expect("a read-only archive survives its Bot's deletion");
+    assert!(kept.read_only);
+    assert_eq!(kept.bot, bot);
+    assert_eq!(kept.owner, member);
+    assert!(
+        reader.page_by_id(survivor).await.unwrap().is_some(),
+        "another Bot's Page is untouched"
+    );
+}
+
 /// `library_pins` round-trips identically on SQLite and PostgreSQL: a pin
 /// is idempotent, the per-scope limit refuses a new pin without writing, pins
 /// are isolated by User, scope, and Space, and a rebuild leaves them alone
@@ -6746,7 +6961,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     assert_eq!(batch.watermark, last_seq);
     assert!(batch.cold.files.get_keyed(&(file_id, group)).is_some());
     assert!(batch.cold.messages.get_first(root_msg, group).is_some());
-    assert!(batch.pages[&page].versions.contains_key(&1));
+    assert!(batch.cold.pages[&page].versions.contains_key(&1));
     assert_eq!(batch.runs[&finished_run].actions.len(), 1);
     assert!(batch.questions.contains_key(&question));
     assert_eq!(
@@ -9111,6 +9326,8 @@ macro_rules! contract_tests {
             contract_case!(projection_reads_serve_every_file_of_a_message);
 
             contract_case!(page_public_links_follow_their_events_and_their_page);
+
+            contract_case!(bot_deletion_keeps_read_only_page_archives);
 
             contract_case!(library_pins_round_trip_cap_and_scope_isolation);
 

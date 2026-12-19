@@ -15,8 +15,8 @@ use super::chats::ChatRuns;
 use super::container::{ContainerKind, HasGrants};
 use super::standing::StandingWorkView;
 use super::{
-    BotView, ChatStatus, ChatView, ComputerView, GroupView, ModelView, PageAcl, PageRecord,
-    PlanProgress, ProviderView, RunReply, RunUsage, RunView, State, Usage, UserView,
+    BotView, ChatStatus, ChatView, ComputerView, GroupView, ModelView, PlanProgress, ProviderView,
+    RunReply, RunUsage, RunView, State, Usage, UserView,
 };
 use neha::time::Timestamp;
 
@@ -264,6 +264,16 @@ pub enum Lookup<T, K: EntityKind> {
     Absent,
     /// The entity is historical and was not preloaded.
     NotLoaded(EntityKey<K>),
+}
+
+impl<T, K: EntityKind> Lookup<T, K> {
+    /// Returns the loaded value, treating an absent and an unloaded read alike.
+    pub fn loaded(self) -> Option<T> {
+        match self {
+            Lookup::Loaded(value) => Some(value),
+            Lookup::Absent | Lookup::NotLoaded(_) => None,
+        }
+    }
 }
 
 /// Requires a loaded entity, preserving the reducer's existing absent error.
@@ -1498,15 +1508,6 @@ define_state_access! {
     map resume_notes : ResumeNotes, Id => String {
         insert insert_resume_note; remove remove_resume_note;
     };
-    map page_acls : PageAcls, Id => PageAcl {
-        get page_acl; entries page_acl_entries;
-        insert insert_page_acl; remove remove_page_acl;
-    };
-    hmap pages : Pages, Id => PageRecord {
-        get page; mut page_mut; iter pages; entries pages_entries;
-        insert insert_page; remove remove_page; remove_known remove_page_known;
-        retain retain_pages;
-    } |key: &Id| ReadEntity::Page(*key);
     hmap runs : Runs, Id => RunView {
         get run; mut run_mut; iter runs; entries runs_entries;
         insert insert_run; remove remove_run; remove_known remove_run_known; retain retain_runs;
@@ -1515,10 +1516,6 @@ define_state_access! {
         get question; mut question_mut; iter questions; entries question_entries;
         insert insert_question; retain retain_questions; update_where update_questions_where;
     } |key: &Id| ReadEntity::Question(*key);
-    btree tasks : Tasks, Id => super::TaskView {
-        get task; mut task_mut; iter tasks; entries task_entries; insert insert_task;
-        retain retain_tasks;
-    };
     btree boards : Boards, Id => super::BoardView {
         get board; mut board_mut; iter boards; entries board_entries;
         insert insert_board; remove remove_board;
@@ -1629,21 +1626,6 @@ impl StateAccess for OverlayState<'_> {
 }
 
 impl<'a> OverlayState<'a> {
-    /// Makes preloaded Pages readable alongside Hot base state.
-    pub fn use_preloaded_pages(&mut self, pages: &'a HashMap<Id, PageRecord>) {
-        self.pages.use_preloaded(pages);
-    }
-
-    /// Makes preloaded Page ACLs readable and iterable (for `UserRemoved` ACL sync).
-    pub fn use_preloaded_page_acls(&mut self, page_acls: &'a HashMap<Id, PageAcl>) {
-        self.page_acls.use_preloaded_iterable(page_acls);
-    }
-
-    /// Makes preloaded Tasks readable and iterable alongside Hot base state.
-    pub fn use_preloaded_tasks(&mut self, tasks: &'a BTreeMap<Id, super::TaskView>) {
-        self.tasks.use_preloaded(tasks);
-    }
-
     /// Makes preloaded terminal Runs readable alongside Hot active Runs.
     pub fn use_preloaded_runs(&mut self, runs: &'a HashMap<Id, RunView>) {
         self.runs.use_preloaded(runs);

@@ -19,8 +19,8 @@ use super::access::{EntityKey, EntityKind, Lookup, ReadEntity, ReadSet};
 use super::overlay::{Change, GroupThreadsDelta, MapDelta, SetDelta, Touch};
 use super::{
     ApprovalView, CompactionView, FileView, MemoryView, MessageView, PageAcl, PageRecord,
-    QuestionView, RunScope, RunView, StandingWorkFireView, State, TaskView, ThreadView,
-    VaultRequestView,
+    PageSummaryView, PageView, QuestionView, RunScope, RunView, StandingWorkFireView, State,
+    TaskView, ThreadView, VaultRequestView,
 };
 
 pub use super::access::required;
@@ -626,14 +626,46 @@ impl EntityKind for GroupThreads {
     }
 }
 
+/// A typed key in the Page collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pages;
+
+impl EntityKind for Pages {
+    type Key = Id;
+    const NAME: &'static str = "Pages";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::Page(*key))
+    }
+}
+
+/// A typed key in the Page ACL collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageAcls;
+
+impl EntityKind for PageAcls {
+    type Key = Id;
+    const NAME: &'static str = "PageAcls";
+}
+
+/// A typed key in the Task collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Tasks;
+
+impl EntityKind for Tasks {
+    type Key = Id;
+    const NAME: &'static str = "Tasks";
+}
+
 /// The cold snapshot one commit batch reads from the projection.
 ///
-/// M1.2a populates `memories`, `vault_requests`, and `vault_uses`; M1.2b adds
-/// `approvals`, `compactions`, and `standing_firings`; M1.2c adds `messages`,
-/// `files`, and `group_threads`. The remaining fields are reserved for the
-/// later cold-family slices of M1.2; they stay empty and unread here so a
-/// later slice can move one family without reshaping this type or the plan
-/// surface.
+/// M1.2a populated `memories`, `vault_requests`, and `vault_uses`; M1.2b added
+/// `approvals`, `compactions`, and `standing_firings`; M1.2c added `messages`,
+/// `files`, and `group_threads`; M1.2d adds `pages`, `page_acls`, and
+/// `tasks`. The remaining fields are reserved for M1.2e (`terminal_runs`,
+/// `questions`, and the Run cascade ids).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColdSnapshot {
     /// The projection cursor this snapshot was read at.
@@ -656,10 +688,13 @@ pub struct ColdSnapshot {
     pub files: FileLog,
     /// Group Threads loaded for this batch, by Group and root Message.
     pub group_threads: HashMap<Id, HashMap<Id, ThreadView>>,
-    // Reserved for the remaining cold families (M1.2d–e).
+    /// Pages and their immutable versions loaded for this batch.
     pub pages: HashMap<Id, PageRecord>,
+    /// Page ACLs loaded for this batch.
     pub page_acls: HashMap<Id, PageAcl>,
+    /// Tasks loaded for this batch.
     pub tasks: BTreeMap<Id, TaskView>,
+    // Reserved for M1.2e.
     pub terminal_runs: HashMap<Id, RunView>,
     pub questions: HashMap<Id, QuestionView>,
     pub run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
@@ -722,6 +757,12 @@ pub struct ColdDelta {
     pub files: HistoryDelta<FileView>,
     /// Touched Group Threads and group structure.
     pub group_threads: GroupThreadsDelta,
+    /// Final changes to Page records and their versions.
+    pub pages: MapDelta<Id, PageRecord>,
+    /// Final changes to Page ACLs.
+    pub page_acls: MapDelta<Id, PageAcl>,
+    /// Final changes to Tasks.
+    pub tasks: MapDelta<Id, TaskView>,
 }
 
 impl ColdDelta {
@@ -738,6 +779,9 @@ impl ColdDelta {
             && self.files.is_empty()
             && self.group_threads.threads.is_empty()
             && self.group_threads.groups.is_empty()
+            && self.pages.changes.is_empty()
+            && self.page_acls.changes.is_empty()
+            && self.tasks.changes.is_empty()
     }
 
     /// Applies this delta to a materialized cold snapshot.
@@ -802,6 +846,36 @@ impl ColdDelta {
         self.messages.apply_to(&mut snapshot.messages);
         self.files.apply_to(&mut snapshot.files);
         self.group_threads.apply_to(&mut snapshot.group_threads);
+        for (id, change) in &self.pages.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    snapshot.pages.insert(*id, touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    snapshot.pages.remove(id);
+                }
+            }
+        }
+        for (id, change) in &self.page_acls.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    snapshot.page_acls.insert(*id, touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    snapshot.page_acls.remove(id);
+                }
+            }
+        }
+        for (id, change) in &self.tasks.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    snapshot.tasks.insert(*id, touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    snapshot.tasks.remove(id);
+                }
+            }
+        }
     }
 }
 
@@ -959,6 +1033,41 @@ pub trait ColdAccess: Sized {
     /// Removes one Group's threads.
     fn remove_group_threads(&mut self, group: Id) -> bool;
 
+    /// Reads one Page record after applying the batch read set.
+    fn page(&self, id: &Id) -> Lookup<&PageRecord, Pages>;
+    /// Reads one Page record for a point write or in-place update.
+    fn page_mut(&mut self, id: &Id) -> Lookup<&mut PageRecord, Pages>;
+    /// Inserts or replaces one Page record.
+    fn insert_page(&mut self, id: Id, value: PageRecord) -> Option<PageRecord>;
+    /// Removes one Page record.
+    fn remove_page(&mut self, id: &Id) -> Option<PageRecord>;
+    /// Removes one Page record the caller knows exists in the full collection.
+    fn remove_page_known(&mut self, id: &Id);
+    /// Removes Page records a cascade no longer keeps.
+    fn retain_pages(&mut self, keep: impl FnMut(&Id, &PageRecord) -> bool);
+    /// Iterates the loaded Page records and current in-batch writes.
+    fn pages(&self) -> impl Iterator<Item = (&Id, &PageRecord)>;
+
+    /// Reads one Page ACL after applying the batch read set.
+    fn page_acl(&self, id: &Id) -> Lookup<&PageAcl, PageAcls>;
+    /// Inserts or replaces one Page ACL.
+    fn insert_page_acl(&mut self, id: Id, value: PageAcl) -> Option<PageAcl>;
+    /// Removes one Page ACL.
+    fn remove_page_acl(&mut self, id: &Id) -> Option<PageAcl>;
+    /// Iterates the loaded Page ACLs and current in-batch writes.
+    fn page_acl_entries(&self) -> impl Iterator<Item = (&Id, &PageAcl)>;
+
+    /// Reads one Task after applying the batch read set.
+    fn task(&self, id: &Id) -> Lookup<&TaskView, Tasks>;
+    /// Reads one Task for a point write or in-place update.
+    fn task_mut(&mut self, id: &Id) -> Lookup<&mut TaskView, Tasks>;
+    /// Inserts or replaces one Task.
+    fn insert_task(&mut self, id: Id, value: TaskView) -> Option<TaskView>;
+    /// Removes Tasks a cascade no longer keeps.
+    fn retain_tasks(&mut self, keep: impl FnMut(&Id, &TaskView) -> bool);
+    /// Iterates the loaded Tasks and current in-batch writes in key order.
+    fn tasks(&self) -> impl Iterator<Item = &TaskView>;
+
     /// Reads the Message at one Conversation cursor from the loaded snapshot.
     fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError>;
 }
@@ -1110,6 +1219,9 @@ struct ColdWrites {
     messages: LogWrites<MessageView>,
     files: LogWrites<FileView>,
     group_threads: GroupWrites,
+    pages: HashMap<Id, Change<PageRecord>>,
+    page_acls: HashMap<Id, Change<PageAcl>>,
+    tasks: HashMap<Id, Change<TaskView>>,
 }
 
 /// One batch's cold overlay over an immutable projection snapshot.
@@ -1313,6 +1425,88 @@ impl ColdStore {
                     .and_then(|threads| threads.get(&thread)),
             },
         }
+    }
+
+    /// Returns one Page record from the base snapshot or pending writes
+    /// without read-set gating.
+    #[must_use]
+    pub fn page_value(&self, id: &Id) -> Option<&PageRecord> {
+        match self.writes.pages.get(id) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.pages.get(id),
+        }
+    }
+
+    /// Returns one Page ACL from the base snapshot or pending writes without
+    /// read-set gating.
+    #[must_use]
+    pub fn page_acl_value(&self, id: &Id) -> Option<&PageAcl> {
+        match self.writes.page_acls.get(id) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.page_acls.get(id),
+        }
+    }
+
+    /// Returns one Task from the base snapshot or pending writes without
+    /// read-set gating.
+    #[must_use]
+    pub fn task_value(&self, id: &Id) -> Option<&TaskView> {
+        match self.writes.tasks.get(id) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.tasks.get(id),
+        }
+    }
+
+    /// Iterates the loaded Page records and current in-batch writes.
+    pub fn pages_iter(&self) -> impl Iterator<Item = (&Id, &PageRecord)> {
+        let writes = &self.writes.pages;
+        self.base
+            .pages
+            .iter()
+            .filter(move |(id, _)| !writes.contains_key(*id))
+            .chain(writes.iter().filter_map(|(id, change)| match change {
+                Change::Upsert(touch) => Some((id, &touch.value)),
+                Change::Delete { .. } => None,
+            }))
+    }
+
+    /// Iterates the loaded Page ACLs and current in-batch writes.
+    pub fn page_acls_iter(&self) -> impl Iterator<Item = (&Id, &PageAcl)> {
+        let writes = &self.writes.page_acls;
+        self.base
+            .page_acls
+            .iter()
+            .filter(move |(id, _)| !writes.contains_key(*id))
+            .chain(writes.iter().filter_map(|(id, change)| match change {
+                Change::Upsert(touch) => Some((id, &touch.value)),
+                Change::Delete { .. } => None,
+            }))
+    }
+
+    /// Returns every loaded or same-batch Task in Task identifier order.
+    #[must_use]
+    pub fn task_values(&self) -> Vec<&TaskView> {
+        let mut entries: Vec<(Id, &TaskView)> = self
+            .base
+            .tasks
+            .iter()
+            .filter(|(id, _)| !self.writes.tasks.contains_key(*id))
+            .map(|(id, view)| (*id, view))
+            .collect();
+        entries.extend(
+            self.writes
+                .tasks
+                .iter()
+                .filter_map(|(id, change)| match change {
+                    Change::Upsert(touch) => Some((*id, &touch.value)),
+                    Change::Delete { .. } => None,
+                }),
+        );
+        entries.sort_by_key(|(id, _)| *id);
+        entries.into_iter().map(|(_, view)| view).collect()
     }
 
     /// Returns every Message from the base snapshot and pending writes in
@@ -1559,6 +1753,9 @@ impl ColdStore {
                 projection: self.writes.files.projection.clone(),
             },
             group_threads: self.group_threads_delta(),
+            pages: map_delta(&self.writes.pages),
+            page_acls: map_delta(&self.writes.page_acls),
+            tasks: map_delta(&self.writes.tasks),
             vault_uses: SetDelta {
                 changes: {
                     let mut changes: Vec<((Id, Id), bool, Seq)> = self
@@ -1658,6 +1855,9 @@ impl ColdStore {
             && self.writes.messages.is_empty()
             && self.writes.files.is_empty()
             && self.writes.group_threads.is_empty()
+            && self.writes.pages.is_empty()
+            && self.writes.page_acls.is_empty()
+            && self.writes.tasks.is_empty()
         {
             return;
         }
@@ -1672,6 +1872,9 @@ impl ColdStore {
             messages: writes.messages.into_delta(),
             files: writes.files.into_delta(),
             group_threads: group_delta,
+            pages: map_delta(&writes.pages),
+            page_acls: map_delta(&writes.page_acls),
+            tasks: map_delta(&writes.tasks),
             vault_uses: SetDelta {
                 changes: writes
                     .vault_uses
@@ -2363,6 +2566,234 @@ impl ColdAccess for ColdStore {
         true
     }
 
+    fn page(&self, id: &Id) -> Lookup<&PageRecord, Pages> {
+        if let Some(change) = self.writes.pages.get(id) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } => Lookup::Absent,
+            };
+        }
+        if !self.read_set.contains::<Pages>(id) {
+            return Lookup::NotLoaded(EntityKey { key: *id });
+        }
+        self.base
+            .pages
+            .get(id)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn page_mut(&mut self, id: &Id) -> Lookup<&mut PageRecord, Pages> {
+        if !self.writes.pages.contains_key(id) {
+            if !self.read_set.contains::<Pages>(id) {
+                return Lookup::NotLoaded(EntityKey { key: *id });
+            }
+            if let Some(value) = self.base.pages.get(id).cloned() {
+                self.writes.pages.insert(
+                    *id,
+                    Change::Upsert(Touch {
+                        value,
+                        seq: self.current_seq,
+                    }),
+                );
+            }
+        }
+        match self.writes.pages.get_mut(id) {
+            Some(Change::Upsert(touch)) => {
+                touch.seq = self.current_seq;
+                Lookup::Loaded(&mut touch.value)
+            }
+            Some(Change::Delete { .. }) | None => Lookup::Absent,
+        }
+    }
+
+    fn insert_page(&mut self, id: Id, value: PageRecord) -> Option<PageRecord> {
+        let previous = match self.writes.pages.get(&id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.pages.get(&id).cloned(),
+        };
+        self.writes.pages.insert(
+            id,
+            Change::Upsert(Touch {
+                value,
+                seq: self.current_seq,
+            }),
+        );
+        previous
+    }
+
+    fn remove_page(&mut self, id: &Id) -> Option<PageRecord> {
+        let previous = match self.writes.pages.get(id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.pages.get(id).cloned(),
+        };
+        if self.base.pages.contains_key(id) {
+            self.writes.pages.insert(
+                *id,
+                Change::Delete {
+                    seq: self.current_seq,
+                },
+            );
+        } else {
+            self.writes.pages.remove(id);
+        }
+        previous
+    }
+
+    fn remove_page_known(&mut self, id: &Id) {
+        if matches!(self.writes.pages.get(id), Some(Change::Delete { .. })) {
+            return;
+        }
+        self.writes.pages.insert(
+            *id,
+            Change::Delete {
+                seq: self.current_seq,
+            },
+        );
+    }
+
+    fn retain_pages(&mut self, mut keep: impl FnMut(&Id, &PageRecord) -> bool) {
+        let removed: Vec<Id> = self
+            .pages_iter()
+            .filter(|(id, record)| !keep(id, record))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in removed {
+            self.remove_page(&id);
+        }
+    }
+
+    fn pages(&self) -> impl Iterator<Item = (&Id, &PageRecord)> {
+        self.pages_iter()
+    }
+
+    fn page_acl(&self, id: &Id) -> Lookup<&PageAcl, PageAcls> {
+        if let Some(change) = self.writes.page_acls.get(id) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } => Lookup::Absent,
+            };
+        }
+        self.base
+            .page_acls
+            .get(id)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn insert_page_acl(&mut self, id: Id, value: PageAcl) -> Option<PageAcl> {
+        let previous = match self.writes.page_acls.get(&id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.page_acls.get(&id).cloned(),
+        };
+        self.writes.page_acls.insert(
+            id,
+            Change::Upsert(Touch {
+                value,
+                seq: self.current_seq,
+            }),
+        );
+        previous
+    }
+
+    fn remove_page_acl(&mut self, id: &Id) -> Option<PageAcl> {
+        let previous = match self.writes.page_acls.get(id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.page_acls.get(id).cloned(),
+        };
+        if self.base.page_acls.contains_key(id) {
+            self.writes.page_acls.insert(
+                *id,
+                Change::Delete {
+                    seq: self.current_seq,
+                },
+            );
+        } else {
+            self.writes.page_acls.remove(id);
+        }
+        previous
+    }
+
+    fn page_acl_entries(&self) -> impl Iterator<Item = (&Id, &PageAcl)> {
+        self.page_acls_iter()
+    }
+
+    fn task(&self, id: &Id) -> Lookup<&TaskView, Tasks> {
+        if let Some(change) = self.writes.tasks.get(id) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } => Lookup::Absent,
+            };
+        }
+        self.base
+            .tasks
+            .get(id)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn task_mut(&mut self, id: &Id) -> Lookup<&mut TaskView, Tasks> {
+        if !self.writes.tasks.contains_key(id)
+            && let Some(value) = self.base.tasks.get(id).cloned()
+        {
+            self.writes.tasks.insert(
+                *id,
+                Change::Upsert(Touch {
+                    value,
+                    seq: self.current_seq,
+                }),
+            );
+        }
+        match self.writes.tasks.get_mut(id) {
+            Some(Change::Upsert(touch)) => {
+                touch.seq = self.current_seq;
+                Lookup::Loaded(&mut touch.value)
+            }
+            Some(Change::Delete { .. }) | None => Lookup::Absent,
+        }
+    }
+
+    fn insert_task(&mut self, id: Id, value: TaskView) -> Option<TaskView> {
+        let previous = match self.writes.tasks.get(&id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.tasks.get(&id).cloned(),
+        };
+        self.writes.tasks.insert(
+            id,
+            Change::Upsert(Touch {
+                value,
+                seq: self.current_seq,
+            }),
+        );
+        previous
+    }
+
+    fn retain_tasks(&mut self, mut keep: impl FnMut(&Id, &TaskView) -> bool) {
+        let removed: Vec<Id> = self
+            .task_values()
+            .into_iter()
+            .filter_map(|task| (!keep(&task.task, task)).then_some(task.task))
+            .collect();
+        for id in removed {
+            if self.base.tasks.contains_key(&id) {
+                self.writes.tasks.insert(
+                    id,
+                    Change::Delete {
+                        seq: self.current_seq,
+                    },
+                );
+            } else {
+                self.writes.tasks.remove(&id);
+            }
+        }
+    }
+
+    fn tasks(&self) -> impl Iterator<Item = &TaskView> {
+        self.task_values().into_iter()
+    }
+
     fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError> {
         if !self.base.messages.cursor_complete(chat, seq) {
             return Err(HistoryError::NotLoaded(chat, seq));
@@ -2458,6 +2889,12 @@ impl ReplayState {
     #[must_use]
     pub fn cold_mut(&mut self) -> &mut ColdStore {
         &mut self.cold
+    }
+
+    /// Returns both halves mutably for a test that drives one reducer directly.
+    #[must_use]
+    pub fn parts_mut(&mut self) -> (&mut State, &mut ColdStore) {
+        (&mut self.hot, &mut self.cold)
     }
 
     /// Returns the materialized cold snapshot.
@@ -2712,6 +3149,92 @@ impl ReplayState {
                 && (self.hot.owned_chat(view.chat, owner).is_some()
                     || self.hot.reads_group(view.chat, owner).is_some())
         })
+    }
+
+    /// Returns one Page record.
+    #[must_use]
+    pub fn page_record(&self, page: Id) -> Option<&PageRecord> {
+        self.cold.page_value(&page)
+    }
+
+    /// Returns one Page as clients read it.
+    #[must_use]
+    pub fn page(&self, page: Id) -> Option<&PageView> {
+        self.page_record(page).map(|record| &record.view)
+    }
+
+    /// Returns one Page's ACL facts.
+    #[must_use]
+    pub fn page_acl(&self, page: Id) -> Option<&PageAcl> {
+        self.cold.page_acl_value(&page)
+    }
+
+    /// Whether one Page's access lets the account read it.
+    #[must_use]
+    pub fn page_readable(&self, page: Id, account: Id) -> bool {
+        self.cold.page_acl_value(&page).is_some_and(|acl| {
+            self.hot
+                .page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
+        })
+    }
+
+    /// Returns a Page the account may read.
+    #[must_use]
+    pub fn reads_page(&self, page: Id, account: Id) -> Option<&PageView> {
+        self.page_readable(page, account)
+            .then(|| self.page(page))
+            .flatten()
+    }
+
+    /// Returns the Pages one Bot hosts that the account may read.
+    #[must_use]
+    pub fn pages_for(&self, bot: Id, account: Id) -> Vec<PageSummaryView> {
+        let mut pages: Vec<PageSummaryView> = self
+            .cold
+            .pages_iter()
+            .filter_map(|(_, record)| {
+                let page = &record.view;
+                let acl = self.cold.page_acl_value(&page.id)?;
+                (page.bot == bot && self.page_readable(page.id, account)).then(|| PageSummaryView {
+                    id: page.id,
+                    chat: acl.source_chat,
+                    title: page.title.clone(),
+                    current_version: page.current_version,
+                    owner: acl.owner,
+                    bot: page.bot,
+                    access: acl.access.clone(),
+                    shared: acl.owner != account,
+                    updated: page.updated,
+                })
+            })
+            .collect();
+        pages.sort_by(|left, right| {
+            right
+                .updated
+                .cmp(&left.updated)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        pages
+    }
+
+    /// Returns one Task.
+    #[must_use]
+    pub fn task(&self, task: Id) -> Option<&TaskView> {
+        self.cold.task_value(&task)
+    }
+
+    /// Returns the Task whose work log is one Thread of one Conversation.
+    #[must_use]
+    pub fn task_for_thread(&self, chat: Id, thread: Id) -> Option<&TaskView> {
+        self.cold
+            .task_values()
+            .into_iter()
+            .find(|task| task.group == chat && task.thread == thread)
+    }
+
+    /// Iterates the loaded Tasks in Task identifier order.
+    pub fn tasks(&self) -> impl Iterator<Item = &TaskView> {
+        self.cold.task_values().into_iter()
     }
 
     /// Returns a Chat's Files after a cursor.

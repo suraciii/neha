@@ -2431,7 +2431,7 @@ fn board_state() -> (ReplayState, Id, Id, Id, Id, Id) {
     run_view.origin = neha::record::RunOrigin::BoardTask;
     run_view.reply = None;
     let task = Id::new();
-    state.tasks.insert(
+    state.cold_mut().insert_task(
         task,
         TaskView {
             task,
@@ -2501,7 +2501,7 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
     run_view.origin = neha::record::RunOrigin::BoardTask;
     run_view.reply = None;
     let task = Id::new();
-    state.tasks.insert(
+    state.cold_mut().insert_task(
         task,
         TaskView {
             task,
@@ -2563,7 +2563,7 @@ fn task_event(bot: Id, acting: Id, task: Id, state: &str) -> Event {
 #[tokio::test]
 async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() {
     let (mut state, owner, bot, board, _run, _root) = board_state();
-    let task = *state.tasks.keys().next().expect("the Task");
+    let task = state.tasks().next().expect("the Task").task;
     let (_directory, push) = push().await;
     let completed = task_event(bot, owner, task, "completed");
     let notices = push.notices(&completed, &state);
@@ -2589,7 +2589,7 @@ async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() 
 #[tokio::test]
 async fn a_board_task_reports_one_completion_across_its_claim_and_delivery_runs() {
     let (mut state, owner, bot, _board, claim, _root) = board_state();
-    let task = *state.tasks.keys().next().expect("the Task");
+    let task = state.tasks().next().expect("the Task").task;
     let delivery = Id::new();
     let mut delivery_view = state.runs[&claim].clone();
     delivery_view.id = delivery;
@@ -2626,8 +2626,8 @@ async fn a_board_task_reports_one_completion_across_its_claim_and_delivery_runs(
 #[tokio::test]
 async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
     let (mut state, owner, bot, _board, run, _root) = board_state();
-    let task = *state.tasks.keys().next().expect("the Task");
-    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    let task = state.tasks().next().expect("the Task").task;
+    state.cold_mut().task_mut(&task).loaded().unwrap().state = neha::record::TaskState::Ready;
     let (_directory, push) = push().await;
     let finished = event(
         EventKind::RunFinished,
@@ -2655,10 +2655,10 @@ async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
 #[tokio::test]
 async fn a_released_board_task_sends_no_result_notice() {
     let (mut state, owner, bot, _board, run, _root) = board_state();
-    let task = *state.tasks.keys().next().expect("the Task");
+    let task = state.tasks().next().expect("the Task").task;
     // `task_release` returns the Task to ready while its Run keeps working and
     // later finishes normally.
-    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    state.cold_mut().task_mut(&task).loaded().unwrap().state = neha::record::TaskState::Ready;
     let (_directory, push) = push().await;
     let finished = event(
         EventKind::RunFinished,
@@ -2675,8 +2675,8 @@ async fn a_released_board_task_sends_no_result_notice() {
 #[tokio::test]
 async fn a_failed_board_task_notifies_with_the_failed_kind() {
     let (mut state, owner, bot, _board, run, _root) = board_state();
-    let task = *state.tasks.keys().next().expect("the Task");
-    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    let task = state.tasks().next().expect("the Task").task;
+    state.cold_mut().task_mut(&task).loaded().unwrap().state = neha::record::TaskState::Failed;
     let (_directory, push) = push().await;
     // The Run can finish successfully after failing its Task.
     let finished = event(
@@ -2694,8 +2694,8 @@ async fn a_failed_board_task_notifies_with_the_failed_kind() {
 #[tokio::test]
 async fn a_delivery_budget_failure_notifies_the_task_owner() {
     let (mut state, owner, bot, _board, _run, _root) = board_state();
-    let task = *state.tasks.keys().next().expect("the Task");
-    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    let task = state.tasks().next().expect("the Task").task;
+    state.cold_mut().task_mut(&task).loaded().unwrap().state = neha::record::TaskState::Failed;
     let (_directory, push) = push().await;
     // The budget failure records no RunFinished at all.
     let failed = task_event(bot, owner, task, "failed");
@@ -2709,7 +2709,7 @@ async fn a_delivery_budget_failure_notifies_the_task_owner() {
 async fn a_legacy_group_task_release_sends_no_result_notice() {
     let (mut state, owner, bot, _group, run, _root, task) = group_task_state();
     // `task_release` returns the Task to ready while its Run keeps working.
-    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    state.cold_mut().task_mut(&task).loaded().unwrap().state = neha::record::TaskState::Ready;
     let (_directory, push) = push().await;
     let finished = event(
         EventKind::RunFinished,
@@ -2726,7 +2726,7 @@ async fn a_legacy_group_task_release_sends_no_result_notice() {
 #[tokio::test]
 async fn a_legacy_group_task_failure_is_the_only_notice_and_says_failed() {
     let (mut state, owner, bot, _group, run, _root, task) = group_task_state();
-    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    state.cold_mut().task_mut(&task).loaded().unwrap().state = neha::record::TaskState::Failed;
     let (_directory, push) = push().await;
     // The Bot fails its Task and then finishes its turn successfully.
     let finished = event(

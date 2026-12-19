@@ -94,7 +94,14 @@ where
     // The ACL index names the departing User's Pages without reading Page
     // bodies: private ones disappear and shared ones become the Space Owner's
     // read-only archive.
-    super::pages::sync_removed_user_page_acls(state, event, data.user, data.owner, &solo_boards)?;
+    super::pages::sync_removed_user_page_acls(
+        state,
+        cold,
+        event,
+        data.user,
+        data.owner,
+        &solo_boards,
+    )?;
 
     // A Group Owner is succeeded by the earliest remaining User manager, or
     // the earliest remaining User. Bots cannot own Groups. With no User left,
@@ -173,7 +180,7 @@ where
             state.remove_board(&board);
             cold.remove_group_threads(board);
             state.remove_chat_runs(&board);
-            state.retain_tasks(|_, task| task.group != board);
+            cold.retain_tasks(|_, task| task.group != board);
             cold.retain_vault_requests(|_, request| request.chat != board);
             state.retain_notification_mutes(|(_, scope), _| {
                 *scope != (neha::record::NotificationScope::Board { board })

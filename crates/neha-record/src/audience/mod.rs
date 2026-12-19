@@ -38,7 +38,9 @@ use neha::vault::VaultTemplate;
 use serde_json::Value;
 
 use crate::commit::CommitRoutingMeta;
-use crate::state::{ApprovalView, HasGrants, MessageView, ReplayState, State, VaultRequestView};
+use crate::state::{
+    ApprovalView, HasGrants, MessageView, PageAcl, ReplayState, State, TaskView, VaultRequestView,
+};
 use crate::store::{Routing, RoutingIds};
 
 /// Where Hot State no longer has the facts an event names.
@@ -86,6 +88,14 @@ pub trait AudienceState {
     fn cold_message(&self, _message: Id, _chat: Id) -> Option<&MessageView> {
         None
     }
+    /// Returns a cold Task, when the oracle has one loaded.
+    fn cold_task(&self, _task: Id) -> Option<&TaskView> {
+        None
+    }
+    /// Returns a cold Page ACL, when the oracle has one loaded.
+    fn cold_page_acl(&self, _page: Id) -> Option<&PageAcl> {
+        None
+    }
 }
 
 impl AudienceState for State {
@@ -110,14 +120,20 @@ impl AudienceState for ReplayState {
     fn cold_message(&self, message: Id, chat: Id) -> Option<&MessageView> {
         self.message(message, chat)
     }
+
+    fn cold_task(&self, task: Id) -> Option<&TaskView> {
+        self.cold().task_value(&task)
+    }
+
+    fn cold_page_acl(&self, page: Id) -> Option<&PageAcl> {
+        self.cold().page_acl_value(&page)
+    }
 }
 
 /// The Hot resources one page observed while reading its routing rows.
 #[derive(Default)]
 pub struct HotPresence {
     runs: HashSet<Id>,
-    tasks: HashSet<Id>,
-    pages: HashSet<Id>,
 }
 
 impl HotPresence {
@@ -128,18 +144,6 @@ impl HotPresence {
                 .runs
                 .iter()
                 .filter(|run| state.runs.contains_key(run))
-                .copied()
-                .collect(),
-            tasks: ids
-                .tasks
-                .iter()
-                .filter(|task| state.tasks.contains_key(task))
-                .copied()
-                .collect(),
-            pages: ids
-                .pages
-                .iter()
-                .filter(|page| state.page_acls.contains_key(page))
                 .copied()
                 .collect(),
         }
@@ -165,12 +169,6 @@ impl RoutingAuthority {
         self.routing
             .runs
             .retain(|run, _| !before.runs.contains(run) || self.hot.runs.contains(run));
-        self.routing
-            .tasks
-            .retain(|task, _| !before.tasks.contains(task) || self.hot.tasks.contains(task));
-        self.routing
-            .pages
-            .retain(|page, _| !before.pages.contains(page) || self.hot.pages.contains(page));
     }
 }
 
@@ -746,8 +744,9 @@ impl AudienceContext<'_> {
 
     /// Resolves the Group that holds one Task.
     fn task(&self, task: Id) -> Option<Id> {
-        let state = self.state();
-        if let Some(view) = state.tasks.get(&task) {
+        if let Self::FullState(state) = self
+            && let Some(view) = state.cold_task(task)
+        {
             return Some(view.group);
         }
         match self {
@@ -757,9 +756,7 @@ impl AudienceContext<'_> {
             Self::CatchUp {
                 authority: Some(authority),
                 ..
-            } if !authority.hot.tasks.contains(&task) => {
-                authority.routing.tasks.get(&task).map(|route| route.group)
-            }
+            } => authority.routing.tasks.get(&task).map(|route| route.group),
             Self::CatchUp { .. } | Self::FullState(_) => None,
         }
     }
@@ -767,8 +764,9 @@ impl AudienceContext<'_> {
     /// Resolves one Page's ACL facts from Hot state, pre-eviction commit
     /// routing, or catch-up SQL routing.
     fn page(&self, page: Id) -> Option<PageFacts<'_>> {
-        let state = self.state();
-        if let Some(acl) = state.page_acls.get(&page) {
+        if let Self::FullState(state) = self
+            && let Some(acl) = state.cold_page_acl(page)
+        {
             return Some(PageFacts {
                 owner: acl.owner,
                 access: &acl.access,
@@ -786,13 +784,11 @@ impl AudienceContext<'_> {
             Self::CatchUp {
                 authority: Some(authority),
                 ..
-            } if !authority.hot.pages.contains(&page) => {
-                authority.routing.pages.get(&page).map(|route| PageFacts {
-                    owner: route.owner,
-                    access: &route.access,
-                    source_chat: route.chat,
-                })
-            }
+            } => authority.routing.pages.get(&page).map(|route| PageFacts {
+                owner: route.owner,
+                access: &route.access,
+                source_chat: route.chat,
+            }),
             Self::CatchUp { .. } | Self::FullState(_) => None,
         }
     }

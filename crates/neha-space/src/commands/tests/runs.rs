@@ -5959,8 +5959,6 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         )
         .unwrap();
         assert_eq!(sql_place, hot_place);
-
-        assert!(state.tasks.is_empty());
     };
 
     let mut replayed = crate::state::ReplayState::default();
@@ -5975,8 +5973,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         replayed.apply(&event).unwrap();
     }
     let hot_task = replayed
-        .tasks
-        .values()
+        .tasks()
         .find(|task| task.active_run == Some(binding))
         .map(|task| task.task);
     let hot_last_user = replayed
@@ -9111,7 +9108,6 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
         assert!(events[task_idx].data["run"].is_null());
 
         {
-            assert!(space.plane.state.read().unwrap().tasks.is_empty());
             let task = space
                 .plane
                 .store

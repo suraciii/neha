@@ -359,7 +359,7 @@ where
     cold.remove_files_in_chats(&chats, event.seq);
     // The ACL index names the Pages this Bot leaves no read-only archive for,
     // so deleting them never scans Page bodies a later batch may not load.
-    super::pages::sync_bot_deleted_page_acls(state, data.bot);
+    super::pages::sync_bot_deleted_page_acls(cold, data.bot);
     if typed_runs {
         // The projection named every Run this deletion removes; the Base State
         // may not carry those views, so each key is tombstoned by id. Also

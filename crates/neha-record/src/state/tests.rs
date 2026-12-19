@@ -2703,7 +2703,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&passive_task].state, TaskState::Claimed);
+    assert_eq!(state.task(passive_task).unwrap().state, TaskState::Claimed);
     state
         .apply(&acted_event(
             EventKind::RunResumed,
@@ -2718,7 +2718,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&passive_task].state, TaskState::Claimed);
+    assert_eq!(state.task(passive_task).unwrap().state, TaskState::Claimed);
     state
         .apply(&acted_event(
             EventKind::TaskStateChanged,
@@ -2745,7 +2745,10 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&passive_task].state, TaskState::Completed);
+    assert_eq!(
+        state.task(passive_task).unwrap().state,
+        TaskState::Completed
+    );
 
     // 2. Historical Control request replay without explicit TaskStateChanged:
     // RunWaiting(Takeover) blocks, TakeControl keeps blocked, and RunResumed
@@ -2767,7 +2770,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&takeover_task].state, TaskState::Blocked);
+    assert_eq!(state.task(takeover_task).unwrap().state, TaskState::Blocked);
     state
         .apply(&acted_event(
             EventKind::RunWaiting,
@@ -2784,7 +2787,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&takeover_task].state, TaskState::Blocked);
+    assert_eq!(state.task(takeover_task).unwrap().state, TaskState::Blocked);
     state
         .apply(&acted_event(
             EventKind::RunWaiting,
@@ -2800,7 +2803,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&takeover_task].state, TaskState::Blocked);
+    assert_eq!(state.task(takeover_task).unwrap().state, TaskState::Blocked);
     state
         .apply(&acted_event(
             EventKind::RunResumed,
@@ -2815,7 +2818,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&takeover_task].state, TaskState::Claimed);
+    assert_eq!(state.task(takeover_task).unwrap().state, TaskState::Claimed);
     state
         .apply(&acted_event(
             EventKind::TaskStateChanged,
@@ -2842,7 +2845,10 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&takeover_task].state, TaskState::Completed);
+    assert_eq!(
+        state.task(takeover_task).unwrap().state,
+        TaskState::Completed
+    );
 
     // 3. Historical Credential request replay without explicit TaskStateChanged:
     // VaultRequested blocks and VaultSaved restores Claimed so completion commits.
@@ -2873,7 +2879,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&vault_task].state, TaskState::Blocked);
+    assert_eq!(state.task(vault_task).unwrap().state, TaskState::Blocked);
     state
         .apply(&acted_event(
             EventKind::VaultSaved,
@@ -2895,7 +2901,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
         ))
         .unwrap();
     seq += 1;
-    assert_eq!(state.tasks[&vault_task].state, TaskState::Claimed);
+    assert_eq!(state.task(vault_task).unwrap().state, TaskState::Claimed);
     state
         .apply(&acted_event(
             EventKind::TaskStateChanged,
@@ -2911,7 +2917,7 @@ fn board_task_waiting_replay_matches_blocking_and_passive_control_rules() {
             seq,
         ))
         .unwrap();
-    assert_eq!(state.tasks[&vault_task].state, TaskState::Completed);
+    assert_eq!(state.task(vault_task).unwrap().state, TaskState::Completed);
 }
 
 #[test]

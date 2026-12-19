@@ -226,11 +226,6 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(listed.result["files"][0]["name"], "q3.png");
 
     // Departure preview and Page reads use SQL pages, not Hot Page bodies or ACLs.
-    {
-        let state = space.plane.state.read().unwrap();
-        assert!(state.pages.is_empty());
-        assert!(state.page_acls.is_empty());
-    }
     let impact = space.plane.departure_impact(owner).await.unwrap();
     assert_eq!(impact.private_pages_deleted, 1);
     assert_eq!(impact.shared_pages_to_archive, 0);
@@ -288,106 +283,85 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     let computer = Id::new();
     let chat = Id::new();
     let page = Id::new();
-    {
-        let mut state = space.plane.state.write().unwrap();
-        for (seq, user, admin) in [(1, bot_owner, true), (2, page_owner, false)] {
-            state
-                .apply(&event(
+    space
+        .record(
+            Id::new(),
+            "read-only-page-setup",
+            vec![
+                EventDraft::new(
                     EventKind::UserJoined,
-                    Author::User(user),
-                    None,
-                    json!({"display_name": user.to_string(), "is_admin": admin}),
-                    seq,
-                ))
-                .unwrap();
-        }
-        state
-            .apply(&event(
-                EventKind::ComputerCreated,
-                Author::User(bot_owner),
-                None,
-                json!({
-                    "computer": computer,
-                    "owner": bot_owner,
-                    "kind": "hosted",
-                    "workspace": "/tmp/workspace",
-                }),
-                3,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::BotCreated,
-                Author::User(bot_owner),
-                None,
-                json!({
-                    "bot": bot,
-                    "owner": bot_owner,
-                    "name": "Shared",
-                    "computer": computer,
-                    "chat": Id::new(),
-                }),
-                4,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::BotAccessChanged,
-                Author::User(bot_owner),
-                None,
-                json!({"bot": bot, "access": {"kind": "everyone"}}),
-                5,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::ChatCreated,
-                Author::User(page_owner),
-                None,
-                json!({"chat": chat, "owner": page_owner, "bot": bot}),
-                6,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::PageCreated,
-                Author::Bot(bot),
-                Some(page_owner),
-                json!({
-                    "page": page,
-                    "owner": page_owner,
-                    "bot": bot,
-                    "source_chat": chat,
-                    "title": "Shared Bot Page",
-                }),
-                7,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::PageSaved,
-                Author::Bot(bot),
-                Some(page_owner),
-                json!({
-                    "page": page,
-                    "version": 1,
-                    "media_type": neha::record::PAGE_MEDIA_TYPE,
-                    "size": 3,
-                    "sha256": "a".repeat(64),
-                }),
-                8,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::PageArchived,
-                Author::User(bot_owner),
-                None,
-                json!({"page": page, "bot": bot, "archived_by": bot_owner}),
-                9,
-            ))
-            .unwrap();
-    }
+                    Author::User(bot_owner),
+                    json!({"display_name": bot_owner.to_string(), "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(page_owner),
+                    json!({"display_name": page_owner.to_string(), "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(bot_owner),
+                    json!({
+                        "computer": computer,
+                        "owner": bot_owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(bot_owner),
+                    json!({
+                        "bot": bot,
+                        "owner": bot_owner,
+                        "name": "Shared",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(bot_owner),
+                    json!({"bot": bot, "access": {"kind": "everyone"}}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(page_owner),
+                    json!({"chat": chat, "owner": page_owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "owner": page_owner,
+                        "bot": bot,
+                        "source_chat": chat,
+                        "title": "Shared Bot Page",
+                    }),
+                )
+                .acting(page_owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "version": 1,
+                        "media_type": neha::record::PAGE_MEDIA_TYPE,
+                        "size": 3,
+                        "sha256": "a".repeat(64),
+                    }),
+                )
+                .acting(page_owner),
+                EventDraft::new(
+                    EventKind::PageArchived,
+                    Author::User(bot_owner),
+                    json!({"page": page, "bot": bot, "archived_by": bot_owner}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
     let run = space.queue_run_for_test(bot, chat, page_owner);
     let token = crate::state::BotToken {
         subagent: None,
@@ -417,26 +391,35 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
         Err(error) => error,
     };
     assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
+    let mut replay = crate::state::ReplayState::default();
+    for committed in space
+        .plane
+        .store
+        .events_from(neha::seq::Seq::ZERO, 1_000)
+        .await
+        .unwrap()
+        .events
+    {
+        replay.apply(&committed).unwrap();
+    }
+    let error = replay
+        .apply(&event(
+            EventKind::PageSaved,
+            Author::Bot(bot),
+            Some(page_owner),
+            json!({
+                "page": page,
+                "version": 2,
+                "media_type": neha::record::PAGE_MEDIA_TYPE,
+                "size": 3,
+                "sha256": "b".repeat(64),
+            }),
+            10,
+        ))
+        .expect_err("a read-only Page refuses a replay save");
     assert!(
-        space
-            .plane
-            .state
-            .write()
-            .unwrap()
-            .apply(&event(
-                EventKind::PageSaved,
-                Author::Bot(bot),
-                Some(page_owner),
-                json!({
-                    "page": page,
-                    "version": 2,
-                    "media_type": neha::record::PAGE_MEDIA_TYPE,
-                    "size": 3,
-                    "sha256": "b".repeat(64),
-                }),
-                10,
-            ))
-            .is_err()
+        error.contains("read-only Page cannot be saved"),
+        "unexpected error: {error}"
     );
 }
 

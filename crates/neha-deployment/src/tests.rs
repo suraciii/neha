@@ -2541,7 +2541,6 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             assert!(!state.computers.contains_key(&hosted_id));
             assert!(!state.computers.contains_key(&space_computer));
             assert!(!state.standing_work.contains_key(&standing));
-            assert!(state.page_acls.is_empty());
             assert_eq!(shared_acl.owner, owner_local.id);
             assert!(shared_acl.read_only);
             assert_eq!(shared_acl.access, neha::record::PageAccess::Space);
@@ -2762,7 +2761,6 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .is_none()
         );
         let state = runtime.server.state.read().unwrap();
-        assert!(state.page_acls.is_empty());
         assert!(!state.computers.contains_key(&space_computer));
         assert_eq!(
             state.groups[&transferred_group].owner,
@@ -2805,8 +2803,6 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .unwrap()
                 .is_none()
         );
-        let state = runtime.server.state.read().unwrap();
-        assert!(!state.page_acls.contains_key(&shared_bot_private_page));
     }
     let reinvitation = fixture
         .create_space_invitation(&root_cookie, space_id)

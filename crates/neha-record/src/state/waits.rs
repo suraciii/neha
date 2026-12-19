@@ -1243,13 +1243,12 @@ impl WaitExpiryPolicy {
     /// Classifies `run`'s request-expiry policy from the projection.
     ///
     /// `chain` is the claim of the Task in `run`'s Thread, resolved from the
-    /// record by a caller that can read it; a caller with Hot state alone
-    /// leaves it absent.
+    /// record by a caller that can read it. A caller holding only Hot state and
+    /// a SQL-resolved Task passes both through [`Self::for_run_with_task`];
+    /// without a Task this treats the Thread as ordinary.
     #[must_use]
     pub fn for_run(state: &State, run: &RunView, chain: Option<&TaskChain>) -> Self {
-        let task = chain
-            .map(|chain| &chain.task)
-            .or_else(|| state.task_for_thread(run.chat, state.run_thread(run)));
+        let task = chain.map(|chain| &chain.task);
         Self::for_run_with_task(state, run, task, chain)
     }
 
@@ -1887,24 +1886,22 @@ mod tests {
         binding.acting = user;
         let binding_id = binding.id;
         state.runs.insert(binding_id, binding);
-        state.tasks.insert(
+        let mut task = crate::state::TaskView {
             task,
-            crate::state::TaskView {
-                task,
-                group: chat,
-                root_message: user_msg,
-                thread: user_msg,
-                owner: user,
-                assignee: Some(bot),
-                tags: Vec::new(),
-                needs: Vec::new(),
-                state: neha::record::TaskState::Claimed,
-                active_run: Some(binding_id),
-                claimed_by: Some(bot),
-                created: Timestamp::UNIX_EPOCH,
-                changed_seq: Seq::ZERO,
-            },
-        );
+            group: chat,
+            root_message: user_msg,
+            thread: user_msg,
+            owner: user,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: neha::record::TaskState::Claimed,
+            active_run: Some(binding_id),
+            claimed_by: Some(bot),
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::ZERO,
+        };
+        state.cold_mut().insert_task(task.task, task.clone());
         let mut claim_run = |origin: RunOrigin, subagent: bool| {
             let mut run = make(origin, user_msg);
             run.bot = bot;
@@ -1918,17 +1915,19 @@ mod tests {
         let subagent_run = claim_run(RunOrigin::Subagent, true);
         let delivery_run = claim_run(RunOrigin::SubagentDelivery, false);
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &subagent_run, None),
+            WaitExpiryPolicy::for_run_with_task(&state, &subagent_run, Some(&task), None),
             WaitExpiryPolicy::NoExpiry
         );
         // A delivery Run carries the claim only while the Task binds it: the
         // reactor binds it in the same commit that queues it.
-        state.tasks.get_mut(&task).unwrap().active_run = Some(delivery_run.id);
+        task.active_run = Some(delivery_run.id);
+        state.cold_mut().insert_task(task.task, task.clone());
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &delivery_run, None),
+            WaitExpiryPolicy::for_run_with_task(&state, &delivery_run, Some(&task), None),
             WaitExpiryPolicy::NoExpiry
         );
-        state.tasks.get_mut(&task).unwrap().active_run = Some(binding_id);
+        task.active_run = Some(binding_id);
+        state.cold_mut().insert_task(task.task, task.clone());
         // An ordinary Run of the same Thread expires like any unattended one.
         let ordinary = make(RunOrigin::User, bot_msg);
         assert_eq!(
@@ -1936,13 +1935,14 @@ mod tests {
             WaitExpiryPolicy::Unattended
         );
         // Once the Task is done, the same Thread is an ordinary unattended one.
-        state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Completed;
+        task.state = neha::record::TaskState::Completed;
+        state.cold_mut().insert_task(task.task, task.clone());
         for origin in [RunOrigin::Subagent, RunOrigin::SubagentDelivery] {
             let mut run = make(origin, user_msg);
             run.subagent_parent = Some(binding_id);
             run.subagent = (origin == RunOrigin::Subagent).then(Id::new);
             assert_eq!(
-                WaitExpiryPolicy::for_run(&state, &run, None),
+                WaitExpiryPolicy::for_run_with_task(&state, &run, Some(&task), None),
                 WaitExpiryPolicy::Unattended
             );
         }

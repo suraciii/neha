@@ -2208,7 +2208,6 @@ async fn read_preload_rows(
             }
         }
     }
-    let mut page_acls: HashMap<Id, PageAcl> = HashMap::new();
     let owner_list: Vec<Id> = request.page_owner_scopes.iter().copied().collect();
     for chunk in owner_list.chunks(PRELOAD_CHUNK) {
         let ids = id_strings(chunk);
@@ -2222,22 +2221,49 @@ async fn read_preload_rows(
         for row in exec.fetch_all(q).await? {
             let view = PageRow::from_db_row(&row)?.into_view()?;
             request.read_set.insert_page(view.id);
-            page_acls.insert(
-                view.id,
-                PageAcl {
-                    owner: view.owner,
-                    access: view.access.clone(),
-                    source_chat: view.chat,
-                    bot: view.bot,
-                    read_only: view.read_only,
-                },
-            );
             pages.entry(view.id).or_insert(PageRecord {
                 view,
                 versions: HashMap::new(),
             });
         }
     }
+    // The Pages a deleted Bot hosts are read as one snapshot so its cascade
+    // removes the writable ones and keeps its read-only archives.
+    let bot_list: Vec<Id> = request.sql_pages_by_bot.iter().copied().collect();
+    for chunk in bot_list.chunks(PRELOAD_CHUNK) {
+        let ids = id_strings(chunk);
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(PAGE_COLUMNS)
+            .push(" FROM pages WHERE ")
+            .where_space()
+            .push("bot_id ")
+            .in_strings(&ids);
+        for row in exec.fetch_all(q).await? {
+            let view = PageRow::from_db_row(&row)?.into_view()?;
+            pages.entry(view.id).or_insert(PageRecord {
+                view,
+                versions: HashMap::new(),
+            });
+        }
+    }
+    // Every loaded Page carries its derived ACL; Page bodies and versions
+    // cannot change separately from the ACL facts.
+    let page_acls: HashMap<Id, PageAcl> = pages
+        .iter()
+        .map(|(id, record)| {
+            (
+                *id,
+                PageAcl {
+                    owner: record.view.owner,
+                    access: record.view.access.clone(),
+                    source_chat: record.view.chat,
+                    bot: record.view.bot,
+                    read_only: record.view.read_only,
+                },
+            )
+        })
+        .collect();
 
     // Load requested Approvals.
     let mut approvals: HashMap<Id, ApprovalView> = HashMap::new();
@@ -2531,13 +2557,13 @@ async fn read_preload_rows(
         messages,
         files: FileLog::preloaded(files.into_values(), std::iter::empty::<(Id, Seq)>()),
         group_threads,
+        pages,
+        page_acls,
+        tasks,
         ..ColdSnapshot::default()
     };
     Ok(
         PreloadBatch::from_projection(watermark, request, run_ids, active_run_ids)
-            .with_pages(pages)
-            .with_page_acls(page_acls)
-            .with_tasks(tasks)
             .with_cold(cold)
             .with_runs(runs)
             .with_questions(questions),

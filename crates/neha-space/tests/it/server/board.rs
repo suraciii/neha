@@ -2565,7 +2565,6 @@ async fn a_restart_keeps_a_board_task_claimed_until_its_subagent_delivers() {
     assert_eq!(held["active_run"], json!(run));
     {
         // Hot state keeps tasks evicted; SQL projection holds the bound Task.
-        assert!(running.test_fields().state.read().unwrap().tasks.is_empty());
         let stored = running
             .test_fields()
             .store
@@ -2868,7 +2867,6 @@ async fn a_restart_keeps_a_blocked_task_blocked_until_its_child_approval_is_answ
     {
         // The restart settles nothing: SQL tasks still binds the Task to
         // its ended parent, and the child's card still waits.
-        assert!(running.test_fields().state.read().unwrap().tasks.is_empty());
         let stored = running
             .test_fields()
             .store

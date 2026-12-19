@@ -921,11 +921,12 @@ where
 }
 
 /// Counts one Account's departure effects from a replayed projection.
-pub(crate) fn departure_impact_for_state(state: &State, account: Id) -> DepartureImpact {
+pub(crate) fn departure_impact_for_state(state: &ReplayState, account: Id) -> DepartureImpact {
+    let cold = state.cold();
     departure_impact_for_state_rows(
         state,
         account,
-        state.page_acls.values().map(|acl| DeparturePageRow {
+        cold.page_acls_iter().map(|(_, acl)| DeparturePageRow {
             owner: acl.owner,
             access: &acl.access,
             source_chat: acl.source_chat,

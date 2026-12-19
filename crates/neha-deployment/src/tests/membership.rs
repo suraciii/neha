@@ -1760,19 +1760,13 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         .expect("the open Space");
     let server = Arc::clone(&runtime.server);
     let subject = fixture._running.hosting.cp.subject(space_key, member.id);
-    let (member_local, owner_local, page) = {
+    let (member_local, page) = {
         let member_local = server
             .identity
             .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
             .await
             .expect("the Member identity")
             .expect("the local Member");
-        let owner_local = server
-            .identity
-            .owner_account()
-            .await
-            .expect("the Owner identity")
-            .expect("the local Owner");
         let computer = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
@@ -1826,7 +1820,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         )
         .await
         .expect("the shared Page");
-        (member_local, owner_local, page)
+        (member_local, page)
     };
     let (reached, release) = neha_space::server::test_support::pause_page_transfer(member_local.id);
     let leaving_server = Arc::clone(&server);
@@ -1850,9 +1844,16 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         .await
         .expect("the leave task")
         .expect("the leave finishes");
-    let state = server.state.read().unwrap();
-    assert!(!state.pages.contains_key(&page));
-    assert!(state.reads_page(page, owner_local.id).is_none());
+    assert!(
+        server
+            .store
+            .reader()
+            .page_by_id(page)
+            .await
+            .unwrap()
+            .is_none(),
+        "the Page leaves the projection with its owner"
+    );
 }
 
 #[tokio::test]

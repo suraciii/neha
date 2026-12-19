@@ -459,7 +459,7 @@ pub(super) fn spawn_forwarder(
 
 /// Re-reads the live SQL Page ACL for queued Page content events so a
 /// `PageAccessChanged` or `PageDeleted` committed between live enqueue and
-/// dequeue takes effect immediately even with Hot `state.page_acls` evicted.
+/// dequeue takes effect immediately because Hot State keeps no Page ACLs.
 async fn refresh_live_page_routing(
     server: &SpaceServer,
     event: &neha::record::Event,
@@ -1150,8 +1150,8 @@ mod tests {
     use crate::server::fanout::{ConnectionId, FanoutRouter, LiveEvent, publish_with_routing};
     use crate::state::{
         ApprovalView, BoardView, BotView, ChatView, ColdAccess as _, ColdSnapshot, FatalHandlers,
-        GroupView, PageRecord, QuestionView, ReplayState, RunView, SharedState, State, TaskView,
-        UserView,
+        GroupView, Lookup, PageAcl, PageRecord, QuestionView, ReplayState, RunView, SharedState,
+        State, TaskView, UserView,
     };
     use crate::store::{
         ApprovalRouting, EventPage, PageRouting, Routing, RoutingIds, RunRouting, StoreError,
@@ -1367,6 +1367,7 @@ mod tests {
 
     /// The independent full-State visibility oracle for a complete State.
     fn full_visibility(state: &ReplayState, account: Id) -> Visibility {
+        let cold = state.cold_snapshot();
         let administers = state
             .users
             .get(&account)
@@ -1498,18 +1499,18 @@ mod tests {
                     Some((run.id, (computer.kind == "local").then_some(computer.owner)))
                 })
                 .collect(),
-            readable_pages: state
+            readable_pages: cold
                 .page_acls
                 .keys()
                 .filter(|page| state.page_readable(**page, account))
                 .copied()
                 .collect(),
-            page_sources: state
+            page_sources: cold
                 .page_acls
                 .iter()
                 .map(|(page, acl)| (*page, acl.source_chat))
                 .collect(),
-            task_groups: state
+            task_groups: cold
                 .tasks
                 .values()
                 .map(|task| (task.task, task.group))
@@ -1701,8 +1702,19 @@ mod tests {
             "versions": {},
         }))
         .unwrap();
-        state.pages.insert(page, page_record);
-        state.rebuild_page_acls();
+        cold.pages.insert(page, page_record);
+        cold.page_acls.insert(
+            page,
+            PageAcl {
+                owner,
+                access: neha::record::PageAccess::People {
+                    users: vec![member],
+                },
+                source_chat: chat,
+                bot,
+                read_only: false,
+            },
+        );
         let task_view: TaskView = serde_json::from_value(json!({
             "task": task,
             "group": group,
@@ -1719,7 +1731,7 @@ mod tests {
             "changed_seq": Seq::from_i64(6).unwrap(),
         }))
         .unwrap();
-        state.tasks.insert(task, task_view);
+        cold.tasks.insert(task, task_view);
         let board_view: BoardView = serde_json::from_value(json!({
             "board": board,
             "owner": admin,
@@ -1749,6 +1761,24 @@ mod tests {
         }
     }
 
+    fn set_page_access(state: &mut ReplayState, page: Id, access: PageAccess) {
+        let cold = state.cold_mut();
+        let acl = {
+            let Lookup::Loaded(record) = cold.page_mut(&page) else {
+                panic!("the fixture Page");
+            };
+            record.view.access = access.clone();
+            PageAcl {
+                owner: record.view.owner,
+                access,
+                source_chat: record.view.chat,
+                bot: record.view.bot,
+                read_only: record.view.read_only,
+            }
+        };
+        cold.insert_page_acl(page, acl);
+    }
+
     fn fixture_routing(fixture: &Fixture) -> Routing {
         let state = fixture.state.hot();
         let cold = fixture.state.cold_snapshot();
@@ -1775,12 +1805,12 @@ mod tests {
                 },
             );
         }
-        for (task, view) in &state.tasks {
+        for (task, view) in &cold.tasks {
             routing
                 .tasks
                 .insert(*task, TaskRouting { group: view.group });
         }
-        for (page, record) in &state.pages {
+        for (page, record) in &cold.pages {
             routing.pages.insert(
                 *page,
                 PageRouting {
@@ -1829,6 +1859,23 @@ mod tests {
                 QuestionRoutingMeta {
                     chat: view.chat,
                     acting: view.acting,
+                },
+            );
+        }
+        for (task, view) in &cold.tasks {
+            meta.tasks.insert(
+                *task,
+                neha_record::commit::TaskRoutingMeta { group: view.group },
+            );
+        }
+        for (page, acl) in &cold.page_acls {
+            meta.pages.insert(
+                *page,
+                neha_record::commit::PageRoutingMeta {
+                    owner: acl.owner,
+                    access: acl.access.clone(),
+                    source_chat: acl.source_chat,
+                    read_only: acl.read_only,
                 },
             );
         }
@@ -2289,9 +2336,6 @@ mod tests {
         let mut fixture = fixture();
         fixture.state.runs.clear();
         fixture.state.cold_mut().remove_approval(&fixture.approval);
-        fixture.state.tasks.clear();
-        fixture.state.pages.clear();
-        fixture.state.page_acls.clear();
         let events = [
             (
                 EventKind::RunFinished,
@@ -2354,16 +2398,13 @@ mod tests {
     #[tokio::test]
     async fn catch_up_never_revives_a_page_from_a_stale_sql_route() {
         let mut fixture = fixture();
-        fixture
-            .state
-            .pages
-            .get_mut(&fixture.page)
-            .unwrap()
-            .view
-            .access = neha::record::PageAccess::People {
-            users: vec![fixture.admin],
-        };
-        fixture.state.rebuild_page_acls();
+        set_page_access(
+            &mut fixture.state,
+            fixture.page,
+            neha::record::PageAccess::People {
+                users: vec![fixture.admin],
+            },
+        );
         let run = fixture.group_run;
         let approval = fixture.approval;
         let task = fixture.task;
@@ -2421,9 +2462,6 @@ mod tests {
         let mut hot = fixture.state.clone();
         hot.runs.clear();
         hot.cold_mut().remove_approval(&fixture.approval);
-        hot.tasks.clear();
-        hot.pages.clear();
-        hot.page_acls.clear();
         let state = SharedState::from_state(hot.hot().clone());
         let mut routing = fixture_routing(&fixture);
         // SQL `pages` is the authoritative live Page table: a deleted
@@ -2490,14 +2528,13 @@ mod tests {
         // approval directory left to fence. A route deleted before this read is
         // already absent, so the stale ApprovalExpired event has no audience.
         routing.approvals.remove(&approval);
+        routing.tasks.remove(&task);
+        routing.pages.remove(&page);
         let state = SharedState::from_state(fixture.state.hot().clone());
         let hook_state = state.clone();
         let after_routing = Box::new(move || {
             let mut state = hook_state.write().unwrap();
             state.runs.remove(&run);
-            state.tasks.remove(&task);
-            state.pages.remove(&page);
-            state.page_acls.remove(&page);
         });
         let (reader, backend) = routed_reader_after(events, routing, false, Some(after_routing));
         let (cursor, actual) =
@@ -2524,10 +2561,11 @@ mod tests {
         let admin = fixture.admin;
         fixture.state.bots.get_mut(&bot).unwrap().access =
             serde_json::from_value(json!({"kind": "named", "users": [admin]})).unwrap();
-        fixture.state.pages.get_mut(&page).unwrap().view.access =
-            neha::record::PageAccess::People { users: vec![admin] };
-        fixture.state.page_acls.get_mut(&page).unwrap().access =
-            neha::record::PageAccess::People { users: vec![admin] };
+        set_page_access(
+            &mut fixture.state,
+            page,
+            neha::record::PageAccess::People { users: vec![admin] },
+        );
         let events = [
             (
                 EventKind::BotUpdated,
@@ -2587,8 +2625,6 @@ mod tests {
             .unwrap()
             .members
             .retain(|member| member.member != neha::record::GroupMemberRef::User { id: admin });
-        fixture.state.pages.remove(&page);
-        fixture.state.page_acls.remove(&page);
         let state = SharedState::from_state(fixture.state.hot().clone());
         let (reader, _) = routed_reader(events, routing, false);
         let (cursor, actual) = captured_events(&state, &reader, admin, &all_capabilities()).await;
@@ -2716,9 +2752,7 @@ mod tests {
         .collect::<Vec<_>>();
         let base_routing = fixture_routing(&fixture);
         for revoked in [false, true] {
-            let mut state = fixture.state.clone();
-            state.pages.clear();
-            state.page_acls.clear();
+            let state = fixture.state.clone();
             let mut routing = base_routing.clone();
             if revoked {
                 routing.pages.get_mut(&fixture.page).unwrap().access =
@@ -2766,20 +2800,21 @@ mod tests {
             .expect("queue the event while the member may read the Page");
 
         // The body may be gone and the SQL route may still be stale; only the
-        // current Hot ACL decides whether this queued content can be shown.
-        fixture.state.pages.clear();
+        // current Page ACL decides whether this queued content can be shown.
+        fixture.state.cold_mut().retain_pages(|_, _| false);
         let view = Visibility::for_events(
             &AudienceContext::FullState(&fixture.state),
             fixture.member,
             std::slice::from_ref(&saved),
         );
         assert!(view.readable_pages.contains(&fixture.page));
-        fixture
+        let mut acl = fixture
             .state
-            .page_acls
-            .get_mut(&fixture.page)
-            .unwrap()
-            .access = neha::record::PageAccess::OwnerOnly;
+            .page_acl(fixture.page)
+            .expect("the fixture Page ACL")
+            .clone();
+        acl.access = neha::record::PageAccess::OwnerOnly;
+        fixture.state.cold_mut().insert_page_acl(fixture.page, acl);
         let LiveEvent { event: saved, .. } = receiver.try_recv().unwrap();
         let view = Visibility::for_events(
             &AudienceContext::FullState(&fixture.state),
@@ -3629,10 +3664,6 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert!(
-            running.server.state.read().unwrap().page_acls.is_empty(),
-            "Hot state.page_acls must stay evicted under schema 50"
-        );
 
         let saved_committed = running
             .server

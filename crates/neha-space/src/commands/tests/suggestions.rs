@@ -565,10 +565,9 @@ async fn context_is_redacted_bounded_and_carries_the_callers_own_view() {
     {
         let mut state = space.plane.state.write().unwrap();
         seed_secrets(&mut state, owner.id);
-        // Production evicts Tasks from Hot state after commit; the command
-        // must still read both Tasks and Memories from the Store.
+        // Tasks and Memories are SQL-backed; the command must read both from
+        // the Store rather than from Hot state.
         state.evict_cold_history();
-        assert!(state.tasks.is_empty(), "Tasks are evicted from Hot state");
     }
     // A real Message and File in another User's private Board must never leak
     // into the suggestion context either.

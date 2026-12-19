@@ -328,6 +328,27 @@ fn apply_both_cold(
                 event.kind.as_str(),
                 event.seq
             );
+            assert_eq!(
+                planned_cold.pages,
+                direct_cold.pages,
+                "CommitPlan Pages delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_cold.page_acls,
+                direct_cold.page_acls,
+                "CommitPlan PageAcls delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_cold.tasks,
+                direct_cold.tasks,
+                "CommitPlan Tasks delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
             let mut planned = direct_before.hot().clone();
             let mut planned_wakeup = wakeup;
             plan.apply(base_seq, &mut planned, &mut planned_wakeup)
@@ -457,6 +478,27 @@ fn apply_both_cold(
             overlay_cold.group_threads,
             direct_cold.group_threads,
             "ColdDelta GroupThreads differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.pages,
+            direct_cold.pages,
+            "ColdDelta Pages differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.page_acls,
+            direct_cold.page_acls,
+            "ColdDelta PageAcls differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.tasks,
+            direct_cold.tasks,
+            "ColdDelta Tasks differs after {} at {}",
             event.kind.as_str(),
             event.seq
         );
@@ -601,11 +643,13 @@ fn read_set_distinguishes_absent_from_unloaded_and_writes_copy_on_write() {
     let hot = base.hot().clone();
     let overlay = OverlayState::new(&hot, ReadSet::default());
     assert!(matches!(overlay.run(&run), Lookup::NotLoaded(_)));
-    assert!(matches!(overlay.page(&page), Lookup::NotLoaded(_)));
 
-    let mut overlay = OverlayState::new(&hot, ReadSet::default().with_run(run).with_page(page));
+    let mut overlay = OverlayState::new(&hot, ReadSet::default().with_run(run));
     assert!(matches!(overlay.run(&run), Lookup::Loaded(_)));
-    assert!(matches!(overlay.page(&page), Lookup::Loaded(_)));
+    let unloaded = ColdStore::from_snapshot(snapshot.clone(), ReadSet::default());
+    assert!(matches!(unloaded.page(&page), Lookup::NotLoaded(_)));
+    let loaded = ColdStore::from_snapshot(snapshot.clone(), ReadSet::default().with_page(page));
+    assert!(matches!(loaded.page(&page), Lookup::Loaded(_)));
 
     overlay.user_mut(&owner).unwrap().display_name = "Changed".to_owned();
     overlay.set_standing_work_paused(true);
@@ -852,7 +896,7 @@ fn representative_success_prefixes_match_including_cascades() {
     ))
     .unwrap();
     let task = Id::new();
-    base.tasks.insert(
+    base.cold_mut().insert_task(
         task,
         TaskView {
             task,
@@ -986,7 +1030,7 @@ fn representative_success_prefixes_match_including_cascades() {
             assert_eq!(direct.standing_work[&work].failures, 1);
         }
     }
-    assert_eq!(direct.tasks[&task].state, TaskState::Failed);
+    assert_eq!(direct.task(task).unwrap().state, TaskState::Failed);
     assert!(direct.questions[&question].closed);
     assert!(
         direct
@@ -1214,7 +1258,8 @@ fn entities_created_and_deleted_in_one_batch_match_at_every_prefix() {
     assert!(!direct.bots.contains_key(&bot));
     assert!(!direct.computers.contains_key(&computer));
     assert!(direct.cold_snapshot().messages.is_empty());
-    assert!(direct.pages.is_empty());
+    assert!(direct.cold_snapshot().pages.is_empty());
+    assert!(direct.cold_snapshot().page_acls.is_empty());
     assert!(direct.groups.is_empty());
 }
 
@@ -1729,33 +1774,17 @@ fn selective_read_set_rejects_unloaded_history_through_the_reducer() {
     );
 
     let mut direct = base.clone();
-    assert!(
-        apply_event::<State, crate::state::ColdStore>(
-            &mut direct,
-            &mut crate::state::ColdStore::complete(),
-            &event
-        )
-        .is_ok()
-    );
-    let mut unloaded = OverlayState::new(&base, ReadSet::default());
-    let error = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
-        &mut unloaded,
-        &mut crate::state::ColdStore::complete(),
-        &event,
-    )
-    .unwrap_err();
+    direct.apply(&event).unwrap();
+    let mut unloaded = OverlayState::new(base.hot(), ReadSet::default());
+    let mut unloaded_cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::default());
+    let error = apply_event(&mut unloaded, &mut unloaded_cold, &event).unwrap_err();
     assert!(error.contains("reducer read set omitted Pages"), "{error}");
     assert_eq!(&unloaded.materialize(), base.hot());
 
-    let mut loaded = OverlayState::new(&base, ReadSet::default().with_page(page));
-    assert!(
-        apply_event::<OverlayState<'_>, crate::state::ColdStore>(
-            &mut loaded,
-            &mut crate::state::ColdStore::complete(),
-            &event
-        )
-        .is_ok()
-    );
+    let mut loaded = OverlayState::new(base.hot(), ReadSet::default());
+    let mut loaded_cold =
+        ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::default().with_page(page));
+    apply_event(&mut loaded, &mut loaded_cold, &event).unwrap();
     assert_eq!(direct.hot(), &loaded.materialize());
 }
 
@@ -2220,7 +2249,7 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
     let (small, large) = (ids[0], ids[1]);
     let group = Id::new();
     for task in [small, large] {
-        base.tasks.insert(
+        base.cold_mut().insert_task(
             task,
             TaskView {
                 task,
@@ -2240,10 +2269,12 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
         );
     }
     let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
+    apply_both_cold_ok(
         &mut direct,
         &mut overlay,
+        &mut cold,
         &event(
             EventKind::TaskUpdated,
             Author::User(owner),
@@ -2251,9 +2282,10 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
             6,
         ),
     );
-    apply_both_ok(
+    apply_both_cold_ok(
         &mut direct,
         &mut overlay,
+        &mut cold,
         &acted_event(
             EventKind::RunFinished,
             Author::Bot(bot),
@@ -2262,8 +2294,8 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
             7,
         ),
     );
-    assert_eq!(direct.tasks[&small].state, TaskState::Failed);
-    assert_eq!(direct.tasks[&large].state, TaskState::Claimed);
+    assert_eq!(direct.task(small).unwrap().state, TaskState::Failed);
+    assert_eq!(direct.task(large).unwrap().state, TaskState::Claimed);
 }
 
 #[test]
@@ -2404,21 +2436,16 @@ fn passive_control_wait_and_resume_leave_overlay_tasks_clean() {
 
     let mut direct = base.clone();
     let mut overlay = OverlayState::new(&base, ReadSet::all());
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &acted_event(
+    let mut cold = ColdStore::from_snapshot(base.cold_snapshot(), ReadSet::all());
+    for event in [
+        acted_event(
             EventKind::RunWaiting,
             Author::Bot(bot),
             owner,
             serde_json::json!({"run": run, "reason": "control"}),
             11,
         ),
-    );
-    apply_both_ok(
-        &mut direct,
-        &mut overlay,
-        &acted_event(
+        acted_event(
             EventKind::RunResumed,
             Author::Bot(bot),
             owner,
@@ -2429,11 +2456,14 @@ fn passive_control_wait_and_resume_leave_overlay_tasks_clean() {
             }),
             12,
         ),
-    );
-    assert_eq!(direct.tasks[&task].state, TaskState::Claimed);
+    ] {
+        apply_event(&mut overlay, &mut cold, &event).unwrap();
+        direct.apply(&event).unwrap();
+    }
+    assert_eq!(direct.task(task).unwrap().state, TaskState::Claimed);
     assert!(
-        overlay.into_delta().tasks.changes.is_empty(),
-        "passive Control wait and resume must not dirty OverlayState.tasks"
+        cold.into_delta().tasks.changes.is_empty(),
+        "passive Control wait and resume must not dirty ColdStore.tasks"
     );
 }
 

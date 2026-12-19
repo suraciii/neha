@@ -2495,9 +2495,6 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
     check_eq!("chats", hydrated.chats, replayed.chats);
     check_eq!("groups", hydrated.groups, replayed.groups);
     check_eq!("group_order", hydrated.group_order, replayed.group_order);
-    if !hydrated.tasks.is_empty() {
-        return Err("entities-hydrated Hot State must not retain tasks".to_owned());
-    }
     check_eq!("boards", hydrated.boards, replayed.boards);
     check_eq!(
         "notification_mutes",
@@ -2520,10 +2517,6 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         hydrated.primary_bot_initialized,
         replayed.primary_bot_initialized
     );
-    if !hydrated.page_acls.is_empty() {
-        return Err("entities-hydrated Hot State must not retain page_acls".to_owned());
-    }
-
     // Non-empty / failed ChatRuns entries must match across live Chats, Groups,
     // and standalone Boards.
     let active_chat_runs = |state: &State| {

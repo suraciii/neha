@@ -1785,17 +1785,7 @@ async fn board_readers_contract(fixture: &Fixture) {
             .is_err()
     );
 
-    // SQL supplies the Task row directly; Hot `state.tasks` stays evicted.
-    assert!(
-        fixture
-            .running()
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .tasks
-            .is_empty()
-    );
+    // SQL supplies the Task row directly.
     let listed = fixture
         .command_ok(
             &base.owner,
@@ -1843,17 +1833,6 @@ async fn board_readers_contract(fixture: &Fixture) {
         .unwrap()
         .unwrap();
     assert_eq!(projected_task.tags, vec!["ops".to_owned()]);
-    assert!(
-        fixture
-            .running()
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .tasks
-            .is_empty()
-    );
-
     let ready = create_task(fixture, &base, "ready", vec!["ops".to_owned()], Vec::new()).await;
     let waiting = create_task(
         fixture,

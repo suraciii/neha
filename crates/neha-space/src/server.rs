@@ -1989,15 +1989,6 @@ pub mod test_support {
             .any(|token| token.run == run)
     }
 
-    /// Returns whether one Page is readable by one Account in `state`.
-    pub fn page_readable_for_test(
-        state: &State,
-        page: neha::id::Id,
-        account: neha::id::Id,
-    ) -> bool {
-        state.page_readable(page, account)
-    }
-
     /// Reads one projected Message by identifier.
     pub async fn message_by_id_for_test(
         server: &SpaceServer,

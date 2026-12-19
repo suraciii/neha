@@ -21,10 +21,10 @@ use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use serde::{Deserialize, Serialize};
 
 pub use access::{Lookup, ReadSet, StateAccess, StateCollections, optional, present, required};
-use cold::ClearAndShrink;
 pub use cold::{
     ColdAccess, ColdDelta, ColdSnapshot, ColdStore, FileLog, GroupThreads, HistoryChange,
-    HistoryEntity, HistoryError, HistoryKey, HistoryOrder, MessageLog, ReplayState,
+    HistoryEntity, HistoryError, HistoryKey, HistoryOrder, MessageLog, PageAcls, Pages,
+    ReplayState, Tasks,
 };
 pub use container::{ContainerKind, HasGrants};
 pub mod view;
@@ -659,7 +659,8 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
 /// `page_acls`, `tasks`, `approvals`, `memories`, `vault_requests`,
 /// `vault_uses`, `compactions`, `standing_firings`, and terminal `runs`) are
 /// served from SQL; the collections still resident here during M1.2 are
-/// evicted after every commit by [`State::evict_cold_history`].
+/// evicted after every commit by [`State::evict_cold_history`]. Pages, Page
+/// ACLs, and Tasks already live only in the batch-scoped [`ColdStore`].
 pub type SpaceDirectoryCache = State;
 
 /// The control state shared by commands, runs, screens, and fanout.
@@ -879,8 +880,6 @@ pub struct State {
     pub groups: HashMap<Id, GroupView>,
     /// The Groups in the order the record created them.
     pub group_order: Vec<Id>,
-    /// The Tasks, by identifier.
-    pub tasks: BTreeMap<Id, TaskView>,
     /// The Boards, by identifier.
     pub boards: BTreeMap<Id, BoardView>,
     /// Recorded notification mutes, by User and scope.
@@ -901,11 +900,6 @@ pub struct State {
     /// The runs each Chat follows, so its state is projected from an index
     /// instead of a scan of the record's runs.
     pub chat_runs: HashMap<Id, chats::ChatRuns>,
-    /// The Pages, by identifier.
-    pub pages: HashMap<Id, PageRecord>,
-    /// The lightweight Page authorization index, by Page identifier.
-    #[serde(default, skip)]
-    pub page_acls: HashMap<Id, PageAcl>,
     /// The runs, by identifier.
     pub runs: HashMap<Id, RunView>,
     /// The last record event that named each unfinished run. It is derived on
@@ -1272,33 +1266,6 @@ impl State {
         StateAccess::can_act_in_conversation(self, conversation, bot, account)
     }
 
-    /// Rebuilds the derived Page authorization index from Page records.
-    pub fn rebuild_page_acls(&mut self) {
-        self.page_acls = self
-            .pages
-            .iter()
-            .map(|(id, page)| {
-                (
-                    *id,
-                    PageAcl {
-                        owner: page.view.owner,
-                        access: page.view.access.clone(),
-                        source_chat: page.view.chat,
-                        bot: page.view.bot,
-                        read_only: page.view.read_only,
-                    },
-                )
-            })
-            .collect();
-    }
-
-    /// Whether one Page's access lets the account read it.
-    pub fn page_readable(&self, page: Id, account: Id) -> bool {
-        self.page_acls.get(&page).is_some_and(|acl| {
-            self.page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
-        })
-    }
-
     /// Returns whether `account` may read `board`.
     ///
     /// Only legacy attached Boards allow an Admin or a Group reader to read
@@ -1340,6 +1307,11 @@ impl State {
     #[must_use]
     pub fn can_read_page(&self, access: &PageAccess, owner: Id, chat: Id, account: Id) -> bool {
         self.page_audience_readable(access, owner, chat, account)
+    }
+
+    /// Returns whether one Page ACL lets the account read it.
+    pub fn page_acl_readable(&self, acl: &PageAcl, account: Id) -> bool {
+        self.page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
     }
 
     fn page_audience_readable(
@@ -1405,16 +1377,6 @@ impl State {
         })
     }
 
-    /// Whether one Run is the binding Run of a claimed or blocked Task.
-    ///
-    /// Board stop authority covers the binding Run and a delivery Run only
-    /// while they hold the Task. Another Run of the same Thread, including a
-    /// Subagent the Task spawned, keeps its ordinary permissions.
-    #[must_use]
-    pub fn run_is_board_claim(&self, run: &RunView) -> bool {
-        Self::run_is_board_claim_for_task(run, self.task_for_thread(run.chat, self.run_thread(run)))
-    }
-
     /// Returns the Subagents working in one Conversation.
     #[must_use]
     pub fn background_for_chat(&self, chat: Id, viewer: Option<Id>) -> Vec<SubagentView> {
@@ -1460,22 +1422,6 @@ impl State {
         may_consume_with_chain(run, task, &chain)
     }
 
-    /// Whether one main Run may read finished Subagent answers at all.
-    ///
-    /// A Chat or Group Thread lets any main Run of the scope read them. A
-    /// Board Task Thread belongs to one claim: while the Task is bound only a
-    /// claim Run reads the results the claim owes, and an ordinary Run of the
-    /// Thread leaves them for the delivery instead of stranding the Task. An
-    /// ended claim leaves its old results unread, so a Board Run whose claim is
-    /// gone reads nothing; an ordinary Run works its own children.
-    #[must_use]
-    pub fn may_consume_deliveries(&self, run: &RunView) -> bool {
-        self.may_consume_deliveries_for_task(
-            run,
-            self.task_for_thread(run.chat, self.run_thread(run)),
-        )
-    }
-
     /// Whether one main Run may spawn or continue a Subagent in its Thread
     /// given its SQL-resolved Thread Task, if any.
     #[must_use]
@@ -1484,37 +1430,11 @@ impl State {
         task_chain::may_derive(run, task, chain.as_ref())
     }
 
-    /// Whether one main Run may spawn or continue a Subagent in its Thread.
-    ///
-    /// While a Board Task is bound, only the Task's own claim may derive: the
-    /// binding Run and the delivery Runs that continued it. A Run that lost the
-    /// Task's binding never starts another lane, and an ordinary Run of the
-    /// Thread waits for the Task to settle. Once the Task is no longer bound,
-    /// the Thread keeps the ordinary rule: any main Run may derive its own
-    /// Subagents, while the Runs of the ended claim no longer may.
-    #[must_use]
-    pub fn may_derive_subagent(&self, run: &RunView) -> bool {
-        self.may_derive_subagent_for_task(run, self.task_for_thread(run.chat, self.run_thread(run)))
-    }
-
-    /// Returns the Task whose work log is one Thread of one Conversation.
-    ///
-    /// A Task owns its Thread, so the pair identifies at most one Task.
-    pub fn task_for_thread(&self, chat: Id, thread: Id) -> Option<&TaskView> {
-        self.tasks
-            .values()
-            .find(|task| task.group == chat && task.thread == thread)
-    }
-
     /// Evicts historical and large SQL-authoritative collections, keeping
     /// resident Hot State identical to a cold open. A collection that grew
     /// past the small resident budget releases its allocation too, so a burst
     /// never pins peak heap memory for the rest of the Space's life.
     pub fn evict_cold_history(&mut self) {
-        const COLD_CAPACITY_THRESHOLD: usize = 64;
-        self.pages.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.page_acls.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
-        self.tasks.clear_and_shrink(COLD_CAPACITY_THRESHOLD);
         self.runs.retain(|_, run| run.status.is_active());
         let active_runs = &self.runs;
         self.run_usage
@@ -1740,8 +1660,10 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::GroupBoardSet(data) => board::apply_group_board_set(state, event, data)?,
             EventData::GroupCanvasSaved(data) => groups::apply_canvas_saved(state, event, data)?,
             EventData::TaskCreated(data) => board::apply_created(state, cold, event, data)?,
-            EventData::TaskUpdated(data) => board::apply_updated(state, event, data)?,
-            EventData::TaskStateChanged(data) => board::apply_state_changed(state, event, data)?,
+            EventData::TaskUpdated(data) => board::apply_updated(state, cold, event, data)?,
+            EventData::TaskStateChanged(data) => {
+                board::apply_state_changed(state, cold, event, data)?
+            }
             EventData::BoardCreated(data) => board::apply_board_created(state, cold, event, data)?,
             EventData::BoardUpdated(data) => board::apply_board_updated(state, event, data)?,
             EventData::BoardGrantSet(data) => board::apply_board_grant_set(state, event, data)?,
@@ -1819,18 +1741,20 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             }
             EventData::FileAdded(data) => chats::apply_file_added(state, cold, event, data)?,
             EventData::FileDeleted(data) => chats::apply_file_deleted(state, cold, event, data)?,
-            EventData::PageCreated(data) => pages::apply_created(state, event, data)?,
-            EventData::PageSaved(data) => pages::apply_saved(state, event, data)?,
-            EventData::PageRenamed(data) => pages::apply_renamed(state, event, data)?,
-            EventData::PageAccessChanged(data) => pages::apply_access_changed(state, event, data)?,
-            EventData::PageDeleted(data) => pages::apply_deleted(state, event, data)?,
-            EventData::PageTransferred(data) => pages::apply_transferred(state, event, data)?,
-            EventData::PageArchived(data) => pages::apply_archived(state, event, data)?,
+            EventData::PageCreated(data) => pages::apply_created(state, cold, event, data)?,
+            EventData::PageSaved(data) => pages::apply_saved(state, cold, event, data)?,
+            EventData::PageRenamed(data) => pages::apply_renamed(state, cold, event, data)?,
+            EventData::PageAccessChanged(data) => {
+                pages::apply_access_changed(state, cold, event, data)?
+            }
+            EventData::PageDeleted(data) => pages::apply_deleted(state, cold, event, data)?,
+            EventData::PageTransferred(data) => pages::apply_transferred(state, cold, event, data)?,
+            EventData::PageArchived(data) => pages::apply_archived(state, cold, event, data)?,
             EventData::PagePublicLinkEnabled(data) => {
-                pages::apply_public_link_enabled(state, event, data)?
+                pages::apply_public_link_enabled(state, cold, event, data)?
             }
             EventData::PagePublicLinkRevoked(data) => {
-                pages::apply_public_link_revoked(state, event, data)?
+                pages::apply_public_link_revoked(state, cold, event, data)?
             }
             EventData::MessageAdded(data) => chats::apply_message_added(state, cold, event, data)?,
             EventData::RunQueued(data) => runs::apply_queued(state, cold, event, data)?,
@@ -1874,8 +1798,8 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::MemoryRemoved(data) => memory::apply_removed(state, cold, event, data)?,
             EventData::MemoryAnswered(data) => memory::apply_answered(state, event, data)?,
             EventData::ChatCompacted(data) => chats::apply_compacted(state, cold, event, data)?,
-            EventData::RunWaiting(data) => runs::apply_waiting(state, event, data)?,
-            EventData::RunResumed(data) => runs::apply_resumed(state, event, data)?,
+            EventData::RunWaiting(data) => runs::apply_waiting(state, cold, event, data)?,
+            EventData::RunResumed(data) => runs::apply_resumed(state, cold, event, data)?,
             EventData::ScreenControl(data) => runs::apply_screen_control(state, event, data)?,
             EventData::RunPlanned(data) => runs::apply_planned(state, event, data)?,
             EventData::VaultRequested(data) => vault::apply_requested(state, cold, event, data)?,
@@ -1893,7 +1817,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
                 questions::apply_requested(state, cold, event, data)?
             }
             EventData::QuestionDecided(data) => questions::apply_decided(state, cold, event, data)?,
-            EventData::QuestionExpired(data) => questions::apply_expired(state, event, data)?,
+            EventData::QuestionExpired(data) => questions::apply_expired(state, cold, event, data)?,
             EventData::StandingWorkAdded(data) => standing::apply_added(state, event, data)?,
             EventData::StandingWorkUpdated(data) => standing::apply_updated(state, event, data)?,
             EventData::StandingWorkRemoved(data) => standing::apply_removed(state, event, data)?,
@@ -1906,7 +1830,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             }
             EventData::StandingWorkStopped(_) => {}
         }
-        pages::sync_event_acls(state, event)?;
+        pages::sync_event_acls(cold, event)?;
         if let Some(run) = activity_run {
             if event.kind == EventKind::RunFinished {
                 state.remove_run_activity(&run);
@@ -1963,7 +1887,7 @@ mod cold_state_tests {
     use super::*;
     use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
     use neha::record::{
-        ApprovalReason, EventKind, KIND_VERSION, NotificationScope, StandingOutcome, TaskState,
+        ApprovalReason, EventKind, KIND_VERSION, NotificationScope, StandingOutcome,
     };
     use neha::vault::VaultKind;
 
@@ -2075,57 +1999,6 @@ mod cold_state_tests {
             compacted_summary: None,
             run_summary: None,
             automation: None,
-        }
-    }
-
-    fn page_record(index: i64) -> PageRecord {
-        PageRecord {
-            view: neha::surface::PageView {
-                id: Id::new(),
-                chat: Id::new(),
-                owner: Id::new(),
-                bot: Id::new(),
-                title: format!("page-{index}"),
-                access: neha::record::PageAccess::OwnerOnly,
-                read_only: false,
-                current_version: 1,
-                media_type: "text/markdown".to_owned(),
-                size: 5,
-                sha256: "a".repeat(64),
-                created: Timestamp::UNIX_EPOCH,
-                updated: Timestamp::UNIX_EPOCH,
-                seq: Seq::from_i64(index).unwrap(),
-                public_link: None,
-            },
-            versions: HashMap::new(),
-        }
-    }
-
-    fn page_acl() -> PageAcl {
-        PageAcl {
-            owner: Id::new(),
-            access: neha::record::PageAccess::OwnerOnly,
-            source_chat: Id::new(),
-            bot: Id::new(),
-            read_only: false,
-        }
-    }
-
-    fn task_view(index: i64) -> TaskView {
-        TaskView {
-            task: Id::new(),
-            group: Id::new(),
-            root_message: Id::new(),
-            thread: Id::new(),
-            owner: Id::new(),
-            assignee: None,
-            tags: Vec::new(),
-            needs: Vec::new(),
-            state: TaskState::Ready,
-            active_run: None,
-            claimed_by: None,
-            created: Timestamp::UNIX_EPOCH,
-            changed_seq: Seq::from_i64(index).unwrap(),
         }
     }
 
@@ -2247,50 +2120,6 @@ mod cold_state_tests {
             run_status: None,
             run_error: None,
         }
-    }
-
-    fn populated_state(count: usize) -> State {
-        let mut state = State::default();
-        for index in 0..count {
-            let index = i64::try_from(index).unwrap();
-            state.pages.insert(Id::new(), page_record(index + 1));
-            state.page_acls.insert(Id::new(), page_acl());
-            state.tasks.insert(Id::new(), task_view(index + 1));
-        }
-        state
-    }
-
-    fn capacities(state: &State) -> [usize; 2] {
-        [state.pages.capacity(), state.page_acls.capacity()]
-    }
-
-    fn assert_cold_collections_empty(state: &State) {
-        assert!(state.pages.is_empty(), "pages");
-        assert!(state.page_acls.is_empty(), "page_acls");
-        assert!(state.tasks.is_empty(), "tasks");
-    }
-
-    #[test]
-    fn evict_cold_history_clears_every_collection_and_shrinks_large_allocations() {
-        let mut state = populated_state(128);
-        assert!(capacities(&state).iter().all(|capacity| *capacity > 64));
-
-        state.evict_cold_history();
-
-        assert_cold_collections_empty(&state);
-        assert!(capacities(&state).iter().all(|capacity| *capacity <= 64));
-    }
-
-    #[test]
-    fn evict_cold_history_keeps_small_allocations_and_only_clears_them() {
-        let mut state = populated_state(1);
-        let before = capacities(&state);
-        assert!(before.iter().all(|capacity| *capacity <= 64));
-
-        state.evict_cold_history();
-
-        assert_cold_collections_empty(&state);
-        assert_eq!(capacities(&state), before);
     }
 
     #[test]
@@ -3099,5 +2928,398 @@ mod cold_state_tests {
                     && row.run_id == Some(run.to_string())
                     && row.scheduled_at == 0
         )));
+    }
+    #[test]
+    fn task_created_updated_and_completed_read_your_writes_in_one_batch() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let computer = Id::new();
+        let run = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let events = vec![
+            event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ),
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                2,
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": group,
+                }),
+                3,
+            ),
+            event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                serde_json::json!({"group": group, "owner": owner, "name": "Ops"}),
+                4,
+            ),
+            event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({"message": root, "chat": group, "text": "work"}),
+                5,
+            ),
+            event(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "task": first,
+                    "group": group,
+                    "root_message": root,
+                    "owner": owner,
+                    "state": "ready",
+                    "tags": [],
+                    "needs": [],
+                }),
+                6,
+            ),
+            event(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "task": second,
+                    "group": group,
+                    "root_message": root,
+                    "owner": owner,
+                    "state": "ready",
+                    "tags": [],
+                    "needs": [first],
+                }),
+                7,
+            ),
+            event(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                serde_json::json!({
+                    "task": first,
+                    "state": "claimed",
+                    "run": run,
+                    "bot": bot,
+                    "by": owner,
+                }),
+                8,
+            ),
+            event(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                serde_json::json!({
+                    "task": first,
+                    "state": "completed",
+                    "by": owner,
+                }),
+                9,
+            ),
+        ];
+        let mut hot = State::default();
+        let mut cold = ColdStore::from_snapshot(ColdSnapshot::default(), ReadSet::all());
+        for event in &events {
+            apply_event(&mut hot, &mut cold, event).unwrap();
+        }
+        assert_eq!(
+            cold.task(&first).loaded().expect("the first Task").state,
+            neha::record::TaskState::Completed
+        );
+        assert_eq!(
+            cold.task(&second).loaded().expect("the second Task").state,
+            neha::record::TaskState::Ready,
+            "completing a dependency unlocks its Waiting dependent"
+        );
+        let delta = cold.into_delta();
+        assert!(delta.tasks.changes.iter().any(|(task, change)| {
+            *task == first
+                && matches!(change, Change::Upsert(touch) if touch.seq == Seq::from_i64(9).unwrap())
+        }));
+        assert!(delta.tasks.changes.iter().any(|(task, change)| {
+            *task == second
+                && matches!(change, Change::Upsert(touch) if touch.seq == Seq::from_i64(9).unwrap())
+        }));
+    }
+
+    #[test]
+    fn task_needs_reject_self_cycles_and_other_groups() {
+        let owner = Id::new();
+        let group = Id::new();
+        let other_group = Id::new();
+        let root = Id::new();
+        let other_root = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let dependent = Id::new();
+        let foreign = Id::new();
+        let mut state = ReplayState::default();
+        let mut setup = |kind, data, seq| {
+            state
+                .apply(&event(kind, Author::User(owner), data, seq))
+                .unwrap();
+        };
+        setup(
+            EventKind::UserJoined,
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        );
+        setup(
+            EventKind::GroupCreated,
+            serde_json::json!({"group": group, "owner": owner, "name": "Ops"}),
+            2,
+        );
+        setup(
+            EventKind::GroupCreated,
+            serde_json::json!({"group": other_group, "owner": owner, "name": "Other"}),
+            3,
+        );
+        setup(
+            EventKind::MessageAdded,
+            serde_json::json!({"message": root, "chat": group, "text": "work"}),
+            4,
+        );
+        setup(
+            EventKind::MessageAdded,
+            serde_json::json!({"message": other_root, "chat": other_group, "text": "other"}),
+            5,
+        );
+        for (task, group, root, seq) in [
+            (first, group, root, 6),
+            (second, group, root, 7),
+            (dependent, group, root, 8),
+            (foreign, other_group, other_root, 9),
+        ] {
+            setup(
+                EventKind::TaskCreated,
+                serde_json::json!({
+                    "task": task,
+                    "group": group,
+                    "root_message": root,
+                    "owner": owner,
+                    "state": "ready",
+                    "tags": [],
+                    "needs": [],
+                }),
+                seq,
+            );
+        }
+        let update = |task: Id, needs: Vec<Id>, seq: i64| {
+            event(
+                EventKind::TaskUpdated,
+                Author::User(owner),
+                serde_json::json!({"task": task, "needs": needs}),
+                seq,
+            )
+        };
+        state.apply(&update(first, vec![second], 10)).unwrap();
+        let cycle = state.apply(&update(second, vec![first], 11)).unwrap_err();
+        assert_eq!(cycle, "a Task's dependencies cannot form a cycle");
+        let itself = state.apply(&update(first, vec![first], 12)).unwrap_err();
+        assert_eq!(itself, "a Task cannot need itself");
+        let foreign_error = state.apply(&update(first, vec![foreign], 13)).unwrap_err();
+        assert_eq!(foreign_error, "a Task depends on a Task in its Group");
+        assert_eq!(
+            state.task(first).unwrap().needs,
+            vec![second],
+            "a rejected dependency update keeps the prior needs"
+        );
+        state.apply(&update(first, Vec::new(), 14)).unwrap();
+        state.apply(&update(dependent, vec![first], 15)).unwrap();
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                serde_json::json!({"task": first, "state": "claimed", "run": Id::new(), "bot": Id::new(), "by": owner}),
+                16,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                serde_json::json!({"task": first, "state": "completed", "by": owner}),
+                17,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.task(dependent).unwrap().state,
+            neha::record::TaskState::Ready,
+            "a completed dependency unlocks a Waiting Task"
+        );
+    }
+
+    #[test]
+    fn cold_delta_projects_page_page_acl_and_task_mutations() {
+        use crate::projection::{ProjectionMutation, ProjectionPlanner};
+        use crate::state::overlay::MapDelta;
+
+        let owner = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let created = Id::new();
+        let archived = Id::new();
+        let deleted = Id::new();
+        let changed_acl = Id::new();
+        let kept_task = Id::new();
+        let removed_task = Id::new();
+        let seq = Seq::from_i64(5).unwrap();
+        let record = |page: Id, read_only: bool| PageRecord {
+            view: crate::state::PageView {
+                id: page,
+                chat,
+                owner,
+                bot,
+                title: format!("Page {page}"),
+                access: PageAccess::Space,
+                read_only,
+                current_version: 1,
+                media_type: "text/html".to_owned(),
+                size: 1,
+                sha256: "a".repeat(64),
+                created: Timestamp::UNIX_EPOCH,
+                updated: Timestamp::UNIX_EPOCH,
+                seq,
+                public_link: None,
+            },
+            versions: HashMap::new(),
+        };
+        let acl = |read_only: bool| PageAcl {
+            owner,
+            access: PageAccess::Space,
+            source_chat: chat,
+            bot,
+            read_only,
+        };
+        let task = |task: Id| TaskView {
+            task,
+            group: chat,
+            root_message: chat,
+            thread: chat,
+            owner,
+            assignee: None,
+            tags: vec!["ops".to_owned()],
+            needs: Vec::new(),
+            state: neha::record::TaskState::Ready,
+            active_run: None,
+            claimed_by: None,
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: seq,
+        };
+        let delta = ColdDelta {
+            pages: MapDelta {
+                changes: vec![
+                    (
+                        created,
+                        Change::Upsert(Touch {
+                            value: record(created, false),
+                            seq,
+                        }),
+                    ),
+                    (
+                        archived,
+                        Change::Upsert(Touch {
+                            value: record(archived, true),
+                            seq,
+                        }),
+                    ),
+                    (deleted, Change::Delete { seq }),
+                ],
+            },
+            page_acls: MapDelta {
+                changes: vec![
+                    (
+                        changed_acl,
+                        Change::Upsert(Touch {
+                            value: acl(false),
+                            seq,
+                        }),
+                    ),
+                    (deleted, Change::Delete { seq }),
+                ],
+            },
+            tasks: MapDelta {
+                changes: vec![
+                    (
+                        kept_task,
+                        Change::Upsert(Touch {
+                            value: task(kept_task),
+                            seq,
+                        }),
+                    ),
+                    (removed_task, Change::Delete { seq }),
+                ],
+            },
+            ..ColdDelta::default()
+        };
+        let events = [event(
+            EventKind::PagePublicLinkEnabled,
+            Author::User(owner),
+            serde_json::json!({"page": created, "token_hash": "ab".repeat(32)}),
+            seq.as_i64(),
+        )];
+        let mutations = ProjectionPlanner::mutations(
+            &State::default(),
+            &StateDelta::default(),
+            &ColdSnapshot::default(),
+            &delta,
+            &events,
+            &[RunScope::Bot {
+                bot,
+                chats: Vec::new(),
+            }],
+        )
+        .unwrap();
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::PageUpsert(row) if row.page_id == created.to_string()
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::PageDelete(id) if *id == deleted
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::PageBotDelete { bot_id, keep_page_ids }
+                if *bot_id == bot && keep_page_ids == &vec![archived]
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::PagePublicLinkUpsert(row)
+                if row.page_id == created.to_string()
+                && row.token_hash == "ab".repeat(32)
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::TaskUpsert(row)
+                if row.task_id == kept_task.to_string() && row.state == "ready"
+        )));
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::TaskDelete(id) if *id == removed_task
+        )));
+        // The Page ACL change touches only the Page row, never a Task row.
+        assert_eq!(
+            mutations
+                .iter()
+                .filter(|mutation| matches!(mutation, ProjectionMutation::TaskUpsert(_)))
+                .count(),
+            1
+        );
     }
 }

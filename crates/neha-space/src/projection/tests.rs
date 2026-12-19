@@ -2931,13 +2931,16 @@ impl ProjectionBase for CountingBase<'_> {
 #[test]
 fn projection_planner_uses_constant_point_reads_with_large_base_history() {
     let chat = Id::new();
-    let mut base = State::default();
-    base.pages = (0..5_000)
-        .map(|_| {
-            let page = Id::new();
-            (page, state_page(page, chat))
-        })
-        .collect();
+    let base = State::default();
+    let cold_base = ColdSnapshot {
+        pages: (0..5_000)
+            .map(|_| {
+                let page = Id::new();
+                (page, state_page(page, chat))
+            })
+            .collect(),
+        ..ColdSnapshot::default()
+    };
     let counted = CountingBase {
         state: &base,
         reads: Cell::new(0),
@@ -2946,7 +2949,7 @@ fn projection_planner_uses_constant_point_reads_with_large_base_history() {
     let mutations = ProjectionPlanner::mutations(
         &counted,
         &StateDelta::default(),
-        &ColdSnapshot::default(),
+        &cold_base,
         &ColdDelta::default(),
         &[],
         &[],

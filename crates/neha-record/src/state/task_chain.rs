@@ -562,7 +562,6 @@ mod tests {
             Some(first),
         );
         let task = task(&ids, binding);
-        state.tasks.insert(ids.task, task.clone());
         let origin_child = child(&mut state, &ids, origin);
         let delivery_child = child(&mut state, &ids, first);
         let ordinary = run(&mut state, &ids, "4", RunOrigin::User, None);
@@ -581,7 +580,7 @@ mod tests {
             "a User Run of the Thread is not part of the Task"
         );
         assert!(
-            !state.may_consume_deliveries(&state.runs[&ordinary]),
+            !state.may_consume_deliveries_for_task(&state.runs[&ordinary], Some(&task)),
             "while the Task is bound only its claim consumes results"
         );
     }
@@ -599,7 +598,6 @@ mod tests {
             Some(origin),
         );
         let task = task(&ids, binding);
-        state.tasks.insert(ids.task, task.clone());
         let ordinary = run(&mut state, &ids, "3", RunOrigin::User, None);
         let stray = child(&mut state, &ids, ordinary);
 
@@ -622,7 +620,6 @@ mod tests {
             Some(origin),
         );
         let task = task(&ids, binding);
-        state.tasks.insert(ids.task, task.clone());
         // The recorded origin Run ended before this view and left Hot state.
         state.runs.remove(&origin);
         let cold_child = child(&mut state, &ids, origin);
@@ -656,7 +653,6 @@ mod tests {
             Some(origin),
         );
         let task = task(&ids, binding);
-        state.tasks.insert(ids.task, task.clone());
 
         let chain = state.task_chain(&task);
         assert!(!chain.is_complete(), "another Bot's Run cannot precede it");
@@ -681,7 +677,6 @@ mod tests {
             );
         }
         let task = task(&ids, previous);
-        state.tasks.insert(ids.task, task.clone());
 
         let chain = state.task_chain(&task);
         assert!(
@@ -709,7 +704,6 @@ mod tests {
             Some(outside),
         );
         let task = task(&ids, binding);
-        state.tasks.insert(ids.task, task.clone());
 
         let chain = state.task_chain(&task);
         assert!(
@@ -730,7 +724,6 @@ mod tests {
         let origin = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
         let own = child(&mut state, &ids, origin);
         let task = task(&ids, origin);
-        state.tasks.insert(ids.task, task.clone());
         // The same Bot and Thread, but a child another User acts for.
         let foreign = child(&mut state, &ids, origin);
         state.runs.get_mut(&foreign).unwrap().acting = Id::new();
@@ -759,7 +752,6 @@ mod tests {
         let foreign = child(&mut state, &ids, ordinary);
         let follow_up = run(&mut state, &ids, "3", RunOrigin::User, None);
         let mut task = task(&ids, binding);
-        state.tasks.insert(ids.task, task.clone());
         let views = state.runs.clone();
         let (binding, ordinary, own, foreign, follow_up) = (
             &views[&binding],
@@ -830,7 +822,6 @@ mod tests {
             Some(origin),
         );
         let task = task(&ids, binding);
-        state.tasks.insert(ids.task, task.clone());
         // A delivery Run the claim queued after the Task stopped binding to
         // new deliveries: it continues the claim without being part of it.
         let unbound = run(

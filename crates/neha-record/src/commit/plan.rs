@@ -354,9 +354,6 @@ impl CommitPlan {
         }
         let mut overlay = OverlayState::new(base, read_set);
         if let Some(batch) = preloaded.as_ref() {
-            overlay.use_preloaded_pages(&batch.pages);
-            overlay.use_preloaded_page_acls(&batch.page_acls);
-            overlay.use_preloaded_tasks(&batch.tasks);
             overlay.use_preloaded_runs(&batch.runs);
             overlay.use_preloaded_questions(&batch.questions);
             overlay.use_preloaded_run_ids(&batch.run_ids);
@@ -656,7 +653,7 @@ fn capture_routing_meta(
             }
         }
     }
-    for (id, change) in &delta.tasks.changes {
+    for (id, change) in &cold_delta.tasks.changes {
         match change {
             Change::Upsert(touch) => {
                 meta.tasks.insert(
@@ -667,18 +664,14 @@ fn capture_routing_meta(
                 );
             }
             Change::Delete { .. } => {
-                if let Some(task) = base
-                    .tasks
-                    .get(id)
-                    .or_else(|| preload.and_then(|batch| batch.tasks.get(id)))
-                {
+                if let Some(task) = cold_base.and_then(|cold| cold.tasks.get(id)) {
                     meta.tasks
                         .insert(*id, TaskRoutingMeta { group: task.group });
                 }
             }
         }
     }
-    for (id, change) in &delta.pages.changes {
+    for (id, change) in &cold_delta.pages.changes {
         match change {
             Change::Upsert(touch) => {
                 meta.pages.insert(
@@ -692,11 +685,7 @@ fn capture_routing_meta(
                 );
             }
             Change::Delete { .. } => {
-                if let Some(acl) = base
-                    .page_acls
-                    .get(id)
-                    .or_else(|| preload.and_then(|batch| batch.page_acls.get(id)))
-                {
+                if let Some(acl) = cold_base.and_then(|cold| cold.page_acls.get(id)) {
                     meta.pages.insert(
                         *id,
                         PageRoutingMeta {
@@ -710,7 +699,7 @@ fn capture_routing_meta(
             }
         }
     }
-    for (id, change) in &delta.page_acls.changes {
+    for (id, change) in &cold_delta.page_acls.changes {
         if meta.pages.contains_key(id) {
             continue;
         }
@@ -727,11 +716,7 @@ fn capture_routing_meta(
                 );
             }
             Change::Delete { .. } => {
-                if let Some(acl) = base
-                    .page_acls
-                    .get(id)
-                    .or_else(|| preload.and_then(|batch| batch.page_acls.get(id)))
-                {
+                if let Some(acl) = cold_base.and_then(|cold| cold.page_acls.get(id)) {
                     meta.pages.insert(
                         *id,
                         PageRoutingMeta {
@@ -798,10 +783,7 @@ fn capture_routing_meta(
             .and_then(serde_json::Value::as_str)
             .and_then(|value| value.parse::<Id>().ok())
             && !meta.tasks.contains_key(&task_id)
-            && let Some(task) = base
-                .tasks
-                .get(&task_id)
-                .or_else(|| preload.and_then(|batch| batch.tasks.get(&task_id)))
+            && let Some(task) = cold_base.and_then(|cold| cold.tasks.get(&task_id))
         {
             meta.tasks
                 .insert(task_id, TaskRoutingMeta { group: task.group });
@@ -812,10 +794,7 @@ fn capture_routing_meta(
             .and_then(serde_json::Value::as_str)
             .and_then(|value| value.parse::<Id>().ok())
             && !meta.pages.contains_key(&page_id)
-            && let Some(acl) = base
-                .page_acls
-                .get(&page_id)
-                .or_else(|| preload.and_then(|batch| batch.page_acls.get(&page_id)))
+            && let Some(acl) = cold_base.and_then(|cold| cold.page_acls.get(&page_id))
         {
             meta.pages.insert(
                 page_id,
