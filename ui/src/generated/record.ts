@@ -3788,8 +3788,8 @@ run: string, };
 /**
  * The schedule half of a Standing Work trigger.
  *
- * Exactly one of `at`, `every_seconds`, `daily`, `weekly`, or `monthly` is
- * present. The wire shape stays `{kind:"schedule", ...}`.
+ * Exactly one of `at`, `every_seconds`, `daily`, `weekly`, `monthly`, or
+ * `workdays` is present. The wire shape stays `{kind:"schedule", ...}`.
  */
 export type StandingSchedule = {
 /**
@@ -3811,7 +3811,11 @@ weekly?: StandingWeekly | null,
 /**
  * A monthly local schedule.
  */
-monthly?: StandingMonthly | null, };
+monthly?: StandingMonthly | null,
+/**
+ * A workday-calendar local schedule.
+ */
+workdays?: StandingWorkdays, };
 
 /**
  * Why a due Standing Work did not start a normal run.
@@ -3994,6 +3998,22 @@ prompt?: string | null,
  * Whether the work is paused; absent keeps its state.
  */
 paused?: boolean | null, };
+
+/**
+ * A local schedule on the statutory workdays of a workday calendar.
+ *
+ * The calendar supplies holidays and adjusted weekend workdays; the saved
+ * Standing Work time zone resolves the local wall time.
+ */
+export type StandingWorkdays = {
+/**
+ * The workday calendar; version 1 knows `CN` (China's statutory workdays).
+ */
+calendar: string,
+/**
+ * The local time, `HH:MM`.
+ */
+time: string, };
 
 /**
  * The exact answer one Subagent tool call returned.

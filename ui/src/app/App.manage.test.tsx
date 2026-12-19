@@ -262,7 +262,8 @@ describe("App management", () => {
     expect(models).toHaveLength(3);
     expect(models[0]?.textContent).toContain("Follow Space default");
     expect(models[1]?.textContent).toContain("Atlas");
-    expect(models[1]?.querySelector(".model-caps")?.textContent).toContain("400K");
+    // The chooser keeps the capability marks without the context metadata wall.
+    expect(models[1]?.querySelector(".model-caps")?.textContent).not.toContain("400K");
     expect(models[1]?.querySelector('[aria-label="Reads images"]')).toBeTruthy();
     expect(models[1]?.querySelector('[aria-label="Calls tools"]')).toBeTruthy();
     expect(pickerRadio(models[2]!).disabled).toBe(true);

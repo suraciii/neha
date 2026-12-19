@@ -618,6 +618,7 @@ export default function UsageSection(props: {
             onPeriod={props.onPeriod}
           />
         </Show>
+        <p class="panel__note">{t("settings.usage.estimateNote")}</p>
 
         <Show when={props.status === "error"}>
           <Banner

@@ -157,9 +157,15 @@ describe("BotModelPicker", () => {
     expect(surface.textContent).toContain("Anthropic");
     expect(surface.textContent).toContain("gateway.internal.example");
     expect(surface.textContent).toContain("Claude Sonnet 4");
-    // The compact capability line replaces the old long sentence.
-    expect(surface.textContent).toContain("200K");
-    expect(surface.textContent).toContain("$3.00 / $15.00");
+    // The chooser row keeps the core capability marks without the context
+    // window or per-token rate metadata wall from Model settings.
+    expect(surface.textContent).not.toContain("200K");
+    expect(surface.textContent).not.toContain("$3.00 / $15.00");
+    const marks = [...surface.querySelectorAll<HTMLElement>(".bot-model__row .model-caps__mark")];
+    expect(marks.some((mark) => mark.getAttribute("aria-label") === "Reads images")).toBe(true);
+    expect(
+      marks.some((mark) => mark.getAttribute("aria-label") === "Supports thinking levels"),
+    ).toBe(true);
   });
 
   it("narrows the list by Model name, identifier, or Provider name", () => {
@@ -533,5 +539,97 @@ describe("BotModelPicker", () => {
 
     flush(() => setCurrent(undefined));
     expect(second.open).toBeUndefined();
+  });
+
+  it("uses short Chinese effort words and names the chooser in plain language", () => {
+    setLocale("zh-CN");
+    flush();
+    renderPicker({
+      model: "claude",
+      levels: ["off", "minimal", "low", "medium", "high", "max"],
+    });
+    const surface = open();
+    const rows = [...surface.querySelectorAll<HTMLLabelElement>(".bot-model__level-row")];
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "跟随默认",
+      "关闭",
+      "极轻",
+      "轻度",
+      "标准",
+      "深度",
+      "极深",
+    ]);
+    expect(surface.querySelector('[aria-label="思考强度"]')).toBeTruthy();
+  });
+
+  it("shows the short Chinese effort word on the capsule", () => {
+    setLocale("zh-CN");
+    flush();
+    renderPicker({ variant: "pill", model: "claude", thinking: "high" });
+    expect(trigger().textContent).toContain("Claude Sonnet 4 · 深度");
+  });
+
+  it("omits the effort row when the chosen Model lists no selectable levels", () => {
+    renderPicker({ model: "claude", levels: [] });
+    const surface = open();
+    expect(surface.querySelector(".bot-model__effort")).toBeNull();
+  });
+
+  it("omits the effort row when the chosen Model does not support thinking", () => {
+    renderPicker({ model: "gateway", levels: ["off", "low", "medium", "high"] });
+    const surface = open();
+    expect(surface.querySelector(".bot-model__effort")).toBeNull();
+  });
+
+  describe("single-Model compact capsule", () => {
+    const solo = [
+      model("solo", "solo-model", "p1", {
+        display: "Solo Model",
+        isDefault: true,
+        levels: ["off", "low", "high"],
+      }),
+    ];
+
+    it("compacts the capsule when one usable Model exists and opens its chooser", () => {
+      renderPicker({ variant: "pill", model: "solo", models: solo });
+      const button = trigger();
+      expect(button.classList.contains("bot-model__trigger--compact")).toBe(true);
+      expect(button.getAttribute("aria-label")).toBe("Model Solo Model. Change the Model");
+      expect(button.getAttribute("title")).toBe("Solo Model");
+      const surface = open();
+      expect(surface.textContent).toContain("Solo Model");
+    });
+
+    it("counts only usable Models, so a disabled sibling still leaves one choice", () => {
+      const sibling = model("other", "other-model", "p1", {
+        display: "Other Model",
+        enabled: false,
+      });
+      renderPicker({ variant: "pill", model: "solo", models: [...solo, sibling] });
+      expect(trigger().classList.contains("bot-model__trigger--compact")).toBe(true);
+    });
+
+    it("keeps the Model text when a second usable Model exists", () => {
+      const sibling = model("other", "other-model", "p1", { display: "Other Model" });
+      renderPicker({ variant: "pill", model: "solo", models: [...solo, sibling] });
+      expect(trigger().classList.contains("bot-model__trigger--compact")).toBe(false);
+      expect(trigger().textContent).toContain("Solo Model");
+    });
+
+    it("keeps the warning words when the only Model is disabled", () => {
+      const first = solo[0];
+      if (!first) throw new Error("no solo Model fixture");
+      const disabled = { ...first, overrides: { enabled: false } };
+      renderPicker({ variant: "pill", model: "solo", models: [disabled] });
+      const button = trigger();
+      expect(button.classList.contains("bot-model__trigger--compact")).toBe(false);
+      expect(button.textContent).toContain("disabled");
+    });
+
+    it("keeps an explicit thinking level visible on a single-Model Space", () => {
+      renderPicker({ variant: "pill", model: "solo", thinking: "high", models: solo });
+      expect(trigger().classList.contains("bot-model__trigger--compact")).toBe(false);
+      expect(trigger().textContent).toContain("Solo Model · High");
+    });
   });
 });

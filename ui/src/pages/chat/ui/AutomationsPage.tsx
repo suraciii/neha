@@ -14,7 +14,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import Switch from "@/shared/ui/Switch";
-import { standingNext, standingWhen } from "../model/standing";
+import { standingNext, standingWhen, standingWorkdayHint } from "../model/standing";
 import "./AutomationsPage.css";
 
 interface AutomationsPageProps {
@@ -203,6 +203,16 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                               <span class="automations-page__meta">
                                 {standingNext(work.next_due, work.time_zone, locale())}
                               </span>
+                              <Show
+                                when={standingWorkdayHint(
+                                  work.trigger,
+                                  work.next_due,
+                                  work.time_zone,
+                                  locale(),
+                                )}
+                              >
+                                {(hint) => <span class="automations-page__hint">{hint()}</span>}
+                              </Show>
                             </div>
                             <span
                               class={`automations-page__state automations-page__state--${state().kind}`}

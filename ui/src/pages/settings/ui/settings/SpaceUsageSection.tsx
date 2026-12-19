@@ -837,6 +837,7 @@ export default function SpaceUsageSection(props: {
             onPeriod={props.onPeriod}
           />
         </Show>
+        <p class="panel__note">{t("settings.usage.estimateNote")}</p>
 
         <Show when={feedback()}>
           <p class="panel__note" role="status">
@@ -1007,7 +1008,11 @@ export default function SpaceUsageSection(props: {
                                 <dd class="space-usage__figure-value">{memberMonthText(entry)}</dd>
                               </div>
                               <div class="space-usage__figure">
-                                <dt>{t("settings.spaceUsage.members.limit")}</dt>
+                                <dt>
+                                  {editing()
+                                    ? t("settings.spaceUsage.input.label")
+                                    : t("settings.spaceUsage.members.limit")}
+                                </dt>
                                 <dd class="space-usage__limit-cell">
                                   <Show
                                     when={roster()}
@@ -1066,7 +1071,7 @@ export default function SpaceUsageSection(props: {
                                               size="sm"
                                               class="space-usage__input"
                                               name={`member_quota_usd_${row().user_id}`}
-                                              ariaLabel={t("settings.spaceUsage.members.limit")}
+                                              ariaLabel={t("settings.spaceUsage.input.label")}
                                               ariaInvalid={Boolean(memberError())}
                                               ariaDescribedBy={memberHintId}
                                               inputmode="decimal"

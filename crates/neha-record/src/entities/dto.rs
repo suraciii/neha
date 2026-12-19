@@ -49,6 +49,7 @@ fn default_standing_trigger() -> neha::record::StandingTrigger {
         daily: None,
         weekly: None,
         monthly: None,
+        workdays: None,
     })
 }
 

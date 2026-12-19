@@ -1302,44 +1302,18 @@ fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
 fn automation_specs() -> Vec<ToolSpec> {
     let work =
         json!({"type": "string", "format": "uuid", "description": "The Automation identifier."});
+    let when = automation_when_schema();
     vec![
         ToolSpec {
             name: AUTOMATION_CREATE.to_owned(),
-            description: "Create an Automation for the acting User in this Conversation. Translate natural-language timing into the structured `when` trigger. The result includes the next due time."
+            description: "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger. For Chinese statutory workdays (每个工作日/法定工作日 in a China-time context), use the `workdays` schedule with calendar CN. The result includes the next due time."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
                     "prompt": {"type": "string", "minLength": 1, "maxLength": 16384},
-                    "when": {
-                        "description": "A structured schedule or Watcher trigger.",
-                        "oneOf": [
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "kind": {"const": "schedule"},
-                                    "at": {"type": "string", "format": "date-time"},
-                                    "every_seconds": {"type": "integer", "minimum": 300},
-                                    "daily": {"type": "object", "properties": {"time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["time"], "additionalProperties": false},
-                                    "weekly": {"type": "object", "properties": {"weekdays": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["weekdays", "time"], "additionalProperties": false},
-                                    "monthly": {"type": "object", "properties": {"day": {"type": "integer", "minimum": 1, "maximum": 31}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["day", "time"], "additionalProperties": false}
-                                },
-                                "required": ["kind"],
-                                "additionalProperties": false
-                            },
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "kind": {"const": "watch"},
-                                    "command": {"type": "string", "minLength": 1, "maxLength": 16384},
-                                    "every_seconds": {"type": "integer", "minimum": 300, "description": "Defaults to 900 seconds."}
-                                },
-                                "required": ["kind", "command"],
-                                "additionalProperties": false
-                            }
-                        ]
-                    }
+                    "when": when.clone()
                 },
                 "required": ["name", "when", "prompt"],
                 "additionalProperties": false
@@ -1360,7 +1334,7 @@ fn automation_specs() -> Vec<ToolSpec> {
                 "properties": {
                     "work": work,
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
-                    "trigger": {"type": "object", "description": "A new structured schedule or Watcher trigger."},
+                    "trigger": when,
                     "prompt": {"type": "string", "minLength": 1, "maxLength": 16384},
                     "paused": {"type": "boolean"}
                 },
@@ -1387,6 +1361,51 @@ fn automation_specs() -> Vec<ToolSpec> {
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
     ]
+}
+
+/// The structured schedule or Watcher trigger shared by Automation create
+/// and update. A `workdays` schedule names a holiday calendar and a local
+/// wall-clock time, so a Bot can schedule statutory workdays without listing
+/// every adjusted weekend itself.
+fn automation_when_schema() -> serde_json::Value {
+    json!({
+        "description": "A structured schedule or Watcher trigger. For statutory workdays, such as China's adjusted working days, use `workdays` with calendar CN and a local HH:MM time.",
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "kind": {"const": "schedule"},
+                    "at": {"type": "string", "format": "date-time"},
+                    "every_seconds": {"type": "integer", "minimum": 300},
+                    "daily": {"type": "object", "properties": {"time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["time"], "additionalProperties": false},
+                    "weekly": {"type": "object", "properties": {"weekdays": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["weekdays", "time"], "additionalProperties": false},
+                    "monthly": {"type": "object", "properties": {"day": {"type": "integer", "minimum": 1, "maximum": 31}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["day", "time"], "additionalProperties": false},
+                    "workdays": {
+                        "type": "object",
+                        "description": "A local time on the statutory workdays of a calendar, including its adjusted weekend workdays.",
+                        "properties": {
+                            "calendar": {"const": "CN", "description": "CN is China's statutory workday calendar."},
+                            "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Local time in the saved time zone."}
+                        },
+                        "required": ["calendar", "time"],
+                        "additionalProperties": false
+                    }
+                },
+                "required": ["kind"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "kind": {"const": "watch"},
+                    "command": {"type": "string", "minLength": 1, "maxLength": 16384},
+                    "every_seconds": {"type": "integer", "minimum": 300, "description": "Defaults to 900 seconds."}
+                },
+                "required": ["kind", "command"],
+                "additionalProperties": false
+            }
+        ]
+    })
 }
 
 /// Returns the tools a parent Run uses to manage its Subagents.
@@ -7053,12 +7072,13 @@ mod tests {
 
 #[cfg(test)]
 mod library_tests {
+    use neha::id::Id;
     use serde_json::json;
 
     use super::{
-        Call, DEFAULT_LIBRARY_RESULTS, LIBRARY_SEARCH, LibraryKind, LibrarySearchCall,
-        MAX_HISTORY_QUERY_BYTES, MAX_LIBRARY_RESULTS, MemoryCall, NAMES, RECORD_NAMES, is_memory,
-        parse, specs,
+        AUTOMATION_CREATE, AUTOMATION_UPDATE, Call, DEFAULT_LIBRARY_RESULTS, LIBRARY_SEARCH,
+        LibraryKind, LibrarySearchCall, MAX_HISTORY_QUERY_BYTES, MAX_LIBRARY_RESULTS, MemoryCall,
+        NAMES, RECORD_NAMES, SpaceCall, StandingWorkCall, is_memory, parse, specs,
     };
 
     /// Parses a library search that must be accepted, and keeps its call.
@@ -7181,5 +7201,84 @@ mod library_tests {
         for arguments in ["not json", "null", "", "{"] {
             assert!(parse(LIBRARY_SEARCH, arguments).is_err(), "{arguments}");
         }
+    }
+
+    #[test]
+    fn an_automation_workdays_trigger_parses_and_is_advertised() {
+        let when = serde_json::json!({
+            "kind": "schedule",
+            "workdays": {"calendar": "CN", "time": "07:30"},
+        });
+        let create = serde_json::json!({
+            "name": "workday reminder",
+            "when": when,
+            "prompt": "Plan the lessons.",
+        })
+        .to_string();
+        let Call::Space(SpaceCall::StandingWork(StandingWorkCall::Create {
+            when: neha::record::StandingTrigger::Schedule(schedule),
+            ..
+        })) = parse(AUTOMATION_CREATE, &create).unwrap()
+        else {
+            panic!("an Automation create call");
+        };
+        assert_eq!(
+            schedule.workdays,
+            Some(neha::record::StandingWorkdays {
+                calendar: "CN".to_owned(),
+                time: "07:30".to_owned(),
+            })
+        );
+
+        let work = Id::new();
+        let update = serde_json::json!({"work": work, "trigger": when}).to_string();
+        let Call::Space(SpaceCall::StandingWork(StandingWorkCall::Update(change))) =
+            parse(AUTOMATION_UPDATE, &update).unwrap()
+        else {
+            panic!("an Automation update call");
+        };
+        assert_eq!(
+            change.trigger,
+            Some(neha::record::StandingTrigger::Schedule(
+                neha::record::StandingSchedule {
+                    workdays: Some(neha::record::StandingWorkdays {
+                        calendar: "CN".to_owned(),
+                        time: "07:30".to_owned(),
+                    }),
+                    ..neha::record::StandingSchedule::default()
+                }
+            ))
+        );
+
+        for bad in [
+            serde_json::json!({"kind": "schedule", "workdays": {"calendar": "XX", "time": "07:30"}}),
+            serde_json::json!({"kind": "schedule", "workdays": {"calendar": "CN", "time": "7:30"}}),
+            serde_json::json!({"kind": "schedule", "workdays": {"calendar": "CN", "time": "07:30"}, "daily": {"time": "07:30"}}),
+        ] {
+            let create = serde_json::json!({"name": "bad", "when": bad, "prompt": "x"}).to_string();
+            assert!(parse(AUTOMATION_CREATE, &create).is_err(), "{bad}");
+        }
+
+        let specs = specs();
+        let create = specs
+            .iter()
+            .find(|spec| spec.name == AUTOMATION_CREATE)
+            .expect("the automation_create schema");
+        let workdays =
+            &create.parameters["properties"]["when"]["oneOf"][0]["properties"]["workdays"];
+        assert_eq!(workdays["properties"]["calendar"]["const"], "CN");
+        assert_eq!(
+            workdays["properties"]["time"]["pattern"],
+            "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+        );
+        let update = specs
+            .iter()
+            .find(|spec| spec.name == AUTOMATION_UPDATE)
+            .expect("the automation_update schema");
+        assert_eq!(
+            update.parameters["properties"]["trigger"]["oneOf"][0]["properties"]["workdays"]["properties"]
+                ["calendar"]["const"],
+            "CN"
+        );
     }
 }

@@ -121,6 +121,7 @@ const console = {
     "Pause every Deployment Model across all Spaces? Spaces with their own Providers keep working.",
   "console.admin.models.paused": "Deployment Models are paused globally",
   "console.admin.models.priceHint": "Set pricing before publishing",
+  "console.admin.models.pricingUsd": "Prices are in USD per 1M tokens.",
   "console.admin.models.providerConnect": "Connect Provider",
   "console.admin.models.providerKey": "API key",
   "console.admin.models.providerMode.catalog": "Catalog vendor",
@@ -198,6 +199,8 @@ const console = {
   "console.admin.usage.computersSub": "{runtime} · {sessions} sessions",
   "console.admin.usage.daily.title": "Daily usage",
   "console.admin.usage.empty": "No hosted usage in this period.",
+  "console.admin.usage.estimateNote":
+    "Costs are estimates, not a bill. Chinese-language views convert amounts at the reference rate 1 USD = ¥7.2; billing is in USD.",
   "console.admin.usage.hint":
     "Deployment Model and Hosted Computer usage billed by this Deployment.",
   "console.admin.usage.kind.all": "All",

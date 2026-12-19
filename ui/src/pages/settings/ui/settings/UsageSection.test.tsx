@@ -218,6 +218,20 @@ describe("UsageSection bill", () => {
     expect(view.queryByText("gpt-5")).toBeNull();
   });
 
+  it("states the reference-rate estimate basis in both languages", () => {
+    const view = renderSection();
+    expect(view.container.textContent).toContain(
+      "Costs are estimates, not a bill. Chinese-language views convert amounts at the reference rate 1 USD = ¥7.2; billing is in USD.",
+    );
+    cleanup();
+    flush(() => setLocale("zh-CN"));
+    const zh = renderSection();
+    expect(zh.container.textContent).toContain(
+      "费用为估算，仅供参考。中文界面按参考汇率 1 USD 兑 ¥7.2 换算，实际按 USD 结算。",
+    );
+    expect(zh.container.querySelector(".usage-bill__value")?.textContent).toBe("约 ¥132.48");
+  });
+
   it("keeps the supporting counts and token counters behind the row", () => {
     const usage = {
       uncached_input: 1_000,

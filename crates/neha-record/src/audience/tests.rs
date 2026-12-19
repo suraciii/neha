@@ -584,6 +584,7 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::QUESTION_CAPABILITY,
         neha::surface::SCREEN_CAPABILITY,
         neha::surface::STANDING_WORK_CAPABILITY,
+        neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY,
         neha::surface::THINKING_CAPABILITY,
         neha::surface::VAULT_CAPABILITY,
         neha::surface::VAULT_SECURE_FORMS_CAPABILITY,
@@ -1514,6 +1515,116 @@ fn an_outgoing_draft_reaches_only_a_client_that_declared_its_capability() {
     let new = project_event(decided, &capable);
     assert_eq!(new.data["outgoing_draft"]["to"], json!("new@example.com"));
     assert_eq!(new.version, 2);
+}
+
+#[test]
+fn a_workdays_schedule_reaches_only_a_client_that_declared_its_capability() {
+    let fixture = fixture();
+    let workdays = json!({
+        "kind": "schedule",
+        "workdays": {"calendar": "CN", "time": "07:30"}
+    });
+    let mut added = event(
+        EventKind::StandingWorkAdded,
+        Author::Bot(fixture.bot),
+        json!({
+            "work": fixture.standing_work,
+            "bot": fixture.bot,
+            "conversation": fixture.chat,
+            "creator": fixture.owner,
+            "name": "Morning lessons",
+            "trigger": workdays,
+            "prompt": "Prepare the lesson plan.",
+            "time_zone": "Asia/Shanghai",
+        }),
+    );
+    added.version = 2;
+    added.acting = Some(fixture.owner);
+
+    // An older reader reads the same local time as a daily schedule at the
+    // version published before workdays existed, and the projected event is a
+    // valid strict v1 event.
+    let baseline = HashSet::new();
+    let old = project_event(added.clone(), &baseline);
+    assert_eq!(
+        old.data["trigger"],
+        json!({"kind": "schedule", "daily": {"time": "07:30"}})
+    );
+    assert_eq!(old.version, 1);
+    old.kind
+        .check_version(old.version, &old.data)
+        .expect("the downgraded event keeps a valid version");
+    let decoded = old
+        .kind
+        .decode(&old.data)
+        .expect("an older reader decodes the downgraded trigger");
+    assert!(matches!(
+        decoded,
+        neha::record::EventData::StandingWorkAdded(data)
+            if matches!(
+                &data.trigger,
+                neha::record::StandingTrigger::Schedule(schedule)
+                    if schedule.workdays.is_none()
+                        && schedule
+                            .daily
+                            .as_ref()
+                            .is_some_and(|daily| daily.time == "07:30")
+            )
+    ));
+
+    let capable = HashSet::from([neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()]);
+    let new = project_event(added, &capable);
+    assert_eq!(
+        new.data["trigger"],
+        json!({
+            "kind": "schedule",
+            "workdays": {"calendar": "CN", "time": "07:30"}
+        })
+    );
+    assert_eq!(new.version, 2);
+
+    // The update event carries the same trigger projection.
+    let mut updated = event(
+        EventKind::StandingWorkUpdated,
+        Author::Bot(fixture.bot),
+        json!({
+            "work": fixture.standing_work,
+            "trigger": {"kind": "schedule", "workdays": {"calendar": "CN", "time": "08:00"}},
+        }),
+    );
+    updated.version = 2;
+    updated.acting = Some(fixture.owner);
+    let old = project_event(updated.clone(), &baseline);
+    assert_eq!(
+        old.data["trigger"],
+        json!({"kind": "schedule", "daily": {"time": "08:00"}})
+    );
+    assert_eq!(old.version, 1);
+    old.kind
+        .check_version(old.version, &old.data)
+        .expect("the downgraded update keeps a valid version");
+    old.kind
+        .decode(&old.data)
+        .expect("an older reader decodes the downgraded update");
+    let new = project_event(updated, &capable);
+    assert_eq!(new.data["trigger"]["workdays"]["time"], json!("08:00"));
+    assert_eq!(new.version, 2);
+
+    // A version 2 update with no trigger (a pause or rename) keeps its
+    // payload and still lowers the version for an older reader.
+    let mut paused = event(
+        EventKind::StandingWorkUpdated,
+        Author::Bot(fixture.bot),
+        json!({"work": fixture.standing_work, "paused": true}),
+    );
+    paused.version = 2;
+    paused.acting = Some(fixture.owner);
+    let old = project_event(paused, &baseline);
+    assert!(old.data.get("trigger").is_none());
+    assert_eq!(old.version, 1);
+    old.kind
+        .check_version(old.version, &old.data)
+        .expect("the downgraded update stays valid");
 }
 
 #[test]

@@ -17,6 +17,7 @@ import {
   standingAbsolute,
   standingNext,
   standingWhen,
+  standingWorkdayHint,
 } from "../model/standing";
 import "./BotStandingWork.css";
 
@@ -261,6 +262,16 @@ function StandingWorkRow(props: StandingWorkRowProps) {
           <dd>{recent()}</dd>
         </div>
       </dl>
+      <Show
+        when={standingWorkdayHint(
+          props.work.trigger,
+          props.work.next_due,
+          props.work.time_zone,
+          locale(),
+        )}
+      >
+        {(hint) => <p class="standing-work__hint">{hint()}</p>}
+      </Show>
 
       <Show when={props.work.failures > 0 && props.work.paused}>
         <p class="standing-work__failure">

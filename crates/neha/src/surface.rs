@@ -235,6 +235,17 @@ pub const PRESENCE_CAPABILITY: &str = "presence";
 /// The capability a caller names to read Standing Work events.
 pub const STANDING_WORK_CAPABILITY: &str = "standing_work";
 
+/// The capability a caller names to read a Standing Work's `workdays`
+/// schedule and change its trigger.
+///
+/// A caller that does not name it reads the shape written before workday
+/// schedules existed: a `workdays` trigger arrives as the same local `daily`
+/// time and the event version falls back to 1, while a `StandingWorkUpdate`
+/// carrying `trigger` is refused so an older client never replaces a workday
+/// schedule with a weekday one. The recorded event keeps the workdays trigger
+/// at version 2 either way.
+pub const STANDING_WORK_WORKDAYS_CAPABILITY: &str = "standing_work_workdays";
+
 /// The capability a caller names to read a Run a background process woke.
 ///
 /// Such a Run's origin is `process_event`. A caller that does not name the

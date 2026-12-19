@@ -8,7 +8,10 @@ import {
   formatComputeDuration,
   formatCostCoverage,
   formatHourlyRate,
+  formatMicroUsd,
+  formatModelRate,
   formatRunCost,
+  formatSignedMicroUsd,
   modelProviderId,
   modelSourceLabels,
   usageEntityNames,
@@ -57,6 +60,35 @@ describe("formatHourlyRate", () => {
   it("does not round a chargeable rate down to free", () => {
     expect(formatHourlyRate(1, "en-US")).toBe("<$0.0001/hr");
     expect(formatHourlyRate(0, "en-US")).toBe("$0.00/hr");
+  });
+});
+
+describe("formatMicroUsd", () => {
+  it("keeps dollar precision and bounds in English", () => {
+    expect(formatMicroUsd(0)).toBe("$0.00");
+    expect(formatMicroUsd(-5)).toBe("$0.00");
+    expect(formatMicroUsd(Number.NaN)).toBe("$0.00");
+    expect(formatMicroUsd(1)).toBe("<$0.0001");
+    expect(formatMicroUsd(99)).toBe("<$0.0001");
+    expect(formatMicroUsd(100)).toBe("$0.0001");
+    expect(formatMicroUsd(5_000)).toBe("$0.0050");
+    expect(formatMicroUsd(9_900)).toBe("$0.0099");
+    expect(formatMicroUsd(10_000)).toBe("$0.01");
+    expect(formatMicroUsd(2_500_000)).toBe("$2.50");
+  });
+
+  it("shows the reference yuan estimate in Chinese without hiding a chargeable amount as zero", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(formatMicroUsd(0)).toBe("约 ¥0.00");
+    expect(formatMicroUsd(-5)).toBe("约 ¥0.00");
+    expect(formatMicroUsd(Number.NaN)).toBe("约 ¥0.00");
+    expect(formatMicroUsd(1)).toBe("<¥0.01");
+    expect(formatMicroUsd(1_000)).toBe("<¥0.01");
+    expect(formatMicroUsd(1_388)).toBe("<¥0.01");
+    expect(formatMicroUsd(1_389)).toBe("约 ¥0.01");
+    expect(formatMicroUsd(10_000)).toBe("约 ¥0.07");
+    expect(formatMicroUsd(1_000_000)).toBe("约 ¥7.20");
+    expect(formatMicroUsd(2_500_000)).toBe("约 ¥18.00");
   });
 });
 
@@ -125,6 +157,48 @@ describe("cost coverage", () => {
   it("translates the unknown label", () => {
     flush(() => setLocale("zh-CN"));
     expect(formatCostCoverage(0, 1, 1)).toBe("未知");
+  });
+
+  it("keeps the unknown label and plus suffix with the Chinese yuan estimate", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(formatCostCoverage(0, 3, 3)).toBe("未知");
+    expect(formatRunCost(0, 2)).toBe("未知");
+    expect(formatCostCoverage(2_500_000, 1, 3)).toBe("约 ¥18.00+");
+    expect(formatRunCost(2_500_000, 1)).toBe("约 ¥18.00+");
+    expect(formatCostCoverage(2_500_000, 0, 3)).toBe("约 ¥18.00");
+    expect(formatRunCost(2_500_000, 0)).toBe("约 ¥18.00");
+    expect(formatCostCoverage(0, 0, 1)).toBe("约 ¥0.00");
+    expect(formatCostCoverage(1, 0, 1)).toBe("<¥0.01");
+    expect(formatCostCoverage(100, 1, 1)).toBe("<¥0.01+");
+  });
+});
+
+describe("formatSignedMicroUsd", () => {
+  it("signs dollar deltas", () => {
+    expect(formatSignedMicroUsd(2_500_000)).toBe("+$2.50");
+    expect(formatSignedMicroUsd(-2_500_000)).toBe("-$2.50");
+    expect(formatSignedMicroUsd(0)).toBe("+$0.00");
+    expect(formatSignedMicroUsd(1)).toBe("+<$0.0001");
+    expect(formatSignedMicroUsd(-1)).toBe("-<$0.0001");
+  });
+
+  it("signs Chinese yuan estimate deltas", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(formatSignedMicroUsd(2_500_000)).toBe("约 +¥18.00");
+    expect(formatSignedMicroUsd(-2_500_000)).toBe("约 -¥18.00");
+    expect(formatSignedMicroUsd(0)).toBe("约 +¥0.00");
+    expect(formatSignedMicroUsd(1)).toBe("+<¥0.01");
+    expect(formatSignedMicroUsd(-1)).toBe("-<¥0.01");
+  });
+});
+
+describe("configured rates", () => {
+  it("keeps hourly and per-million Model rates in USD in both languages", () => {
+    const pricing = { input: 3_000_000, output: 15_000_000 };
+    expect(formatModelRate(pricing)).toBe("$3.00 / $15.00");
+    flush(() => setLocale("zh-CN"));
+    expect(formatModelRate(pricing)).toBe("$3.00 / $15.00");
+    expect(formatHourlyRate(60_000)).toBe("$0.06/小时");
   });
 });
 

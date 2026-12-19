@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+
+import type { CatalogVendor } from "@/shared/api";
+import {
+  CN_DIRECT_VENDOR_IDS,
+  POPULAR_VENDOR_LIMIT,
+  POPULAR_VENDOR_ORDER,
+  popularVendorLimit,
+  popularVendorOrder,
+  vendorDisplayName,
+  vendorDocUrl,
+  vendorMatchesQuery,
+  ZH_POPULAR_VENDOR_LIMIT,
+} from "./cnProviders";
+
+function vendor(
+  id: string,
+  name: string,
+  doc: string | null = null,
+): Pick<CatalogVendor, "id" | "name" | "doc"> {
+  return { id, name, doc };
+}
+
+describe("cnProviders", () => {
+  it("lists only the verified domestic direct catalog ids", () => {
+    expect([...CN_DIRECT_VENDOR_IDS]).toEqual([
+      "deepseek",
+      "alibaba-cn",
+      "moonshotai-cn",
+      "volcengine",
+      "zhipuai",
+      "siliconflow-cn",
+      "minimax-cn",
+      "stepfun",
+      "tencent-tokenhub",
+    ]);
+    expect(new Set(CN_DIRECT_VENDOR_IDS).size).toBe(CN_DIRECT_VENDOR_IDS.length);
+    expect(CN_DIRECT_VENDOR_IDS).not.toContain("baidu");
+    expect(CN_DIRECT_VENDOR_IDS).not.toContain("qianfan");
+  });
+
+  it("keeps the English popular order while leading Chinese with domestic direct entries", () => {
+    expect(popularVendorOrder("en-US")).toEqual([...POPULAR_VENDOR_ORDER]);
+    expect(POPULAR_VENDOR_ORDER.slice(0, 6)).toEqual([
+      "openai",
+      "anthropic",
+      "deepseek",
+      "siliconflow",
+      "alibaba",
+      "moonshotai",
+    ]);
+    for (const id of ["alibaba", "moonshotai", "siliconflow", "minimax", "openrouter"]) {
+      expect(POPULAR_VENDOR_ORDER).toContain(id);
+    }
+
+    const zh = popularVendorOrder("zh-CN");
+    expect(zh.slice(0, CN_DIRECT_VENDOR_IDS.length)).toEqual([...CN_DIRECT_VENDOR_IDS]);
+    for (const id of ["openai", "anthropic", "google", "alibaba", "moonshotai", "siliconflow"]) {
+      expect(zh).toContain(id);
+    }
+    expect(new Set(zh).size).toBe(zh.length);
+    expect(popularVendorLimit("en-US")).toBe(POPULAR_VENDOR_LIMIT);
+    expect(popularVendorLimit("zh-CN")).toBe(ZH_POPULAR_VENDOR_LIMIT);
+    expect(POPULAR_VENDOR_LIMIT).toBe(6);
+    expect(ZH_POPULAR_VENDOR_LIMIT).toBeGreaterThan(POPULAR_VENDOR_LIMIT);
+  });
+
+  it("shows concise Chinese brand names in Chinese and the catalog names in English", () => {
+    const cases: Array<[string, string, string, string]> = [
+      ["deepseek", "DeepSeek", "DeepSeek", "DeepSeek"],
+      ["alibaba-cn", "Alibaba (China)", "阿里云百炼", "Alibaba (China)"],
+      ["moonshotai-cn", "Moonshot AI (China)", "Kimi", "Moonshot AI (China)"],
+      ["volcengine", "Volcengine Ark", "火山方舟", "Volcengine Ark"],
+      ["zhipuai", "Zhipu AI", "智谱", "Zhipu AI"],
+      ["siliconflow-cn", "SiliconFlow (China)", "硅基流动", "SiliconFlow (China)"],
+      ["minimax-cn", "MiniMax (minimax.cn)", "MiniMax", "MiniMax (minimax.cn)"],
+      ["stepfun", "StepFun (China)", "阶跃星辰", "StepFun (China)"],
+      ["tencent-tokenhub", "Tencent TokenHub", "腾讯云大模型", "Tencent TokenHub"],
+    ];
+    for (const [id, catalogName, chinese, english] of cases) {
+      expect(vendorDisplayName(vendor(id, catalogName), "zh-CN"), id).toBe(chinese);
+      expect(vendorDisplayName(vendor(id, catalogName), "en-US"), id).toBe(english);
+    }
+    expect(vendorDisplayName(vendor("unknown-vendor", "Unknown"), "zh-CN")).toBe("Unknown");
+  });
+
+  it("matches ids, English names, and Chinese brand aliases", () => {
+    const cases: Array<[string, string, string[]]> = [
+      ["deepseek", "DeepSeek", ["深度求索", "deepseek", "DEEP"]],
+      [
+        "alibaba-cn",
+        "Alibaba (China)",
+        ["阿里云百炼", "百炼", "通义", "通义千问", "千问", "qwen", "dashscope"],
+      ],
+      ["moonshotai-cn", "Moonshot AI (China)", ["Kimi", "月之暗面", "moonshotai-cn"]],
+      ["volcengine", "Volcengine Ark", ["火山方舟", "火山", "豆包", "豆包大模型", "seed", "ark"]],
+      ["zhipuai", "Zhipu AI", ["智谱", "智谱清言", "glm"]],
+      ["siliconflow-cn", "SiliconFlow (China)", ["硅基流动", "siliconflow-cn"]],
+      ["minimax-cn", "MiniMax (minimax.cn)", ["MiniMax", "海螺"]],
+      ["stepfun", "StepFun (China)", ["阶跃", "阶跃星辰", "stepfun"]],
+      [
+        "tencent-tokenhub",
+        "Tencent TokenHub",
+        ["腾讯", "腾讯云", "腾讯云大模型", "混元", "hunyuan"],
+      ],
+    ];
+    for (const [id, name, queries] of cases) {
+      const entry = vendor(id, name);
+      for (const query of queries) {
+        expect(vendorMatchesQuery(entry, query, "zh-CN"), `${id} -> ${query}`).toBe(true);
+      }
+    }
+
+    // International vendors keep matching their English ids and names.
+    expect(vendorMatchesQuery(vendor("alibaba", "Alibaba"), "alibaba", "en-US")).toBe(true);
+    expect(vendorMatchesQuery(vendor("moonshotai", "Moonshot AI"), "moonshot", "en-US")).toBe(true);
+    expect(vendorMatchesQuery(vendor("siliconflow", "SiliconFlow"), "silicon", "en-US")).toBe(true);
+    expect(vendorMatchesQuery(vendor("minimax", "MiniMax"), "minimax", "en-US")).toBe(true);
+    expect(vendorMatchesQuery(vendor("openai", "OpenAI"), "open", "en-US")).toBe(true);
+
+    expect(vendorMatchesQuery(vendor("zhipuai", "Zhipu AI"), "ali", "zh-CN")).toBe(false);
+    expect(vendorMatchesQuery(vendor("zhipuai", "Zhipu AI"), "   ", "zh-CN")).toBe(false);
+  });
+
+  it("points Chinese key docs at domestic consoles without touching English catalog docs", () => {
+    const alibabaDoc = "https://www.alibabacloud.com/help/en/model-studio/models";
+    const siliconDoc = "https://cloud.siliconflow.com/models";
+    const alibaba = vendor("alibaba-cn", "Alibaba (China)", alibabaDoc);
+    const silicon = vendor("siliconflow-cn", "SiliconFlow (China)", siliconDoc);
+    const international = vendor("siliconflow", "SiliconFlow", siliconDoc);
+
+    expect(vendorDocUrl(alibaba, "zh-CN")).toBe("https://bailian.console.aliyun.com/");
+    expect(vendorDocUrl(silicon, "zh-CN")).toBe("https://cloud.siliconflow.cn/");
+    expect(vendorDocUrl(alibaba, "en-US")).toBe(alibabaDoc);
+    expect(vendorDocUrl(silicon, "en-US")).toBe(siliconDoc);
+    expect(vendorDocUrl(international, "zh-CN")).toBe(siliconDoc);
+    expect(new URL(vendorDocUrl(alibaba, "zh-CN") ?? "").protocol).toBe("https:");
+    expect(new URL(vendorDocUrl(silicon, "zh-CN") ?? "").protocol).toBe("https:");
+
+    // Domestic vendors whose catalog docs are already Chinese stay untouched.
+    const zhipuDoc = "https://docs.bigmodel.cn/cn/guide/start/pricing";
+    expect(vendorDocUrl(vendor("zhipuai", "Zhipu AI", zhipuDoc), "zh-CN")).toBe(zhipuDoc);
+    expect(vendorDocUrl(vendor("zhipuai", "Zhipu AI", null), "zh-CN")).toBeNull();
+  });
+});

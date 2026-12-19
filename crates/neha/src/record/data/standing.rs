@@ -67,10 +67,24 @@ pub struct StandingMonthly {
     pub time: String,
 }
 
+/// A local schedule on the statutory workdays of a workday calendar.
+///
+/// The calendar supplies holidays and adjusted weekend workdays; the saved
+/// Standing Work time zone resolves the local wall time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct StandingWorkdays {
+    /// The workday calendar; version 1 knows `CN` (China's statutory workdays).
+    pub calendar: String,
+    /// The local time, `HH:MM`.
+    pub time: String,
+}
+
 /// The schedule half of a Standing Work trigger.
 ///
-/// Exactly one of `at`, `every_seconds`, `daily`, `weekly`, or `monthly` is
-/// present. The wire shape stays `{kind:"schedule", ...}`.
+/// Exactly one of `at`, `every_seconds`, `daily`, `weekly`, `monthly`, or
+/// `workdays` is present. The wire shape stays `{kind:"schedule", ...}`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
@@ -90,6 +104,10 @@ pub struct StandingSchedule {
     /// A monthly local schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly: Option<StandingMonthly>,
+    /// A workday-calendar local schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workdays: Option<StandingWorkdays>,
 }
 
 impl StandingSchedule {
@@ -99,10 +117,11 @@ impl StandingSchedule {
             + self.every_seconds.is_some() as u8
             + self.daily.is_some() as u8
             + self.weekly.is_some() as u8
-            + self.monthly.is_some() as u8;
+            + self.monthly.is_some() as u8
+            + self.workdays.is_some() as u8;
         if modes != 1 {
             return Err(EventDataError::Data(
-                               "a Standing Work schedule names exactly one of at, every_seconds, daily, weekly, or monthly".to_owned(),
+                               "a Standing Work schedule names exactly one of at, every_seconds, daily, weekly, monthly, or workdays".to_owned(),
             ));
         }
         if self
@@ -144,6 +163,16 @@ impl StandingSchedule {
                     "a monthly Standing Work day is from 1 through 31".to_owned(),
                 ));
             }
+        }
+        if let Some(workdays) = &self.workdays {
+            if workdays.calendar != "CN" {
+                return Err(EventDataError::Data(
+                    "a workday Standing Work calendar is CN".to_owned(),
+                ));
+            }
+            parse_standing_time(&workdays.time).ok_or_else(|| {
+                EventDataError::Data("a workday Standing Work time is HH:MM".to_owned())
+            })?;
         }
         Ok(())
     }
@@ -576,5 +605,50 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_workdays_schedule_round_trips_and_validates_its_calendar_and_time() {
+        let trigger: StandingTrigger = serde_json::from_value(serde_json::json!({
+            "kind": "schedule",
+            "workdays": {"calendar": "CN", "time": "07:30"}
+        }))
+        .unwrap();
+        assert!(trigger.validate().is_ok());
+        assert_eq!(
+            serde_json::to_value(&trigger).unwrap(),
+            serde_json::json!({
+                "kind": "schedule",
+                "workdays": {"calendar": "CN", "time": "07:30"}
+            })
+        );
+
+        // A schedule without workdays keeps the older wire shape: the field
+        // is omitted, never serialized as null.
+        let daily = StandingTrigger::Schedule(StandingSchedule {
+            daily: Some(StandingDaily {
+                time: "09:00".to_owned(),
+            }),
+            ..StandingSchedule::default()
+        });
+        assert_eq!(
+            serde_json::to_value(&daily).unwrap(),
+            serde_json::json!({"kind": "schedule", "daily": {"time": "09:00"}})
+        );
+
+        for value in [
+            serde_json::json!({"kind": "schedule", "workdays": {"calendar": "US", "time": "07:30"}}),
+            serde_json::json!({"kind": "schedule", "workdays": {"calendar": "cn", "time": "07:30"}}),
+            serde_json::json!({"kind": "schedule", "workdays": {"calendar": "CN", "time": "7:30"}}),
+            serde_json::json!({"kind": "schedule", "workdays": {"calendar": "CN", "time": "24:00"}}),
+            serde_json::json!({"kind": "schedule", "workdays": {"calendar": "CN", "time": "07:30", "extra": true}}),
+            serde_json::json!({"kind": "schedule", "daily": {"time": "09:00"}, "workdays": {"calendar": "CN", "time": "07:30"}}),
+            serde_json::json!({"kind": "schedule", "monthly": {"day": 1, "time": "09:00"}, "workdays": {"calendar": "CN", "time": "07:30"}}),
+        ] {
+            assert!(
+                serde_json::from_value::<StandingTrigger>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
     }
 }

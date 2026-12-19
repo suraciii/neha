@@ -1,10 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { create } from "fontkit";
+import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { standingRelative } from "@/pages/chat/model/standing";
-import { catalogs } from "@/shared/i18n";
+import { catalogs, setLocale } from "@/shared/i18n";
+import { ZH_VENDOR_DISPLAY_NAMES } from "@/shared/lib/domain/cnProviders";
 import { dateTimeLabel, dayLabel } from "@/shared/lib/format";
+import { formatMicroUsd, MICRO_USD_PER_USD } from "@/shared/lib/usage";
 
 describe("bundled font formats", () => {
   it("stores every bundled .woff2 font with a real WOFF2 header", () => {
@@ -27,6 +30,16 @@ describe("bundled CJK font", () => {
       new Date("2025-01-02T03:04:00.000Z"),
     ];
     const now = Date.parse("2026-12-18T12:00:00.000Z");
+    // The Chinese UI also renders literal vendor names and the approximate
+    // yuan prefix outside the catalogs; they must come from the bundled face
+    // too, not fall back to a system font.
+    flush(() => setLocale("zh-CN"));
+    let moneyMarks: string[];
+    try {
+      moneyMarks = [formatMicroUsd(MICRO_USD_PER_USD), formatMicroUsd(1), formatMicroUsd(0)];
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
     const generated = [
       ...dateSamples.map((date) => dayLabel(date.toISOString(), "zh-CN")),
       ...dateSamples.map((date) => dateTimeLabel(date.toISOString(), "zh-CN", "Asia/Shanghai")),
@@ -42,6 +55,8 @@ describe("bundled CJK font", () => {
         timeZone: "Asia/Shanghai",
         hour12: false,
       }).format(new Date(now)),
+      ...Object.values(ZH_VENDOR_DISPLAY_NAMES),
+      ...moneyMarks,
     ];
     const characters = new Set(
       [...Object.values(catalogs["zh-CN"]), ...generated]

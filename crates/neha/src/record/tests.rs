@@ -245,6 +245,62 @@ fn a_configured_run_context_requires_event_version_two() {
 }
 
 #[test]
+fn a_standing_work_workdays_trigger_requires_event_version_two() {
+    assert_eq!(EventKind::StandingWorkAdded.supported_version(), 2);
+    assert_eq!(EventKind::StandingWorkUpdated.supported_version(), 2);
+    assert_eq!(EventKind::StandingWorkRemoved.supported_version(), 1);
+
+    let author = Author::Bot(Id::new());
+    let acting = Id::new();
+    let workdays = serde_json::json!({
+        "kind": "schedule",
+        "workdays": {"calendar": "CN", "time": "07:30"}
+    });
+    let added = serde_json::json!({
+        "work": Id::new(),
+        "bot": Id::new(),
+        "conversation": Id::new(),
+        "creator": Id::new(),
+        "name": "Morning",
+        "trigger": workdays.clone(),
+        "prompt": "Prepare the lesson.",
+        "time_zone": "UTC",
+    });
+    assert!(matches!(
+        EventKind::StandingWorkAdded.check_version(1, &added),
+        Err(EventDataError::Data(_))
+    ));
+    EventKind::StandingWorkAdded
+        .check_version(2, &added)
+        .expect("a workdays StandingWorkAdded is valid at version 2");
+    let updated = serde_json::json!({"work": Id::new(), "trigger": workdays.clone()});
+    assert!(matches!(
+        EventDraft::new(EventKind::StandingWorkUpdated, author, updated.clone())
+            .acting(acting)
+            .validate(),
+        Err(EventDataError::Data(_))
+    ));
+    assert!(
+        EventDraft::new(EventKind::StandingWorkUpdated, author, updated)
+            .acting(acting)
+            .at_version(2)
+            .validate()
+            .is_ok()
+    );
+    // Payloads without a workdays trigger stay valid at the base version.
+    assert!(
+        EventDraft::new(
+            EventKind::StandingWorkUpdated,
+            author,
+            serde_json::json!({"work": Id::new(), "paused": true}),
+        )
+        .acting(acting)
+        .validate()
+        .is_ok()
+    );
+}
+
+#[test]
 fn a_user_skill_cannot_take_the_built_in_guide_namespace() {
     // The built-in guide is `neha:doc`; its references (`computers`,
     // `collaboration`, and `primary-bot`) are plain names, not skills of their

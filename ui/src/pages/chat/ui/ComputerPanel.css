@@ -765,6 +765,12 @@
     color: var(--ink-4);
   }
 
+  .computer__schedule-hint {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
   .computer__schedule-switch {
     flex: none;
     margin-inline-end: -4px;

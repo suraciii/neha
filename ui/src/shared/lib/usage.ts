@@ -5,6 +5,10 @@ import { safeProviderName } from "./modelPresentation";
 
 export const MICRO_USD_PER_USD = 1_000_000;
 
+// Display-only reference rate for Chinese readers. The billing ledger stays in
+// micro-USD and the client never fetches a live rate: no currency switch exists.
+export const USD_TO_CNY_RATE = 7.2;
+
 // Which usage families a summary aggregates. The wire names them; this list
 // fixes their display order.
 export type UsageKind = UsageKindFilter;
@@ -44,14 +48,45 @@ export function hasUsage(value: Usage | null | undefined): value is Usage {
   return value != null && USAGE_COUNTERS.some((counter) => value[counter] !== 0);
 }
 
-/** Formats non-negative micro-USD as `$X.XX` (or `$X.XXXX` for sub-cent amounts). */
-export function formatMicroUsd(microUsd: number): string {
+interface MoneyParts {
+  /** A CNY reference estimate reads `约 ¥…`; a USD amount never carries `约`. */
+  estimate: boolean;
+  /** A chargeable amount below the displayed unit reads `<…` instead of zero. */
+  bound: boolean;
+  symbol: "$" | "¥";
+  value: string;
+}
+
+function moneyParts(microUsd: number, language: Locale): MoneyParts {
   const safe = Number.isFinite(microUsd) && microUsd > 0 ? Math.round(microUsd) : 0;
+  if (language === "zh-CN") {
+    if (safe === 0) return { estimate: true, bound: false, symbol: "¥", value: "0.00" };
+    const cny = (safe / MICRO_USD_PER_USD) * USD_TO_CNY_RATE;
+    // Cent precision matches the dollar total; a positive amount below one fen
+    // names its bound instead of rounding down to a free-looking `¥0.00`.
+    if (cny < 0.01) return { estimate: false, bound: true, symbol: "¥", value: "0.01" };
+    return { estimate: true, bound: false, symbol: "¥", value: cny.toFixed(2) };
+  }
+  if (safe === 0) return { estimate: false, bound: false, symbol: "$", value: "0.00" };
+  if (safe < 100) return { estimate: false, bound: true, symbol: "$", value: "0.0001" };
   const usd = safe / MICRO_USD_PER_USD;
-  if (safe === 0) return "$0.00";
-  if (safe < 100) return "<$0.0001";
-  if (safe < 10_000) return `$${usd.toFixed(4)}`;
-  return `$${usd.toFixed(2)}`;
+  if (safe < 10_000) return { estimate: false, bound: false, symbol: "$", value: usd.toFixed(4) };
+  return { estimate: false, bound: false, symbol: "$", value: usd.toFixed(2) };
+}
+
+function moneyText(parts: MoneyParts, sign = ""): string {
+  const body = `${parts.bound ? "<" : ""}${parts.symbol}${parts.value}`;
+  // The estimate marker leads the whole phrase, including a signed delta:
+  // `约 ¥0.00`, `约 +¥1.25`, `约 -¥1.25`, and a bound stays `+<¥0.01`.
+  return parts.estimate ? `约 ${sign}${body}` : `${sign}${body}`;
+}
+
+/**
+ * Formats non-negative micro-USD as `$X.XX` (or `$X.XXXX` for sub-cent amounts);
+ * in Chinese, as the reference `约 ¥X.XX` estimate (or `<¥0.01` below one fen).
+ */
+export function formatMicroUsd(microUsd: number): string {
+  return moneyText(moneyParts(microUsd, locale()));
 }
 
 /**
@@ -151,16 +186,17 @@ export function formatRunCost(microUsd: number, unpricedCalls: number): string {
   return formatMicroUsd(microUsd);
 }
 
-/** Formats a signed micro-USD delta (e.g. `+$100.00` or `-$25.00`). */
+/** Formats a signed micro-USD delta (e.g. `+$100.00`, `-$25.00`, or `约 +¥720.00`). */
 export function formatSignedMicroUsd(deltaMicroUsd: number): string {
-  if (deltaMicroUsd < 0) return `-${formatMicroUsd(Math.abs(deltaMicroUsd))}`;
-  return `+${formatMicroUsd(deltaMicroUsd)}`;
+  const parts = moneyParts(Math.abs(deltaMicroUsd), locale());
+  return moneyText(parts, deltaMicroUsd < 0 ? "-" : "+");
 }
 
 /**
  * Formats a Hosted Compute hourly rate in micro-USD as `$X.XX/hr` (two to four
  * decimals, e.g. `$0.06/hr` or `$0.005/hr`). Chinese names the same unit in the
- * reader's language.
+ * reader's language. Rates stay in USD because operators configure them in USD;
+ * only aggregated cost totals switch to the reference CNY estimate.
  */
 export function formatHourlyRate(microUsdPerHour: number, language: Locale = locale()): string {
   const unit = language === "zh-CN" ? "小时" : "hr";
@@ -247,7 +283,10 @@ export function pricingIsFree(pricing: ModelPricing | null | undefined): boolean
   );
 }
 
-/** Formats a Model's input/output per-1M rate concisely (e.g. `$2.50 / $10.00`). */
+/**
+ * Formats a Model's input/output per-1M rate concisely (e.g. `$2.50 / $10.00`).
+ * Model pricing metadata is USD per 1M tokens in every locale.
+ */
 export function formatModelRate(pricing: ModelPricing | null | undefined): string | null {
   if (!pricing) return null;
   if (pricingIsFree(pricing)) return "$0";

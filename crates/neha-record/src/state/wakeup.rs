@@ -942,8 +942,195 @@ pub fn event_affects_wakeup(kind: EventKind) -> bool {
 mod tests {
     use serde_json::json;
 
+    use neha::record::{Author, Event, EventKind, StandingOutcome, StandingSkipReason};
+
     use super::{Id, Timestamp, WakeupState, has_passivation_blocking_runs, has_unfinished_work};
+    use crate::state::tests::{a_user, bot_chat, event};
     use crate::state::{RunStatus, State};
+    use crate::store::Projection as _;
+
+    fn at(text: &str) -> Timestamp {
+        text.parse().expect("a test instant")
+    }
+
+    fn workday_work(
+        work: Id,
+        owner: Id,
+        bot: Id,
+        chat: Id,
+        time: &str,
+        created_at: Timestamp,
+        seq: i64,
+    ) -> Event {
+        let mut created = event(
+            EventKind::StandingWorkAdded,
+            Author::Bot(bot),
+            json!({
+                "work": work,
+                "bot": bot,
+                "conversation": chat,
+                "creator": owner,
+                "name": "Workday morning",
+                "trigger": {
+                    "kind": "schedule",
+                    "workdays": {"calendar": "CN", "time": time}
+                },
+                "prompt": "Prepare the lesson plan.",
+                "time_zone": "Asia/Shanghai",
+            }),
+            seq,
+        );
+        created.version = 2;
+        created.at = created_at;
+        created.acting = Some(owner);
+        created
+    }
+
+    fn throttled_firing(work: Id, owner: Id, bot: Id, scheduled_at: Timestamp, seq: i64) -> Event {
+        let mut fired = event(
+            EventKind::StandingWorkFired,
+            Author::Bot(bot),
+            json!({
+                "work": work,
+                "scheduled_at": scheduled_at,
+                "outcome": StandingOutcome::Skipped {
+                    reason: StandingSkipReason::Throttled,
+                    detail: None,
+                },
+            }),
+            seq,
+        );
+        fired.at = scheduled_at;
+        fired.acting = Some(owner);
+        fired
+    }
+
+    fn workday_state() -> (State, Id, Id, Id) {
+        let mut state = State::default();
+        let owner = Id::new();
+        a_user(&mut state, owner, 0);
+        let bot = Id::new();
+        let chat = Id::new();
+        bot_chat(&mut state, owner, bot, chat, Id::new());
+        (state, owner, bot, chat)
+    }
+
+    #[test]
+    fn a_workdays_wakeup_skips_the_spring_festival_break_and_compresses_occurrences() {
+        let (mut state, owner, bot, chat) = workday_state();
+        let work = Id::new();
+        let added = workday_work(
+            work,
+            owner,
+            bot,
+            chat,
+            "07:30",
+            at("2026-02-13T00:00:00Z"),
+            4,
+        );
+        state.apply(&added).unwrap();
+        let mut wakeup = WakeupState::from_state(&state).unwrap();
+
+        // 2026-02-13 08:00 in Asia/Shanghai: the next workday local 07:30 is
+        // the adjusted Saturday 2026-02-14.
+        let first = at("2026-02-13T23:30:00Z");
+        assert_eq!(state.standing_work[&work].next_due, Some(first));
+        assert_eq!(
+            wakeup.next_wakeup_at(&state, at("2026-02-13T00:00:00Z")),
+            Some(first)
+        );
+
+        // A throttled firing leaves the due instant in place and records the
+        // handled occurrence. 2026-02-15..23 are holidays, so the next
+        // unhandled occurrence jumps over the whole break to Tuesday 02-24.
+        let fired = throttled_firing(work, owner, bot, first, 5);
+        state.apply(&fired).unwrap();
+        wakeup.apply_event(&fired, &state).unwrap();
+        let after_holiday = at("2026-02-23T23:30:00Z");
+        assert_eq!(state.standing_work[&work].next_due, Some(first));
+        assert_eq!(wakeup.occurrence_count(work), 1);
+        assert_eq!(wakeup.next_wakeup_at(&state, first), Some(after_holiday));
+        assert_eq!(
+            crate::state::schedule::next_wakeup_at(&state, first),
+            Some(after_holiday)
+        );
+        // No wakeup falls inside the holiday break.
+        assert_eq!(
+            wakeup.next_wakeup_at(&state, at("2026-02-20T00:00:00Z")),
+            Some(after_holiday)
+        );
+
+        // Handling 02-24 extends the compressed interval; 02-25 is the next
+        // unhandled occurrence and both projections agree.
+        let fired = throttled_firing(work, owner, bot, after_holiday, 6);
+        state.apply(&fired).unwrap();
+        wakeup.apply_event(&fired, &state).unwrap();
+        let next_day = at("2026-02-24T23:30:00Z");
+        assert_eq!(state.standing_work[&work].next_due, Some(first));
+        assert_eq!(wakeup.occurrence_count(work), 1);
+        assert_eq!(wakeup.next_wakeup_at(&state, after_holiday), Some(next_day));
+        assert_eq!(
+            crate::state::schedule::next_wakeup_at(&state, after_holiday),
+            Some(next_day)
+        );
+    }
+
+    #[test]
+    fn a_workdays_wakeup_uses_the_national_day_holiday_and_adjusted_saturday() {
+        let (mut state, owner, bot, chat) = workday_state();
+        let work = Id::new();
+        let added = workday_work(
+            work,
+            owner,
+            bot,
+            chat,
+            "07:30",
+            at("2026-09-30T02:00:00Z"),
+            4,
+        );
+        state.apply(&added).unwrap();
+        let mut wakeup = WakeupState::from_state(&state).unwrap();
+
+        // 2026-10-01..07 are holidays; Thursday 2026-10-08 is the next workday.
+        let thursday = at("2026-10-07T23:30:00Z");
+        assert_eq!(state.standing_work[&work].next_due, Some(thursday));
+        assert_eq!(
+            wakeup.next_wakeup_at(&state, at("2026-10-01T00:00:00Z")),
+            Some(thursday)
+        );
+        let fired = throttled_firing(work, owner, bot, thursday, 5);
+        state.apply(&fired).unwrap();
+        wakeup.apply_event(&fired, &state).unwrap();
+        let friday = at("2026-10-08T23:30:00Z");
+        assert_eq!(wakeup.next_wakeup_at(&state, thursday), Some(friday));
+        assert_eq!(
+            crate::state::schedule::next_wakeup_at(&state, thursday),
+            Some(friday)
+        );
+
+        // Saturday 2026-10-10 is an adjusted workday, followed by Monday
+        // 2026-10-12 after the ordinary Sunday.
+        let fired = throttled_firing(work, owner, bot, friday, 6);
+        state.apply(&fired).unwrap();
+        wakeup.apply_event(&fired, &state).unwrap();
+        let saturday = at("2026-10-09T23:30:00Z");
+        assert_eq!(wakeup.next_wakeup_at(&state, friday), Some(saturday));
+        assert_eq!(
+            crate::state::schedule::next_wakeup_at(&state, friday),
+            Some(saturday)
+        );
+        let fired = throttled_firing(work, owner, bot, saturday, 7);
+        state.apply(&fired).unwrap();
+        wakeup.apply_event(&fired, &state).unwrap();
+        let monday = at("2026-10-11T23:30:00Z");
+        assert_eq!(wakeup.next_wakeup_at(&state, saturday), Some(monday));
+        assert_eq!(
+            crate::state::schedule::next_wakeup_at(&state, saturday),
+            Some(monday)
+        );
+        // Consecutive workdays compress into one handled interval.
+        assert_eq!(wakeup.occurrence_count(work), 1);
+    }
 
     fn run_view(
         id: Id,
