@@ -1,0 +1,323 @@
+//! Access, drain, and grant refusals shared by every dispatch point.
+
+use super::*;
+
+impl RedactingRuntime<'_> {
+    /// Returns the deployment's sign-in and egress policy.
+    pub(crate) fn security(&self) -> crate::config::SecurityPolicy {
+        self.plane
+            .map(|plane| plane.config.policy.security.clone())
+            .unwrap_or_default()
+    }
+
+    /// Returns the Bot-facing plane holder carried by this Run's log or deps.
+    pub(super) fn plane_holder(&self) -> Option<&neha_bot::ports::PlaneHolder> {
+        self.log
+            .as_ref()
+            .map(|log| log.plane)
+            .or_else(|| self.deps.map(|deps| deps.plane.as_ref()))
+    }
+
+    /// Returns whether the owning Space has stopped accepting work.
+    pub(super) fn is_closed(&self) -> bool {
+        self.deps.is_some_and(|deps| deps.is_closed())
+            || self.plane.is_some_and(|plane| plane.is_closed())
+    }
+
+    /// Returns this run's compiled redaction rule for one action's Vault values.
+    pub(crate) fn scrubbed(&self, values: &[SecretString]) -> Scrubbed {
+        Scrubbed::from_secret_values(self.secret.as_deref(), values)
+    }
+
+    /// Returns a failed action with the run's secrets removed from the text.
+    ///
+    /// An MCP server's own error is server-supplied text: it can echo its
+    /// credential, URL, headers, or a Vault value an earlier action gave the
+    /// server, so it passes through the unified `SecretSet` before it reaches
+    /// the record and the Model.
+    pub(crate) fn refused(
+        &self,
+        secrets: &crate::vault::SecretSet,
+        detail: String,
+    ) -> ActionResult {
+        let scrubbed = secrets.scrub_text(&detail);
+        if secrets.contains_unredacted_in_text(&scrubbed) {
+            return ActionResult::failed(crate::commands::MCP_CREDENTIAL_REFUSAL);
+        }
+        ActionResult::failed(scrubbed)
+    }
+}
+
+impl RedactingRuntime<'_> {
+    /// Why this Run's Computer stopped admitting new work, when Hosted Compute
+    /// has begun to drain it. Every dispatch point repeats the check because
+    /// the refusal can land between any two steps of one reply.
+    pub(super) fn draining_refusal(&self) -> Option<String> {
+        self.log.as_ref().and_then(RunLog::draining_refusal)
+    }
+
+    /// Why the target Computer stopped admitting work, when Hosted Compute
+    /// drained it. The Home check reads the Run's own Computer; a granted
+    /// target reads that target's drain state.
+    pub(super) fn draining_denial(&self, target: Id) -> Option<String> {
+        if target == self.computer
+            && let Some(reason) = self.draining_refusal()
+        {
+            return Some(reason);
+        }
+        // The projection carries the same privacy-safe reason the manager
+        // wrote, including on a command plane that has no worker handle.
+        if let Ok(state) = self.state.read()
+            && let Some(reason) = state
+                .computers
+                .get(&target)
+                .and_then(|view| view.draining_reason.clone())
+        {
+            return Some(reason);
+        }
+        let worker = self.plane.and_then(|plane| plane.worker_runtime.as_ref())?;
+        worker.draining_reason(target)
+    }
+
+    /// Why this Run may no longer send a frame to one Computer.
+    ///
+    /// A lazy Computer bind, a Vault selection, and the audit can each wait;
+    /// any of them may observe a stop, a revocation, a drain, or the Run's end
+    /// that arrived in between. The dispatch path repeats this check after the
+    /// bind and immediately before the frame, so none of those can execute.
+    pub(super) fn process_refusal(&self, target: Id) -> Option<String> {
+        if self.is_closed() {
+            return Some("the Space is closed".to_owned());
+        }
+        if let Some(reason) = self.draining_denial(target) {
+            return Some(reason);
+        }
+        if let Some(reason) = self.grant_denial(target) {
+            return Some(reason);
+        }
+        // Fail closed: a state lock that cannot be read must stop the frame,
+        // never read as "the Run is still active".
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        match state.runs.get(&self.run) {
+            Some(run) if run.status.is_active() => None,
+            Some(_) => Some("the run is no longer active".to_owned()),
+            None => Some("the run is gone".to_owned()),
+        }
+    }
+}
+
+impl RedactingRuntime<'_> {
+    /// Returns why this Run may no longer act on one granted Computer.
+    ///
+    /// Dispatch calls it immediately before the action leaves, so a Grant
+    /// revoked while a card or a waking Worker waited cannot execute.
+    pub(super) fn app_control_denial(
+        &self,
+        action: &neha_computer::Action,
+        target: Id,
+    ) -> Option<&'static str> {
+        let is_app = matches!(
+            action,
+            neha_computer::Action::Screen { command } if command.is_app()
+        );
+        if !is_app {
+            return None;
+        }
+        let offered = self.log.as_ref().is_some_and(|log| {
+            self.state.read().is_ok_and(|state| {
+                state
+                    .computers
+                    .get(&target)
+                    .is_some_and(|view| log.links().offers_apps(view, self.acting))
+            })
+        });
+        (!offered).then_some("Local app control requires the Computer owner and a ready driver")
+    }
+
+    pub(super) fn grant_denial(&self, target: Id) -> Option<String> {
+        if target == self.computer {
+            return None;
+        }
+        // Fail closed: a state lock or a missing Run/Bot must stop the action,
+        // never read as "the Grant is still there".
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let run = match state.runs.get(&self.run) {
+            Some(run) => run,
+            None => return Some("the run is gone".to_owned()),
+        };
+        let bot = match state.bots.get(&run.bot) {
+            Some(bot) => bot,
+            None => return Some("the Bot is gone".to_owned()),
+        };
+        match neha_bot::computer_access::resolve_run_computer_use(&state, run, bot, target) {
+            Ok(neha_bot::computer_access::ComputerUseKind::Granted) => None,
+            Ok(neha_bot::computer_access::ComputerUseKind::Home) => None,
+            Err(error) => Some(error.message().to_owned()),
+        }
+    }
+
+    /// Returns why an answered approval no longer names the SSH Computer it
+    /// was given for.
+    ///
+    /// A card about an SSH Computer recorded a digest of that Computer's
+    /// settings. Dispatch compares it with the digest of the Computer as it is
+    /// now, so an owner who moved the default directory, re-pointed the host,
+    /// re-pinned the key, changed the credential kind, or made the host
+    /// read-only while the card waited has not authorised the action that
+    /// would run.
+    ///
+    /// `action` names the answered action when the caller has its identifier.
+    /// A Computer action carries none to its runtime, so the newest unfinished
+    /// action the Run recorded for this target answers instead: the loop
+    /// records `ActionStarted` before it asks the runtime to run it.
+    pub(super) async fn approved_ssh_settings_changed(
+        &self,
+        target: Id,
+        action: Option<Id>,
+    ) -> Option<String> {
+        // Fail closed: an unreadable state or a missing Run must stop the
+        // action, never read as "the settings are unchanged".
+        let action = match action {
+            Some(action) => action,
+            None => {
+                let state = match self.state.read() {
+                    Ok(state) => state,
+                    Err(_) => return Some("the Space state is locked".to_owned()),
+                };
+                let run = match state.runs.get(&self.run) {
+                    Some(run) => run,
+                    None => return Some("the run is gone".to_owned()),
+                };
+                let view = run.actions.iter().rev().find(|view| {
+                    !view.finished && view.computer.unwrap_or(self.computer) == target
+                })?;
+                view.id
+            }
+        };
+        let approval = match self
+            .store
+            .reader()
+            .approval_for_action(self.run, action)
+            .await
+        {
+            Ok(approval) => approval,
+            Err(_) => return Some("the approval record could not be read".to_owned()),
+        };
+        let recorded = approval
+            .as_ref()
+            .and_then(|approval| approval.ssh_settings.as_deref())?;
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let Some(computer) = state.computers.get(&target) else {
+            return Some("that Computer does not exist".to_owned());
+        };
+        let current = computer
+            .ssh
+            .as_ref()
+            .map(|config| neha_ssh::settings_digest(config, &computer.workspace));
+        (current.as_deref() != Some(recorded))
+            .then(|| neha_ssh::APPROVAL_SETTINGS_CHANGED.to_owned())
+    }
+
+    /// Refuses an SSH action a rule allowed when the bound snapshot no longer
+    /// decides it the same way.
+    ///
+    /// A call the approval policy allowed without a card has no settings
+    /// digest to compare: the policy's decision is its answer. The loop
+    /// records the action before it asks the runtime to run it, so the newest
+    /// unfinished action for the target is the one being dispatched. The
+    /// policy is asked again with the settings and base directory the runtime
+    /// actually bound; anything but the same `Allow` means the action would
+    /// reach a machine or directory the User never approved. An answered
+    /// card's action is skipped: `approved_ssh_settings_changed` covers it.
+    pub(super) async fn direct_ssh_decision_holds(
+        &self,
+        target: Id,
+        runtime: &RunRuntime,
+    ) -> Result<(), String> {
+        let RunRuntime::Ssh(ssh) = runtime else {
+            return Ok(());
+        };
+        // Fail closed: an unreadable state or a missing Run must stop the
+        // action, never read as "the decision still holds". Release the read
+        // lock before querying cold taint evidence from the projection.
+        let (action_id, call) =
+            {
+                let state = self
+                    .state
+                    .read()
+                    .map_err(|_| "the Space state is locked".to_owned())?;
+                // Only an SSH Computer carries settings a decision can be re-judged
+                // against; every other Computer's fence answers for it.
+                if !state
+                    .computers
+                    .get(&target)
+                    .is_some_and(|view| view.kind == "ssh")
+                {
+                    return Ok(());
+                }
+                let Some(run) = state.runs.get(&self.run) else {
+                    return Err("the run is gone".to_owned());
+                };
+                let Some(action) = run.actions.iter().rev().find(|view| {
+                    !view.finished && view.computer.unwrap_or(self.computer) == target
+                }) else {
+                    return Ok(());
+                };
+                // The policy resolves the target from the call's `computer`. The
+                // recorded arguments may omit it (a Home action) or name it by a name
+                // an owner can move, so the rebuilt call names the action's own id.
+                let mut arguments = action.arguments.clone();
+                if neha_loop::tools::offers_computer_parameter(&action.tool)
+                    && let Some(object) = arguments.as_object_mut()
+                {
+                    object.insert("computer".to_owned(), json!(target.to_string()));
+                }
+                (
+                    action.id,
+                    neha_loop::RecordedCall {
+                        call: String::new(),
+                        tool: action.tool.clone(),
+                        server: action.server,
+                        tool_name: None,
+                        arguments,
+                        refused: None,
+                    },
+                )
+            };
+        // An answered card recorded the settings the User saw, and
+        // `approved_ssh_settings_changed` compares them with this runtime.
+        let answered = self
+            .store
+            .reader()
+            .approval_for_action(self.run, action_id)
+            .await
+            .map_err(|_| "the approval record could not be read".to_owned())?;
+        if answered.is_some() {
+            return Ok(());
+        }
+        let Some(log) = self.log.as_ref() else {
+            return Err("the SSH Computer's settings could not be checked".to_owned());
+        };
+        let bound = ssh.target();
+        match neha_bot::run::journal::bound_ssh_decision_holds(
+            log,
+            &call,
+            (&bound.config, ssh.base()),
+        )
+        .await
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(DIRECT_SSH_DECISION_CHANGED.to_owned()),
+            Err(_) => Err("the SSH Computer's settings could not be checked".to_owned()),
+        }
+    }
+}

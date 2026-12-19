@@ -1,0 +1,1340 @@
+//! The typed projection snapshot dispatcher.
+
+use super::*;
+
+/// Executes one typed projection read against an active SQLite or PostgreSQL
+/// read transaction/connection.
+pub async fn read_projection_snapshot(
+    exec: &mut DbExec<'_>,
+    request: ReadRequest,
+) -> Result<ReadResponse, StoreError> {
+    match request {
+        ReadRequest::Messages {
+            chat,
+            thread,
+            after,
+            limit,
+        } => {
+            let limit = read_limit(limit)?;
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MESSAGE_COLUMNS)
+                .push(" FROM messages WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat);
+            if let Some(thread) = thread {
+                q.push(" AND thread_id = ").bind(thread);
+            }
+            q.push(" AND seq > ")
+                .bind(after.as_i64())
+                .push(" ORDER BY seq ASC");
+            if let Some(limit) = limit {
+                q.push(" LIMIT ").bind(limit);
+            }
+            let rows = exec.fetch_all(q).await?;
+            let messages = rows
+                .iter()
+                .map(|row| MessageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Messages(messages))
+        }
+        ReadRequest::MessagePage(query) => {
+            if let Some(message_id) = query.message {
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(MESSAGE_COLUMNS)
+                    .push(" FROM messages WHERE ")
+                    .where_space()
+                    .push("chat_id = ")
+                    .bind(query.chat)
+                    .push(" AND message_id = ")
+                    .bind(message_id)
+                    .push(" LIMIT 1");
+                let row = exec.fetch_optional(q).await?;
+                let messages = row
+                    .as_ref()
+                    .map(|row| MessageRow::from_db_row(row)?.into_view())
+                    .transpose()?
+                    .into_iter()
+                    .collect();
+                return Ok(ReadResponse::MessagePage(MessagePageRows {
+                    messages,
+                    has_more: false,
+                }));
+            }
+            let fetch_limit = read_limit(Some(query.limit.saturating_add(1)))?
+                .ok_or_else(|| corrupt("message page limit missing"))?;
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MESSAGE_COLUMNS)
+                .push(" FROM messages WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(query.chat);
+            if let Some(thread) = query.thread {
+                q.push(" AND thread_id = ").bind(thread);
+            } else if query.roots_only {
+                q.push(" AND (thread_id IS NULL OR thread_id = message_id)");
+            }
+            if let Some(after) = query.after {
+                q.push(" AND seq > ")
+                    .bind(after.as_i64())
+                    .push(" ORDER BY seq ASC LIMIT ")
+                    .bind(fetch_limit);
+                let rows = exec.fetch_all(q).await?;
+                let has_more = rows.len() > query.limit;
+                let messages = rows
+                    .iter()
+                    .take(query.limit)
+                    .map(|row| MessageRow::from_db_row(row)?.into_view())
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(ReadResponse::MessagePage(MessagePageRows {
+                    messages,
+                    has_more,
+                }))
+            } else {
+                if let Some(before) = query.before {
+                    q.push(" AND seq < ").bind(before.as_i64());
+                }
+                q.push(" ORDER BY seq DESC LIMIT ").bind(fetch_limit);
+                let rows = exec.fetch_all(q).await?;
+                let has_more = rows.len() > query.limit;
+                let mut messages = rows
+                    .iter()
+                    .take(query.limit)
+                    .map(|row| MessageRow::from_db_row(row)?.into_view())
+                    .collect::<Result<Vec<_>, _>>()?;
+                messages.reverse();
+                Ok(ReadResponse::MessagePage(MessagePageRows {
+                    messages,
+                    has_more,
+                }))
+            }
+        }
+        ReadRequest::LastMessagePreviews { chats } => {
+            let chats = sorted_unique_ids(chats);
+            let mut previews = BTreeMap::new();
+            for chunk in batch_chunks(exec.dialect(), &chats) {
+                let chat_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                match exec.dialect() {
+                    Dialect::Sqlite => {
+                        let json = serde_json::to_string(&chat_ids)
+                            .map_err(|_| corrupt("preview chat list JSON could not be encoded"))?;
+                        q.push(
+                            "SELECT m.chat_id, m.text, m.file_id, m.card_json, m.at \
+                             FROM json_each(",
+                        )
+                        .bind(json)
+                        .push(
+                            ") AS c \
+                             JOIN messages AS m ON m.rowid = (\
+                               SELECT rowid FROM messages \
+                               WHERE chat_id = c.value \
+                               ORDER BY seq DESC LIMIT 1\
+                             )",
+                        );
+                    }
+                    #[cfg(feature = "postgres")]
+                    Dialect::Postgres => {
+                        q.push(
+                            "SELECT c.chat_id, m.text, m.file_id, m.card_json, m.at \
+                             FROM unnest(",
+                        )
+                        .bind(DbVal::TextArray(chat_ids))
+                        .push(
+                            "::text[]) AS c(chat_id) \
+                             CROSS JOIN LATERAL (\
+                               SELECT text, file_id, card_json, at \
+                               FROM messages WHERE ",
+                        )
+                        .where_space()
+                        .push(
+                            "chat_id = c.chat_id \
+                               ORDER BY seq DESC LIMIT 1\
+                             ) m",
+                        );
+                    }
+                }
+                for row in exec.fetch_all(q).await? {
+                    let chat_id = row
+                        .get_str("chat_id")?
+                        .parse::<Id>()
+                        .map_err(|_| corrupt("invalid chat_id in last_message_previews"))?;
+                    let text = truncate_preview_text(&row.get_str("text")?);
+                    let file = row.get_opt_str("file_id")?.is_some();
+                    let card = row.get_opt_str("card_json")?.is_some();
+                    let at = Timestamp::from_microseconds(row.get_i64("at")?)
+                        .ok_or_else(|| corrupt("invalid timestamp in last_message_previews"))?;
+                    previews.insert(
+                        chat_id,
+                        LastMessagePreview {
+                            text,
+                            file,
+                            card,
+                            at,
+                        },
+                    );
+                }
+            }
+            Ok(ReadResponse::LastMessagePreviews(previews))
+        }
+        ReadRequest::Threads { group } => {
+            let batch = read_batch_rows()?;
+            let mut threads = Vec::new();
+            let mut after: Option<(i64, String)> = None;
+            loop {
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(THREAD_COLUMNS)
+                    .push(" FROM threads WHERE ")
+                    .where_space()
+                    .push("group_id = ")
+                    .bind(group);
+                if let Some((after_seq, after_thread)) = &after {
+                    q.push(" AND (last_activity_seq < ")
+                        .bind(*after_seq)
+                        .push(" OR (last_activity_seq = ")
+                        .bind(*after_seq)
+                        .push(" AND thread_id < ")
+                        .bind(after_thread.clone())
+                        .push("))");
+                }
+                q.push(" ORDER BY last_activity_seq DESC, thread_id DESC LIMIT ")
+                    .bind(batch);
+                let rows = exec.fetch_all(q).await?;
+                let count = rows.len();
+                for row in &rows {
+                    threads.push(ThreadRow::from_db_row(row)?.into_snapshot()?);
+                }
+                if let Some(last) = rows.last() {
+                    after = Some((
+                        last.get_i64("last_activity_seq")?,
+                        last.get_str("thread_id")?,
+                    ));
+                }
+                if count < READ_BATCH_ROWS {
+                    break;
+                }
+            }
+            Ok(ReadResponse::Threads(threads))
+        }
+        ReadRequest::FilesPage {
+            chat,
+            before,
+            limit,
+        } => {
+            let limit = read_limit(Some(limit))?.ok_or_else(|| corrupt("files page limit"))?;
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(FILE_COLUMNS)
+                .push(" FROM files WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat);
+            if let Some(before) = before {
+                q.push(" AND seq < ").bind(before.as_i64());
+            }
+            q.push(" ORDER BY seq DESC LIMIT ").bind(limit);
+            let rows = exec.fetch_all(q).await?;
+            let mut files = rows
+                .iter()
+                .map(|row| FileRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            files.reverse();
+            Ok(ReadResponse::Files(files))
+        }
+        ReadRequest::FileBySha256 {
+            chat,
+            sha256,
+            name,
+            media_type,
+        } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(FILE_COLUMNS)
+                .push(" FROM files")
+                .indexed_by("files_sha256")
+                .push(" WHERE ")
+                .where_space()
+                .push("sha256 = ")
+                .bind(sha256)
+                .push(" AND chat_id = ")
+                .bind(chat)
+                .push(" AND name = ")
+                .bind(name)
+                .push(" AND media_type = ")
+                .bind(media_type)
+                .push(" ORDER BY seq ASC LIMIT 1");
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| FileRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::File(view))
+        }
+        ReadRequest::Tasks {
+            groups,
+            ready_only,
+            after_task,
+            limit,
+        } => {
+            let groups = sorted_unique_ids(groups);
+            let sql_limit = read_limit(limit)?;
+            let chunks: Vec<_> = batch_chunks(exec.dialect(), &groups).collect();
+            let single_chunk = chunks.len() <= 1;
+            let mut tasks = Vec::new();
+            for chunk in chunks {
+                let group_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM tasks WHERE ")
+                    .where_space()
+                    .push("group_id ")
+                    .in_strings(&group_ids);
+                if ready_only {
+                    q.push(" AND state = 'ready' AND active_run_id IS NULL");
+                }
+                if let Some(after_task) = after_task {
+                    q.push(" AND task_id > ").bind(after_task);
+                }
+                q.push(" ORDER BY task_id ASC");
+                if let Some(sql_limit) = sql_limit {
+                    q.push(" LIMIT ").bind(sql_limit);
+                }
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            if !single_chunk {
+                tasks.sort_by_key(|task| task.task);
+                if let Some(limit) = limit {
+                    tasks.truncate(limit);
+                }
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::OutcomeTasks { owner, floor } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM tasks WHERE ")
+                .where_space()
+                .push("owner_id = ")
+                .bind(owner)
+                .push(" AND state IN ('completed', 'failed')");
+            if let Some(floor) = floor {
+                q.push(" AND changed_seq > ").bind(floor.as_i64());
+            }
+            q.push(" ORDER BY changed_seq DESC, task_id DESC");
+            let mut tasks = Vec::new();
+            for row in exec.fetch_all(q).await? {
+                tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::Task { task } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM tasks WHERE ")
+                .where_space()
+                .push("task_id = ")
+                .bind(task);
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Task(Box::new(view)))
+        }
+        ReadRequest::Message { message } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MESSAGE_COLUMNS)
+                .push(" FROM messages WHERE ")
+                .where_space()
+                .push("message_id = ")
+                .bind(message);
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| MessageRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Message(Box::new(view)))
+        }
+        ReadRequest::Run { run } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(RUN_DETAIL_COLUMNS)
+                .push(" FROM runs WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(run)
+                .push(" AND status IN (")
+                .push(TERMINAL_RUN_STATUSES)
+                .push(")");
+            let row = exec.fetch_optional(q).await?;
+            let mut view = row
+                .as_ref()
+                .map(|row| RunRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            if let Some(run_view) = view.as_mut() {
+                let mut actions_q = exec.sql();
+                actions_q
+                    .push("SELECT ")
+                    .push(ACTION_COLUMNS)
+                    .push(" FROM run_actions WHERE ")
+                    .where_space()
+                    .push("run_id = ")
+                    .bind(run)
+                    .push(" ORDER BY step ASC, seq ASC, action_id ASC");
+                run_view.actions = exec
+                    .fetch_all(actions_q)
+                    .await?
+                    .iter()
+                    .map(|row| ActionRow::from_db_row(row)?.into_view())
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
+            Ok(ReadResponse::Run(Box::new(view)))
+        }
+        ReadRequest::RunIdentity { run } => {
+            let mut q = exec.sql();
+            q.push(
+                "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status, \
+                 seq FROM runs WHERE ",
+            )
+            .where_space()
+            .push("run_id = ")
+            .bind(run);
+            let row = exec.fetch_optional(q).await?;
+            let identity = row
+                .as_ref()
+                .map(|row| RunIdentityRow::from_db_row(row)?.into_identity())
+                .transpose()?;
+            Ok(ReadResponse::RunIdentity(Box::new(identity)))
+        }
+        ReadRequest::Runs(request) => Ok(ReadResponse::Runs(read_runs(exec, request).await?)),
+        ReadRequest::Subagents(query) => {
+            Ok(ReadResponse::Subagents(read_subagents(exec, query).await?))
+        }
+        ReadRequest::BotUsages { bot, now } => Ok(ReadResponse::BotUsages(
+            read_bot_usages(exec, bot, now).await?,
+        )),
+        ReadRequest::File { file } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(FILE_COLUMNS)
+                .push(" FROM files WHERE ")
+                .where_space()
+                .push("file_id = ")
+                .bind(file);
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| FileRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::File(view))
+        }
+        ReadRequest::ActionImage { run, action } => {
+            let mut q = exec.sql();
+            q.push(
+                "SELECT r.run_id, r.chat_id, r.acting_id, r.status, r.seq, a.image_sha256 \
+                 FROM run_actions a JOIN runs r ON ",
+            )
+            .join_space("r", "a")
+            .push("r.run_id = a.run_id WHERE ")
+            .where_space_of("a")
+            .push("a.run_id = ")
+            .bind(run)
+            .push(" AND a.action_id = ")
+            .bind(action);
+            let row = exec.fetch_optional(q).await?;
+            let image = row
+                .as_ref()
+                .map(|row| ActionImageRow::from_db_row(row)?.into_snapshot())
+                .transpose()?;
+            Ok(ReadResponse::ActionImage(image))
+        }
+        ReadRequest::Page { page } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM pages WHERE ")
+                .where_space()
+                .push("page_id = ")
+                .bind(page);
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Page(view))
+        }
+        ReadRequest::PagesByIds { ids, limit } => {
+            let ids = sorted_unique_ids(ids);
+            let sql_limit = read_limit(limit)?;
+            let chunks: Vec<_> = batch_chunks(exec.dialect(), &ids).collect();
+            let single_chunk = chunks.len() <= 1;
+            let mut pages = Vec::new();
+            for chunk in chunks {
+                let page_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(PAGE_COLUMNS)
+                    .push(" FROM pages WHERE ")
+                    .where_space()
+                    .push("page_id ")
+                    .in_strings(&page_ids)
+                    .push(" ORDER BY updated DESC, page_id DESC");
+                if let Some(sql_limit) = sql_limit {
+                    q.push(" LIMIT ").bind(sql_limit);
+                }
+                for row in exec.fetch_all(q).await? {
+                    pages.push(PageRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            if !single_chunk {
+                pages.sort_by_key(|page| std::cmp::Reverse((page.updated, page.id)));
+                if let Some(limit) = limit {
+                    pages.truncate(limit);
+                }
+            }
+            Ok(ReadResponse::Pages(pages))
+        }
+        ReadRequest::PagePublicLink { page } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_PUBLIC_LINK_COLUMNS)
+                .push(" FROM page_public_links WHERE ")
+                .where_space()
+                .push("page_id = ")
+                .bind(page);
+            let link = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(public_link_row)
+                .transpose()?;
+            Ok(ReadResponse::PagePublicLink(link))
+        }
+        ReadRequest::PagePublicLinks => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_PUBLIC_LINK_COLUMNS)
+                .push(" FROM page_public_links")
+                .where_space_only()
+                .push(" ORDER BY page_id");
+            let links = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(public_link_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::PagePublicLinks(links))
+        }
+        ReadRequest::LibraryPins { user, scope } => {
+            let mut q = exec.sql();
+            q.push("SELECT item_kind, item_id FROM library_pins WHERE ")
+                .where_space()
+                .push("user_id = ")
+                .bind(user)
+                .push(" AND scope_id = ")
+                .bind(scope)
+                .push(" ORDER BY pinned_at DESC, item_kind, item_id");
+            let pins = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok(neha::surface::LibraryPinKey {
+                        item_kind: scalar(row.get_str("item_kind")?)?,
+                        item_id: required_id(row.get_str("item_id")?)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            Ok(ReadResponse::LibraryPins(pins))
+        }
+        ReadRequest::SearchPages {
+            needle_folded,
+            chat,
+            bot,
+            since,
+            until,
+            after,
+            limit,
+        } => {
+            if limit == 0 {
+                return Ok(ReadResponse::Pages(Vec::new()));
+            }
+            let sql_limit = read_limit(Some(limit))?.ok_or_else(|| corrupt("page search limit"))?;
+            let pattern = search_like_pattern(&needle_folded);
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM pages WHERE ")
+                .where_space();
+            // SQLite's lower() and PG's ILIKE do not both guarantee the
+            // shared Unicode fold on every store. ASCII and uncased (CJK)
+            // needles use the SQL prefilter; only a cased non-ASCII needle
+            // falls back to the caller's fold check over the chat/bot/time
+            // window.
+            let sql_fold = needle_folded
+                .chars()
+                .all(|c| c.is_ascii() || c.to_lowercase().eq(c.to_uppercase()));
+            if sql_fold {
+                match exec.dialect() {
+                    Dialect::Sqlite => {
+                        q.push("lower(title) LIKE ")
+                            .bind(pattern.as_str())
+                            .push(" ESCAPE '\\'");
+                    }
+                    #[cfg(feature = "postgres")]
+                    Dialect::Postgres => {
+                        q.push("title ILIKE ")
+                            .bind(pattern.as_str())
+                            .push(" ESCAPE '\\'");
+                    }
+                }
+            } else {
+                q.push("1 = 1");
+            }
+            if let Some(chat) = chat {
+                q.push(" AND chat_id = ").bind(chat);
+            }
+            if let Some(bot) = bot {
+                q.push(" AND bot_id = ").bind(bot);
+            }
+            if let Some(since) = since {
+                q.push(" AND updated >= ").bind(since);
+            }
+            if let Some(until) = until {
+                q.push(" AND updated <= ").bind(until);
+            }
+            if let Some((updated, page)) = after {
+                q.push(" AND (updated < ")
+                    .bind(updated)
+                    .push(" OR (updated = ")
+                    .bind(updated)
+                    .push(" AND page_id > ")
+                    .bind(page)
+                    .push("))");
+            }
+            q.push(" ORDER BY updated DESC, page_id ASC LIMIT ")
+                .bind(sql_limit);
+            let pages = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Pages(pages))
+        }
+        ReadRequest::PageLibrary { bot } => {
+            // One Library listing is bounded to its newest items on each side
+            // so a Bot with a long history cannot make one read load every Page
+            // and File it ever produced. The bound matches the Library
+            // listing's public item cap.
+            let item_limit = i64::try_from(neha::surface::MAX_LIBRARY_ITEMS)
+                .map_err(|_| corrupt("library limit"))?;
+            let mut pages_q = exec.sql();
+            pages_q
+                .push("SELECT ")
+                .push(PAGE_COLUMNS)
+                .push(" FROM pages WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(bot)
+                .push(" ORDER BY updated DESC, page_id ASC LIMIT ")
+                .bind(item_limit);
+            let pages = exec
+                .fetch_all(pages_q)
+                .await?
+                .iter()
+                .map(|row| PageRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let author = serde_json::to_string(&Author::Bot(bot))
+                .map_err(|_| corrupt("the Bot File author could not be encoded"))?;
+            let mut files_q = exec.sql();
+            files_q
+                .push("SELECT ")
+                .push(FILE_COLUMNS)
+                .push(" FROM files WHERE ")
+                .where_space()
+                .push("author = ")
+                .bind(author)
+                .push(" ORDER BY seq DESC LIMIT ")
+                .bind(item_limit);
+            let mut files = exec
+                .fetch_all(files_q)
+                .await?
+                .iter()
+                .map(|row| FileRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            // Keep the Library's established oldest-first File order while
+            // selecting the newest bounded set.
+            files.reverse();
+            Ok(ReadResponse::PageLibrary(PageLibraryRows {
+                bot,
+                pages,
+                files,
+            }))
+        }
+        ReadRequest::PluginEvents {
+            kinds,
+            after,
+            limit,
+        } => {
+            if kinds.is_empty() {
+                return Ok(ReadResponse::PluginEvents(Vec::new()));
+            }
+            let sql_limit = read_limit(limit)?;
+            if sql_limit == Some(0) {
+                return Ok(ReadResponse::PluginEvents(Vec::new()));
+            }
+            let mut unique_kinds: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+            unique_kinds.sort_unstable();
+            unique_kinds.dedup();
+            // Query each kind individually in ascending `seq` order so both
+            // SQLite and PostgreSQL seek `events_kind_seq(space_id, kind, seq)`
+            // directly and bound work to O(kinds.len() * limit).
+            let mut events = Vec::new();
+            for kind in unique_kinds {
+                let mut q = exec.sql();
+                q.push(EVENTS)
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("kind = ")
+                    .bind(kind)
+                    .push(" AND seq > ")
+                    .bind(after.as_i64())
+                    .push(" ORDER BY seq ASC");
+                if let Some(limit) = sql_limit {
+                    q.push(" LIMIT ").bind(limit);
+                }
+                for row in exec.fetch_all(q).await? {
+                    if let Some(event) = event_from_row(&row)? {
+                        events.push(event);
+                    }
+                }
+            }
+            Ok(ReadResponse::PluginEvents(ordered_events(events, limit)))
+        }
+        ReadRequest::SearchMessages(search) => Ok(ReadResponse::SearchMessages(
+            search_messages(exec, search).await?,
+        )),
+        ReadRequest::SearchFiles(search) => {
+            Ok(ReadResponse::SearchFiles(search_files(exec, search).await?))
+        }
+        ReadRequest::SearchConversationHistory(request) => Ok(ReadResponse::Messages(
+            search_conversation_history(exec, request).await?,
+        )),
+        ReadRequest::ReadConversationWindow(request) => Ok(ReadResponse::Messages(
+            read_conversation_window(exec, request).await?,
+        )),
+        ReadRequest::GroupThreadActivity(request) => Ok(ReadResponse::ThreadActivity(
+            read_group_thread_activity(exec, request).await?,
+        )),
+        ReadRequest::HistorySnapshot(request) => Ok(ReadResponse::HistorySnapshot(
+            read_history_snapshot(exec, request, &mut || Box::pin(async {})).await?,
+        )),
+        ReadRequest::BotReplied(query) => Ok(ReadResponse::BotReplied(
+            read_bot_replied_since(exec, query).await?,
+        )),
+        ReadRequest::HandoffCount(request) => Ok(ReadResponse::HandoffCount(
+            read_handoff_count(exec, request).await?,
+        )),
+        ReadRequest::StandingHistory { work, limit } => Ok(ReadResponse::StandingHistory(
+            read_standing_history(exec, work, limit).await?,
+        )),
+        ReadRequest::StandingBaseline(request) => Ok(ReadResponse::StandingBaseline(
+            read_standing_baseline(exec, request).await?,
+        )),
+        ReadRequest::PushNotifications(request) => Ok(ReadResponse::PushNotifications(
+            read_push_notifications(exec, request).await?,
+        )),
+        ReadRequest::PendingDeliveries(deliveries) => Ok(ReadResponse::PendingDeliveries(
+            read_pending_deliveries(exec, deliveries).await?,
+        )),
+        ReadRequest::LaneRuns(query) => {
+            Ok(ReadResponse::LaneRuns(read_lane_runs(exec, query).await?))
+        }
+        ReadRequest::ActiveSubagentRuns { bot } => Ok(ReadResponse::ActiveSubagentRuns(
+            read_active_subagent_runs(exec, bot).await?,
+        )),
+        ReadRequest::DeliveryContext(query) => Ok(ReadResponse::DeliveryContext(
+            read_delivery_context(exec, query).await?,
+        )),
+        ReadRequest::QueuePlace(query) => Ok(ReadResponse::QueuePlace(
+            read_queue_place(exec, query).await?,
+        )),
+        ReadRequest::ActiveTaskForRun { run } => Ok(ReadResponse::ActiveTaskForRun(
+            read_active_task_for_run(exec, run).await?,
+        )),
+        ReadRequest::SteerMessages { chat, message_ids } => Ok(ReadResponse::SteerMessages(
+            read_steer_messages(exec, chat, message_ids).await?,
+        )),
+        ReadRequest::StandingActiveRuns { work } => Ok(ReadResponse::StandingActiveRuns(
+            read_standing_active_runs(exec, work).await?,
+        )),
+        ReadRequest::StandingOccurrence { work, scheduled_at } => {
+            Ok(ReadResponse::StandingOccurrence(Box::new(
+                read_standing_occurrence(exec, work, scheduled_at).await?,
+            )))
+        }
+        ReadRequest::StandingHandledOccurrences { work, from, until } => {
+            Ok(ReadResponse::StandingHandledOccurrences(
+                read_standing_handled_occurrences(exec, work, from, until).await?,
+            ))
+        }
+        ReadRequest::StandingUnfiredChecks => Ok(ReadResponse::StandingUnfiredChecks(
+            read_standing_unfired_checks(exec).await?,
+        )),
+        ReadRequest::StandingAdmissionsInWindow {
+            since,
+            until,
+            excluded,
+        } => Ok(ReadResponse::StandingAdmissions(
+            read_standing_admissions_in_window(exec, since, until, excluded).await?,
+        )),
+        ReadRequest::WakeupHydration(request) => Ok(ReadResponse::WakeupHydration(Box::new(
+            read_wakeup_hydration(exec, request).await?,
+        ))),
+        ReadRequest::Thread { group, thread } => Ok(ReadResponse::Thread(Box::new(
+            read_thread(exec, group, thread).await?,
+        ))),
+        ReadRequest::FilesInScope { chat, file_ids } => Ok(ReadResponse::FilesInScope(
+            read_files_in_scope(exec, chat, file_ids).await?,
+        )),
+        ReadRequest::Compaction { chat, thread, bot } => Ok(ReadResponse::Compaction(Box::new(
+            read_compaction(exec, chat, thread, bot).await?,
+        ))),
+        ReadRequest::Questions { chat } => Ok(ReadResponse::Questions(
+            read_questions_in(exec, chat).await?,
+        )),
+        ReadRequest::Question { question } => Ok(ReadResponse::Question(Box::new(
+            read_question(exec, question).await?,
+        ))),
+        ReadRequest::Approval { approval } => Ok(ReadResponse::Approval(Box::new(
+            read_approval(exec, approval).await?,
+        ))),
+        ReadRequest::BotAffectedGroups { bot } => Ok(ReadResponse::BotAffectedGroups(
+            read_bot_affected_groups(exec, bot).await?,
+        )),
+        ReadRequest::CompletionTasks { run } => Ok(ReadResponse::CompletionTasks(
+            read_completion_tasks(exec, run).await?,
+        )),
+        ReadRequest::PendingQuestionIds { chat } => {
+            let mut q = exec.sql();
+            q.push("SELECT question_id FROM questions")
+                .indexed_by("questions_pending")
+                .push(" WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat)
+                .push(" AND decision_json IS NULL AND expired = 0 AND closed = 0");
+            let rows = exec.fetch_all(q).await?;
+            let ids = rows
+                .into_iter()
+                .map(|row| required_id(row.col_str(0)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::PendingQuestionIds(ids))
+        }
+        ReadRequest::ActiveRunCount { bot } => {
+            let mut q = exec.sql();
+            q.push("SELECT COUNT(*) FROM runs")
+                .indexed_by("runs_active_bot")
+                .push(" WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(bot)
+                .push(" AND subagent IS NULL AND status IN ('queued', 'running')");
+            Ok(ReadResponse::ActiveRunCount(total(
+                exec.fetch_i64(q).await?,
+            )?))
+        }
+        ReadRequest::TaskForThread { group, thread } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM tasks")
+                .indexed_by("tasks_group_thread")
+                .push(" WHERE ")
+                .where_space()
+                .push("group_id = ")
+                .bind(group)
+                .push(" AND thread_id = ")
+                .bind(thread)
+                .push(" LIMIT 1");
+            let view = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Task(Box::new(view)))
+        }
+        ReadRequest::TaskForActiveRun { run } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM tasks")
+                .indexed_by("tasks_active_run")
+                .push(" WHERE ")
+                .where_space()
+                .push("active_run_id = ")
+                .bind(run)
+                .push(" LIMIT 1");
+            let view = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Task(Box::new(view)))
+        }
+        ReadRequest::TasksByIds { ids } => {
+            let ids = sorted_unique_ids(ids);
+            let mut tasks = Vec::new();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let id_strs = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM tasks WHERE ")
+                    .where_space()
+                    .push("task_id ")
+                    .in_strings(&id_strs)
+                    .push(" ORDER BY task_id ASC");
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::TasksForActiveRuns { runs } => {
+            let runs = sorted_unique_ids(runs);
+            let mut tasks = Vec::new();
+            for chunk in batch_chunks(exec.dialect(), &runs) {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM tasks WHERE ")
+                    .where_space()
+                    .push("active_run_id ")
+                    .in_strings(&run_ids);
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::TasksForThreads { pairs } => {
+            let mut unique = pairs;
+            unique.sort_unstable();
+            unique.dedup();
+            let mut tasks = Vec::new();
+            for chunk in unique.chunks(COLD_READ_PAIR_CHUNK) {
+                let mut q = exec.sql();
+                q.non_persistent()
+                    .push("SELECT ")
+                    .push(TASK_COLUMNS)
+                    .push(" FROM tasks WHERE ")
+                    .where_space()
+                    .push("(group_id, thread_id) IN (");
+                for (index, (group, thread)) in chunk.iter().enumerate() {
+                    if index > 0 {
+                        q.push(", ");
+                    }
+                    q.push("(").bind(*group).push(", ").bind(*thread).push(")");
+                }
+                q.push(")");
+                for row in exec.fetch_all(q).await? {
+                    tasks.push(TaskRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::BoundTasks { group, claimed_by } => {
+            let mut q = exec.sql();
+            q.push("SELECT ").push(TASK_COLUMNS).push(" FROM tasks");
+            if claimed_by.is_some() || group.is_none() {
+                q.indexed_by("tasks_bound");
+            }
+            q.push(" WHERE ")
+                .where_space()
+                .push("state IN ('claimed', 'blocked')");
+            if let Some(group) = group {
+                q.push(" AND group_id = ").bind(group);
+            }
+            if let Some(claimed_by) = claimed_by {
+                q.push(" AND claimed_by_id = ").bind(claimed_by);
+            }
+            q.push(" ORDER BY task_id ASC");
+            let tasks = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::TasksByAssignee { bot } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(TASK_COLUMNS)
+                .push(" FROM tasks")
+                .indexed_by("tasks_assignee")
+                .push(" WHERE ")
+                .where_space()
+                .push("assignee_id = ")
+                .bind(bot)
+                .push(" ORDER BY task_id ASC");
+            let tasks = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| TaskRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Tasks(tasks))
+        }
+        ReadRequest::TaskStateCounts { groups } => {
+            let groups = sorted_unique_ids(groups);
+            let mut counts: HashMap<Id, HashMap<TaskState, usize>> = HashMap::new();
+            for chunk in batch_chunks(exec.dialect(), &groups) {
+                let group_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT group_id, state, COUNT(*) AS count FROM tasks WHERE ")
+                    .where_space()
+                    .push("group_id ")
+                    .in_strings(&group_ids)
+                    .push(" GROUP BY group_id, state");
+                for row in exec.fetch_all(q).await? {
+                    let group = required_id(row.get_str("group_id")?)?;
+                    let state: TaskState = scalar(row.get_str("state")?)?;
+                    let count = usize::try_from(row.get_i64("count")?)
+                        .map_err(|_| corrupt("projected Task count is negative"))?;
+                    counts.entry(group).or_default().insert(state, count);
+                }
+            }
+            Ok(ReadResponse::TaskStateCounts(counts))
+        }
+        ReadRequest::WaitingDependents {
+            group,
+            completed_task,
+        } => Ok(ReadResponse::Tasks(
+            read_waiting_dependents(exec, group, completed_task).await?,
+        )),
+        ReadRequest::PendingApprovals {
+            chat,
+            with_expiry_only,
+        } => {
+            let mut q = exec.sql();
+            q.push("SELECT card_json FROM approvals")
+                .indexed_by("approvals_pending")
+                .push(" WHERE ")
+                .where_space()
+                .push("decided IS NULL AND expired = 0");
+            if let Some(chat) = chat {
+                q.push(" AND chat_id = ").bind(chat);
+            }
+            if with_expiry_only {
+                q.push(" AND expires_at IS NOT NULL");
+            }
+            q.push(" ORDER BY seq ASC");
+            let approvals = exec
+                .fetch_all(q)
+                .await?
+                .into_iter()
+                .map(|row| decode_approval_card(&row.col_str(0)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Approvals(approvals))
+        }
+        ReadRequest::ApprovalsForRun { run } => {
+            let mut q = exec.sql();
+            q.push("SELECT card_json FROM approvals")
+                .indexed_by("approvals_run")
+                .push(" WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(run)
+                .push(" ORDER BY seq ASC");
+            let approvals = exec
+                .fetch_all(q)
+                .await?
+                .into_iter()
+                .map(|row| decode_approval_card(&row.col_str(0)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Approvals(approvals))
+        }
+        ReadRequest::LegacyComputerMcpApprovals => {
+            let mut q = exec.sql();
+            q.push("SELECT card_json FROM approvals")
+                .push(" WHERE ")
+                .where_space()
+                .push("decided = 1 AND summary LIKE 'computer:%'")
+                .push(" ORDER BY seq ASC");
+            let approvals = exec
+                .fetch_all(q)
+                .await?
+                .into_iter()
+                .map(|row| decode_approval_card(&row.col_str(0)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::Approvals(approvals))
+        }
+        ReadRequest::ApprovalForAction { run, action } => {
+            let mut q = exec.sql();
+            q.push("SELECT card_json FROM approvals")
+                .indexed_by("approvals_run")
+                .push(" WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(run)
+                .push(" AND action_id = ")
+                .bind(action)
+                .push(" ORDER BY seq DESC LIMIT 1");
+            let approval = exec
+                .fetch_opt_str(q)
+                .await?
+                .map(|json| decode_approval_card(&json))
+                .transpose()?;
+            Ok(ReadResponse::Approval(Box::new(approval)))
+        }
+        ReadRequest::LatestApprovalsForRuns { runs } => {
+            let runs = sorted_unique_ids(runs);
+            let mut by_run = HashMap::new();
+            for chunk in batch_chunks(exec.dialect(), &runs) {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT run_id, card_json FROM approvals WHERE ")
+                    .where_space()
+                    .push("run_id ")
+                    .in_strings(&run_ids)
+                    .push(" ORDER BY seq DESC");
+                for row in exec.fetch_all(q).await? {
+                    let run_id = required_id(row.col_str(0)?)?;
+                    if let std::collections::hash_map::Entry::Vacant(entry) = by_run.entry(run_id) {
+                        entry.insert(decode_approval_card(&row.col_str(1)?)?);
+                    }
+                }
+            }
+            Ok(ReadResponse::ApprovalsByRun(by_run))
+        }
+        ReadRequest::PagesByChat { chat, after, limit } => Ok(ReadResponse::PageWindow(
+            read_page_window(exec, PageScope::Chat(chat), after, limit).await?,
+        )),
+        ReadRequest::PagesByOwner {
+            owner,
+            after,
+            limit,
+        } => Ok(ReadResponse::PageWindow(
+            read_page_window(exec, PageScope::Owner(owner), after, limit).await?,
+        )),
+        ReadRequest::PagesByBot { bot, after, limit } => Ok(ReadResponse::PageWindow(
+            read_page_window(exec, PageScope::Bot(bot), after, limit).await?,
+        )),
+        ReadRequest::BotMemories { bot, active_only } => {
+            let batch = read_batch_rows()?;
+            let mut memories = Vec::new();
+            let mut after: Option<i64> = None;
+            loop {
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(MEMORY_COLUMNS)
+                    .push(" FROM memories")
+                    .indexed_by(if active_only {
+                        "memories_bot_active_seq"
+                    } else {
+                        "memories_bot_seq"
+                    })
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("bot_id = ")
+                    .bind(bot);
+                if active_only {
+                    q.push(" AND superseded = 0");
+                }
+                if let Some(after) = after {
+                    q.push(" AND seq > ").bind(after);
+                }
+                q.push(" ORDER BY seq ASC LIMIT ").bind(batch);
+                let rows = exec.fetch_all(q).await?;
+                let count = rows.len();
+                for row in &rows {
+                    memories.push(MemoryRow::from_db_row(row)?.into_view()?);
+                }
+                if let Some(last) = rows.last() {
+                    after = Some(last.get_i64("seq")?);
+                }
+                if count < READ_BATCH_ROWS {
+                    break;
+                }
+            }
+            Ok(ReadResponse::Memories(memories))
+        }
+        ReadRequest::Memory { memory } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(MEMORY_COLUMNS)
+                .push(" FROM memories WHERE ")
+                .where_space()
+                .push("memory_id = ")
+                .bind(memory)
+                .push(" LIMIT 1");
+            let view = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(|row| MemoryRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Memory(Box::new(view)))
+        }
+        ReadRequest::VaultRequest { request } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(VAULT_REQUEST_COLUMNS)
+                .push(" FROM vault_requests WHERE ")
+                .where_space()
+                .push("request_id = ")
+                .bind(request)
+                .push(" LIMIT 1");
+            let view = exec
+                .fetch_optional(q)
+                .await?
+                .as_ref()
+                .map(|row| VaultRequestRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::VaultRequest(Box::new(view)))
+        }
+        ReadRequest::VaultRequestsInChat { acting, chat } => {
+            let batch = read_batch_rows()?;
+            let mut requests = Vec::new();
+            let mut after: Option<i64> = None;
+            loop {
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(VAULT_REQUEST_COLUMNS)
+                    .push(" FROM vault_requests")
+                    .indexed_by("vault_requests_acting_chat_seq")
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("acting_id = ")
+                    .bind(acting)
+                    .push(" AND chat_id = ")
+                    .bind(chat);
+                if let Some(after) = after {
+                    q.push(" AND seq > ").bind(after);
+                }
+                q.push(" ORDER BY seq ASC LIMIT ").bind(batch);
+                let rows = exec.fetch_all(q).await?;
+                let count = rows.len();
+                for row in &rows {
+                    requests.push(VaultRequestRow::from_db_row(row)?.into_view()?);
+                }
+                if let Some(last) = rows.last() {
+                    after = Some(last.get_i64("seq")?);
+                }
+                if count < READ_BATCH_ROWS {
+                    break;
+                }
+            }
+            Ok(ReadResponse::VaultRequests(requests))
+        }
+        ReadRequest::PendingVaultRequests {
+            acting,
+            chat,
+            with_expiry_only,
+        } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(VAULT_REQUEST_COLUMNS)
+                .push(" FROM vault_requests")
+                .indexed_by("vault_requests_pending")
+                .push(" WHERE ")
+                .where_space()
+                .push(
+                    "saved = 0 AND declined = 0 AND expired = 0 AND answered = 0 \
+                     AND granted_entry_id IS NULL",
+                );
+            if let Some(acting) = acting {
+                q.push(" AND acting_id = ").bind(acting);
+            }
+            if let Some(chat) = chat {
+                q.push(" AND chat_id = ").bind(chat);
+            }
+            if with_expiry_only {
+                q.push(" AND expires_at IS NOT NULL");
+            }
+            q.push(" ORDER BY seq ASC");
+            let requests = exec
+                .fetch_all(q)
+                .await?
+                .iter()
+                .map(|row| VaultRequestRow::from_db_row(row)?.into_view())
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ReadResponse::VaultRequests(requests))
+        }
+        ReadRequest::VaultRequestsForRuns { runs } => {
+            let runs = sorted_unique_ids(runs);
+            let chunks: Vec<_> = batch_chunks(exec.dialect(), &runs).collect();
+            let single_chunk = chunks.len() <= 1;
+            let mut requests = Vec::new();
+            for chunk in chunks {
+                let run_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(VAULT_REQUEST_COLUMNS)
+                    .push(" FROM vault_requests WHERE ")
+                    .where_space()
+                    .push("run_id ")
+                    .in_strings(&run_ids)
+                    .push(" ORDER BY seq ASC");
+                for row in exec.fetch_all(q).await? {
+                    requests.push(VaultRequestRow::from_db_row(&row)?.into_view()?);
+                }
+            }
+            if !single_chunk {
+                requests.sort_by_key(|req| req.seq);
+            }
+            Ok(ReadResponse::VaultRequests(requests))
+        }
+        ReadRequest::VaultUsesOnComputer { computer } => {
+            let batch = read_batch_rows()?;
+            let mut entries = Vec::new();
+            let mut after: Option<String> = None;
+            loop {
+                let mut q = exec.sql();
+                q.push("SELECT entry_id FROM vault_uses")
+                    .indexed_by("vault_uses_computer")
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("computer_id = ")
+                    .bind(computer);
+                if let Some(after) = &after {
+                    q.push(" AND entry_id > ").bind(after.clone());
+                }
+                q.push(" ORDER BY entry_id ASC LIMIT ").bind(batch);
+                let rows = exec.fetch_all(q).await?;
+                let count = rows.len();
+                for row in &rows {
+                    entries.push(required_id(row.col_str(0)?)?);
+                }
+                if let Some(last) = rows.last() {
+                    after = Some(last.col_str(0)?);
+                }
+                if count < READ_BATCH_ROWS {
+                    break;
+                }
+            }
+            Ok(ReadResponse::VaultUses(entries))
+        }
+        ReadRequest::RunStatusCounts => Ok(ReadResponse::RunStatusCounts(
+            read_run_status_counts(exec).await?,
+        )),
+        ReadRequest::Metrics => Ok(ReadResponse::Metrics(read_metrics(exec).await?)),
+    }
+}

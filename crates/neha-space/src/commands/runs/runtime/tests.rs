@@ -1,0 +1,1500 @@
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use neha::id::Id;
+use neha::record::{
+    ActionStatus, Author, ComputerSharing, EventDraft, EventKind, RuleEffect, SshAuthKind,
+    SshComputerConfig, VaultSaved,
+};
+use neha::seq::Seq;
+use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate, encode_secret_values};
+use serde_json::{Value, json};
+
+use super::process::{RecordBackgroundStart, WindowProcessResult};
+use super::{
+    DIRECT_SSH_DECISION_CHANGED, RedactingRuntime, RunRuntime, background_start_refusal,
+    watch_budget_refusal,
+};
+use crate::commands::fixtures::{TestSpace, ask, bot_view, run_view};
+use crate::computer_link::{AccessCapabilities, Answer, ComputerLink, ScreenDeclaration};
+use crate::remote::RemoteRuntime;
+use neha_bot::run::redaction::process_scrubber;
+use neha_bot::run::{McpCatalog, PromptParts, RunLog};
+use neha_record::locks::GroupLocks;
+use neha_record::state::{AccessView, ActionView, RunStatus, StateCollections as _};
+use neha_ssh::{SshRuntime, SshTarget};
+
+mod screen;
+
+/// One Computer as the live State holds it.
+fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
+    neha_record::state::ComputerView {
+        id,
+        paired: None,
+        owner: Id::new(),
+        kind: kind.to_owned(),
+        online: true,
+        workspace: "/deployment/specific".to_owned(),
+        name: kind.to_owned(),
+        sharing: ComputerSharing::Exclusive,
+        space: false,
+        screen_geometry: None,
+        screen: true,
+        supports_local_viewing: false,
+        supports_local_control: false,
+        screen_viewers: Some(0),
+        app_control: false,
+        permissions: Vec::new(),
+        mcp_servers: None,
+        mcp_error: None,
+        asleep: false,
+        starting: false,
+        start_failed: None,
+        restoring: None,
+        awake_since: None,
+        draining_reason: None,
+        supports_grants: true,
+        supports_full_access: true,
+        supports_cwd: true,
+        execution_policy: None,
+        path_style: neha::folder::PathStyle::Posix,
+        sandboxed: Some(true),
+        granted_bots: Vec::new(),
+        home_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
+    }
+}
+
+/// One background-process eligibility check's context.
+struct BackgroundEligibility<'a> {
+    kind: &'a str,
+    origin: neha::record::RunOrigin,
+    subagent: Option<Id>,
+    target_home: bool,
+    local_run: bool,
+    first_use: bool,
+}
+
+/// Builds one Run/Bot/Computer context and asks the eligibility rule.
+async fn background_eligibility(
+    request: BackgroundEligibility<'_>,
+) -> (Option<String>, Option<String>) {
+    let BackgroundEligibility {
+        kind,
+        origin,
+        subagent,
+        target_home,
+        local_run,
+        first_use,
+    } = request;
+    let space = TestSpace::open().await;
+    let bot_id = Id::new();
+    let home = Id::new();
+    let granted = Id::new();
+    let chat = Id::new();
+    let acting = Id::new();
+    let mut bot = bot_view();
+    bot.id = bot_id;
+    bot.owner = acting;
+    bot.computer = home;
+    let mut run = run_view(None);
+    run.id = Id::new();
+    run.chat = chat;
+    run.bot = bot_id;
+    run.acting = acting;
+    run.computer = Some(home);
+    run.origin = origin;
+    run.subagent = subagent;
+    {
+        let mut state = space.state.write().unwrap();
+        state.bots.insert(bot_id, bot.clone());
+        state.computers.insert(home, computer_view(home, kind));
+        state
+            .computers
+            .insert(granted, computer_view(granted, "local"));
+        state.runs.insert(run.id, run.clone());
+        if local_run {
+            state.insert_local_run(run.id);
+        }
+        if first_use {
+            state.insert_first_use_allowed((bot_id, acting, home));
+        }
+    }
+    let state = space.state.read().unwrap();
+    let home_answer = background_start_refusal(
+        &state,
+        run.id,
+        bot_id,
+        acting,
+        if target_home { home } else { granted },
+    );
+    let ssh_answer = background_start_refusal(&state, run.id, bot_id, acting, home);
+    (home_answer, ssh_answer)
+}
+
+/// Every context the plan forbids is refused with a reason the Model can
+/// act on, and every allowed one passes.
+#[tokio::test]
+async fn background_start_eligibility_closes_each_forbidden_context() {
+    let user = neha::record::RunOrigin::User;
+    // The main Run on the Bot's Home Local Computer may start one.
+    let (home, _) = background_eligibility(BackgroundEligibility {
+        kind: "local",
+        origin: user,
+        subagent: None,
+        target_home: true,
+        local_run: false,
+        first_use: false,
+    })
+    .await;
+    assert_eq!(home, None, "a main Home Local Run is allowed");
+    // A Granted Computer is never a lasting process host.
+    let (granted, _) = background_eligibility(BackgroundEligibility {
+        kind: "local",
+        origin: user,
+        subagent: None,
+        target_home: false,
+        local_run: false,
+        first_use: false,
+    })
+    .await;
+    assert!(
+        granted
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Home Computer")),
+        "{granted:?}"
+    );
+    // A Subagent ends with its Run.
+    let (subagent, _) = background_eligibility(BackgroundEligibility {
+        kind: "local",
+        origin: user,
+        subagent: Some(Id::new()),
+        target_home: true,
+        local_run: false,
+        first_use: false,
+    })
+    .await;
+    assert!(
+        subagent
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Subagent")),
+        "{subagent:?}"
+    );
+    // Standing Work has no real Message anchor.
+    let (standing, _) = background_eligibility(BackgroundEligibility {
+        kind: "local",
+        origin: neha::record::RunOrigin::StandingWork,
+        subagent: None,
+        target_home: true,
+        local_run: false,
+        first_use: false,
+    })
+    .await;
+    assert!(
+        standing
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Standing Work")),
+        "{standing:?}"
+    );
+    // An SSH Home has no managed session host.
+    let (_, ssh) = background_eligibility(BackgroundEligibility {
+        kind: "ssh",
+        origin: user,
+        subagent: None,
+        target_home: true,
+        local_run: false,
+        first_use: false,
+    })
+    .await;
+    assert!(
+        ssh.as_deref().is_some_and(|reason| reason.contains("SSH")),
+        "{ssh:?}"
+    );
+    // A Group's run-level FirstUseLocal answer covers one Run only.
+    let (group_only, _) = background_eligibility(BackgroundEligibility {
+        kind: "local",
+        origin: user,
+        subagent: None,
+        target_home: true,
+        local_run: true,
+        first_use: false,
+    })
+    .await;
+    assert!(
+        group_only
+            .as_deref()
+            .is_some_and(|reason| reason.contains("current Run only")),
+        "{group_only:?}"
+    );
+    let (group_lasted, _) = background_eligibility(BackgroundEligibility {
+        kind: "local",
+        origin: user,
+        subagent: None,
+        target_home: true,
+        local_run: true,
+        first_use: true,
+    })
+    .await;
+    assert_eq!(
+        group_lasted, None,
+        "a lasting first-use answer covers a background start"
+    );
+    // A wake Run may start its own follow-up process on the same machine.
+    let (wake, _) = background_eligibility(BackgroundEligibility {
+        kind: "local",
+        origin: neha::record::RunOrigin::ProcessEvent,
+        subagent: None,
+        target_home: true,
+        local_run: false,
+        first_use: false,
+    })
+    .await;
+    assert_eq!(wake, None, "a ProcessEvent Run acts on its Home Computer");
+    // A Board Task Run is a real Conversation anchor.
+    let (board, _) = background_eligibility(BackgroundEligibility {
+        kind: "local",
+        origin: neha::record::RunOrigin::BoardTask,
+        subagent: None,
+        target_home: true,
+        local_run: false,
+        first_use: false,
+    })
+    .await;
+    assert_eq!(
+        board, None,
+        "a Board Task Run may start a background process"
+    );
+}
+
+/// A process at the wake-budget boundary may still read and write; only
+/// arming another automatic wake waits for the User's next Message.
+#[test]
+fn target_app_scroll_is_refused_until_the_daemon_declares_the_capability() {
+    let target = neha::computer::AppAction::Scroll {
+        target: Some("@obs-1:e4".to_owned()),
+        x: None,
+        y: None,
+        relative: false,
+        delta_x: 0,
+        delta_y: 2,
+    };
+    assert!(super::scroll_target_refusal(&target, true).is_none());
+    let reason = super::scroll_target_refusal(&target, false).unwrap();
+    assert!(reason.contains("target-based scrolling"), "{reason}");
+    let coordinates = neha::computer::AppAction::Scroll {
+        target: None,
+        x: Some(10),
+        y: Some(20),
+        relative: false,
+        delta_x: 0,
+        delta_y: 2,
+    };
+    assert!(super::scroll_target_refusal(&coordinates, false).is_none());
+}
+
+#[test]
+fn the_automatic_wake_budget_refuses_only_a_new_watch() {
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let acting = Id::new();
+    let mut row = neha_record_sql::store::background::BackgroundProcessRow {
+        computer_id: computer,
+        session_id: "bg-1".to_owned(),
+        bot_id: bot,
+        chat_id: chat,
+        thread_id: None,
+        origin_message_id: Id::new(),
+        acting_user_id: acting,
+        owner_key: "owner".to_owned(),
+        label: String::new(),
+        command_summary: String::new(),
+        cwd: String::new(),
+        pty: false,
+        notify_on_exit: true,
+        watch_id: None,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+        consecutive_auto_wakes: 7,
+        status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
+        exit_code: None,
+        created_at: 0,
+        updated_at: 0,
+        exited_at: None,
+        expires_at: None,
+    };
+    assert_eq!(
+        watch_budget_refusal(&row, Some(5)),
+        None,
+        "the eighth automatic wake is still allowed"
+    );
+    row.consecutive_auto_wakes = 8;
+    assert!(
+        watch_budget_refusal(&row, Some(5))
+            .as_deref()
+            .is_some_and(|reason| reason.contains("automatic wakeups")),
+        "a spent budget refuses another watch"
+    );
+    assert_eq!(
+        watch_budget_refusal(&row, Some(0)),
+        None,
+        "an explicit disarm is always allowed"
+    );
+    assert_eq!(
+        watch_budget_refusal(&row, None),
+        None,
+        "a read or write without a watch is always allowed"
+    );
+    row.consecutive_auto_wakes = 0;
+    assert_eq!(
+        watch_budget_refusal(&row, Some(5)),
+        None,
+        "a human Message's reset makes a new watch possible"
+    );
+}
+
+/// One Run waiting to dispatch a started action on a granted SSH Computer.
+struct Pending {
+    space: TestSpace,
+    owner: Id,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    home: Id,
+    target: Id,
+}
+
+fn ssh_config(read_only: bool) -> SshComputerConfig {
+    SshComputerConfig {
+        host: "build.example.com".to_owned(),
+        port: 22,
+        username: "ada".to_owned(),
+        host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        auth_kind: SshAuthKind::PrivateKey,
+        read_only,
+    }
+}
+
+/// Opens a Space with one unfinished action for a granted SSH Computer and
+/// one Allow rule for it.
+async fn pending(
+    tool: &str,
+    arguments: Value,
+    command_prefix: Option<&str>,
+    path_prefix: Option<&str>,
+) -> Pending {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let home = Id::new();
+    let target = Id::new();
+    let mut bot = bot_view();
+    bot.owner = owner;
+    bot.computer = home;
+    let mut run = run_view(None);
+    run.bot = bot.id;
+    run.chat = bot.chat;
+    run.acting = owner;
+    run.computer = Some(home);
+    run.status = RunStatus::Running;
+    run.actions.push(ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: tool.to_owned(),
+        arguments,
+        server: None,
+        computer: Some(target),
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: false,
+        status: ActionStatus::Unknown,
+        output: String::new(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    });
+    {
+        let mut state = space.state.write().expect("the Space state");
+        state.computers.insert(
+            home,
+            neha_record::entities::recorded_computer(
+                home,
+                owner,
+                "local".to_owned(),
+                String::new(),
+                "Laptop".to_owned(),
+                ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("a Local Computer view"),
+        );
+        state.computers.insert(
+            target,
+            neha_record::entities::recorded_computer(
+                target,
+                owner,
+                "ssh".to_owned(),
+                "/srv/a".to_owned(),
+                "Build Box".to_owned(),
+                ComputerSharing::Shared,
+                false,
+                Some(ssh_config(false)),
+                None,
+                None,
+            )
+            .expect("an SSH Computer view"),
+        );
+        state.computer_order.push(home);
+        state.computer_order.push(target);
+        state
+            .chats
+            .insert(bot.chat, crate::commands::fixtures::private_chat(&bot));
+        state.bots.insert(bot.id, bot.clone());
+        state.runs.insert(run.id, run.clone());
+        state.insert_computer_grant((target, bot.id));
+        let mut rule = ask(tool, command_prefix, path_prefix);
+        rule.effect = RuleEffect::Allow;
+        rule.bot = bot.id;
+        rule.user = owner;
+        rule.computer = Some(target);
+        state.rules.push(rule);
+    }
+
+    Pending {
+        space,
+        owner,
+        bot: bot.id,
+        chat: bot.chat,
+        run: run.id,
+        home,
+        target,
+    }
+}
+
+/// Builds the SSH runtime one dispatch would bind for the granted target.
+fn bound(panel: &Pending, workspace: &str, read_only: bool) -> RunRuntime {
+    let target = SshTarget {
+        computer: panel.target,
+        config: ssh_config(read_only),
+        workspace: workspace.to_owned(),
+    };
+    let pool = Arc::clone(&panel.space.plane.ssh);
+    let generation = pool.generation(panel.target);
+    RunRuntime::Ssh(SshRuntime::new(
+        pool,
+        target,
+        generation,
+        Duration::from_secs(10),
+        neha_computer::picture::encode_image,
+    ))
+}
+
+/// Builds the redacting runtime the dispatch check runs through.
+fn redacting<'a>(panel: &'a Pending, inner: RunRuntime) -> RedactingRuntime<'a> {
+    let log = RunLog {
+        plane: panel.space.deps().plane.as_ref(),
+        deps: panel.space.deps(),
+        bot: panel.bot,
+        acting: panel.owner,
+        run: panel.run,
+        chat: panel.chat,
+        cwd: None,
+        access: AccessView::default(),
+        cards: Arc::new(Mutex::new(HashMap::new())),
+        attempted: Arc::new(AtomicBool::new(false)),
+        parts: PromptParts {
+            bot_name: "Scout".to_owned(),
+            bot: panel.bot,
+            chat: panel.chat,
+            run: panel.run,
+            acting: panel.owner,
+            skills: String::new(),
+            unavailable_mcps: Vec::new(),
+            prerequisite_evidence: HashMap::new(),
+            runtime: panel.space.plane.bot_runtime.clone(),
+        },
+        history_cursors: Vec::new(),
+    };
+    RedactingRuntime {
+        inner: Arc::new(inner),
+        secret: None,
+        system_env: Vec::new(),
+        computer: panel.home,
+        state: &panel.space.plane.state,
+        store: panel.space.plane.store.as_ref(),
+        local_plugins: panel.space.plane.local_plugins.as_ref(),
+        blobs: &panel.space.plane.blobs,
+        bot: panel.bot,
+        run: panel.run,
+        instructions_only: false,
+        acting: panel.owner,
+        secrets: Some(&panel.space.plane.secrets),
+        groups: panel.space.plane.locks.groups(),
+        locks: panel.space.plane.locks.as_ref(),
+        deps: Some(panel.space.deps()),
+        log: Some(log),
+        mcp: super::McpCatalog::default(),
+        screens: &panel.space.plane.screens,
+        standing_aside: Mutex::new(None),
+        granted: Mutex::new(HashMap::new()),
+        last: Mutex::new(None),
+        mcp_picture: Mutex::new(None),
+        plane: Some(&panel.space.plane),
+    }
+}
+
+#[tokio::test]
+async fn a_direct_ssh_allow_holds_only_for_the_bound_snapshot() {
+    let panel = pending(
+        "write_file",
+        json!({"path": "x", "content": "done"}),
+        None,
+        Some("/srv/a"),
+    )
+    .await;
+    let runtime = redacting(&panel, bound(&panel, "/srv/a", false));
+
+    assert!(
+        runtime
+            .direct_ssh_decision_holds(panel.target, &bound(&panel, "/srv/a", false))
+            .await
+            .is_ok(),
+        "the rule still allows the write in the directory it names"
+    );
+    assert_eq!(
+        runtime
+            .direct_ssh_decision_holds(panel.target, &bound(&panel, "/srv/b", false))
+            .await
+            .expect_err("a write outside the rule's directory needs a card"),
+        DIRECT_SSH_DECISION_CHANGED,
+        "the bound snapshot no longer reaches the directory the rule covers"
+    );
+}
+
+#[tokio::test]
+async fn a_transfer_write_carries_the_destination_working_directory_or_refuses_old_daemons() {
+    use neha_computer::channel::HostFrame;
+
+    let panel = pending(
+        "transfer_file",
+        json!({"from_path": "x", "to_path": "copied.txt"}),
+        None,
+        None,
+    )
+    .await;
+
+    // The current daemon receives the Run's pinned working folder on the
+    // destination write, so a relative transfer lands in that folder.
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = panel
+        .space
+        .plane
+        .links
+        .connect(panel.home, frames, AccessCapabilities::SUPPORTED);
+    let destination = RunRuntime::Remote(
+        RemoteRuntime::new(
+            Arc::clone(&link),
+            panel.bot,
+            panel.space.plane.links.ids(),
+            Duration::from_secs(5),
+        )
+        .with_working_dir("/configured")
+        .with_working_dir_fallback(true),
+    );
+    let runtime = redacting(&panel, destination);
+    let write = runtime.write_transfer(panel.home, &runtime.inner, "copied.txt", b"hello".to_vec());
+    tokio::pin!(write);
+    let frame = tokio::select! {
+        frame = outgoing.recv() => frame.expect("the destination receives the write frame"),
+        result = &mut write => panic!("the write finished before framing: {result:?}"),
+    };
+    let HostFrame::Write {
+        id,
+        working_dir,
+        working_dir_fallback,
+        ..
+    } = frame
+    else {
+        panic!("expected a write frame, got {frame:?}");
+    };
+    assert_eq!(working_dir.as_deref(), Some("/configured"));
+    assert!(working_dir_fallback);
+    link.deliver(id, Answer::Bytes(Vec::new()));
+    write.await.unwrap();
+
+    // A v20 daemon ignores the working-directory fields; a relative
+    // transfer to it is refused before any Write frame is sent.
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = panel.space.plane.links.connect_with_version(
+        panel.home,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::WRITE_WORKING_DIR_VERSION - 1,
+        None,
+    );
+    let destination = RunRuntime::Remote(
+        RemoteRuntime::new(
+            Arc::clone(&link),
+            panel.bot,
+            panel.space.plane.links.ids(),
+            Duration::from_millis(200),
+        )
+        .with_working_dir("/configured")
+        .with_working_dir_fallback(true),
+    );
+    let runtime = redacting(&panel, destination);
+    let refused = runtime
+        .write_transfer(panel.home, &runtime.inner, "copied.txt", b"hello".to_vec())
+        .await;
+    let Err(neha_computer::ByteError::Failed(message)) = refused else {
+        panic!("a v20 daemon must refuse a relative transfer into the working folder: {refused:?}");
+    };
+    assert!(message.contains("channel version 20"), "{message}");
+    assert!(message.contains("21"), "{message}");
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no Write frame reaches a daemon that cannot honor the folder"
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_ssh_snapshot_refuses_a_direct_shell() {
+    let panel = pending("shell", json!({"command": "make"}), Some(""), None).await;
+    let runtime = redacting(&panel, bound(&panel, "/srv/a", false));
+
+    assert!(
+        runtime
+            .direct_ssh_decision_holds(panel.target, &bound(&panel, "/srv/a", false))
+            .await
+            .is_ok(),
+        "the rule allows the command on the writable snapshot"
+    );
+    assert_eq!(
+        runtime
+            .direct_ssh_decision_holds(panel.target, &bound(&panel, "/srv/a", true))
+            .await
+            .expect_err("a read-only snapshot refuses the command"),
+        DIRECT_SSH_DECISION_CHANGED,
+        "the read-only setting is part of the snapshot the decision is judged against"
+    );
+}
+
+/// Returns one Space with an owner, a Local Computer, a Bot, a Chat, and a
+/// started Run.
+async fn protocol_space() -> (TestSpace, Id, Id, Id, Id, Id) {
+    let space = TestSpace::open().await;
+    // A live pump would consume the started Run; this test drives the
+    // runtime by hand.
+    space.plane.runs.stop();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    space
+        .record(
+            command,
+            "vault-protocol-space",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    (space, owner, computer, bot, chat, run)
+}
+
+/// Saves one schema-shaped SSH entry whose private key arrives as a file.
+async fn save_file_credential(space: &TestSpace, owner: Id) -> Id {
+    let entry = Id::new();
+    let sealed = Id::new();
+    let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nbody\n-----END OPENSSH PRIVATE KEY-----";
+    let plaintext = encode_secret_values(
+        Some(&VaultSchema::ssh()),
+        &BTreeMap::from([("private_key".to_owned(), key.to_owned())]),
+    )
+    .unwrap();
+    let saved = VaultSaved {
+        entry,
+        owner,
+        kind: VaultKind::Secret,
+        name: "prod-bastion".to_owned(),
+        label: "Bastion".to_owned(),
+        hint: "Reach the bastion.".to_owned(),
+        bots: VaultBots::All,
+        request: None,
+        replaced: None,
+        sealed: Some(sealed),
+        template: Some(VaultTemplate::Ssh),
+        schema: None,
+        values: None,
+        ephemeral_run: None,
+    };
+    save_entry(space, owner, entry, sealed, &plaintext, saved, 2).await;
+    entry
+}
+
+/// Saves one single-line entry so a shell action's environment carries it.
+async fn save_environment_credential(space: &TestSpace, owner: Id, name: &str, value: &str) -> Id {
+    let entry = Id::new();
+    let sealed = Id::new();
+    let saved = VaultSaved {
+        entry,
+        owner,
+        kind: VaultKind::Secret,
+        name: name.to_owned(),
+        label: name.to_owned(),
+        hint: "Use it for the site.".to_owned(),
+        bots: VaultBots::All,
+        request: None,
+        replaced: None,
+        sealed: Some(sealed),
+        template: None,
+        schema: None,
+        values: None,
+        ephemeral_run: None,
+    };
+    save_entry(space, owner, entry, sealed, value, saved, 1).await;
+    entry
+}
+
+/// Records one saved entry and its sealed bytes.
+async fn save_entry(
+    space: &TestSpace,
+    owner: Id,
+    entry: Id,
+    sealed: Id,
+    plaintext: &str,
+    saved: VaultSaved,
+    version: u16,
+) {
+    let ciphertext = space
+        .plane
+        .secrets
+        .seal_vault_value(entry, owner, sealed, plaintext)
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "vault-protocol-saved",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    serde_json::to_value(saved).unwrap(),
+                )
+                .at_version(version)
+                .acting(owner),
+            ],
+            json!({}),
+            vec![neha_record_sql::store::VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed,
+                ciphertext,
+            }],
+        )
+        .await;
+}
+
+/// Builds the run's runtime over a bound Computer runtime.
+fn runtime<'a>(
+    space: &'a TestSpace,
+    (owner, computer, bot, chat, run): (Id, Id, Id, Id, Id),
+    inner: Arc<RunRuntime>,
+    groups: &'a GroupLocks,
+) -> RedactingRuntime<'a> {
+    let log = RunLog {
+        plane: space.deps().plane.as_ref(),
+        deps: space.deps(),
+        bot,
+        acting: owner,
+        run,
+        chat,
+        cwd: None,
+        access: AccessView::default(),
+        cards: Arc::new(Mutex::new(HashMap::new())),
+        attempted: Arc::new(AtomicBool::new(false)),
+        parts: PromptParts {
+            bot_name: "Scout".to_owned(),
+            bot,
+            chat,
+            run,
+            acting: owner,
+            skills: String::new(),
+            unavailable_mcps: Vec::new(),
+            prerequisite_evidence: HashMap::new(),
+            runtime: space.plane.bot_runtime.clone(),
+        },
+        history_cursors: Vec::new(),
+    };
+    RedactingRuntime {
+        inner,
+        secret: None,
+        system_env: Vec::new(),
+        computer,
+        state: &space.plane.state,
+        store: space.plane.store.as_ref(),
+        local_plugins: Some(space.local_plugins()),
+        blobs: &space.plane.blobs,
+        bot,
+        run,
+        instructions_only: false,
+        acting: owner,
+        secrets: Some(&space.plane.secrets),
+        groups,
+        locks: space.plane.locks.as_ref(),
+        deps: None,
+        log: Some(log),
+        mcp: McpCatalog::default(),
+        screens: &space.plane.screens,
+        standing_aside: Mutex::new(None),
+        granted: Mutex::new(HashMap::new()),
+        last: Mutex::new(None),
+        mcp_picture: Mutex::new(None),
+        plane: None,
+    }
+}
+
+/// Builds a remote runtime over a fresh channel at `version`, and returns
+/// the frames the runtime sends and the link that answers them.
+fn remote_runtime(
+    computer: Id,
+    bot: Id,
+    version: u32,
+) -> (
+    Arc<RunRuntime>,
+    tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame>,
+    Arc<ComputerLink>,
+) {
+    let (frames, outgoing) = tokio::sync::mpsc::channel(8);
+    let link = crate::computer_link::ComputerLinks::new().connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        version,
+        None,
+    );
+    let runtime = RemoteRuntime::new(
+        Arc::clone(&link),
+        bot,
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_secs(5),
+    );
+    (Arc::new(RunRuntime::Remote(runtime)), outgoing, link)
+}
+
+fn answer(text: &str) -> Answer {
+    Answer::ActionResult {
+        result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(text)),
+        picture: None,
+    }
+}
+
+fn failed_answer(reason: &str) -> Answer {
+    Answer::ActionResult {
+        result: neha_computer::ActionResult::failed(reason),
+        picture: None,
+    }
+}
+
+/// Returns the data of every `neha.vault.used` in the record.
+async fn vault_uses(space: &TestSpace) -> Vec<serde_json::Value> {
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    page.events
+        .iter()
+        .filter(|event| event.kind == EventKind::VaultUsed)
+        .map(|event| event.data.clone())
+        .collect()
+}
+
+/// A Computer that reaches the action at version 12, after the run's Vault
+/// read saw no live link, cannot receive the file credential: the action
+/// fails visibly before its use is recorded, and the ordinary shell path
+/// still works.
+#[tokio::test]
+async fn a_computer_that_reaches_the_action_at_version_twelve_refuses_the_file_credential() {
+    use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let entry = save_file_credential(&space, owner).await;
+    // The wake/reconnect window the old pre-bind check missed: no live
+    // link when the run reads the Vault, but the bound runtime speaks 12.
+    assert_eq!(space.plane.links.channel_version(computer), None);
+    let (inner, mut outgoing, link) = remote_runtime(
+        computer,
+        bot,
+        neha_computer::channel::SECRET_FILES_VERSION - 1,
+    );
+    let groups = GroupLocks::default();
+    let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+
+    let refused = runtime
+        .execute(Action::Shell {
+            command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
+        })
+        .await;
+    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+    let error = refused.error.unwrap_or_default();
+    assert!(
+        error.contains("cannot receive the Vault file credential"),
+        "the refusal is visible to the run: {error}"
+    );
+    assert!(
+        error.contains(&format!(
+            "channel version {}",
+            neha_computer::channel::SECRET_FILES_VERSION - 1
+        )),
+        "the refusal names the version the runtime will send over: {error}"
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "a refused action sends no frame"
+    );
+    assert!(
+        vault_uses(&space).await.is_empty(),
+        "a refused action records no Vault use"
+    );
+
+    // The User removes the entry: the same version 12 runtime runs an
+    // ordinary shell action, so the refusal gates only the credential it
+    // cannot deliver.
+    space
+        .record(
+            Id::new(),
+            "vault-protocol-removed",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultRemoved,
+                    Author::User(owner),
+                    json!({"entry": entry}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let (ran, ()) = tokio::join!(
+        runtime.execute(Action::Shell {
+            command: "printf '%s' 'plain output'".to_owned(),
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action { id, .. } =
+                outgoing.recv().await.unwrap()
+            else {
+                panic!("expected an action frame");
+            };
+            link.deliver(id, answer("plain output"));
+        }
+    );
+    assert_eq!(ran.status, ActionStatus::Succeeded, "{ran:?}");
+    assert!(ran.output.text.contains("plain output"));
+}
+
+/// The Vault reaches the actions that can read it, and no other: a File or
+/// screen action carries no Vault value and records no use.
+#[tokio::test]
+async fn vault_delivery_follows_the_action_not_the_selection() {
+    use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let _file = save_file_credential(&space, owner).await;
+    let _env = save_environment_credential(&space, owner, "legacy-key", "sk-live-value").await;
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let groups = GroupLocks::default();
+    let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+
+    // A File read receives no Vault value and records no use.
+    let (read, ()) = tokio::join!(
+        runtime.execute(Action::ReadFile {
+            path: "notes.txt".to_owned(),
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action {
+                id,
+                env,
+                secret_files,
+                ..
+            } = outgoing.recv().await.unwrap()
+            else {
+                panic!("expected an action frame");
+            };
+            assert!(env.is_empty(), "a File read carries no Vault environment");
+            assert!(
+                secret_files.is_empty(),
+                "a File read carries no file credential"
+            );
+            link.deliver(id, answer("notes"));
+        }
+    );
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert!(
+        vault_uses(&space).await.is_empty(),
+        "a File read records no Vault use"
+    );
+
+    // A screen action receives none either.
+    let (shot, ()) = tokio::join!(
+        runtime.execute(Action::Screen {
+            command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action {
+                id,
+                env,
+                secret_files,
+                ..
+            } = outgoing.recv().await.unwrap()
+            else {
+                panic!("expected an action frame");
+            };
+            assert!(
+                env.is_empty(),
+                "a screen action carries no Vault environment"
+            );
+            assert!(
+                secret_files.is_empty(),
+                "a screen action carries no file credential"
+            );
+            link.deliver(id, failed_answer("this Computer has no screen"));
+        }
+    );
+    assert_eq!(shot.status, ActionStatus::Failed);
+    assert!(
+        vault_uses(&space).await.is_empty(),
+        "a screen action records no Vault use"
+    );
+
+    // A shell receives both and records every delivered entry.
+    let (shell, ()) = tokio::join!(
+        runtime.execute(Action::Shell {
+            command: "true".to_owned(),
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action {
+                id,
+                env,
+                secret_files,
+                ..
+            } = outgoing.recv().await.unwrap()
+            else {
+                panic!("expected an action frame");
+            };
+            assert!(
+                env.contains(&("LEGACY_KEY".to_owned(), "sk-live-value".to_owned())),
+                "a shell receives the Vault environment: {env:?}"
+            );
+            assert_eq!(
+                secret_files
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+                ["PROD_BASTION_PRIVATE_KEY_FILE"],
+                "a shell receives the file credential"
+            );
+            link.deliver(id, answer("done"));
+        }
+    );
+    assert_eq!(shell.status, ActionStatus::Succeeded, "{shell:?}");
+    assert_eq!(
+        vault_uses(&space).await.len(),
+        2,
+        "a shell records both delivered entries"
+    );
+
+    // A skill script is a Shell-class action: it receives and audits too.
+    let (script, ()) = tokio::join!(
+        runtime.execute(Action::RunScript {
+            name: "deploy.sh".to_owned(),
+            content: "#!/bin/sh\n".to_owned(),
+            arguments: Vec::new(),
+        }),
+        async {
+            let neha_computer::channel::HostFrame::Action {
+                id,
+                env,
+                secret_files,
+                ..
+            } = outgoing.recv().await.unwrap()
+            else {
+                panic!("expected an action frame");
+            };
+            assert!(
+                env.contains(&("LEGACY_KEY".to_owned(), "sk-live-value".to_owned())),
+                "a skill script receives the Vault environment: {env:?}"
+            );
+            assert_eq!(secret_files.len(), 1, "a skill script receives the file");
+            link.deliver(id, answer("deployed"));
+        }
+    );
+    assert_eq!(script.status, ActionStatus::Succeeded, "{script:?}");
+    assert_eq!(
+        vault_uses(&space).await.len(),
+        4,
+        "a skill script records its delivered entries"
+    );
+}
+
+/// A lazy remote runtime binds on the first action that delivers Vault
+/// credentials: an offline Computer or a version 12 channel fails before
+/// any `neha.vault.used` records a use that never reached the Computer.
+#[tokio::test]
+async fn a_lazy_computer_refuses_offline_or_v12_delivery_before_auditing_use() {
+    use super::RemoteConnector;
+    use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let _entry = save_file_credential(&space, owner).await;
+    let groups = GroupLocks::default();
+
+    // First: an offline lazy Local Computer fails before auditing use.
+    let offline_connector = Arc::new(RemoteConnector::new(
+        computer,
+        owner,
+        owner,
+        run,
+        false,
+        "test-offline",
+        Arc::clone(&space.plane.links),
+        None,
+        None,
+        space.plane.runs.drain_changes(),
+        space.plane.state.clone(),
+        space.plane.runs.stop_changes(),
+        None,
+    ));
+    let offline_inner = Arc::new(RunRuntime::Remote(RemoteRuntime::lazy(
+        offline_connector,
+        bot,
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_secs(5),
+    )));
+    let offline_runtime = runtime(
+        &space,
+        (owner, computer, bot, chat, run),
+        offline_inner,
+        &groups,
+    );
+    let offline = offline_runtime
+        .execute(Action::Shell {
+            command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
+        })
+        .await;
+    assert_eq!(offline.status, ActionStatus::Failed, "{offline:?}");
+    assert!(
+        vault_uses(&space).await.is_empty(),
+        "an offline lazy Computer records no Vault use"
+    );
+
+    // Second: a lazy runtime that binds to a version 12 link refuses the
+    // file credential before auditing use and sends no frame.
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let _link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::SECRET_FILES_VERSION - 1,
+        None,
+    );
+    let v12_connector = Arc::new(RemoteConnector::new(
+        computer,
+        owner,
+        owner,
+        run,
+        false,
+        "test-v12",
+        Arc::clone(&space.plane.links),
+        None,
+        None,
+        space.plane.runs.drain_changes(),
+        space.plane.state.clone(),
+        space.plane.runs.stop_changes(),
+        None,
+    ));
+    let v12_remote = RemoteRuntime::lazy(
+        v12_connector,
+        bot,
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_secs(5),
+    );
+    assert_eq!(
+        v12_remote.channel_version(),
+        None,
+        "lazy runtime starts unbound"
+    );
+    let v12_runtime = runtime(
+        &space,
+        (owner, computer, bot, chat, run),
+        Arc::new(RunRuntime::Remote(v12_remote)),
+        &groups,
+    );
+    let refused = v12_runtime
+        .execute(Action::Shell {
+            command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
+        })
+        .await;
+    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+    let error = refused.error.unwrap_or_default();
+    assert!(
+        error.contains("cannot receive the Vault file credential"),
+        "the refusal is visible to the run: {error}"
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "a refused lazy v12 action sends no frame"
+    );
+    assert!(
+        vault_uses(&space).await.is_empty(),
+        "a refused lazy v12 action records no Vault use"
+    );
+}
+/// A start the Space cannot record is stopped again, never handed to the
+/// Model as a success: an unrecorded background process would be an orphan
+/// no read, stop, cascade, or wake could reach.
+#[tokio::test]
+async fn an_unrecordable_background_start_is_stopped_and_fails() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha_computer::channel::PROCESS_BACKGROUND_VERSION,
+        None,
+    );
+    let inner = Arc::new(RunRuntime::Remote(RemoteRuntime::new(
+        link,
+        bot,
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_secs(5),
+    )));
+    let groups = GroupLocks::default();
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(&space.plane);
+    let start = super::BackgroundStart {
+        owner_key: "owner-a".to_owned(),
+        chat,
+        thread: None,
+        origin_message: Id::new(),
+        acting: owner,
+        hosted: false,
+    };
+    let call = neha_computer::ProcessCall::Start {
+        command: "sleep 5".to_owned(),
+        cwd: None,
+        pty: false,
+        wait_ms: 0,
+        background: true,
+        label: None,
+        notify_on_exit: true,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+    };
+    let reply = neha_computer::ProcessReply {
+        watch_id: None,
+        session: "bg-1".to_owned(),
+        stdout: neha_computer::local::ProcessChunk::default(),
+        stderr: neha_computer::local::ProcessChunk::default(),
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: false,
+        screen: None,
+        written: 0,
+        note: None,
+    };
+    neha_record_sql::store::refuse_next_background_insert_for_test();
+    let failed = runtime
+        .record_background_start(RecordBackgroundStart {
+            computer,
+            start: &start,
+            call: &call,
+            reply: &reply,
+            command: "sleep 5",
+            scrubber: &runtime.scrubbed(&[]),
+            launch: None,
+            active: true,
+        })
+        .await;
+    assert!(
+        failed.is_err(),
+        "a start whose row cannot be written is an error"
+    );
+    runtime
+        .stop_unrecorded_background(computer, &start, &reply)
+        .await;
+    let frame = tokio::time::timeout(Duration::from_secs(2), outgoing.recv())
+        .await
+        .expect("the Computer hears the rollback")
+        .expect("the link stays open");
+    match frame {
+        neha_computer::HostFrame::ProcessStopScope {
+            bot: stopped_bot,
+            owner_key,
+            session,
+        } => {
+            assert_eq!(stopped_bot, bot.to_string());
+            assert_eq!(owner_key, Some("owner-a".to_owned()));
+            assert_eq!(session, Some("bg-1".to_owned()));
+        }
+        other => panic!("expected a session-scoped stop, got {other:?}"),
+    }
+    assert!(
+        space
+            .plane
+            .store
+            .background_process(computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .is_none(),
+        "no durable row survives the failed start"
+    );
+}
+
+/// A short Vault value containing a JSON quote must be scrubbed on the
+/// rendered screen before serialization: scrubbing the serialized JSON
+/// would search for the raw quote while the answer carries `\"`.
+#[tokio::test]
+async fn a_short_screen_secret_with_a_quote_is_scrubbed_before_serialization() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+    let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    let secret = "a\"b";
+    let launch = Arc::new(super::LaunchSecrets {
+        token: None,
+        values: vec![secret.into()],
+    });
+    let scrubber = process_scrubber(None, &launch, &[]);
+    let reply = neha_computer::ProcessReply {
+        watch_id: None,
+        session: "bg-1".to_owned(),
+        stdout: Default::default(),
+        stderr: Default::default(),
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: true,
+        screen: Some(neha_computer::ProcessScreen {
+            columns: 80,
+            rows: 24,
+            cursor_row: 1,
+            cursor_col: 0,
+            content: format!("value {secret} done"),
+            hash: 1,
+        }),
+        written: 0,
+        note: None,
+    };
+    let call = neha_computer::ProcessCall::Read {
+        session: "bg-1".to_owned(),
+        stdout_cursor: 0,
+        stderr_cursor: 0,
+        wait_ms: 0,
+        wait_for_exit: false,
+        view: neha_computer::ProcessReadView::Screen,
+        watch_idle_secs: None,
+    };
+    let result = neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+        serde_json::to_string(&reply).unwrap(),
+    ));
+    let answer = runtime
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &call,
+            result,
+            scrubber: &scrubber,
+            launch: Some(launch),
+            connection: None,
+            owner_key: Some("owner-a"),
+        })
+        .await;
+    let parsed: Value = serde_json::from_str(&answer.output.text).unwrap();
+    let content = parsed["screen"]["content"].as_str().unwrap();
+    assert!(
+        content.contains("[redacted]"),
+        "the short secret is replaced: {content:?}"
+    );
+    assert!(
+        !content.contains(secret) && !answer.output.text.contains("a\\\"b"),
+        "neither the value nor its JSON-escaped form survives: {:?}",
+        answer.output.text
+    );
+}
