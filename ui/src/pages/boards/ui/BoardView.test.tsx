@@ -9,6 +9,7 @@ import BoardView from "./BoardView";
 useView();
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
+const reader = { id: "u2", display_name: "Grace", is_admin: false, role: "member" } as Account;
 
 const board: Board = {
   board: "board1",
@@ -22,7 +23,7 @@ const board: Board = {
   archived: false,
 };
 
-function renderBoard(soloLocal?: boolean) {
+function renderBoard(soloLocal?: boolean, viewer: Account = reader) {
   const command = vi.fn(async (name: string) => {
     switch (name) {
       case "board_show":
@@ -44,10 +45,13 @@ function renderBoard(soloLocal?: boolean) {
       onOpenTask={() => {}}
       onCloseTask={() => {}}
       focus={null}
-      account={account}
+      account={viewer}
       soloLocal={soloLocal}
       boards={[board]}
-      users={[{ ...account, authenticator: false } as User]}
+      users={[
+        { ...account, authenticator: false } as User,
+        { ...reader, authenticator: false } as User,
+      ]}
       bots={[]}
       computers={[]}
       credentials={[]}

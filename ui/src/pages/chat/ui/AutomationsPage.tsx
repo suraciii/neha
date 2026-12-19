@@ -25,7 +25,7 @@ interface AutomationsPageProps {
   onBack: () => void;
 }
 
-function stateOf(work: StandingWorkView): { label: string; kind: string } {
+function stateOf(work: StandingWorkView, spacePaused: boolean): { label: string; kind: string } {
   if (work.done) return { label: t("bot.standing.status.done"), kind: "done" };
   if (work.paused) return { label: t("bot.standing.status.paused"), kind: "paused" };
   if (work.failures > 0) {
@@ -37,7 +37,10 @@ function stateOf(work: StandingWorkView): { label: string; kind: string } {
       kind: "failed",
     };
   }
-  return { label: t("bot.standing.status.active"), kind: "active" };
+  if (spacePaused) {
+    return { label: t("automations.state.waitingSpace"), kind: "active" };
+  }
+  return { label: t("automations.state.enabled"), kind: "active" };
 }
 
 // The switch names the change it applies, with the Automation it belongs to.
@@ -192,7 +195,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                   <ul class="automations-page__list">
                     <For each={group.works}>
                       {(work) => {
-                        const state = () => stateOf(work);
+                        const state = () => stateOf(work, spacePaused());
                         return (
                           <li class="automations-page__row" data-work={work.work}>
                             <div class="automations-page__text">
@@ -234,7 +237,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                                   ariaLabel={pauseLabel(work)}
                                   onChange={(on) => void setPaused(work, !on)}
                                 />
-                                <Show when={!work.paused}>
+                                <Show when={!work.paused && !spacePaused()}>
                                   <Button
                                     variant="quiet"
                                     disabled={busy() !== null}

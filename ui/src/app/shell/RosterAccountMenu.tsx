@@ -99,11 +99,7 @@ export default function RosterAccountMenu(props: {
             </>
           )}
         </Show>
-        <MenuItem
-          icon="gear"
-          label={t(props.consoleLinks ? "spaces.hosted.settings" : "roster.settings")}
-          onSelect={props.onSettings}
-        />
+        <MenuItem icon="gear" label={t("roster.settings")} onSelect={props.onSettings} />
         <Show when={!props.lockedOutIfSignedOut}>
           <MenuItem icon="arrow-right" label={t("roster.signOut")} onSelect={props.onSignOut} />
         </Show>

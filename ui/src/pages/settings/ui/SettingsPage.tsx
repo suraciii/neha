@@ -7,12 +7,14 @@ import { createMemo, onSettled, Show } from "solid-js";
 import type {
   Account,
   ApprovalMode,
+  BoardView,
   Bot,
   Commands,
   Computer,
   HostMe,
   InFlightMode,
   Model,
+  NotificationScope,
   Provider,
   User,
 } from "@/shared/api";
@@ -68,6 +70,10 @@ export interface SettingsPageProps {
   spaceMuted: boolean;
   onSpaceMuted: (muted: boolean) => Promise<boolean>;
   loadMutes: () => Promise<void>;
+  notificationMuted?: (scope: NotificationScope) => boolean;
+  notificationBusy?: (scope: NotificationScope) => boolean;
+  onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
+  boards?: BoardView[];
   // The shell's guarded preference reader/writer; the Sending section uses
   // them so its answers obey the same arbitration as the startup read.
   readInFlightMode: () => Promise<void>;
@@ -418,6 +424,10 @@ export default function SettingsPage(props: SettingsPageProps) {
         hostIdentity={props.hostIdentity}
         onHostIdentityChange={props.onHostIdentityChange}
         lockedOutIfSignedOut={props.lockedOutIfSignedOut}
+        notificationMuted={props.notificationMuted}
+        notificationBusy={props.notificationBusy}
+        onNotificationMute={props.onNotificationMute}
+        boards={props.boards}
       />
     </Show>
   );

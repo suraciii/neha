@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Bot, Commands, Computer, User } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { dateTimeLabel } from "@/shared/lib/format";
 import { botUsageOf } from "@/test/fakeSpace";
 import BoardSettingsSheet from "./BoardSettingsSheet";
 
@@ -85,9 +86,10 @@ function renderSheet(
     users?: User[];
     soloLocal?: boolean;
     account?: Account;
+    initialTab?: "settings" | "share";
   } = {},
 ) {
-  const command = vi.fn(async () => ({}));
+  const command = vi.fn(async (_name: string, ..._args: unknown[]) => ({}));
   const onRefresh = vi.fn(async () => {});
   const view = render(() => (
     <BoardSettingsSheet
@@ -98,6 +100,7 @@ function renderSheet(
       bots={options.bots ?? twins}
       computers={options.computers ?? [localComputer]}
       commands={{ command } as unknown as Commands}
+      initialTab={options.initialTab}
       onRefresh={onRefresh}
       onClose={() => {}}
     />
@@ -133,7 +136,7 @@ describe("BoardSettingsSheet", () => {
       configurable: true,
       value: { writeText },
     });
-    renderSheet(boardOf());
+    renderSheet(boardOf(), { initialTab: "share" });
     const copy = await waitFor(() =>
       within(document.body).getByRole<HTMLButtonElement>("button", {
         name: t("settings.invite.copy"),
@@ -157,7 +160,7 @@ describe("BoardSettingsSheet", () => {
   });
 
   it("hides the copy-invite entry in a solo Local Space and for a non-manager", () => {
-    renderSheet(boardOf(), { soloLocal: true });
+    renderSheet(boardOf(), { soloLocal: true, initialTab: "share" });
     expect(
       [...document.querySelectorAll<HTMLButtonElement>("button")].some((known) =>
         known.textContent?.includes(t("settings.invite.copy")),
@@ -172,7 +175,10 @@ describe("BoardSettingsSheet", () => {
       is_admin: false,
       role: "member",
     };
-    const memberSheet = renderSheet(boardOf({ owner: "u1" }), { account: memberManager });
+    const memberSheet = renderSheet(boardOf({ owner: "u1" }), {
+      account: memberManager,
+      initialTab: "share",
+    });
     expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
     memberSheet.view.unmount();
     document.body.replaceChildren();
@@ -183,16 +189,45 @@ describe("BoardSettingsSheet", () => {
       is_admin: false,
       role: "member",
     };
-    const outsiderSheet = renderSheet(boardOf(), { account: nonManager });
+    const outsiderSheet = renderSheet(boardOf(), { account: nonManager, initialTab: "share" });
     expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
     outsiderSheet.view.unmount();
     document.body.replaceChildren();
 
     // An archived Board still opens its management sheet for an Admin manager,
     // but the Host refuses an invitation landing on it.
-    const archivedSheet = renderSheet(boardOf({ archived: true }));
+    const archivedSheet = renderSheet(boardOf({ archived: true }), { initialTab: "share" });
     expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
     archivedSheet.view.unmount();
+  });
+
+  it("lets an archived Board remove Everyone access without granting new access", async () => {
+    const { command } = renderSheet(boardOf({ archived: true, everyone: "post" }), {
+      initialTab: "share",
+    });
+    const everyone = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.roleFor", { name: t("boards.grants.everyone") }),
+    });
+    expect(everyone.disabled).toBe(false);
+    expect(everyone.querySelector<HTMLOptionElement>('option[value="read"]')?.disabled).toBe(true);
+    expect(everyone.querySelector<HTMLOptionElement>('option[value="post"]')?.disabled).toBe(true);
+
+    flush(() => fireEvent.change(everyone, { target: { value: "none" } }));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_revoke", {
+        board: "board1",
+        principal: { kind: "everyone" },
+      }),
+    );
+  });
+
+  it("shows the Board Owner and creation time inside the settings", () => {
+    const board = boardOf();
+    renderSheet(board);
+    expect(document.body.textContent).toContain(t("boards.owner"));
+    expect(document.body.textContent).toContain(
+      t("boards.created", { when: dateTimeLabel(board.created) }),
+    );
   });
 
   it("reports a quiet server refusal when creating the invitation fails", async () => {
@@ -201,7 +236,7 @@ describe("BoardSettingsSheet", () => {
       .mockRejectedValue(
         new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User"),
       );
-    renderSheet(boardOf());
+    renderSheet(boardOf(), { initialTab: "share" });
     const copy = await waitFor(() =>
       within(document.body).getByRole<HTMLButtonElement>("button", {
         name: t("settings.invite.copy"),
@@ -217,7 +252,7 @@ describe("BoardSettingsSheet", () => {
 
   it("reports a clipboard refusal and never renders the link", async () => {
     const url = "https://neha.test/space-invite#board-secret";
-    vi.spyOn(api, "createSpaceInvitation").mockResolvedValue({
+    const create = vi.spyOn(api, "createSpaceInvitation").mockResolvedValue({
       url,
       invitation: {
         id: "inv1",
@@ -230,11 +265,15 @@ describe("BoardSettingsSheet", () => {
         kind: "link",
       },
     });
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("clipboard refused"))
+      .mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
-      value: { writeText: vi.fn().mockRejectedValue(new Error("clipboard refused")) },
+      value: { writeText },
     });
-    renderSheet(boardOf());
+    renderSheet(boardOf(), { initialTab: "share" });
     const copy = await waitFor(() =>
       within(document.body).getByRole<HTMLButtonElement>("button", {
         name: t("settings.invite.copy"),
@@ -247,6 +286,11 @@ describe("BoardSettingsSheet", () => {
     expect(document.body.textContent).not.toContain("board-secret");
     expect(document.body.textContent).not.toContain(url);
     await waitFor(() => expect(copy.disabled).toBe(false));
+    // Retrying copies the invitation already created rather than minting a new one.
+    flush(() => fireEvent.click(copy));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(create).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(document.body.textContent).toContain(t("settings.people.copied")));
   });
 
   it("grants the Bot whose ID the User chose, not one sharing its name", async () => {
@@ -258,17 +302,14 @@ describe("BoardSettingsSheet", () => {
     expect(labels.every((label) => label.includes("Scout"))).toBe(true);
     expect(new Set(labels).size).toBe(2);
 
-    const add = within(document.body).getByRole<HTMLSelectElement>("combobox", {
-      name: t("boards.grants.addBot"),
-    });
-    const options = [...add.options]
-      .filter((option) => option.value !== "")
-      .map((option) => option.value);
-    expect(options).toEqual(["bot-1", "bot-2"]);
-
     const claimant = choices[1]?.querySelector<HTMLInputElement>("input");
     if (!claimant) throw new Error("no claimant checkbox");
     flush(() => fireEvent.click(claimant));
+    // Checking a Bot only changes the draft. No Grant exists until save.
+    expect(command).not.toHaveBeenCalled();
+    const form = document.querySelector("form");
+    if (!form) throw new Error("no Board settings form");
+    flush(() => fireEvent.submit(form));
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith("board_grant_set", {
         board: "board1",
@@ -278,15 +319,13 @@ describe("BoardSettingsSheet", () => {
     );
 
     await waitFor(() => expect(claimant.disabled).toBe(false));
-    const form = document.querySelector("form");
-    if (!form) throw new Error("no Board settings form");
-    fireEvent.submit(form);
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith(
         "board_update",
         expect.objectContaining({ claimants: ["bot-2"] }),
       ),
     );
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_grant_set", "board_update"]);
   });
 
   it("names same-named Bot grants apart, including their remove controls", async () => {
@@ -297,6 +336,7 @@ describe("BoardSettingsSheet", () => {
           { member: { kind: "bot", id: "bot-2" }, role: "post" },
         ],
       }),
+      { initialTab: "share" },
     );
 
     const removals = [...document.querySelectorAll<HTMLButtonElement>(".board-settings__remove")];
@@ -328,6 +368,7 @@ describe("BoardSettingsSheet", () => {
       boardOf({
         members: [{ member: { kind: "bot", id: "bot-1" }, role: "post" }],
       }),
+      { initialTab: "share" },
     );
 
     const trigger = document.querySelector<HTMLButtonElement>(".board-settings__remove");
@@ -393,7 +434,7 @@ describe("BoardSettingsSheet", () => {
   });
 
   it("warns gently when a Local Bot is chosen for a shared Board", () => {
-    renderSheet(boardOf({ everyone: "read" }));
+    renderSheet(boardOf({ everyone: "read" }), { initialTab: "share" });
     expect(document.querySelector("[data-local-bot-note]")).toBeNull();
 
     const add = within(document.body).getByRole<HTMLSelectElement>("combobox", {
@@ -478,5 +519,137 @@ describe("BoardSettingsSheet", () => {
         name: t("boards.grants.addBot"),
       }),
     ).toBeTruthy();
+  });
+
+  it("keeps a newly granted permission visible when saving the Board fails and can revoke it", async () => {
+    const { command } = renderSheet(boardOf());
+    command.mockImplementation(async (name: string) => {
+      if (name === "board_update") throw new Error("save failed");
+      return {};
+    });
+    const claimant = document.querySelector<HTMLInputElement>(".board-settings__choice input");
+    if (!claimant) throw new Error("no claimant checkbox");
+    flush(() => fireEvent.click(claimant));
+    const form = document.querySelector<HTMLFormElement>(".board-settings__form");
+    if (!form) throw new Error("no Board settings form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(t("boards.settings.partialTitle")),
+    );
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_grant_set", "board_update"]);
+    expect(claimant.disabled).toBe(true);
+
+    const revoke = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.settings.revokeGranted"),
+    });
+    flush(() => fireEvent.click(revoke));
+    await waitFor(() =>
+      expect(document.querySelector(".board-settings__partial-confirm")).toBeTruthy(),
+    );
+    const confirm = document.querySelector<HTMLButtonElement>(
+      ".board-settings__partial-confirm .btn--danger",
+    );
+    if (!confirm) throw new Error("no revoke confirmation");
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_revoke", {
+        board: "board1",
+        principal: { kind: "bot", id: "bot-1" },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.body.textContent).not.toContain(t("boards.settings.partialTitle")),
+    );
+  });
+
+  it("retries only the Board update after a permission was already granted", async () => {
+    const { command } = renderSheet(boardOf());
+    let failed = true;
+    command.mockImplementation(async (name: string) => {
+      if (name === "board_update" && failed) {
+        failed = false;
+        throw new Error("save failed");
+      }
+      return {};
+    });
+    const claimant = document.querySelector<HTMLInputElement>(".board-settings__choice input");
+    if (!claimant) throw new Error("no claimant checkbox");
+    flush(() => fireEvent.click(claimant));
+    const form = document.querySelector<HTMLFormElement>(".board-settings__form");
+    if (!form) throw new Error("no Board settings form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(t("boards.settings.partialTitle")),
+    );
+    const retry = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.settings.retrySave"),
+    });
+    flush(() => fireEvent.click(retry));
+    await waitFor(() =>
+      expect(document.body.textContent).not.toContain(t("boards.settings.partialTitle")),
+    );
+    expect(command.mock.calls.map(([name]) => name)).toEqual([
+      "board_grant_set",
+      "board_update",
+      "board_update",
+    ]);
+  });
+
+  it("asks for an explicit grant when another Bot is checked after a partial failure", async () => {
+    const { command } = renderSheet(boardOf(), {
+      bots: [botOf("bot-1", "Scout"), botOf("bot-2", "Quill")],
+    });
+    let failed = true;
+    command.mockImplementation(async (name: string) => {
+      if (name === "board_update" && failed) {
+        failed = false;
+        throw new Error("save failed");
+      }
+      return {};
+    });
+    const boxes = [...document.querySelectorAll<HTMLInputElement>(".board-settings__choice input")];
+    if (boxes.length !== 2) throw new Error("no two Bot choices");
+    flush(() => fireEvent.click(boxes[0]!));
+    const form = document.querySelector<HTMLFormElement>(".board-settings__form");
+    if (!form) throw new Error("no Board settings form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(t("boards.settings.partialTitle")),
+    );
+
+    expect(boxes[1]!.disabled).toBe(false);
+    flush(() => fireEvent.click(boxes[1]!));
+    expect(
+      within(document.body).queryByRole("button", { name: t("boards.settings.retrySave") }),
+    ).toBeNull();
+    expect(document.querySelector(".board-settings__grant-warning")?.textContent).toContain(
+      "Quill",
+    );
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_grant_set", "board_update"]);
+
+    const grant = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.settings.saveGrant"),
+    });
+    flush(() => fireEvent.click(grant));
+    await waitFor(() =>
+      expect(document.body.textContent).not.toContain(t("boards.settings.partialTitle")),
+    );
+    expect(command.mock.calls.map(([name]) => name)).toEqual([
+      "board_grant_set",
+      "board_update",
+      "board_grant_set",
+      "board_update",
+    ]);
+  });
+
+  it("asks before discarding an unsaved Board draft", () => {
+    renderSheet(boardOf());
+    const field = document.querySelector<HTMLInputElement>('[name="settings_name"]');
+    if (!field) throw new Error("no Board name");
+    flush(() => fireEvent.input(field, { target: { value: "Changed" } }));
+    const close = document.querySelector<HTMLButtonElement>(".dialog__foot .btn");
+    if (!close) throw new Error("no Close button");
+    flush(() => fireEvent.click(close));
+    expect(document.body.textContent).toContain(t("boards.settings.closeDirtyTitle"));
   });
 });

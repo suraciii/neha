@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Commands, MemoryList, Model } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
 import { emptyStandingWork } from "../../model/standing";
@@ -143,10 +143,12 @@ describe("the Bot settings home", () => {
     );
     expect(view.container.textContent).toContain("Memory");
     expect(view.container.textContent).toContain("Model");
-    expect(view.container.textContent).toContain("Notifications");
+    expect(view.container.textContent).toContain("My notifications");
     expect(view.container.textContent).toContain("Who can use it");
     expect(view.container.querySelector('[data-bot-tab="share"]')).toBeTruthy();
-    // Advanced settings stay folded until asked for.
+    expect(view.container.querySelector('[data-bot-tab="standing"]')).toBeTruthy();
+    expect(view.container.textContent).toContain("Usage & runs");
+    // Low-frequency tools and permissions stay folded until asked for.
     expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeNull();
     flush(() =>
       fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
@@ -154,7 +156,7 @@ describe("the Bot settings home", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[data-bot-tab="computer"]')).toBeTruthy(),
     );
-    expect(view.container.textContent).toContain("Computer & permissions");
+    expect(view.container.textContent).toContain("Run Computer");
     expect(view.container.textContent).toContain("Tools & credentials");
     expect(view.container.textContent).toContain("Usage & runs");
     expect(view.container.textContent).toContain("Approval rules");
@@ -177,6 +179,41 @@ describe("the Bot settings home", () => {
     expect(
       remembered.container.querySelector('fieldset[aria-label="Group response mode"]'),
     ).toBeTruthy();
+  });
+
+  it("keeps Personal Models available to a saved-private Bot after an unsaved sharing draft", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    const personal: Model = {
+      ...base,
+      id: "personal-1",
+      name: "personal-1",
+      display_name: "Personal One",
+      scope: "personal",
+      is_default: false,
+    };
+    space.bot.access = { kind: "owner_only" };
+    space.bot.model = personal.id;
+    const view = renderPanel({ mobile: true, initialTab: "share", models: [personal] });
+    const everyone = view.getByRole("radio", {
+      name: t("bot.access.everyone"),
+    }) as HTMLInputElement;
+    flush(() => fireEvent.click(everyone));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(t("bot.access.personalModelWarning")),
+    );
+
+    const back = view.container.querySelector<HTMLButtonElement>(".bot-panel__back");
+    if (!back) throw new Error("no back control");
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(panel(view).getAttribute("data-bot-section")).toBe("info"));
+    const trigger = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
+    if (!trigger) throw new Error("no Model trigger");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector(".bot-model__picker")).toBeTruthy());
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker")!;
+    expect(picker.textContent).toContain("Personal One");
+    expect(picker.textContent).not.toContain(t("bot.model.personalPrivateOnly"));
   });
 
   it("saves the instructions when the editor loses focus and swaps Undo and Redo", async () => {

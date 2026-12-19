@@ -29,9 +29,9 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 // Opens the account menu and chooses Settings on the screen it is on.
 function openSettings(view: ReturnType<typeof renderApp>) {
   flush(() => fireEvent.click(element(view, ".roster__account")));
-  // A Hosted Space's account menu names this Console-owned dialog "Space
-  // settings"; a Local Space keeps the plain "Settings" entry.
-  flush(() => fireEvent.click(button(view, "Space settings")));
+  // The account menu always names the dialog "Settings"; the Space menu keeps
+  // its own direct "Space settings" entry.
+  flush(() => fireEvent.click(button(view, "Settings")));
 }
 
 describe("the mobile client", () => {

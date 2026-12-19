@@ -1,8 +1,8 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-import { setLocale } from "@/shared/i18n";
+import type { BoardView, Bot, NotificationScope } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import type { DevicePushSettingController, DevicePushState } from "./DevicePushSetting";
 import NotificationsSection from "./NotificationsSection";
 import { createNotificationsSectionState } from "./sectionState";
@@ -79,5 +79,54 @@ describe("NotificationsSection", () => {
     await waitFor(() => expect(view.onSpaceMuted).toHaveBeenCalledWith(false));
     await waitFor(() => expect(space.checked).toBe(true));
     await waitFor(() => expect(deviceText(view)).toContain("Only this browser."));
+  });
+
+  it("lists individually muted Bots and Boards and unmutes them through the same state", async () => {
+    const onNotificationMute = vi.fn(async () => true);
+    const view = render(() => (
+      <NotificationsSection
+        state={createNotificationsSectionState()}
+        shown
+        spaceMuted={false}
+        onSpaceMuted={async () => true}
+        devicePush={controller("off")}
+        bots={[{ id: "b1", name: "Scout" } as unknown as Bot]}
+        boards={[{ board: "board1", name: "Launch Board" } as unknown as BoardView]}
+        notificationMuted={(scope: NotificationScope) =>
+          scope.kind === "bot"
+            ? scope.bot === "b1"
+            : scope.kind === "board" && scope.board === "board1"
+        }
+        onNotificationMute={onNotificationMute}
+      />
+    ));
+    expect(view.container.textContent).toContain("Scout");
+    expect(view.container.textContent).toContain("Launch Board");
+    expect(view.container.textContent).toContain("Only me");
+    flush(() => fireEvent.click(view.getAllByRole("button", { name: "Unmute" })[0]!));
+    await waitFor(() =>
+      expect(onNotificationMute).toHaveBeenCalledWith({ kind: "bot", bot: "b1" }, false),
+    );
+  });
+
+  it("shows an error when unmuting an individual object is refused", async () => {
+    const onNotificationMute = vi.fn(async () => false);
+    const view = render(() => (
+      <NotificationsSection
+        state={createNotificationsSectionState()}
+        shown
+        spaceMuted={false}
+        onSpaceMuted={async () => true}
+        devicePush={controller("off")}
+        bots={[{ id: "b1", name: "Scout" } as unknown as Bot]}
+        notificationMuted={(scope: NotificationScope) => scope.kind === "bot" && scope.bot === "b1"}
+        onNotificationMute={onNotificationMute}
+      />
+    ));
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: t("settings.notifications.muted.unmute") })),
+    );
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain(t("notify.error")));
+    expect(onNotificationMute).toHaveBeenCalledWith({ kind: "bot", bot: "b1" }, false);
   });
 });

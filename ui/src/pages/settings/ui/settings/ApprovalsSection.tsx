@@ -18,6 +18,7 @@ import { computerDisplayName } from "@/shared/lib/computers";
 import { modelUsable } from "@/shared/lib/models";
 import { type DisplayedRuleItem, groupRulesForDisplay, presentRuleItem } from "@/shared/lib/tools";
 import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
 import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -138,6 +139,10 @@ export default function ApprovalsSection(props: {
   onApprovalMode: (mode: ApprovalMode) => Promise<boolean>;
   onReviewModel: (model: string | null) => Promise<boolean>;
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+  /** Opens the single Space model editor instead of editing it here. */
+  onOpenReviewModel?: () => void;
+  /** Opens the owning Computer's detail page for its execution policy. */
+  onOpenComputer?: (computer: string) => void;
   onRefreshRules: () => Promise<void>;
   onRemoveRules: (rules: string[]) => Promise<boolean>;
 }) {
@@ -247,7 +252,14 @@ export default function ApprovalsSection(props: {
   };
   const modelNote = (): string | undefined => {
     const base = currentLine();
-    if (props.account.is_admin) return base ?? undefined;
+    if (props.account.is_admin) {
+      if (props.onOpenReviewModel) {
+        return base
+          ? `${t("settings.approvals.model.spaceScope")} · ${base}`
+          : t("settings.approvals.model.spaceScope");
+      }
+      return base ?? undefined;
+    }
     const hint = t("settings.approvals.model.adminOnly");
     return base ? `${base} · ${hint}` : hint;
   };
@@ -495,27 +507,38 @@ export default function ApprovalsSection(props: {
               class="detail-row--inline approvals-model"
             >
               <Show when={props.account.is_admin}>
-                <Select
-                  inline
-                  size="sm"
-                  name="space_review_model"
-                  ariaLabel={t("settings.approvals.model.select")}
-                  value={props.reviewModelConfigured ?? ""}
-                  disabled={props.busy || modelSaving()}
-                  onChange={(event) => void chooseReviewModel(event.currentTarget)}
+                <Show
+                  when={props.onOpenReviewModel}
+                  fallback={
+                    <Select
+                      inline
+                      size="sm"
+                      name="space_review_model"
+                      ariaLabel={t("settings.approvals.model.select")}
+                      value={props.reviewModelConfigured ?? ""}
+                      disabled={props.busy || modelSaving()}
+                      onChange={(event) => void chooseReviewModel(event.currentTarget)}
+                    >
+                      <option value="">{t("settings.approvals.model.follow")}</option>
+                      <For each={usableModels()}>
+                        {(model) => <option value={model.id}>{modelName(model)}</option>}
+                      </For>
+                      <Show when={orphanModel()}>
+                        {(model) => (
+                          <option value={model()}>
+                            {t("settings.approvals.model.configured", { model: model() })}
+                          </option>
+                        )}
+                      </Show>
+                    </Select>
+                  }
                 >
-                  <option value="">{t("settings.approvals.model.follow")}</option>
-                  <For each={usableModels()}>
-                    {(model) => <option value={model.id}>{modelName(model)}</option>}
-                  </For>
-                  <Show when={orphanModel()}>
-                    {(model) => (
-                      <option value={model()}>
-                        {t("settings.approvals.model.configured", { model: model() })}
-                      </option>
-                    )}
-                  </Show>
-                </Select>
+                  {(open) => (
+                    <Button variant="quiet" size="sm" onClick={() => open()()}>
+                      {t("settings.approvals.model.open")}
+                    </Button>
+                  )}
+                </Show>
               </Show>
             </DetailRow>
             <Show when={modelWarning()}>{(text) => <Banner tone="warning">{text()}</Banner>}</Show>
@@ -544,24 +567,37 @@ export default function ApprovalsSection(props: {
                           {t(POLICY_HINT[executionPolicyOf(computer)])}
                         </span>
                       </span>
-                      <Select
-                        inline
-                        size="sm"
-                        name={`approval_execution_policy_${computer.id}`}
-                        ariaLabel={`${t("settings.computers.policy.title")} · ${name()}`}
-                        value={executionPolicyOf(computer)}
-                        disabled={props.busy || policyDraft() !== null}
-                        onChange={(event) =>
-                          void chooseExecutionPolicy(
-                            computer,
-                            event.currentTarget.value as LocalExecutionPolicy,
-                          )
+                      <Show
+                        when={props.onOpenComputer}
+                        fallback={
+                          <Select
+                            inline
+                            size="sm"
+                            name={`approval_execution_policy_${computer.id}`}
+                            ariaLabel={`${t("settings.computers.policy.title")} · ${name()}`}
+                            value={executionPolicyOf(computer)}
+                            disabled={props.busy || policyDraft() !== null}
+                            onChange={(event) =>
+                              void chooseExecutionPolicy(
+                                computer,
+                                event.currentTarget.value as LocalExecutionPolicy,
+                              )
+                            }
+                          >
+                            <For each={POLICY_ORDER}>
+                              {(policy) => (
+                                <option value={policy}>{t(POLICY_LABEL[policy])}</option>
+                              )}
+                            </For>
+                          </Select>
                         }
                       >
-                        <For each={POLICY_ORDER}>
-                          {(policy) => <option value={policy}>{t(POLICY_LABEL[policy])}</option>}
-                        </For>
-                      </Select>
+                        {(open) => (
+                          <Button variant="quiet" size="sm" onClick={() => open()(computer.id)}>
+                            {t("settings.approvals.computers.open")}
+                          </Button>
+                        )}
+                      </Show>
                     </div>
                   );
                 }}
