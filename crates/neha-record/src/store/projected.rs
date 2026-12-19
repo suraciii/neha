@@ -77,6 +77,9 @@ struct LegacyRuleShape {
 #[derive(Clone, Debug)]
 struct LegacyComputerMcpCard {
     approval: Id,
+    /// Cursor of the `ApprovalRequested` event; a rule derived from this
+    /// card must have been written after it.
+    seq: Seq,
     bot: Id,
     computer: Id,
     acting: Id,
@@ -136,6 +139,7 @@ fn legacy_computer_mcp_card(approval: &ApprovalView) -> Option<LegacyComputerMcp
         .map(|server_name| neha::computer::computer_mcp_server_id(approval.computer, server_name));
     Some(LegacyComputerMcpCard {
         approval: approval.approval,
+        seq: approval.seq,
         bot: approval.bot,
         computer: approval.computer,
         acting: approval.acting,
@@ -357,6 +361,8 @@ impl ProjectedStore {
     /// unpruned Spaces are rebuilt from seq0 before this store admits any append.
     pub async fn open(record: Arc<dyn RecordBackend>) -> Result<Arc<Self>, StoreError> {
         let metadata = record.projection_metadata().await?;
+        let opened_seq = metadata.last_seq;
+        let repaired_seq = metadata.legacy_computer_mcp_rules_repaired_seq;
         let projected = match metadata.trust_and_hydrate(record.build_schema_version()) {
             HydratedProjectionTrust::Fresh => {
                 Self::from_state(record, State::default(), Seq::ZERO)?
@@ -412,7 +418,9 @@ impl ProjectedStore {
                 return Err(StoreError::Corrupt(reason));
             }
         };
-        projected.repair_legacy_serverless_rules().await?;
+        projected
+            .repair_legacy_serverless_rules(opened_seq, repaired_seq)
+            .await?;
         // One authoritative refresh at open while archiving is enabled and the
         // contract gate is open. This recovers an archive deadline written
         // offline while the target was pre-contract or archiving was disabled,
@@ -448,7 +456,40 @@ impl ProjectedStore {
     /// manual and built-in rules stay untouched. Repairs and removals commit
     /// as ordinary events so the in-memory State and SQL `approval_rules`
     /// projection stay one record.
-    async fn repair_legacy_serverless_rules(&self) -> Result<(), StoreError> {
+    async fn repair_legacy_serverless_rules(
+        &self,
+        last_seq: Seq,
+        repaired_seq: Option<Seq>,
+    ) -> Result<(), StoreError> {
+        // A completed pass covered every rule that existed at that cursor. Any
+        // later rule was written by this version (or after the fix), so a
+        // present watermark skips the whole scan and approvals query instead
+        // of re-evaluating old manual rules whose history may since be pruned.
+        if repaired_seq.is_some() {
+            return Ok(());
+        }
+        // When no candidate rule needs attribution, skip the approvals query.
+        let snapshot_candidates: Vec<RuleView> = {
+            let state =
+                self.inner.state.read().map_err(|_| {
+                    StoreError::FatalProjection("the Space state is locked".to_owned())
+                })?;
+            state
+                .rules
+                .iter()
+                .filter(|rule| could_be_legacy_computer_mcp_rule(rule))
+                .cloned()
+                .collect()
+        };
+        if snapshot_candidates.is_empty() {
+            // No serverless Allow candidate is an empty completed repair pass:
+            // record the watermark so rules written afterward are trusted.
+            self.inner
+                .record
+                .set_legacy_computer_mcp_rules_repaired_seq(last_seq)
+                .await?;
+            return Ok(());
+        }
         let legacy_approvals = self
             .inner
             .record
@@ -459,39 +500,29 @@ impl ProjectedStore {
             .iter()
             .filter_map(legacy_computer_mcp_card)
             .collect();
-        if legacy_cards.is_empty() {
-            return Ok(());
-        }
         let legacy_by_approval: HashMap<Id, usize> = legacy_cards
             .iter()
             .enumerate()
             .map(|(index, card)| (card.approval, index))
             .collect();
-        let legacy_keys: std::collections::HashSet<LegacyRuleMatchKey> = legacy_cards
-            .iter()
-            .map(LegacyRuleMatchKey::from_card)
-            .collect();
-        let candidates: Vec<RuleView> = {
-            let state =
-                self.inner.state.read().map_err(|_| {
-                    StoreError::FatalProjection("the Space state is locked".to_owned())
-                })?;
-            state
-                .rules
-                .iter()
-                .filter(|rule| {
-                    could_be_legacy_computer_mcp_rule(rule)
-                        && LegacyRuleMatchKey::from_rule(rule)
-                            .is_some_and(|key| legacy_keys.contains(&key))
-                })
-                .cloned()
-                .collect()
-        };
-        if candidates.is_empty() {
-            return Ok(());
+        let mut legacy_earliest: HashMap<LegacyRuleMatchKey, Seq> = HashMap::new();
+        for card in &legacy_cards {
+            legacy_earliest
+                .entry(LegacyRuleMatchKey::from_card(card))
+                .and_modify(|earliest| *earliest = (*earliest).min(card.seq))
+                .or_insert(card.seq);
         }
+        let legacy_keys: std::collections::HashSet<LegacyRuleMatchKey> =
+            legacy_earliest.keys().cloned().collect();
+        let candidates: Vec<RuleView> = snapshot_candidates
+            .into_iter()
+            .filter(|rule| {
+                LegacyRuleMatchKey::from_rule(rule).is_some_and(|key| legacy_keys.contains(&key))
+            })
+            .collect();
         let mut repairs: Vec<LegacyRuleRepair> = Vec::new();
         let mut removals: Vec<LegacyRuleRemoval> = Vec::new();
+        let mut unreadable = false;
         for rule in &candidates {
             match legacy_rule_provenance(&self.inner.record, rule, &legacy_by_approval).await {
                 LegacyRuleProvenance::Exact(index) => {
@@ -510,91 +541,108 @@ impl ProjectedStore {
                     }
                 }
                 LegacyRuleProvenance::Pruned => {
-                    // The pre-filter already proved this shape matches a
-                    // decided legacy card. Pruned history cannot distinguish
-                    // the old buggy rule from a same-shape manual one, so
-                    // never grant an MCP server: remove only.
-                    removals.push(LegacyRuleRemoval::new(rule));
+                    // The pre-filter proved this shape matches a decided
+                    // legacy card. Only a card written before the rule can
+                    // have derived it; pruned history cannot distinguish the
+                    // old buggy rule from a same-shape manual one, so never
+                    // grant an MCP server: remove only.
+                    let matching_key = LegacyRuleMatchKey::from_rule(rule);
+                    if matching_key
+                        .as_ref()
+                        .and_then(|key| legacy_earliest.get(key))
+                        .is_some_and(|card_seq| *card_seq < rule.seq)
+                    {
+                        removals.push(LegacyRuleRemoval::new(rule));
+                    }
                 }
-                LegacyRuleProvenance::NotLegacy | LegacyRuleProvenance::Unreadable => {}
+                LegacyRuleProvenance::Unreadable => unreadable = true,
+                LegacyRuleProvenance::NotLegacy => {}
             }
         }
-        if repairs.is_empty() && removals.is_empty() {
-            return Ok(());
+        let mut completed_seq = last_seq;
+        if !repairs.is_empty() || !removals.is_empty() {
+            let mut events = Vec::with_capacity(repairs.len() * 2 + removals.len());
+            for repair in &repairs {
+                let user = repair.user;
+                events.push(
+                    EventDraft::new(
+                        EventKind::RuleRemoved,
+                        Author::User(user),
+                        serde_json::json!({
+                            "rule": repair.old_rule,
+                            "bot": repair.bot,
+                            "user": user,
+                        }),
+                    )
+                    .acting(user),
+                );
+                events.push(
+                    EventDraft::new(
+                        EventKind::RuleAdded,
+                        Author::User(user),
+                        serde_json::json!({
+                            "rule": repair.new_rule,
+                            "bot": repair.bot,
+                            "computer": repair.computer,
+                            "user": user,
+                            "effect": RuleEffect::Allow,
+                            "tool": repair.tool,
+                            "command_prefix": serde_json::Value::Null,
+                            "path_prefix": serde_json::Value::Null,
+                            "server": repair.server,
+                            "skill": serde_json::Value::Null,
+                            "script": serde_json::Value::Null,
+                            "screen": false,
+                            "app_computer": serde_json::Value::Null,
+                        }),
+                    )
+                    .acting(user),
+                );
+            }
+            for removal in &removals {
+                tracing::warn!(
+                    target: "neha::store",
+                    rule = %removal.old_rule,
+                    bot = %removal.bot,
+                    "removing a serverless Allow rule whose legacy Computer MCP provenance cannot resolve a server; allow the action again to restore access"
+                );
+                events.push(
+                    EventDraft::new(
+                        EventKind::RuleRemoved,
+                        Author::User(removal.user),
+                        serde_json::json!({
+                            "rule": removal.old_rule,
+                            "bot": removal.bot,
+                            "user": removal.user,
+                        }),
+                    )
+                    .acting(removal.user),
+                );
+            }
+            let fingerprint = format!(
+                "repair-legacy-computer-mcp-rules:r={};x={}",
+                repairs
+                    .iter()
+                    .map(|repair| repair.old_rule.to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
+                removals
+                    .iter()
+                    .map(|removal| removal.old_rule.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            let result = self
+                .append(AppendRequest::new(Id::new(), fingerprint, events))
+                .await?;
+            completed_seq = result.last_seq;
         }
-        let mut events = Vec::with_capacity(repairs.len() * 2 + removals.len());
-        for repair in &repairs {
-            let user = repair.user;
-            events.push(
-                EventDraft::new(
-                    EventKind::RuleRemoved,
-                    Author::User(user),
-                    serde_json::json!({
-                        "rule": repair.old_rule,
-                        "bot": repair.bot,
-                        "user": user,
-                    }),
-                )
-                .acting(user),
-            );
-            events.push(
-                EventDraft::new(
-                    EventKind::RuleAdded,
-                    Author::User(user),
-                    serde_json::json!({
-                        "rule": repair.new_rule,
-                        "bot": repair.bot,
-                        "computer": repair.computer,
-                        "user": user,
-                        "effect": RuleEffect::Allow,
-                        "tool": repair.tool,
-                        "command_prefix": serde_json::Value::Null,
-                        "path_prefix": serde_json::Value::Null,
-                        "server": repair.server,
-                        "skill": serde_json::Value::Null,
-                        "script": serde_json::Value::Null,
-                        "screen": false,
-                        "app_computer": serde_json::Value::Null,
-                    }),
-                )
-                .acting(user),
-            );
+        if !unreadable {
+            self.inner
+                .record
+                .set_legacy_computer_mcp_rules_repaired_seq(completed_seq)
+                .await?;
         }
-        for removal in &removals {
-            tracing::warn!(
-                target: "neha::store",
-                rule = %removal.old_rule,
-                bot = %removal.bot,
-                "removing a serverless Allow rule whose legacy Computer MCP provenance cannot resolve a server; allow the action again to restore access"
-            );
-            events.push(
-                EventDraft::new(
-                    EventKind::RuleRemoved,
-                    Author::User(removal.user),
-                    serde_json::json!({
-                        "rule": removal.old_rule,
-                        "bot": removal.bot,
-                        "user": removal.user,
-                    }),
-                )
-                .acting(removal.user),
-            );
-        }
-        let fingerprint = format!(
-            "repair-legacy-computer-mcp-rules:r={};x={}",
-            repairs
-                .iter()
-                .map(|repair| repair.old_rule.to_string())
-                .collect::<Vec<_>>()
-                .join(","),
-            removals
-                .iter()
-                .map(|removal| removal.old_rule.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        self.append(AppendRequest::new(Id::new(), fingerprint, events))
-            .await?;
         Ok(())
     }
 
@@ -2242,6 +2290,14 @@ impl RecordBackend for ProjectedStore {
     }
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         self.inner.record.projection_metadata()
+    }
+    fn set_legacy_computer_mcp_rules_repaired_seq(
+        &self,
+        seq: Seq,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.inner
+            .record
+            .set_legacy_computer_mcp_rules_repaired_seq(seq)
     }
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         self.inner.record.rebuild_projections()

@@ -1359,6 +1359,12 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>>;
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
+    /// Persists the one-time watermark of a completed legacy Computer MCP
+    /// serverless-rule repair pass in the existing `meta` table.
+    fn set_legacy_computer_mcp_rules_repaired_seq(
+        &self,
+        seq: Seq,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
     fn catch_up_projections(
         &self,
@@ -2739,6 +2745,12 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     }
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         (**self).projection_metadata()
+    }
+    fn set_legacy_computer_mcp_rules_repaired_seq(
+        &self,
+        seq: Seq,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).set_legacy_computer_mcp_rules_repaired_seq(seq)
     }
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         (**self).rebuild_projections()

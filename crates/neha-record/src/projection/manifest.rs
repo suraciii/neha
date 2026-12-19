@@ -208,6 +208,12 @@ pub struct ProjectionMetadata {
     /// Bot folder names ever reserved in this Space, kept beside the
     /// projection marker (existing `meta` table, no schema change).
     pub used_bot_workspace_dirs: Vec<String>,
+    /// Highest rule sequence covered by a completed legacy Computer MCP rule
+    /// repair pass (`meta.legacy_computer_mcp_rules_repaired_seq`).
+    ///
+    /// Once present, `ProjectedStore::open` trusts that completed pass and
+    /// skips the legacy-rule scan (and its approvals query) entirely.
+    pub legacy_computer_mcp_rules_repaired_seq: Option<Seq>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -577,6 +583,7 @@ mod tests {
                 hot_projections: None,
                 has_projection_rows: None,
                 used_bot_workspace_dirs: Vec::new(),
+                legacy_computer_mcp_rules_repaired_seq: None,
             };
             assert!(
                 !metadata.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION),
@@ -618,6 +625,7 @@ mod tests {
             hot_projections: Some(hot_projections),
             has_projection_rows: Some(true),
             used_bot_workspace_dirs: Vec::new(),
+            legacy_computer_mcp_rules_repaired_seq: None,
         };
         let valid_hot = |updated_seq: i64| HotProjectionRows {
             space_settings: vec![settings_row(updated_seq)],
@@ -984,6 +992,7 @@ mod tests {
             }),
             has_projection_rows: Some(true),
             used_bot_workspace_dirs: Vec::new(),
+            legacy_computer_mcp_rules_repaired_seq: None,
         };
         assert!(catchup.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));
         assert!(catchup.needs_hot_projections(MAX_AUTHORITY_KIND_VERSION));

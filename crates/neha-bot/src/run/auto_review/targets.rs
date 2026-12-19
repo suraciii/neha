@@ -217,14 +217,14 @@ fn string_targets(value: &str, key: &str) -> Vec<Target> {
     super::visit_urls(value, |url| {
         if let Some(host) = http_host(url)
             && hosts.insert(host.clone())
+            && host.chars().count() <= MAX_TARGET_CHARS
         {
-            push_target(
-                &mut targets,
-                Target {
-                    value: host.clone(),
-                    site: Some(host),
-                },
-            );
+            // `hosts` already deduplicated and `targets` starts empty, so
+            // appending directly avoids the linear duplicate scan per host.
+            targets.push(Target {
+                value: host.clone(),
+                site: Some(host),
+            });
         }
         true
     });

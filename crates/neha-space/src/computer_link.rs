@@ -418,6 +418,9 @@ pub struct ComputerLink {
     /// completion broadcast. A server's cold start is never duplicated or
     /// cancelled by a caller's short discovery wait.
     mcp_lists: Mutex<HashMap<String, McpListFlight>>,
+    /// Greeting epoch; late answers from an older greeting never write caches,
+    /// cooldowns, or snapshot state into the current one.
+    mcp_epoch: AtomicU64,
     /// The Space-wide request id source for background MCP list requests.
     next_id: Arc<AtomicU64>,
 }
@@ -536,6 +539,7 @@ impl ComputerLink {
             mcp_tools: Mutex::new(HashMap::new()),
             mcp_failed_at: Mutex::new(HashMap::new()),
             mcp_lists: Mutex::new(HashMap::new()),
+            mcp_epoch: AtomicU64::new(0),
             next_id,
         }
     }
@@ -544,7 +548,11 @@ impl ComputerLink {
     pub fn set_mcp_servers(&self, servers: Vec<McpServerInfo>) {
         // A new greeting may follow a reconnect or an `mcp.json` change: keep
         // only cached lists the greeting still reports as running with the
-        // same tool count, and let fixed configurations retry at once.
+        // same tool count, let fixed configurations retry at once, and
+        // invalidate every in-flight list answer from the previous greeting.
+        let mut flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        self.mcp_epoch.fetch_add(1, Ordering::SeqCst);
+        flights.clear();
         self.mcp_tools
             .lock()
             .expect("computer mcp tools lock")
@@ -592,6 +600,9 @@ impl ComputerLink {
     /// Records why the Computer's `mcp.json` was refused, when it was.
     pub fn set_mcp_error(&self, error: Option<String>) {
         if error.is_some() {
+            let mut flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+            self.mcp_epoch.fetch_add(1, Ordering::SeqCst);
+            flights.clear();
             self.mcp_tools
                 .lock()
                 .expect("computer mcp tools lock")
@@ -658,6 +669,22 @@ impl ComputerLink {
 
     /// Records one successful tool-list answer for a server.
     pub fn mcp_note_tools(&self, server: &str, tools: &[McpToolInfo]) {
+        let epoch = self.mcp_epoch.load(Ordering::SeqCst);
+        self.mcp_note_tools_at_epoch(server, tools, epoch);
+    }
+
+    fn mcp_note_tools_at_epoch(&self, server: &str, tools: &[McpToolInfo], epoch: u64) {
+        let _flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        if self.mcp_epoch.load(Ordering::SeqCst) != epoch
+            || !self
+                .mcp_servers
+                .lock()
+                .expect("computer mcp lock")
+                .iter()
+                .any(|entry| entry.name == server)
+        {
+            return;
+        }
         self.mcp_tools
             .lock()
             .expect("computer mcp tools lock")
@@ -670,6 +697,22 @@ impl ComputerLink {
 
     /// Records one failed automatic discovery for a server.
     pub fn mcp_note_discovery_failure(&self, server: &str) {
+        let epoch = self.mcp_epoch.load(Ordering::SeqCst);
+        self.mcp_note_discovery_failure_at_epoch(server, epoch);
+    }
+
+    fn mcp_note_discovery_failure_at_epoch(&self, server: &str, epoch: u64) {
+        let _flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        if self.mcp_epoch.load(Ordering::SeqCst) != epoch
+            || !self
+                .mcp_servers
+                .lock()
+                .expect("computer mcp lock")
+                .iter()
+                .any(|entry| entry.name == server)
+        {
+            return;
+        }
         self.mcp_failed_at
             .lock()
             .expect("computer mcp failure lock")
@@ -677,11 +720,12 @@ impl ComputerLink {
     }
 
     /// Sends one configured Computer-local MCP server's list request.
-    async fn mcp_list_request(&self, id: u64, server: &str) -> Answer {
+    async fn mcp_list_request(&self, id: u64, server: &str, epoch: u64) -> Answer {
         let mut guard = McpSnapshotGuard {
             link: self,
             server,
             done: false,
+            epoch,
         };
         let answer = self
             .request(
@@ -692,7 +736,7 @@ impl ComputerLink {
                 },
             )
             .await;
-        self.note_mcp_tools(server, &answer);
+        self.note_mcp_tools(server, &answer, epoch);
         guard.done = true;
         answer
     }
@@ -720,10 +764,17 @@ impl ComputerLink {
         let link = Arc::clone(self);
         let server_name = server.to_owned();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let epoch = self.mcp_epoch.load(Ordering::SeqCst);
+        let flight_guard = McpListFlightGuard {
+            link: Arc::clone(&link),
+            server: server_name.clone(),
+            epoch,
+        };
         tokio::spawn(async move {
+            let _flight_guard = flight_guard;
             let outcome = tokio::time::timeout(
                 neha::computer::COMPUTER_MCP_STARTUP_BUDGET,
-                link.mcp_list_request(id, &server_name),
+                link.mcp_list_request(id, &server_name, epoch),
             )
             .await;
             let result = match outcome {
@@ -731,15 +782,11 @@ impl ComputerLink {
                 Err(_) => {
                     // The guard marked the server failed when the full
                     // budget expired; record its cooldown and end the task.
-                    link.mcp_note_discovery_failure(&server_name);
+                    link.mcp_note_discovery_failure_at_epoch(&server_name, epoch);
                     Err("the Computer MCP server did not start in time".to_owned())
                 }
             };
             let _ = sender.send(Some(result));
-            link.mcp_lists
-                .lock()
-                .expect("computer mcp lists lock")
-                .remove(&server_name);
         });
         receiver
     }
@@ -769,10 +816,12 @@ impl ComputerLink {
         tool: &str,
         arguments: serde_json::Value,
     ) -> Answer {
+        let epoch = self.mcp_epoch.load(Ordering::SeqCst);
         let mut guard = McpSnapshotGuard {
             link: self,
             server,
             done: false,
+            epoch,
         };
         let answer = self
             .request(
@@ -786,7 +835,7 @@ impl ComputerLink {
                 },
             )
             .await;
-        self.note_mcp_call(server, &answer);
+        self.note_mcp_call(server, &answer, epoch);
         guard.done = true;
         answer
     }
@@ -797,15 +846,40 @@ impl ComputerLink {
     /// listing a server's tools is the first time its state and tool count are
     /// known, so the Settings readout follows that answer rather than showing
     /// the greeting's idle placeholder forever.
-    fn note_mcp_tools(&self, server: &str, answer: &Answer) {
+    fn note_mcp_tools(&self, server: &str, answer: &Answer, epoch: u64) {
+        let _flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        if self.mcp_epoch.load(Ordering::SeqCst) != epoch {
+            return;
+        }
+        if !self
+            .mcp_servers
+            .lock()
+            .expect("computer mcp lock")
+            .iter()
+            .any(|entry| entry.name == server)
+        {
+            return;
+        }
         match answer {
-            Answer::McpTools { tools, error: None } => self.mcp_note_tools(server, tools),
+            Answer::McpTools { tools, error: None } => {
+                self.mcp_tools
+                    .lock()
+                    .expect("computer mcp tools lock")
+                    .insert(server.to_owned(), tools.to_vec());
+                self.mcp_failed_at
+                    .lock()
+                    .expect("computer mcp failure lock")
+                    .remove(server);
+            }
             Answer::McpTools { error: Some(_), .. } | Answer::Failed { .. } | Answer::Gone(_) => {
                 self.mcp_tools
                     .lock()
                     .expect("computer mcp tools lock")
                     .remove(server);
-                self.mcp_note_discovery_failure(server);
+                self.mcp_failed_at
+                    .lock()
+                    .expect("computer mcp failure lock")
+                    .insert(server.to_owned(), std::time::Instant::now());
             }
             _ => {}
         }
@@ -827,7 +901,11 @@ impl ComputerLink {
     }
 
     /// Updates the greeting snapshot from one tool-call answer.
-    fn note_mcp_call(&self, server: &str, answer: &Answer) {
+    fn note_mcp_call(&self, server: &str, answer: &Answer, epoch: u64) {
+        let _flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        if self.mcp_epoch.load(Ordering::SeqCst) != epoch {
+            return;
+        }
         let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
         let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) else {
             return;
@@ -846,7 +924,11 @@ impl ComputerLink {
     /// Records that one MCP request ended without an answer (timeout, cancel,
     /// dropped future, or disconnect), so the readout does not keep claiming
     /// the server is running.
-    fn note_mcp_failed(&self, server: &str) {
+    fn note_mcp_failed(&self, server: &str, epoch: u64) {
+        let _flights = self.mcp_lists.lock().expect("computer mcp lists lock");
+        if self.mcp_epoch.load(Ordering::SeqCst) != epoch {
+            return;
+        }
         let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
         if let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) {
             entry.state = McpServerState::Failed;
@@ -1628,12 +1710,40 @@ struct McpSnapshotGuard<'a> {
     link: &'a ComputerLink,
     server: &'a str,
     done: bool,
+    epoch: u64,
 }
 
 impl Drop for McpSnapshotGuard<'_> {
     fn drop(&mut self) {
         if !self.done {
-            self.link.note_mcp_failed(self.server);
+            self.link.note_mcp_failed(self.server, self.epoch);
+        }
+    }
+}
+
+/// Removes a spawned list flight even if its task panics or is dropped before
+/// a normal completion, but never removes a newer greeting epoch's flight.
+struct McpListFlightGuard {
+    link: Arc<ComputerLink>,
+    server: String,
+    epoch: u64,
+}
+
+impl Drop for McpListFlightGuard {
+    fn drop(&mut self) {
+        let mut flights = self.link.mcp_lists.lock().expect("computer mcp lists lock");
+        if self.link.mcp_epoch.load(Ordering::SeqCst) != self.epoch {
+            return;
+        }
+        let still_configured = self
+            .link
+            .mcp_servers
+            .lock()
+            .expect("computer mcp lock")
+            .iter()
+            .any(|entry| entry.name == self.server);
+        if still_configured {
+            flights.remove(&self.server);
         }
     }
 }
@@ -3216,6 +3326,115 @@ mod tests {
         );
         link.set_mcp_error(None);
         assert_eq!(links.mcp_error(computer), None);
+    }
+
+    #[test]
+    fn a_new_mcp_greeting_epoch_isolates_stale_list_answers_and_flight_guard() {
+        use neha_computer::channel::{McpServerInfo, McpServerState, McpToolInfo};
+        use serde_json::json;
+
+        let (links, computer, link, _outgoing) = connected();
+        let server = |name: &str| McpServerInfo {
+            name: name.to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        };
+        let tools = vec![McpToolInfo {
+            name: "echo".to_owned(),
+            description: "Echo.".to_owned(),
+            input_schema: json!({"type": "object"}),
+            read_only_hint: None,
+            destructive_hint: false,
+        }];
+        link.set_mcp_servers(vec![server("s")]);
+        let old_epoch = link.mcp_epoch.load(Ordering::SeqCst);
+        link.set_mcp_servers(vec![server("s")]);
+        let new_epoch = link.mcp_epoch.load(Ordering::SeqCst);
+        assert!(new_epoch > old_epoch, "a greeting advances the MCP epoch");
+        let stale_answer = Answer::McpTools {
+            tools: tools.clone(),
+            error: None,
+        };
+        link.note_mcp_tools("s", &stale_answer, old_epoch);
+        assert!(
+            link.mcp_cached_tools("s").is_none(),
+            "a late answer from an older greeting cannot populate the cache"
+        );
+        link.mcp_note_tools("s", &tools);
+        assert!(link.mcp_cached_tools("s").is_some());
+        link.set_mcp_error(Some("bad mcp.json".to_owned()));
+        assert!(link.mcp_lists.lock().unwrap().is_empty());
+        assert!(link.mcp_cached_tools("s").is_none());
+        link.note_mcp_tools("s", &stale_answer, new_epoch);
+        assert!(
+            link.mcp_cached_tools("s").is_none(),
+            "an error greeting's epoch invalidates an older answer"
+        );
+
+        // A stale guard must not remove a newer epoch's flight.
+        link.set_mcp_error(None);
+        link.set_mcp_servers(vec![server("s")]);
+        let (sender_old, receiver_old) = tokio::sync::watch::channel(None);
+        link.mcp_lists
+            .lock()
+            .unwrap()
+            .insert("s".to_owned(), receiver_old);
+        let before_greeting = link.mcp_epoch.load(Ordering::SeqCst);
+        link.set_mcp_servers(vec![server("s")]);
+        let (_sender_new, receiver_new) = tokio::sync::watch::channel(None);
+        link.mcp_lists
+            .lock()
+            .unwrap()
+            .insert("s".to_owned(), receiver_new);
+        drop(super::McpListFlightGuard {
+            link: Arc::clone(&link),
+            server: "s".to_owned(),
+            epoch: before_greeting,
+        });
+        assert!(
+            link.mcp_lists.lock().unwrap().contains_key("s"),
+            "a stale flight guard cannot remove a newer greeting's flight"
+        );
+        drop(sender_old);
+        assert_eq!(computer, link.computer);
+        assert_eq!(links.connected(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_mcp_list_flight_removes_its_receiver() {
+        use neha_computer::channel::{McpServerInfo, McpServerState};
+
+        let (_links, _computer, link, _outgoing) = connected();
+        link.set_mcp_servers(vec![McpServerInfo {
+            name: "s".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }]);
+        let (_sender, receiver) = tokio::sync::watch::channel(None);
+        link.mcp_lists
+            .lock()
+            .unwrap()
+            .insert("s".to_owned(), receiver);
+        let epoch = link.mcp_epoch.load(Ordering::SeqCst);
+        let task_link = Arc::clone(&link);
+        let handle = tokio::spawn(async move {
+            let _guard = super::McpListFlightGuard {
+                link: Arc::clone(&task_link),
+                server: "s".to_owned(),
+                epoch,
+            };
+            panic!("simulated MCP list task panic");
+        });
+        assert!(
+            handle
+                .await
+                .expect_err("the simulated task panics")
+                .is_panic()
+        );
+        assert!(
+            link.mcp_lists.lock().unwrap().get("s").is_none(),
+            "the Drop guard removes a flight left by a panicking task"
+        );
     }
 
     #[test]

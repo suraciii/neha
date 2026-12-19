@@ -1979,6 +1979,28 @@ impl RecordBackend for SqliteStore {
         })
     }
 
+    fn set_legacy_computer_mcp_rules_repaired_seq(
+        &self,
+        seq: Seq,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            crate::projection::writer::write_legacy_computer_mcp_rules_repaired_seq(
+                                &mut exec, seq,
+                            )
+                            .await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         Box::pin(async move {
             (async move {

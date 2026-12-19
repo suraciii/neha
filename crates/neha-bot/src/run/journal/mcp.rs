@@ -363,8 +363,21 @@ impl McpCatalog {
             .iter()
             .filter(|group| {
                 let prefix = format!("mcp__{}__", normalized_tool_name(&group.server_name));
-                name.strip_prefix(&prefix)
+                if name
+                    .strip_prefix(&prefix)
                     .is_some_and(|tool| !tool.is_empty())
+                {
+                    return true;
+                }
+                // A 40–64 character server name can make the unhashed model
+                // name exceed the 64-byte tool-name cap; `mcp_hashed_name`
+                // truncates the base to `MAX_TOOL_NAME_BYTES - 9` bytes and
+                // appends `_<8 hex>`. Recognize that bounded form too.
+                let available = MAX_TOOL_NAME_BYTES - 9;
+                prefix.len() > available
+                    && name.len() == MAX_TOOL_NAME_BYTES
+                    && name.starts_with(&prefix[..available])
+                    && name.as_bytes().get(available) == Some(&b'_')
             })
             .collect()
     }
@@ -2082,6 +2095,34 @@ mod tests {
                 ["foo_bar".to_owned()].into_iter().collect()
             );
         }
+    }
+
+    #[test]
+    fn pending_resolution_matches_a_hashed_long_server_name() {
+        let computer = Id::new();
+        let server = "a".repeat(48);
+        let server_name = format!("computer:{server}");
+        let server_id = neha::computer::computer_mcp_server_id(computer, &server);
+        let catalog = McpCatalog::build(vec![tool(server_id, &server_name, "echo", "Echo text.")]);
+        let names = catalog.model_names_for_server(server_id);
+        assert_eq!(names.len(), 1);
+        let hashed = &names[0];
+        assert_eq!(hashed.len(), super::MAX_TOOL_NAME_BYTES);
+        assert!(!hashed.ends_with("_echo"));
+        let pending = McpCatalog::default().with_pending_computer(vec![PendingComputerMcp {
+            computer,
+            server: server.clone(),
+            server_name: server_name.clone(),
+        }]);
+        let resolved = pending.pending_computer_groups_for_name(hashed);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].server, server);
+        assert!(
+            pending
+                .pending_computer_groups_for_name(&format!("{}_00000000", "x".repeat(55)))
+                .is_empty(),
+            "a different truncated prefix is not a match"
+        );
     }
 
     #[test]
