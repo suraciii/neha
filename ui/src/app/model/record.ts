@@ -287,7 +287,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       );
       // A link that a failed first read never consumed is still the page's
       // screen: the first successful read, even one an event triggered, opens it.
-      if (!selectTarget && !(firstSuccess && hasRequest)) {
+      // That same first success on a wide window with no Conversation open also
+      // chooses the default Chat, so a background reread after the entry read
+      // failed never strands the main area on its empty "Select a Chat" state.
+      const firstReadOpensDefault = firstSuccess && !isMobile() && activeConversation() === null;
+      if (!selectTarget && !(firstSuccess && hasRequest) && !firstReadOpensDefault) {
         if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
         return;
       }
@@ -358,7 +362,9 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         );
         // This read consumed the first-open intent; a queued event reread must
         // not reopen the Chat and clear the focus the deep link just set.
-        if (selectTarget || (firstSuccess && hasRequest)) workspaceAgainSelect = false;
+        if (selectTarget || (firstSuccess && hasRequest) || firstReadOpensDefault) {
+          workspaceAgainSelect = false;
+        }
       }
       // The store writes above are batched; entry work reads the store, so it
       // must run after the batch, not inside this turn.

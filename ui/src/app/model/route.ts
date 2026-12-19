@@ -400,7 +400,8 @@ export function createRoute(deps: RouteDeps) {
   // step of its own — the entry the browser kept is the one the User was on —
   // so the stack keeps its length and its Back returns to the screen before.
   async function restoreScreen() {
-    const shown = screenOf(history.state);
+    let shown = screenOf(history.state);
+    let replaced = false;
     // An entry that names a Chat the Space no longer has keeps the rest of its
     // screen, so a Back never lands on a Chat that cannot open.
     if (
@@ -408,8 +409,16 @@ export function createRoute(deps: RouteDeps) {
       !chatState.chats.some((chat) => chat.id === shown.chat) &&
       !chatState.groups.some((group) => group.id === shown.chat)
     ) {
-      history.replaceState({ ...shown, chat: null }, "");
+      shown = { ...shown, chat: null };
+      replaced = true;
     }
+    // A Bot details screen whose Bot is gone returns to the Chats list instead
+    // of a panel with no Bot to show.
+    if (shown.view === "bots" && !chatState.bots.some((bot) => bot.id === shown.bot)) {
+      shown = { ...shown, view: "chats", bot: null };
+      replaced = true;
+    }
+    if (replaced) history.replaceState(shown, "");
     await showScreen(shown);
   }
 
