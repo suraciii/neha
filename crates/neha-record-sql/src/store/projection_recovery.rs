@@ -2192,14 +2192,15 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
         .await
         .unwrap();
 
-    // Without the additive projection the runtime admission refuses and names
-    // the owner-side expansion, exactly as a Pod without the owner URL sees it.
-    sqlx::query("DROP TABLE file_scopes")
+    // Without the additive v56 projection the runtime admission refuses and
+    // names the owner-side expansion, exactly as a Pod without the owner URL
+    // sees it.
+    sqlx::query("DROP TABLE page_public_links")
         .execute(&admin)
         .await
         .unwrap();
     let error = match Store::open_postgres((*pool).clone(), space).await {
-        Ok(_) => panic!("startup accepted a schema without file_scopes"),
+        Ok(_) => panic!("startup accepted a schema without page_public_links"),
         Err(error) => error,
     };
     assert!(
