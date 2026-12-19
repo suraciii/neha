@@ -124,6 +124,31 @@ describe("the API transport", () => {
     expect(fetchSpy.mock.calls[2]?.[0]).toBe(`/api/space/invitations/${invitationId}/url`);
   });
 
+  it("omits a blank invitation note instead of sending an empty label", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ url: "https://neha.test/space-invite#x", invitation: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ url: null, invitation: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+    await api.createSpaceInvitation("", "req-empty", 1);
+    await api.createSpaceInvitation("   ", "req-direct", undefined, "grace@example.com");
+
+    expect(fetchSpy.mock.calls.map((call) => call[1]?.body)).toEqual([
+      JSON.stringify({ request_id: "req-empty", max_uses: 1 }),
+      JSON.stringify({ request_id: "req-direct", recipient: "grace@example.com" }),
+    ]);
+  });
+
   it("sends an invitation in the start request body and never in its URL", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(JSON.stringify({ url: "https://accounts.google.test/o/oauth2/auth" }), {

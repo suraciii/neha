@@ -608,17 +608,21 @@ export const api = {
     maxUses?: number,
     recipient?: string,
     landing?: { kind: string; id: string },
-  ) =>
-    apiRequest<CreatedSpaceInvitation>("/api/space/invitations", {
+  ) => {
+    // The note is optional: a blank note leaves the label off the request
+    // instead of sending an empty value the Space refuses.
+    const note = label.trim();
+    return apiRequest<CreatedSpaceInvitation>("/api/space/invitations", {
       method: "POST",
       body: JSON.stringify({
-        label,
+        ...(note === "" ? {} : { label: note }),
         request_id: requestId,
         ...(maxUses !== undefined ? { max_uses: maxUses } : {}),
         ...(recipient !== undefined ? { recipient } : {}),
         ...(landing !== undefined ? { landing_kind: landing.kind, landing_id: landing.id } : {}),
       }),
-    }),
+    });
+  },
   spaceInvitationStatus: (id: string) =>
     apiRequest<SpaceInvitation>(`/api/space/invitations/${encodeURIComponent(id)}`),
   spaceInvitationUrl: (id: string) =>
