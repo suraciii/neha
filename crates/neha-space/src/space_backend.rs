@@ -251,7 +251,8 @@ impl SqliteSpaceBackend {
             "SELECT key, value FROM meta WHERE key IN \
              ('last_seq', 'floor_seq', 'rebuild_cursor', 'projection_seq', \
               'hot_state_manifest_version', 'max_authority_kind_version', \
-              'used_bot_workspace_dirs', 'space_scope', 'min_reader_version')",
+              'used_bot_workspace_dirs', 'space_scope', 'min_reader_version', \
+              'legacy_computer_mcp_rules_repaired_seq')",
         )
         .fetch_all(&mut *connection)
         .await?;
@@ -264,6 +265,7 @@ impl SqliteSpaceBackend {
         let mut space_scope = None;
         let mut min_reader_version = None;
         let mut used_bot_workspace_dirs = Vec::new();
+        let mut legacy_computer_mcp_rules_repaired_seq = None;
         for row in rows {
             let key: String = row.try_get("key")?;
             let value: String = row.try_get("value")?;
@@ -288,6 +290,12 @@ impl SqliteSpaceBackend {
                 "min_reader_version" => min_reader_version = Some(value),
                 "used_bot_workspace_dirs" => {
                     used_bot_workspace_dirs = serde_json::from_str(&value).unwrap_or_default();
+                }
+                "legacy_computer_mcp_rules_repaired_seq" => {
+                    let Some(parsed) = parse_ascii_seq(&value) else {
+                        return Ok(None);
+                    };
+                    legacy_computer_mcp_rules_repaired_seq = Some(parsed);
                 }
                 _ => {}
             }
@@ -322,6 +330,7 @@ impl SqliteSpaceBackend {
             hot_projections: None,
             has_projection_rows: None,
             used_bot_workspace_dirs,
+            legacy_computer_mcp_rules_repaired_seq,
         }))
     }
 

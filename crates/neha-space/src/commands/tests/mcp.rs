@@ -9157,6 +9157,7 @@ async fn record_legacy_computer_mcp_card_fields(
     script: Option<&str>,
 ) {
     use neha::record::{Author, EventDraft, EventKind};
+    clear_legacy_repair_watermark(&fixture.space).await;
     fixture
         .space
         .record(
@@ -9196,6 +9197,21 @@ async fn record_legacy_computer_mcp_card_fields(
             json!({}),
         )
         .await;
+}
+
+/// Removes the watermark an earlier open persisted so a test can seed a
+/// pre-Fix-5 legacy card and exercise the first repair pass.
+async fn clear_legacy_repair_watermark(space: &TestSpace) {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(space.home.db_path());
+    let pool = sqlx::sqlite::SqlitePool::connect_with(options)
+        .await
+        .expect("the fixture record opens for watermark reset");
+    sqlx::query("DELETE FROM meta WHERE key = ?")
+        .bind("legacy_computer_mcp_rules_repaired_seq")
+        .execute(&pool)
+        .await
+        .expect("the fixture repair watermark is removed");
+    pool.close().await;
 }
 
 /// Records the decision and old serverless rule a legacy Computer MCP card
@@ -10081,6 +10097,21 @@ async fn pruned_history_fails_closed_matching_legacy_serverless_rules() {
 
     let reopened = reopen_fixture_store(&fixture).await;
     let rules = test_rules(&reopened);
+    let watermark = {
+        use neha_record::store::RecordBackend as _;
+        let metadata = reopened
+            .record()
+            .projection_metadata()
+            .await
+            .expect("the reopened record reads its metadata");
+        assert_eq!(
+            metadata.legacy_computer_mcp_rules_repaired_seq,
+            Some(metadata.last_seq),
+            "a completed repair records its watermark at the completion cursor"
+        );
+        metadata.legacy_computer_mcp_rules_repaired_seq
+    };
+    assert!(watermark.is_some());
     assert!(
         rules
             .iter()
@@ -10171,13 +10202,349 @@ async fn pruned_history_fails_closed_matching_legacy_serverless_rules() {
     )
     .await;
     let after = reopen_fixture_store(&fixture).await;
-    let after_rules = test_rules(&after);
-    let fresh = after_rules
+    let rules_before_prune = test_rules(&after);
+    let fresh_before_prune = rules_before_prune
         .iter()
         .find(|rule| rule.rule == after_rule)
         .cloned()
         .expect("a newly allowed serverless rule is not treated as the old decision");
+    assert_eq!(fresh_before_prune.server, None);
+    append_test_events(
+        &after,
+        "after-rule-tail",
+        vec![
+            EventDraft::new(
+                EventKind::RuleAdded,
+                Author::User(fixture.owner),
+                json!({
+                    "rule": Id::new(),
+                    "bot": fixture.bot,
+                    "computer": fixture.computer,
+                    "user": fixture.owner,
+                    "effect": "allow",
+                    "tool": "browser_act",
+                    "command_prefix": null,
+                    "path_prefix": null,
+                    "server": null,
+                    "skill": null,
+                    "script": null,
+                    "screen": false,
+                }),
+            )
+            .acting(fixture.owner),
+        ],
+    )
+    .await;
+    let second_prune = after
+        .prune_events(1, 1, future_now)
+        .await
+        .expect("the second prune removes the new rule's history");
+    assert!(
+        second_prune.deleted_events > 0 && second_prune.floor_seq >= fresh_before_prune.seq,
+        "the prune floor passed the after-rule event: {second_prune:?}"
+    );
+    let after_pruned = reopen_fixture_store(&fixture).await;
+    let after_rules = test_rules(&after_pruned);
+    let fresh = after_rules
+        .iter()
+        .find(|rule| rule.rule == after_rule)
+        .cloned()
+        .expect("a completed watermark protects a new rule whose history was pruned");
     assert_eq!(fresh.server, None);
+}
+
+#[tokio::test]
+async fn a_pruned_rule_older_than_the_decided_legacy_card_is_not_removed() {
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let before_card = Id::new();
+    record_manual_rule(&fixture, before_card, "app_act", None).await;
+    record_decided_legacy_card(
+        &fixture,
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:fake: app_act",
+        None,
+        None,
+    )
+    .await;
+    let future_now = neha::time::Timestamp::from_microseconds(
+        neha::time::Timestamp::now()
+            .as_microseconds()
+            .saturating_add(10 * 86_400_000_000),
+    )
+    .unwrap();
+    let report = fixture
+        .space
+        .plane
+        .store
+        .prune_events(1, 1, future_now)
+        .await
+        .expect("the fixture history is pruned");
+    assert!(report.deleted_events > 0);
+
+    let reopened = reopen_fixture_store(&fixture).await;
+    let rules = test_rules(&reopened);
+    let rule = rules
+        .iter()
+        .find(|rule| rule.rule == before_card)
+        .cloned()
+        .expect("a rule written before the legacy card is not its derivation");
+    assert_eq!(rule.server, None);
+    assert_eq!(rule.tool, "app_act");
+}
+
+#[tokio::test]
+async fn a_manual_rule_whose_history_is_later_pruned_survives_the_repair_watermark() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+    use neha_record::store::RecordBackend as _;
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    record_decided_legacy_card(
+        &fixture,
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:fake: app_act",
+        None,
+        None,
+    )
+    .await;
+    let manual = Id::new();
+    record_manual_rule(&fixture, manual, "app_act", None).await;
+    let future_now = neha::time::Timestamp::from_microseconds(
+        neha::time::Timestamp::now()
+            .as_microseconds()
+            .saturating_add(10 * 86_400_000_000),
+    )
+    .unwrap();
+
+    let reopened = reopen_fixture_store(&fixture).await;
+    let rules = test_rules(&reopened);
+    let kept = rules
+        .iter()
+        .find(|rule| rule.rule == manual)
+        .cloned()
+        .expect("readable history proves the later manual rule is NotLegacy");
+    assert_eq!(kept.server, None);
+    let metadata = reopened
+        .record()
+        .projection_metadata()
+        .await
+        .expect("metadata reads");
+    assert_eq!(
+        metadata.legacy_computer_mcp_rules_repaired_seq,
+        Some(metadata.last_seq),
+        "the first completed scan records its watermark"
+    );
+
+    // Two valid tail events let the prune floor advance past the manual rule
+    // so its RuleAdded event and readable provenance are actually removed.
+    let tail_rule = || {
+        EventDraft::new(
+            EventKind::RuleAdded,
+            Author::User(fixture.owner),
+            json!({
+                "rule": Id::new(),
+                "bot": fixture.bot,
+                "computer": fixture.computer,
+                "user": fixture.owner,
+                "effect": "allow",
+                "tool": "browser_act",
+                "command_prefix": null,
+                "path_prefix": null,
+                "server": null,
+                "skill": null,
+                "script": null,
+                "screen": false,
+            }),
+        )
+        .acting(fixture.owner)
+    };
+    append_test_events(&reopened, "post-watermark-tail-1", vec![tail_rule()]).await;
+    append_test_events(&reopened, "post-watermark-tail-2", vec![tail_rule()]).await;
+    let report = reopened
+        .prune_events(1, 1, future_now)
+        .await
+        .expect("the prune advances past the manual rule");
+    assert!(
+        report.floor_seq > kept.seq,
+        "the prune floor passed the manual rule: {report:?}"
+    );
+
+    let after_prune = reopen_fixture_store(&fixture).await;
+    let survivor = test_rules(&after_prune)
+        .into_iter()
+        .find(|rule| rule.rule == manual)
+        .expect("a watermark skips the scan, so the pruned manual rule is not removed");
+    assert_eq!(survivor.server, None);
+}
+
+#[tokio::test]
+async fn a_rule_added_after_an_empty_repair_is_protected_by_the_watermark() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+    use neha_record::store::RecordBackend as _;
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    record_decided_legacy_card(
+        &fixture,
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:fake: app_act",
+        None,
+        None,
+    )
+    .await;
+    let future_now = neha::time::Timestamp::from_microseconds(
+        neha::time::Timestamp::now()
+            .as_microseconds()
+            .saturating_add(10 * 86_400_000_000),
+    )
+    .unwrap();
+    let reopened = reopen_fixture_store(&fixture).await;
+    let metadata = reopened
+        .record()
+        .projection_metadata()
+        .await
+        .expect("metadata reads");
+    assert_eq!(
+        metadata.legacy_computer_mcp_rules_repaired_seq,
+        Some(metadata.last_seq),
+        "an empty completed scan records the repair watermark"
+    );
+
+    let after_rule = Id::new();
+    let tail_rule = || {
+        EventDraft::new(
+            EventKind::RuleAdded,
+            Author::User(fixture.owner),
+            json!({
+                "rule": Id::new(),
+                "bot": fixture.bot,
+                "computer": fixture.computer,
+                "user": fixture.owner,
+                "effect": "allow",
+                "tool": "browser_act",
+                "command_prefix": null,
+                "path_prefix": null,
+                "server": null,
+                "skill": null,
+                "script": null,
+                "screen": false,
+            }),
+        )
+        .acting(fixture.owner)
+    };
+    append_test_events(
+        &reopened,
+        "after-empty-repair",
+        vec![
+            EventDraft::new(
+                EventKind::RuleAdded,
+                Author::User(fixture.owner),
+                json!({
+                    "rule": after_rule,
+                    "bot": fixture.bot,
+                    "computer": fixture.computer,
+                    "user": fixture.owner,
+                    "effect": "allow",
+                    "tool": "app_act",
+                    "command_prefix": null,
+                    "path_prefix": null,
+                    "server": null,
+                    "skill": null,
+                    "script": null,
+                    "screen": false,
+                }),
+            )
+            .acting(fixture.owner),
+            tail_rule(),
+            tail_rule(),
+        ],
+    )
+    .await;
+    let after_seq = test_rules(&reopened)
+        .iter()
+        .find(|rule| rule.rule == after_rule)
+        .expect("the new same-shape rule is recorded")
+        .seq;
+    let report = reopened
+        .prune_events(1, 1, future_now)
+        .await
+        .expect("the prune advances past the new rule");
+    assert!(
+        report.floor_seq > after_seq,
+        "the prune floor passed the new rule: {report:?}"
+    );
+    let after_prune = reopen_fixture_store(&fixture).await;
+    let survivor = test_rules(&after_prune)
+        .into_iter()
+        .find(|rule| rule.rule == after_rule)
+        .expect("the empty-repair watermark protects rules added afterward");
+    assert_eq!(survivor.server, None);
+}
+
+#[tokio::test]
+async fn a_space_with_no_serverless_allow_candidate_skips_the_approvals_scan() {
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+    use neha_record::store::RecordBackend as _;
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    record_decided_legacy_card(
+        &fixture,
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:fake: app_act",
+        None,
+        None,
+    )
+    .await;
+    let non_candidate = Id::new();
+    record_manual_rule_fields(
+        &fixture,
+        non_candidate,
+        "read_file",
+        None,
+        Some("/work"),
+        None,
+        None,
+    )
+    .await;
+    let reopened = reopen_fixture_store(&fixture).await;
+    let rules = test_rules(&reopened);
+    assert!(rules.iter().any(|rule| rule.rule == non_candidate));
+    let metadata = reopened
+        .record()
+        .projection_metadata()
+        .await
+        .expect("metadata reads");
+    assert_eq!(
+        metadata.legacy_computer_mcp_rules_repaired_seq,
+        Some(metadata.last_seq),
+        "no candidate skips the approvals query but still records the completed empty repair watermark"
+    );
 }
 
 #[tokio::test]
@@ -12222,12 +12589,17 @@ async fn a_resume_starts_every_possible_normalized_pending_server() {
         let link = Arc::clone(&fixture._link);
         tokio::spawn(async move {
             while let Some(frame) = incoming.recv().await {
-                if let HostFrame::McpList { id, .. } = frame {
+                if let HostFrame::McpList { id, server, .. } = frame {
+                    let tool = if server == "foo_bar" {
+                        "echo"
+                    } else {
+                        "bar_only"
+                    };
                     link.deliver(
                         id,
                         Answer::McpTools {
                             tools: vec![McpToolInfo {
-                                name: "echo".to_owned(),
+                                name: tool.to_owned(),
                                 description: "Echo.".to_owned(),
                                 input_schema: json!({"type": "object"}),
                                 read_only_hint: None,
@@ -12305,7 +12677,7 @@ async fn a_resume_starts_every_possible_normalized_pending_server() {
     .await;
     assert!(
         offered.mcp.pending_computer_groups().is_empty(),
-        "both folded-name candidates are started instead of guessing one"
+        "fallback starts every candidate until the referenced name resolves"
     );
     assert_eq!(
         offered
@@ -12317,6 +12689,497 @@ async fn a_resume_starts_every_possible_normalized_pending_server() {
         "only the referenced model name's schema is recovered"
     );
     responder.abort();
+}
+
+#[tokio::test]
+async fn a_resume_authorizes_the_exact_normalized_pending_server() {
+    use crate::commands::runs::recovery::ensure_resumed_computer_mcp_tools;
+    use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
+    use neha::record::{Author, EventDraft, EventKind, LocalExecutionPolicy};
+    use neha_bot::run::{
+        ComputerMcpSource, ExposedMcpTool, McpCatalog, OfferedTools, PendingComputerMcp,
+    };
+    use neha_computer::channel::{
+        COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
+    };
+    use neha_loop::Recorder as _;
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let model = computer_mcp_model();
+    let (owner, bot, chat, run, computer) = (
+        fixture.owner,
+        fixture.bot,
+        fixture.chat,
+        fixture.run,
+        fixture.computer,
+    );
+    fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&computer)
+        .unwrap()
+        .execution_policy = Some(LocalExecutionPolicy::AskEvery);
+    let servers = vec![
+        McpServerInfo {
+            name: "foo.bar".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        },
+        McpServerInfo {
+            name: "foo_bar".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        },
+    ];
+    fixture._link.set_mcp_servers(servers.clone());
+    let expected_server = neha::computer::computer_mcp_server_id(computer, "foo_bar");
+    let load_call = LoopCall {
+        call: "load-call".to_owned(),
+        tool: "load_tools".to_owned(),
+        arguments: json!({"tools": ["computer:foo_bar"]}),
+        ..LoopCall::default()
+    };
+    let echo_call = LoopCall {
+        call: "echo-call".to_owned(),
+        tool: "mcp__computer_foo_bar__echo".to_owned(),
+        arguments: json!({"text": "hi"}),
+        ..LoopCall::default()
+    };
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "exact-load-reply",
+            vec![
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": null,
+                        "calls": [{
+                            "call": "load-call",
+                            "tool": "load_tools",
+                            "arguments": {"tools": ["computer:foo_bar"]},
+                        }],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MemoryAnswered,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "call": "load-call",
+                        "answer": "{\"loaded\":[\"mcp__computer_foo_bar__echo\"]}",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let loaded = McpCatalog::build(vec![ExposedMcpTool {
+        model_name: String::new(),
+        server: expected_server,
+        server_name: "computer:foo_bar".to_owned(),
+        tool: "echo".to_owned(),
+        description: "Echo text.".to_owned(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: None,
+        read_only_hint: None,
+        destructive_hint: false,
+        computer: Some(ComputerMcpSource {
+            computer,
+            server: "foo_bar".to_owned(),
+        }),
+    }]);
+    let action = Id::new();
+    let mut asked = vault_recorder(
+        &fixture.space,
+        &model,
+        (owner, bot, chat, run),
+        vec![load_call, echo_call.clone()],
+    );
+    asked.mcp = loaded;
+    match asked
+        .approve(1, &echo_call, action, &[], false)
+        .await
+        .expect("the Computer MCP call asks")
+    {
+        neha_loop::Authorization::Wait(_) => {}
+        _ => panic!("the Computer MCP call must wait for an approval"),
+    }
+    let card = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(run, action)
+        .await
+        .unwrap()
+        .expect("the pending card is recorded");
+    assert_eq!(card.server, Some(expected_server));
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "allow-exact-normalized",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(owner),
+                    json!({
+                        "approval": card.approval,
+                        "run": run,
+                        "allow": true,
+                        "lasting": false,
+                        "user": owner,
+                        "rule": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let card = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(run, action)
+        .await
+        .unwrap()
+        .expect("the decided card stays recorded");
+
+    // Reconnect with an empty cache; the catalog's pending order puts the
+    // unrequested `foo.bar` before the exact approved `foo_bar`.
+    let (new_frames, mut new_incoming) = tokio::sync::mpsc::channel(8);
+    let new_link = fixture.space.plane.links.connect_with_version(
+        computer,
+        new_frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        COMPUTER_MCP_VERSION,
+        None,
+    );
+    new_link.set_mcp_servers(servers);
+    let responder = {
+        let link = Arc::clone(&new_link);
+        tokio::spawn(async move {
+            while let Some(frame) = new_incoming.recv().await {
+                if let HostFrame::McpList { id, .. } = frame {
+                    link.deliver(
+                        id,
+                        Answer::McpTools {
+                            tools: vec![McpToolInfo {
+                                name: "echo".to_owned(),
+                                description: "Echo.".to_owned(),
+                                input_schema: json!({"type": "object"}),
+                                read_only_hint: None,
+                                destructive_hint: false,
+                            }],
+                            error: None,
+                        },
+                    );
+                }
+            }
+        })
+    };
+    let mut offered = OfferedTools {
+        tools: Vec::new(),
+        skills: String::new(),
+        mcp: McpCatalog::default().with_pending_computer(vec![
+            PendingComputerMcp {
+                computer,
+                server: "foo.bar".to_owned(),
+                server_name: "computer:foo.bar".to_owned(),
+            },
+            PendingComputerMcp {
+                computer,
+                server: "foo_bar".to_owned(),
+                server_name: "computer:foo_bar".to_owned(),
+            },
+        ]),
+        unavailable_mcps: Vec::new(),
+    };
+    let run_view = fixture
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .get(&run)
+        .cloned()
+        .expect("the fixture run");
+    ensure_resumed_computer_mcp_tools(
+        &fixture.space.plane.store,
+        &fixture.space.plane.state,
+        &fixture.space.plane.links,
+        &run_view,
+        Some(&card),
+        &mut offered,
+    )
+    .await;
+    assert_eq!(
+        offered
+            .mcp
+            .mcp_tool("mcp__computer_foo_bar__echo")
+            .map(|tool| tool.server),
+        Some(expected_server),
+        "the exact approved foo_bar server keeps its unhashed name"
+    );
+    assert!(
+        new_link.mcp_cached_tools("foo.bar").is_none(),
+        "the unrequested foo.bar server is not started before foo_bar"
+    );
+    assert!(
+        new_link.mcp_cached_tools("foo_bar").is_some(),
+        "the exact foo_bar server starts from the recorded load/approval"
+    );
+    let mut resume = vault_recorder(
+        &fixture.space,
+        &model,
+        (owner, bot, chat, run),
+        vec![echo_call.clone()],
+    );
+    resume.mcp = offered.mcp;
+    match resume
+        .authorized_action(action, &echo_call)
+        .await
+        .expect("the resumed action authorizes")
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(
+                dispatched.mcp,
+                Some(neha_loop::McpIdentity {
+                    server: expected_server,
+                    tool: "echo".to_owned(),
+                })
+            );
+        }
+        neha_loop::Authorization::Refuse(reason) => {
+            panic!("the exact normalized server must be authorized: {reason}")
+        }
+        _ => panic!("the exact normalized server must dispatch"),
+    }
+    responder.abort();
+}
+
+#[tokio::test]
+async fn a_resume_recovers_a_long_server_name_by_its_hashed_prefix() {
+    use crate::commands::runs::recovery::ensure_resumed_computer_mcp_tools;
+    use crate::computer_link::Answer;
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_bot::run::{
+        ComputerMcpSource, ExposedMcpTool, McpCatalog, OfferedTools, PendingComputerMcp,
+    };
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
+
+    let mut fixture = computer_mcp_approval_fixture().await;
+    let (owner, bot, run, computer) = (fixture.owner, fixture.bot, fixture.run, fixture.computer);
+    let server = "s".repeat(48);
+    let server_name = format!("computer:{server}");
+    let expected_server = neha::computer::computer_mcp_server_id(computer, &server);
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: server.clone(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let catalog = McpCatalog::build(vec![ExposedMcpTool {
+        model_name: String::new(),
+        server: expected_server,
+        server_name: server_name.clone(),
+        tool: "echo".to_owned(),
+        description: "Echo.".to_owned(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: None,
+        read_only_hint: None,
+        destructive_hint: false,
+        computer: Some(ComputerMcpSource {
+            computer,
+            server: server.clone(),
+        }),
+    }]);
+    let hashed = catalog
+        .model_names_for_server(expected_server)
+        .pop()
+        .expect("the long server has a hashed model name");
+    assert_eq!(hashed.len(), 64);
+    let (_, dummy) = tokio::sync::mpsc::channel(1);
+    let mut incoming = std::mem::replace(&mut fixture._incoming, dummy);
+    let responder = {
+        let link = Arc::clone(&fixture._link);
+        tokio::spawn(async move {
+            while let Some(frame) = incoming.recv().await {
+                if let HostFrame::McpList { id, .. } = frame {
+                    link.deliver(
+                        id,
+                        Answer::McpTools {
+                            tools: vec![McpToolInfo {
+                                name: "echo".to_owned(),
+                                description: "Echo.".to_owned(),
+                                input_schema: json!({"type": "object"}),
+                                read_only_hint: None,
+                                destructive_hint: false,
+                            }],
+                            error: None,
+                        },
+                    );
+                }
+            }
+        })
+    };
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "long-server-call",
+            vec![
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": null,
+                        "calls": [{
+                            "call": "echo-call",
+                            "tool": "echo",
+                            "model_name": hashed.clone(),
+                            "arguments": {},
+                        }],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let mut offered = OfferedTools {
+        tools: Vec::new(),
+        skills: String::new(),
+        mcp: McpCatalog::default().with_pending_computer(vec![PendingComputerMcp {
+            computer,
+            server,
+            server_name,
+        }]),
+        unavailable_mcps: Vec::new(),
+    };
+    let run_view = fixture
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .get(&run)
+        .cloned()
+        .expect("the fixture run");
+    ensure_resumed_computer_mcp_tools(
+        &fixture.space.plane.store,
+        &fixture.space.plane.state,
+        &fixture.space.plane.links,
+        &run_view,
+        None,
+        &mut offered,
+    )
+    .await;
+    assert!(offered.mcp.pending_computer_groups().is_empty());
+    assert_eq!(
+        offered
+            .tools
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect::<Vec<_>>(),
+        [hashed.as_str()]
+    );
+    responder.abort();
+}
+
+#[tokio::test]
+async fn a_reconnecting_channel_does_not_inherit_old_discovery_cooldown() {
+    use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+    use neha_computer::channel::{COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState};
+
+    let mut fixture = computer_mcp_approval_fixture().await;
+    let (owner, bot, run, computer) = (fixture.owner, fixture.bot, fixture.run, fixture.computer);
+    let server = || McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    };
+    fixture._link.set_mcp_servers(vec![server()]);
+    let (_, dummy) = tokio::sync::mpsc::channel::<HostFrame>(1);
+    let mut old_incoming = std::mem::replace(&mut fixture._incoming, dummy);
+    let links = &fixture.space.plane.links;
+    let (new_frames, _new_incoming) = tokio::sync::mpsc::channel(8);
+    let reconnect = async move {
+        while let Some(frame) = old_incoming.recv().await {
+            if matches!(frame, HostFrame::McpList { .. }) {
+                let new_link = links.connect_with_version(
+                    computer,
+                    new_frames,
+                    AccessCapabilities::UNSUPPORTED,
+                    None,
+                    None,
+                    ScreenDeclaration::default(),
+                    COMPUTER_MCP_VERSION,
+                    None,
+                );
+                new_link.set_mcp_servers(vec![server()]);
+                return new_link;
+            }
+        }
+        panic!("the old channel never asked for its tools");
+    };
+    let discover = async {
+        crate::commands::runs::discover_computer_mcp(
+            &fixture.space.plane.state,
+            Some(&*fixture.space.plane.links),
+            fixture.space.plane.store.as_ref(),
+            Some(&*fixture.space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+            None,
+            bot,
+            owner,
+            Some(run),
+        )
+        .await
+    };
+    let ((found, unavailable, pending), new_link) = tokio::join!(discover, reconnect);
+    assert_eq!(
+        unavailable.len(),
+        1,
+        "the closed old channel reports a failed discovery"
+    );
+    assert_ne!(
+        unavailable[0].reason, "computer_timeout",
+        "the reconnect should fail the old request before the short budget"
+    );
+    assert!(found.is_empty());
+    assert_eq!(pending.len(), 1);
+    assert!(
+        !fixture
+            .space
+            .plane
+            .links
+            .mcp_discovery_in_cooldown(computer, "fake"),
+        "an old channel's failure must not write a cooldown onto the reconnected channel"
+    );
+    assert!(!new_link.mcp_discovery_in_cooldown("fake"));
+    assert!(new_link.mcp_cached_tools("fake").is_none());
 }
 
 #[tokio::test]

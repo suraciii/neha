@@ -1209,7 +1209,7 @@ async fn read_projection_metadata_inner(
         .push(
             "key IN ('projection_seq', 'hot_state_manifest_version', \
              'max_authority_kind_version', 'floor_seq', 'rebuild_cursor', \
-             'used_bot_workspace_dirs')",
+             'used_bot_workspace_dirs', 'legacy_computer_mcp_rules_repaired_seq')",
         );
     let mut projection_seq = None;
     let mut manifest_version = None;
@@ -1217,6 +1217,7 @@ async fn read_projection_metadata_inner(
     let mut floor_seq = Seq::ZERO;
     let mut rebuild_cursor = None;
     let mut used_bot_workspace_dirs = Vec::new();
+    let mut legacy_computer_mcp_rules_repaired_seq = None;
     for row in exec.fetch_all(marker_q).await? {
         let key = row.get_str("key")?;
         let value = row.get_str("value")?;
@@ -1228,6 +1229,12 @@ async fn read_projection_metadata_inner(
             "rebuild_cursor" => rebuild_cursor = Some(parse_meta_seq(&value, "rebuild_cursor")?),
             "used_bot_workspace_dirs" => {
                 used_bot_workspace_dirs = parse_used_bot_workspace_dirs(&value)?;
+            }
+            "legacy_computer_mcp_rules_repaired_seq" => {
+                legacy_computer_mcp_rules_repaired_seq = Some(parse_meta_seq(
+                    &value,
+                    "legacy_computer_mcp_rules_repaired_seq",
+                )?);
             }
             _ => unreachable!("marker query returned an unknown key"),
         }
@@ -1281,6 +1288,7 @@ async fn read_projection_metadata_inner(
         hot_projections: None,
         has_projection_rows: None,
         used_bot_workspace_dirs,
+        legacy_computer_mcp_rules_repaired_seq,
     };
 
     if metadata.needs_hot_projections(crate::schema::build_schema_version()) {

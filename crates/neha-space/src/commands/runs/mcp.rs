@@ -1449,12 +1449,8 @@ pub(crate) async fn discover_computer_mcp(
         .await;
     for (server, server_name, listed) in listed {
         let tools = match listed {
-            Ok(Ok(tools)) => {
-                links.mcp_note_tools(computer, &server, &tools);
-                tools
-            }
+            Ok(Ok(tools)) => tools,
             Ok(Err(error)) => {
-                links.mcp_note_discovery_failure(computer, &server);
                 let detail = discovery_detail(scrubber.as_ref(), &error);
                 tracing::warn!(
                     target: "neha::mcp",

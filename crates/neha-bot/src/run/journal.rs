@@ -4354,16 +4354,8 @@ impl RunRecorder<'_> {
                 .mcp_list(group.computer, &group.server)
                 .await
             {
-                Ok(tools) => {
-                    self.log
-                        .links()
-                        .mcp_note_tools(group.computer, &group.server, &tools);
-                    tools
-                }
+                Ok(tools) => tools,
                 Err(error) => {
-                    self.log
-                        .links()
-                        .mcp_note_discovery_failure(group.computer, &group.server);
                     return Err(self
                         .scrubbed_computer_mcp_discovery_error(group.computer, &error)
                         .await);

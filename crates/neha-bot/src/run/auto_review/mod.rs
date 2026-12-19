@@ -709,7 +709,14 @@ fn visit_urls(text: &str, mut visit: impl FnMut(&str) -> bool) {
             continue;
         };
         let tail = &text[index..];
-        let end = tail
+        // Do not search the entire remainder for a delimiter on every
+        // occurrence: that is quadratic for repeated schemes without
+        // separators. Only the bounded URL window can ever be returned.
+        let window = tail
+            .char_indices()
+            .nth(MAX_URL_CHARS)
+            .map_or(tail, |(offset, _)| &tail[..offset]);
+        let end = window
             .find(|character: char| {
                 character.is_whitespace()
                     || matches!(
@@ -728,9 +735,9 @@ fn visit_urls(text: &str, mut visit: impl FnMut(&str) -> bool) {
                             | '`'
                     )
             })
-            .unwrap_or(tail.len());
-        let url = clip_chars(&tail[..end], MAX_URL_CHARS);
-        if !visit(&url) {
+            .unwrap_or(window.len());
+        let url = &window[..end];
+        if !visit(url) {
             break;
         }
         index += prefix;
@@ -1016,6 +1023,23 @@ mod tests {
             targets,
             ["evil.example"],
             "64 benign paths on one host never hide the 65th unknown host"
+        );
+    }
+
+    #[test]
+    fn urls_scan_a_long_separator_free_text_is_linear() {
+        let text = "http://".repeat(20_000);
+        let started = std::time::Instant::now();
+        let urls = super::urls_in(&text);
+        let elapsed = started.elapsed();
+        assert!(!urls.is_empty());
+        assert!(
+            urls.iter()
+                .all(|url| url.chars().count() <= super::MAX_URL_CHARS)
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "a separator-free repeated scheme must scan linearly, took {elapsed:?}"
         );
     }
 

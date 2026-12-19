@@ -3138,6 +3138,27 @@ impl RecordBackend for PostgresStore {
         })
     }
 
+    fn set_legacy_computer_mcp_rules_repaired_seq(
+        &self,
+        seq: Seq,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            (async move {
+                let _write = self.write_lock.lock().await;
+                let (mut tx, _) = self.begin_fenced_write().await?;
+                crate::projection::writer::write_legacy_computer_mcp_rules_repaired_seq(
+                    &mut tx.exec(),
+                    seq,
+                )
+                .await?;
+                tx.commit().await?;
+                Ok(())
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         Box::pin(async move {
             self.rebuild_projections_inner()
@@ -6462,6 +6483,50 @@ mod tests {
             .unwrap();
         assert_eq!(store.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
         store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_legacy_repair_watermark_round_trips_through_meta() {
+        use neha_record::store::RecordBackend as _;
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        assert_eq!(
+            store
+                .projection_metadata()
+                .await
+                .unwrap()
+                .legacy_computer_mcp_rules_repaired_seq,
+            None
+        );
+        let seq = Seq::from_i64(42).unwrap();
+        store
+            .set_legacy_computer_mcp_rules_repaired_seq(seq)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .projection_metadata()
+                .await
+                .unwrap()
+                .legacy_computer_mcp_rules_repaired_seq,
+            Some(seq)
+        );
+        store.close().await.unwrap();
+        let reopened = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        assert_eq!(
+            reopened
+                .projection_metadata()
+                .await
+                .unwrap()
+                .legacy_computer_mcp_rules_repaired_seq,
+            Some(seq)
+        );
+        reopened.close().await.unwrap();
     }
 
     #[tokio::test]

@@ -1082,6 +1082,12 @@ impl RecordBackend for Store {
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         self.backend.projection_metadata()
     }
+    fn set_legacy_computer_mcp_rules_repaired_seq(
+        &self,
+        seq: Seq,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend.set_legacy_computer_mcp_rules_repaired_seq(seq)
+    }
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         self.backend.rebuild_projections()
     }
