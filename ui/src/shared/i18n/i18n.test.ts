@@ -353,11 +353,16 @@ describe("i18n", () => {
       expect(value, key).not.toContain("计算机");
       expect(value, key).not.toContain("受污点");
       expect(withoutData(value), key).not.toMatch(forbidden);
+      // The Primary Bot is 主 Bot and a credential is 凭证: the retired
+      // 主助手 / 凭据 wording and a bare 助手 for the Bot never come back.
+      expect(value, key).not.toMatch(/主助手|凭据/);
+      if (key !== "package.keywords.coding") expect(value, key).not.toContain("助手");
     }
     expect(chinese["bot.computer.workspace"]).toBe("工作目录");
     expect(chinese["canvas.title"]).toBe("画布");
     expect(chinese["vault.title"]).toBe("凭证库");
-    expect(chinese["bot.primary.label"]).toBe("主 Bot");
+    expect(chinese["settings.channels.target.follow"]).toBe("恢复跟随主 Bot");
+    expect(chinese["settings.channels.target.following"]).toBe("当前对话对象：主 Bot · {name}");
     expect(chinese["chat.subagent.label"]).toBe("子任务");
     expect(chinese["bot.tabs"]).toBe("Bot 详情");
     expect(chinese["workspace.failed.title"]).toBe("没读到 Space 的内容");

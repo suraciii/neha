@@ -2191,8 +2191,8 @@ async fn a_provider_test_checks_saved_provider_permissions() {
         &admin,
         Id::new(),
         "space-update:no-personal-providers".to_owned(),
-        false,
-        false,
+        Some(false),
+        Some(false),
         Some(false),
     )
     .await

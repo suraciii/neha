@@ -1433,6 +1433,10 @@ pub struct InvitationChanged {}
 #[serde(deny_unknown_fields)]
 pub struct SpaceUpdated {
     /// Whether a User who joins receives their first Bot.
+    ///
+    /// Retired: a joining User always receives their Primary Bot. Historical
+    /// records that omitted the field default to on.
+    #[serde(default = "default_true")]
     pub welcome_bot: bool,
     /// Whether all Standing Work is paused by the Space's administrator.
     #[serde(default)]
@@ -1443,6 +1447,11 @@ pub struct SpaceUpdated {
     /// defaults to enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_personal_providers: Option<bool>,
+}
+
+/// The default for a retired flag that always read as on.
+const fn default_true() -> bool {
+    true
 }
 
 /// The data of `neha.space.quotas_updated`.

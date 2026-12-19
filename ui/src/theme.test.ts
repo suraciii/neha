@@ -995,7 +995,6 @@ describe("the theme's palette", () => {
       ".input::placeholder",
       ".composer__input::placeholder",
       ".search-input__field::placeholder",
-      ".setup__composer-input::placeholder",
       ".bot-settings__instructions::placeholder",
     ]) {
       expect(placeholderSelectors.has(field), `${field} asks a token for its colour`).toBe(true);

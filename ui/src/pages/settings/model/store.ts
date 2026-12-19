@@ -58,9 +58,6 @@ export interface SettingsState {
   members: SpaceMember[];
   users: User[];
   invitations: SpaceInvitation[];
-  // Whether a User receives the initial Bot. Every User reads it; only the
-  // Space Owner or an Admin changes it.
-  welcomeBot: boolean;
   // Whether an Admin paused all Standing Work for every User in this Space.
   standingWorkPaused: boolean;
   // Whether the Space allows Members to configure Personal Providers.
@@ -134,7 +131,6 @@ export function emptySettingsState(): SettingsState {
     members: [],
     users: [],
     invitations: [],
-    welcomeBot: true,
     standingWorkPaused: false,
     allowPersonalProviders: true,
     defaultThinking: null,

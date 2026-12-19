@@ -172,8 +172,6 @@ export interface SettingsDialogState {
   knownMemberCount?: number;
   /** From SettingsState.invitations. */
   invitations: SpaceInvitation[];
-  /** From SettingsState.welcomeBot. */
-  welcomeBot: boolean;
   /** From SettingsState.spaceSettingsLoaded. */
   spaceSettingsLoaded: boolean;
   /** From SettingsState.standingWorkPaused. */
@@ -400,8 +398,6 @@ export interface SettingsDialogActions {
   onTransfer: (user: string) => Promise<boolean>;
   /** From createSettings().renameSpace. */
   onRenameSpace?: (name: string) => Promise<boolean>;
-  /** From createSettings().setWelcomeBot. */
-  onWelcomeBot: (value: boolean) => Promise<boolean>;
   /** From createSettings().setStandingWorkPaused. */
   onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
   /** From createSettings().setAllowPersonalProviders. */
@@ -1070,13 +1066,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             />
 
             <GeneralSection
-              state={sections.members}
               shown={shown() === "general"}
               account={props.state.account}
               deployment={props.state.deployment}
               spaceName={props.state.deployment?.space_name ?? null}
               multiMember={multiMember()}
-              welcomeBot={props.state.welcomeBot}
               standingWorkPaused={standingPaused()}
               allowPersonalProviders={allowPersonal()}
               loaded={props.state.spaceSettingsLoaded}
@@ -1085,7 +1079,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               busy={props.state.busy}
               onRefresh={props.actions.onRefreshPolicies}
               onRenameSpace={props.actions.onRenameSpace}
-              onWelcomeBot={props.actions.onWelcomeBot}
               onStandingWorkPaused={chooseStandingWorkPaused}
               onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
               onNote={noteFor("general")}

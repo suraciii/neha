@@ -10,6 +10,7 @@ import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
 import {
   COMPUTER_PANEL_MEDIA,
+  canCreateBotWith,
   type GroupMembersRequest,
   requestGroupView,
   requestPageOpen,
@@ -20,7 +21,16 @@ import {
   normalizeSettingsSection,
   type SettingsSection,
 } from "@/pages/settings";
-import type { BoardView, Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
+import type {
+  BoardView,
+  Bot,
+  Chat,
+  Group,
+  Model,
+  Provider,
+  SearchKind,
+  SearchResult,
+} from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import type { BoardFocus, BoardFocusRequest } from "@/shared/lib/domain";
@@ -127,9 +137,11 @@ export interface RouteDeps {
   hostedSpaceName: () => string | null;
   shell: {
     account: { is_admin: boolean } | null;
-    providers: unknown[];
-    models: { is_default: boolean }[];
+    providers: Provider[];
+    models: Model[];
   };
+  // Whether the Space allows Members to configure Personal Providers.
+  allowPersonalProviders: () => boolean;
   // Whether the Space is a one-person Local Deployment. A personal Local
   // Space folds its Space-level governance sections into Preferences.
   soloLocal: () => boolean;
@@ -140,10 +152,10 @@ type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
 
 export function createRoute(deps: RouteDeps) {
   const { chat, chatState, shell: shellState, soloLocal, ready } = deps;
-  // A Space with no Provider or no default Model creates no Bot, so it offers
-  // no such action.
+  // A Space with no Model a new Bot can run with creates no Bot, so it offers
+  // no such action. The rule matches the roster's New Bot action.
   const canCreateBot = () =>
-    shellState.providers.length > 0 && shellState.models.some((model) => model.is_default);
+    canCreateBotWith(shellState.models, shellState.providers, deps.allowPersonalProviders());
   const openId = () => chatState.activeGroup?.id ?? chatState.activeChat?.id ?? null;
 
   const [isMobile, setIsMobile] = createSignal(false);

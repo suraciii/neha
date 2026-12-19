@@ -402,7 +402,6 @@ export function createSettings(deps: SettingsDeps) {
       if (request !== policiesRequest) return false;
       patch({
         deployment,
-        welcomeBot: space.welcome_bot,
         standingWorkPaused: space.standing_work_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
         spaceSettingsLoaded: true,
@@ -1153,26 +1152,6 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function setWelcomeBot(value: boolean): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      const answer = await commands.command("space_update", {
-        welcome_bot: value,
-        standing_work_paused: state.standingWorkPaused,
-      });
-      patch({
-        welcomeBot: answer.welcome_bot,
-        standingWorkPaused: answer.standing_work_paused,
-        allowPersonalProviders: answer.allow_personal_providers ?? state.allowPersonalProviders,
-        managing: false,
-      });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
-  }
-
   async function refreshQuotaStatus(): Promise<void> {
     try {
       const status = await commands.command("quota_status");
@@ -1794,7 +1773,6 @@ export function createSettings(deps: SettingsDeps) {
     setUserRole,
     transferSpace,
     renameSpace,
-    setWelcomeBot,
     setStandingWorkPaused: preferences.setStandingWorkPaused,
     setAllowPersonalProviders: preferences.setAllowPersonalProviders,
     refreshQuotaStatus,

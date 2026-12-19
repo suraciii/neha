@@ -64,6 +64,24 @@ fn with_loader_step(script: Vec<ScriptedReply>) -> Vec<ScriptedReply> {
     loaded
 }
 
+/// Points a User's Primary slot at `bot` through a historical record event,
+/// as records written before the slot was fixed did.
+async fn set_primary_historically(running: &Running, bot: Id) {
+    let owner = running.test_fields().state.read().unwrap().bots[&bot].owner;
+    running
+        .append_for_test(neha_space::store::AppendRequest::new(
+            Id::new(),
+            format!("legacy-primary:{bot}"),
+            vec![neha::record::EventDraft::new(
+                EventKind::UserPrimaryBotSet,
+                neha::record::Author::User(owner),
+                json!({"user": owner, "bot": bot}),
+            )],
+        ))
+        .await
+        .unwrap();
+}
+
 struct Fixture {
     _directory: tempfile::TempDir,
     running: Running,
@@ -172,7 +190,7 @@ impl Fixture {
 
     /// Points the owner's Primary Bot at `bot`, which carries Space management.
     async fn set_primary(&mut self, bot: Id) {
-        command(&mut self.socket, Id::new(), user_primary_bot_set(bot)).await;
+        set_primary_historically(&self.running, bot).await;
     }
 
     async fn reprovide(&mut self, script: Vec<ScriptedReply>) {
@@ -469,7 +487,7 @@ async fn the_owner_gets_the_management_offer_and_reads_metadata_without_approval
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn switching_the_primary_bot_moves_the_management_offer_and_authority() {
+async fn a_historical_primary_pointer_moves_the_management_offer_and_authority() {
     let mut fixture = Fixture::new(vec![
         tool(SPACE_LIST_BOTS, json!({})),
         text("old read"),
@@ -516,7 +534,8 @@ async fn switching_the_primary_bot_moves_the_management_offer_and_authority() {
             .contains("Space management:")
     );
 
-    // Switching the Primary slot moves the offer and the authority at once.
+    // A historical record that pointed the Primary slot at another Bot
+    // replays with the offer and authority moved at once.
     fixture.set_primary(next).await;
     let start = fixture.recorded.lock().unwrap().len();
     let run = run_of(&submit(&mut fixture.socket, next_chat, "list", None).await);
@@ -653,7 +672,7 @@ async fn switching_the_primary_bot_moves_the_management_offer_and_authority() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn switching_the_primary_bot_waits_for_an_in_flight_management_write() {
+async fn a_refused_primary_switch_waits_for_an_in_flight_management_write() {
     let mut fixture = Fixture::new(vec![
         tool(SPACE_CREATE_BOARD, json!({"name": "Launch"})),
         text("done"),
@@ -665,9 +684,9 @@ async fn switching_the_primary_bot_waits_for_an_in_flight_management_write() {
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
     reached.notified().await;
 
-    // The write is in flight with the management lock held. A switch queued
-    // now must wait for it instead of changing the authority under it.
-    let mut switching = Box::pin(command(
+    // The write is in flight with the management lock held. A switch request
+    // queued now must wait for it and then be refused without moving the slot.
+    let mut switching = Box::pin(try_command(
         &mut fixture.socket,
         Id::new(),
         user_primary_bot_set(next),
@@ -693,25 +712,27 @@ async fn switching_the_primary_bot_waits_for_an_in_flight_management_write() {
     );
 
     release.notify_one();
-    switching.await;
+    let refused = switching.await.unwrap_err();
+    assert_eq!(refused.0, neha::error::ErrorCode::InvalidArgument);
+    assert_eq!(refused.1, "Primary Bot cannot be changed");
     assert_eq!(
         wait_run(&mut fixture.socket, run).await["status"],
         "succeeded"
     );
     let events = fixture.events().await;
-    let created = events
-        .iter()
-        .position(|event| event.kind == EventKind::BoardCreated)
-        .expect("the write created its Board");
-    let switched = events
-        .iter()
-        .position(|event| {
-            event.kind == EventKind::UserPrimaryBotSet && event.data["bot"] == json!(next)
-        })
-        .expect("the switch recorded");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::BoardCreated)
+            .count(),
+        1,
+        "the management write created its Board"
+    );
     assert!(
-        created < switched,
-        "the management write lands before the switch that waited for it"
+        events.iter().all(|event| {
+            event.kind != EventKind::UserPrimaryBotSet || event.data["bot"] != json!(next)
+        }),
+        "the refused switch records no pointer event"
     );
     let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
     let row = bots
@@ -720,7 +741,14 @@ async fn switching_the_primary_bot_waits_for_an_in_flight_management_write() {
         .iter()
         .find(|bot| bot["id"] == json!(next))
         .unwrap();
-    assert_eq!(row["primary"], json!(true));
+    assert_eq!(row["primary"], json!(false));
+    let old = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == json!(fixture.bot))
+        .unwrap();
+    assert_eq!(old["primary"], json!(true));
     fixture.shutdown().await;
 }
 
@@ -898,7 +926,8 @@ async fn revoking_management_refuses_a_waiting_write() {
     .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make one", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
-    // The owner moves the Primary slot to another Bot while the card waits.
+    // A historical record moves the Primary slot to another Bot while the
+    // card waits.
     let other = fixture.add_owned_bot().await;
     let bots = fixture.bot_count().await;
     fixture.set_primary(other).await;
@@ -2115,12 +2144,7 @@ async fn a_primary_bot_claims_and_moves_itself_off_its_home() {
         ]),
     )
     .await;
-    command(
-        &mut local.socket,
-        Id::new(),
-        user_primary_bot_set(local.bot),
-    )
-    .await;
+    set_primary_historically(&running, local.bot).await;
 
     let (_device, code) = pair_machine(&running).await;
     let computers = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;

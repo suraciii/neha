@@ -10,7 +10,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 
 - **Bot-scoped Memory**: Memory belongs to the Bot rather than a single Chat so preferences and context carry across conversations. Behavior evolves through conversation rather than heavy configuration forms.
 - **Fixed Kernel, extensible Skills**: Neha's built-in tool Kernel stays small and intentional (Run state, Computer primitives, Record operations). Flexible workflows and specialist tools live in Skills and MCP Plugins, and a coding agent is ordinary Computer software driven through the process tools.
-- **Primary Bot owns Space management**: Every User has one Primary Bot, and Space management belongs to that slot rather than a Bot. It spans the owner's Bots, Computers, Groups, and Boards, routes stray ideas to the right Board, and coordinates work while specialist tools run.
+- **Primary Bot owns Space management**: Every User has one built-in Primary Bot that cannot be deleted, switched, or shared directly; it MAY still join Groups and Boards. Space management belongs to that Bot alone: it spans the owner's Bots, Computers, Groups, and Boards, routes stray ideas to the right Board, and coordinates work while specialist tools run.
 - **Shared authority for Subagents and Automations**: Subagents handle parallel delegation inside a Run, while Schedules and Watchers run on their own cadence. Both stay strictly bounded by their Acting User's authority and [Approvals](approvals.md).
 
 ## Principles

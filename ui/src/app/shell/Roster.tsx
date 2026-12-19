@@ -135,8 +135,8 @@ interface RosterProps {
   // normal preview. Omitted while the workspace is still opening.
   models?: Model[];
   providers?: Provider[];
-  // Whether the Space has a Provider to work with: the client creates no Bot
-  // before one exists.
+  // Whether the Space has a Model a new Bot can run with: the client creates
+  // no Bot before one exists.
   canCreateBot: boolean;
   // Whether the viewport shows one surface at a time, so the New Bot form
   // rises from the bottom as a sheet.
@@ -144,8 +144,6 @@ interface RosterProps {
   // The reader folded the desktop roster to its 88px avatar rail.
   collapsed?: boolean;
   onExpand?: () => void;
-  // Makes a Bot the caller's Primary Bot.
-  onPrimaryBot?: (bot: string) => Promise<boolean>;
   // Opens the Bot's Chat and then its details panel.
   onDetails: (bot: Bot) => void;
   // Asks the App to confirm deletion of this Bot.
@@ -190,6 +188,9 @@ interface RosterProps {
   onAllTasks?: () => void;
   onAutomations?: () => void;
   onSettings: () => void;
+  // Opens Settings → Computers in its pairing-add flow. The empty 0-Bot state
+  // offers it on every viewport, including the phone's Roster home.
+  onOpenComputers?: () => void;
   // The Hosted Space this browser serves, when its deployment gave the client
   // a Your Spaces page. Absent in the desktop shell, which reads its own list,
   // and in a Local Space, which has no deployment.
@@ -231,7 +232,6 @@ export default function Roster(props: RosterProps) {
   const [groupMenu, setGroupMenu] = createSignal<string | null>(null);
   const [groupMenuAnchor, setGroupMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
   const [botMuteError, setBotMuteError] = createSignal(false);
-  const [botPrimaryError, setBotPrimaryError] = createSignal(false);
 
   function noteResidentMenu(open: boolean) {
     setResidentMenuCount((count) => Math.max(0, count + (open ? 1 : -1)));
@@ -553,7 +553,6 @@ export default function Roster(props: RosterProps) {
     botMenuTrigger = row;
     setBotMenuAnchor(row);
     setBotMuteError(false);
-    setBotPrimaryError(false);
     setBotMenu(bot.id);
   }
 
@@ -572,7 +571,7 @@ export default function Roster(props: RosterProps) {
 
   // The menu panel closes itself on Escape, an outside press, or Tab; a
   // chosen item waits for its own action to close the menu, so a refused
-  // Mute or Primary Bot change keeps its explanation on screen.
+  // Mute keeps its explanation on screen.
   function onBotMenuClose(reason: MenuCloseReason) {
     if (reason === "select") return;
     closeBotMenu(reason === "escape");
@@ -587,20 +586,6 @@ export default function Roster(props: RosterProps) {
   function closeGroupMenu() {
     setGroupMenu(null);
     setGroupMenuAnchor(undefined);
-  }
-
-  async function setPrimary(bot: Bot) {
-    setBotPrimaryError(false);
-    const openedFor = botMenu();
-    const saved = await props.onPrimaryBot?.(bot.id);
-    // The menu may have moved to another Bot while the write was in flight:
-    // only the menu that sent this request may show its refusal or close.
-    if (openedFor === null || botMenu() !== openedFor) return;
-    if (saved === false) {
-      setBotPrimaryError(true);
-      return;
-    }
-    closeBotMenu();
   }
 
   async function toggleBotMute(bot: Bot) {
@@ -656,7 +641,6 @@ export default function Roster(props: RosterProps) {
     () => props.activeChat?.id ?? props.activeGroup?.id ?? null,
     () => {
       setBotMuteError(false);
-      setBotPrimaryError(false);
     },
   );
 
@@ -845,6 +829,19 @@ export default function Roster(props: RosterProps) {
                     <Show when={props.workspaceFailed || props.readFailed}>
                       <Button size="sm" class="side-empty__retry" onClick={props.onRetryWorkspace}>
                         {t("boot.retry")}
+                      </Button>
+                    </Show>
+                    <Show
+                      when={!props.workspaceFailed && !props.readFailed && props.onOpenComputers}
+                    >
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        class="side-empty__action"
+                        data-open-computers
+                        onClick={() => props.onOpenComputers?.()}
+                      >
+                        {t("chat.pairing.action")}
                       </Button>
                     </Show>
                   </div>
@@ -1249,27 +1246,7 @@ export default function Roster(props: RosterProps) {
                             {t("notify.error")}
                           </p>
                         </Show>
-                        <Show
-                          when={
-                            bot.owner === props.account.id &&
-                            bot.primary !== true &&
-                            props.onPrimaryBot
-                          }
-                        >
-                          <MenuItem
-                            icon="arrow-up"
-                            label={t("roster.primary.set", { name: bot.name })}
-                            ariaLabel={t("roster.primary.setFor", { name: bot.name })}
-                            data-primary-action={bot.id}
-                            onSelect={() => void setPrimary(bot)}
-                          />
-                          <Show when={botPrimaryError()}>
-                            <p class="field__error" role="alert">
-                              {t("roster.primary.error")}
-                            </p>
-                          </Show>
-                        </Show>
-                        <Show when={bot.owner === props.account.id}>
+                        <Show when={bot.owner === props.account.id && bot.primary !== true}>
                           <MenuSeparator />
                           <MenuItem
                             icon="trash"

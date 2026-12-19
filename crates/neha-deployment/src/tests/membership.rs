@@ -189,8 +189,8 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
         server,
         &owner_local,
         CommandCall::SpaceUpdate {
-            welcome_bot: false,
-            standing_work_paused: true,
+            welcome_bot: Some(false),
+            standing_work_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -202,8 +202,10 @@ async fn delegated_space_settings_include_hosting_and_keep_general_updates() {
     let member_after = execute_test_command(server, &member_local, CommandCall::SpaceSettings)
         .await
         .expect("the Member settings after the update");
-    assert_settings(&owner_after, false, true);
-    assert_settings(&member_after, false, true);
+    // The retired First Bot switch is ignored; joining always receives a
+    // Primary Bot.
+    assert_settings(&owner_after, true, true);
+    assert_settings(&member_after, true, true);
 
     // The page reads the directory's current name, so a rename shows up
     // without reopening the Space.
@@ -1939,13 +1941,20 @@ async fn departure_previews_count_the_members_resources_without_names() {
     .expect("the Bot");
     let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
     let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
-    execute_test_command(
-        &server,
-        &member_local,
-        CommandCall::BotSharing(neha::surface::BotSharing {
-            bot,
-            access: neha::record::BotAccess::Everyone,
-        }),
+    // The member owns only this Bot, so it is their built-in Primary Bot and
+    // the share command refuses a one-to-one share; seed the historical
+    // shared access an earlier release recorded instead.
+    neha_space::commands::test_support::commit_append_for_test(
+        &server.store,
+        Id::new(),
+        "share-secret-bot".to_owned(),
+        vec![neha::record::EventDraft::new(
+            EventKind::BotAccessChanged,
+            Author::User(member_local.id),
+            json!({"bot": bot, "access": {"kind": "everyone"}}),
+        )],
+        None,
+        None,
     )
     .await
     .expect("the shared Bot");
@@ -2660,15 +2669,22 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         .await
         .expect("the shared Bot");
         let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
-        execute_test_command(
-            server,
-            &owner_local,
-            CommandCall::BotSharing(neha::surface::BotSharing {
-                bot,
-                access: neha::record::BotAccess::Named {
-                    users: vec![other_local.id],
-                },
-            }),
+        // The owner owns only this Bot, so it is their built-in Primary Bot;
+        // seed the historical shared access an earlier release recorded.
+        neha_space::commands::test_support::commit_append_for_test(
+            &server.store,
+            Id::new(),
+            "run-leave-share".to_owned(),
+            vec![neha::record::EventDraft::new(
+                EventKind::BotAccessChanged,
+                Author::User(owner_local.id),
+                json!({
+                    "bot": bot,
+                    "access": {"kind": "named", "users": [other_local.id]},
+                }),
+            )],
+            None,
+            None,
         )
         .await
         .expect("the Bot sharing");

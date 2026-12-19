@@ -78,6 +78,13 @@ function advanced(view: View) {
   if (trigger.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(trigger));
 }
 
+// Scout stays an ordinary Bot whose access and tabs its owner edits; Quill
+// holds the built-in Primary Bot seat.
+function ordinaryBot(): void {
+  space.extraBots = [space.otherBot];
+  space.primaryBot = space.otherBot.id;
+}
+
 function usageGroups(view: View) {
   return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".bot-usage__group")).map(
     (group) => ({
@@ -156,6 +163,7 @@ describe("the Bot details panel", () => {
   });
 
   it("keeps low-frequency tools folded while automations and usage stay visible", async () => {
+    ordinaryBot();
     const view = await openChat();
     await openBotPanel(view);
     expect(element(view, "[data-bot-advanced]").getAttribute("aria-expanded")).toBe("false");
@@ -443,61 +451,6 @@ describe("the Bot details panel", () => {
     );
   });
 
-  it("sets the Primary Bot from its menu and then offers no clear control", async () => {
-    space.chats = [space.chat, space.otherChat];
-    const view = await openChat();
-    space.primaryBot = space.otherBot.id;
-    record("neha.user.primary_bot_set", { user: "u1", bot: space.otherBot.id });
-    await waitFor(() =>
-      expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
-    );
-    await openBotPanel(view);
-    more(view);
-    expect(view.baseElement.querySelector('input[name="bot_primary"]')).toBeNull();
-    const set = button(view, "Set as Primary Bot");
-
-    flush(() => fireEvent.click(set));
-    await waitFor(() =>
-      expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set")).toEqual([
-        { name: "user_primary_bot_set", args: { bot: "b1" } },
-      ]),
-    );
-    await waitFor(() =>
-      expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")?.textContent).toBe(
-        "Primary",
-      ),
-    );
-    await waitFor(() => expect(() => button(view, "Set as Primary Bot")).toThrow());
-    more(view);
-    expect(view.queryByRole("menuitem", { name: "Set as Primary Bot" })).toBeNull();
-    expect(view.queryByRole("menuitem", { name: /Clear/ })).toBeNull();
-    expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set")).toHaveLength(1);
-    await drain();
-  });
-
-  it("refreshes an open Bot page when another client deletes the Primary Bot", async () => {
-    space.chats = [space.chat, space.otherChat];
-    space.primaryBot = space.bot.id;
-    const view = await openChat();
-    flush(() => fireEvent.click(rosterRow(view, "Quill")));
-    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
-    await openBotPanel(view);
-    const name = element<HTMLInputElement>(view, 'input[name="bot_name"]');
-    flush(() => fireEvent.input(name, { target: { value: "Quill draft" } }));
-    more(view);
-    expect(button(view, "Set as Primary Bot")).toBeTruthy();
-
-    // Another client deletes Scout. Quill stays open, becomes Primary, and
-    // keeps the name its owner has not saved yet.
-    space.chats = space.chats.filter((chat) => chat.bot !== space.bot.id);
-    space.primaryBot = null;
-    record("neha.bot.deleted", { bot: space.bot.id, deleted_by: "u2" });
-    await waitFor(() => expect(() => button(view, "Set as Primary Bot")).toThrow());
-    expect(view.baseElement.textContent).toContain("Primary Bot");
-    expect(name.value).toBe("Quill draft");
-    await drain();
-  });
-
   it("drops a delayed page read that predates a Primary Bot deletion", async () => {
     space.chats = [space.chat, space.otherChat];
     space.primaryBot = space.bot.id;
@@ -530,13 +483,13 @@ describe("the Bot details panel", () => {
     await waitFor(() =>
       expect(element<HTMLInputElement>(view, '[name="bot_name"]').value).toBe("Quill"),
     );
-    more(view);
-    await waitFor(() => expect(() => button(view, "Set as Primary Bot")).toThrow());
-    expect(view.baseElement.textContent).toContain("Primary Bot");
+    // The newer read named Quill the Primary Bot; the held older answer did
+    // not, so its safe replacement must not erase the Primary note.
+    expect(view.container.querySelector("[data-bot-primary-note]")).toBeTruthy();
     await drain();
   });
 
-  it("offers no management switch and marks the Primary Bot in its menu", async () => {
+  it("offers no management switch and no Primary change or Delete for the Primary Bot", async () => {
     space.primaryBot = space.bot.id;
     const view = await openChat();
     await openBotPanel(view);
@@ -544,32 +497,17 @@ describe("the Bot details panel", () => {
     expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
     expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeTruthy();
     more(view);
-    expect(button(view, "Primary Bot").disabled).toBe(true);
-    expect(() => button(view, "Set as Primary Bot")).toThrow();
-  });
-
-  it("keeps a refused Primary action available", async () => {
-    space.chats = [space.chat, space.otherChat];
-    const view = await openChat();
-    space.primaryBot = space.otherBot.id;
-    record("neha.user.primary_bot_set", { user: "u1", bot: space.otherBot.id });
     await waitFor(() =>
-      expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
+      expect(view.baseElement.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0),
     );
-    await openBotPanel(view);
-    more(view);
-    const primary = button(view, "Set as Primary Bot");
-
-    space.refuse.user_primary_bot_set = new Error("the Space said no");
-    flush(() => fireEvent.click(primary));
-    await waitFor(() =>
-      expect(element(view, ".bot-panel").textContent).toContain(
-        "The Primary Bot could not be changed.",
-      ),
+    const labels = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
+      item.textContent?.trim(),
     );
-    more(view);
-    expect(button(view, "Set as Primary Bot").disabled).toBe(false);
-    await drain();
+    expect(labels).toContain("Manage plugins");
+    expect(labels).not.toContain("Primary Bot");
+    expect(labels).not.toContain("Set as Primary Bot");
+    expect(labels).not.toContain("Delete Bot");
+    expect(space.frames.some((frame) => frame.name === "user_primary_bot_set")).toBe(false);
   });
 
   it("keeps approval rules separate from the Bot's memory", async () => {

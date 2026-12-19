@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "@/shared/i18n";
 import GeneralSection from "./GeneralSection";
-import { createMembersSectionState } from "./sectionState";
 
 function renderSection(
   options: {
@@ -20,10 +19,8 @@ function renderSection(
   const onAllowPersonalProviders = vi.fn(async () => true);
   const view = render(() => (
     <GeneralSection
-      state={createMembersSectionState()}
       shown
       multiMember
-      welcomeBot
       standingWorkPaused={options.standingWorkPaused ?? false}
       allowPersonalProviders
       loaded={options.loaded ?? true}
@@ -31,7 +28,6 @@ function renderSection(
       canManage={options.canManage ?? true}
       busy={false}
       onRefresh={options.onRefresh ?? (async () => {})}
-      onWelcomeBot={async () => true}
       onAllowPersonalProviders={onAllowPersonalProviders}
       onStandingWorkPaused={onStandingWorkPaused}
     />
@@ -48,6 +44,18 @@ afterEach(() => {
 });
 
 describe("GeneralSection", () => {
+  it("never offers to turn off a new Member's Primary Bot", () => {
+    // Every Member keeps a built-in Primary Bot: the Space has no switch for
+    // it, so the pane lists only the Automations pause and the personal
+    // Provider policy.
+    const view = renderSection();
+    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.getAllByRole("switch").map((control) => control.getAttribute("name"))).toEqual([
+      "automations_running",
+      "allow_personal_providers",
+    ]);
+  });
+
   it("asks before pausing every Member's Automations and cancels cleanly", async () => {
     const view = renderSection();
     const automation = view.getByRole("switch", { name: "Automations" }) as HTMLInputElement;

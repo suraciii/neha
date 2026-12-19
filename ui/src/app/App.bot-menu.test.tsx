@@ -93,12 +93,10 @@ describe("the Bot row menu", () => {
     expect(owned.map((item) => item.textContent?.trim())).toEqual([
       "Bot settings",
       "Mute notifications",
-      "Set as Primary Bot",
       "Delete Quill",
     ]);
     expect(owned.at(-1)?.dataset.deleteAction).toBe("b2");
     expect(owned.at(-1)?.previousElementSibling?.tagName).toBe("HR");
-    expect(owned[2]?.getAttribute("aria-label")).toBe("Set Quill as Primary Bot");
 
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
@@ -128,7 +126,10 @@ describe("the Bot row menu", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
     );
-    expect(menuItems(view).map((item) => item.textContent?.trim())).toContain("Set as Primary Bot");
+    expect(menuItems(view).map((item) => item.textContent?.trim())).toContain("Delete Quill");
+    expect(menuItems(view).map((item) => item.textContent?.trim())).not.toContain(
+      "Set as Primary Bot",
+    );
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
   });
@@ -202,19 +203,19 @@ describe("the Bot row menu", () => {
       if (!details) throw new Error("no Bot settings item");
       details.focus();
       flush(() => fireEvent.keyDown(details, { key: "ArrowDown" }));
-      expect(document.activeElement?.textContent).toContain("Set as Primary Bot");
+      expect(document.activeElement?.textContent).toContain("Delete Quill");
     } finally {
       release();
       await drain();
     }
   });
 
-  it("confirms a shared, working Primary Bot and opens the next Primary Chat", async () => {
-    space.chats = [space.chat, space.otherChat];
-    space.primaryBot = space.bot.id;
+  it("confirms a shared, working Bot and opens the Primary Bot's Chat", async () => {
+    space.chats = [space.chat];
+    space.extraBots = [space.otherBot, space.sharedBot];
+    space.primaryBot = space.otherBot.id;
     space.bot.access = { kind: "named", users: ["u2", "u3"] };
     space.statuses[space.chat.id] = "working";
-    space.extraBots = [space.sharedBot];
     const view = await openChat();
     flush(() => fireEvent.click(rosterRow(view, "Aria")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Aria"));
@@ -235,7 +236,6 @@ describe("the Bot row menu", () => {
       "2 other Users use this Bot; they lose it and their Chats",
       "Its requests stop.",
       "Files it left on Workstation stay there.",
-      "Quill becomes your Primary Bot.",
     ]);
     const cancel = dialog.querySelector<HTMLButtonElement>(".btn--quiet");
     if (!cancel) throw new Error("no Cancel control");
@@ -258,6 +258,7 @@ describe("the Bot row menu", () => {
 
   it("lands once when the confirm and broadcast both see the open Bot deleted", async () => {
     space.extraBots = [space.otherBot];
+    space.primaryBot = space.otherBot.id;
     const view = await openChat();
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
     flush(() => fireEvent.click(element(view, "[data-delete-action='b1']")));
@@ -279,6 +280,7 @@ describe("the Bot row menu", () => {
     window.addEventListener("error", onError);
     try {
       space.extraBots = [space.otherBot];
+      space.primaryBot = space.otherBot.id;
       mobile();
       const view = renderApp();
       await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
@@ -482,7 +484,7 @@ describe("the Bot row menu", () => {
     flush(() => fireEvent.keyDown(active(), { key: "ArrowDown" }));
     expect(document.activeElement?.textContent).toContain("Mute notifications");
     flush(() => fireEvent.keyDown(active(), { key: "End" }));
-    expect(document.activeElement?.textContent).toContain("Delete Scout");
+    expect(document.activeElement?.textContent).toContain("Mute notifications");
     flush(() => fireEvent.keyDown(active(), { key: "Home" }));
     expect(document.activeElement?.textContent).toContain("Bot settings");
     flush(() => fireEvent.keyDown(active(), { key: "Escape" }));
@@ -493,6 +495,8 @@ describe("the Bot row menu", () => {
 
   it("deletes from Info on a phone and returns to the list", async () => {
     mobile();
+    space.extraBots = [space.otherBot];
+    space.primaryBot = space.otherBot.id;
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));

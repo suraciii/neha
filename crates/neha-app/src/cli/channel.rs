@@ -270,10 +270,10 @@ async fn target(
             .as_deref()
             .map(escape_text)
             .unwrap_or_else(|| "当前无可用 Bot".to_owned());
-        println!("目标 Bot 已恢复跟随主助手（{shown}）。");
+        println!("目标 Bot 已恢复跟随主 Bot（{shown}）。");
     } else {
         let bot = bot
-            .ok_or_else(|| anyhow!("请传入目标 Bot 的名称或 ID，或用 --follow 恢复跟随主助手。"))?;
+            .ok_or_else(|| anyhow!("请传入目标 Bot 的名称或 ID，或用 --follow 恢复跟随主 Bot。"))?;
         let bot = resolve_bot(credential, bot).await?;
         let summary = client::channel_patch(credential, Some(bot), None, None).await?;
         let shown = summary
@@ -428,8 +428,8 @@ pub(super) fn target_label(summary: &ChannelSummary) -> String {
     let name = summary.target_bot_name.as_deref().map(escape_text);
     if summary.target_follows_primary {
         match name {
-            Some(name) => format!("主助手（{name}）"),
-            None => "主助手（当前无可用 Bot）".to_owned(),
+            Some(name) => format!("主 Bot（{name}）"),
+            None => "主 Bot（当前无可用 Bot）".to_owned(),
         }
     } else {
         name.unwrap_or_else(|| "—".to_owned())

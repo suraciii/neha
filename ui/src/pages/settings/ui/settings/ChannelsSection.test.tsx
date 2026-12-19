@@ -371,7 +371,7 @@ describe("the WeChat channel section", () => {
     expect(follow.disabled).toBe(false);
   });
 
-  it("says no Bot exists yet while the connection follows the Primary Bot", async () => {
+  it("falls back to the built-in Primary Bot while a legacy Space has none yet", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({
       enabled: true,
       channels: [
@@ -380,10 +380,15 @@ describe("the WeChat channel section", () => {
     });
     const view = renderSection();
 
-    await waitFor(() => expect(view.container.textContent).toContain("Talking to: no Bot yet"));
-    expect(view.container.textContent).toContain(
-      "Once you create a Bot, WeChat follows your Primary Bot automatically.",
+    // Every Member keeps a Primary Bot, so this is never a step the User
+    // takes: the row names the Primary Bot and asks for nothing.
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Talking to: your Primary Bot"),
     );
+    expect(view.container.textContent).toContain(
+      "WeChat follows your built-in Primary Bot as soon as it is ready.",
+    );
+    expect(view.container.textContent).not.toContain("create a Bot");
     expect(view.queryByRole("button", { name: "Follow the Primary Bot again" })).toBeNull();
     expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
   });
@@ -400,9 +405,11 @@ describe("the WeChat channel section", () => {
       .mockImplementation(async (_kind, values) => connected(values));
     const view = renderSection();
 
-    await waitFor(() => expect(view.container.textContent).toContain("Talking to: no Bot yet"));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Talking to: a Bot that is gone"),
+    );
     expect(view.container.textContent).toContain(
-      "Once you create a Bot, WeChat follows your Primary Bot automatically.",
+      "Follow the Primary Bot again so WeChat has a Bot to answer.",
     );
     expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
     const follow = view.getByRole<HTMLButtonElement>("button", {
@@ -470,14 +477,14 @@ describe("the WeChat channel section", () => {
       });
     const following = renderSection();
     await waitFor(() =>
-      expect(following.container.textContent).toContain("当前对话对象：主助手 · Scout"),
+      expect(following.container.textContent).toContain("当前对话对象：主 Bot · Scout"),
     );
-    expect(following.queryByRole("button", { name: "恢复跟随主助手" })).toBeNull();
+    expect(following.queryByRole("button", { name: "恢复跟随主 Bot" })).toBeNull();
     cleanup();
 
     const explicit = renderSection();
     await waitFor(() => expect(explicit.container.textContent).toContain("当前对话对象：Quill"));
-    expect(explicit.getByRole("button", { name: "恢复跟随主助手" })).toBeTruthy();
+    expect(explicit.getByRole("button", { name: "恢复跟随主 Bot" })).toBeTruthy();
   });
 
   it("keeps a healthy connection green and leads the first step in WeChat", async () => {

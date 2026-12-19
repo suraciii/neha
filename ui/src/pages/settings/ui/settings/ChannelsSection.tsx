@@ -84,9 +84,12 @@ function windowNoticeOf(connection: ChannelSummary): "first" | "asleep" | null {
   return connection.proactive_window_active ? null : "asleep";
 }
 
-// The connection follows the User's Primary Bot unless another target was
-// chosen outside this page. The section reports which Bot is talking and lets
-// the User return to the Primary Bot, but it never offers a target chooser.
+// The connection follows the User's built-in Primary Bot unless another
+// target was chosen outside this page. Every Member keeps a Primary Bot, so
+// a following connection without one is only a legacy 0-Bot Space waiting for
+// its restore: the row still names the Primary Bot. The section reports which
+// Bot is talking and lets the User return to the Primary Bot, but it never
+// offers a target chooser.
 function targetOf(connection: ChannelSummary): {
   kind: "following" | "missing" | "chosen" | "legacy";
   text: string;
@@ -95,6 +98,8 @@ function targetOf(connection: ChannelSummary): {
   const name = connection.target_bot_name ?? t("settings.channels.target.none");
   if (connection.target_follows_primary === true) {
     if (connection.target_bot_id === null) {
+      // The extreme fallback for a legacy 0-Bot Space, not a step the User
+      // takes: the Primary Bot is built in and WeChat follows it.
       return {
         kind: "missing",
         text: t("settings.channels.target.missing"),
@@ -109,12 +114,13 @@ function targetOf(connection: ChannelSummary): {
   }
   if (connection.target_follows_primary === false) {
     if (connection.target_bot_id === null) {
-      // A named override whose Bot is gone must still offer the way back to
-      // following the Primary Bot instead of trapping the stale choice.
+      // A target chosen outside this page whose Bot is gone must still offer
+      // the way back to following the Primary Bot instead of trapping the
+      // stale choice.
       return {
         kind: "chosen",
-        text: t("settings.channels.target.missing"),
-        hint: t("settings.channels.target.missing.note"),
+        text: t("settings.channels.target.gone"),
+        hint: t("settings.channels.target.gone.note"),
       };
     }
     return {

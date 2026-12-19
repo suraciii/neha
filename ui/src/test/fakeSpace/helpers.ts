@@ -364,7 +364,6 @@ export function viewerBot(space: FakeSpace, known: Bot): BotListEntry {
 // the Space creates. The events let the browser exercise its first-open path.
 export function ensureInitialBot(space: FakeSpace, emit: Emit) {
   if (
-    !space.welcomeBot ||
     space.primaryBotInitialized ||
     primaryBotId(space) !== null ||
     !space.models.some((model) => model.is_default)

@@ -211,6 +211,7 @@ export default function App() {
     chatState,
     boards: () => allBoards(),
     shell: shellState,
+    allowPersonalProviders: () => settingsState.allowPersonalProviders,
     hostedSpaceName: () =>
       hostedSpace()?.name ??
       (!isLocalDeployment(deployment()) ? (deployment()?.space_name ?? null) : null),
@@ -359,7 +360,7 @@ export default function App() {
   );
 
   // The route owns the shell view; the Chat shell derives what that view means
-  // for setup, the conversation, the Bot panel and the frame classes.
+  // for the conversation, the Bot panel and the frame classes.
   const libraryView = () => view() === "plugins";
   const boardSection = (): BoardSection | null =>
     view() === "boards"
@@ -383,10 +384,9 @@ export default function App() {
   // The Vault section names the page it opens in a phone's Settings head; the
   // dialog reads this while the section owns the pane.
   const [vaultHead, setVaultHead] = createSignal<VaultHead | null>(null);
-  const { needsSetup, showChat, showManage, chatView, chatSurface, shellClass } = createChatShell({
+  const { showChat, showManage, chatView, chatSurface, shellClass } = createChatShell({
     chat: chatState,
     workspace: () => shellState.workspace,
-    hasDefaultModel: () => shellState.models.some((model) => model.is_default),
     view,
     strayPage,
   });
@@ -508,7 +508,6 @@ export default function App() {
     updateBotAccess,
     resetWorkspace,
     saveBotModel,
-    setPrimaryBot,
     selectChat,
     setFullAccess,
     setResponseMode,
@@ -681,9 +680,9 @@ export default function App() {
     requestDelete,
     closeMainSurface,
     deleteComputerName,
-    nextPrimaryAfter,
     manageErrorText,
     canCreateBot,
+    newBotModel,
     openTaskTarget,
     openTask,
     openActionTarget,
@@ -724,6 +723,7 @@ export default function App() {
     testProviderDraft,
     openModelsSettings,
     openApprovalsSettings,
+    openComputerPairing,
     openDeviceSessions,
     openDeviceEntry,
     signOutEverywhere,
@@ -1075,18 +1075,8 @@ export default function App() {
 
   const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
     const surfaces = createChatSurfaces({
-      account,
-      vendors,
-      providerBusy,
-      error: errorText,
-      readFailed: () => shellState.readFailed,
       shellBusy: () => shellState.busy,
       retryWorkspace: () => void retryWorkspace(),
-      connectVendor,
-      connectProvider,
-      previewCatalog,
-      previewProvider,
-      testProvider: testProviderDraft,
       paneWidths,
     });
     return {
@@ -1101,7 +1091,7 @@ export default function App() {
         models: () => shellState.models,
         providers: () => shellState.providers,
       },
-      frame: { chatView, showChat, chatSurface, needsSetup },
+      frame: { chatView, showChat, chatSurface },
       viewport: { isMobile: route.isMobile, isWide: route.isWide },
       pane: {
         layout: paneWidths.layout,
@@ -1123,6 +1113,7 @@ export default function App() {
         onOpenPlugins: () => openPluginsTab("added"),
         onOpenModelsSettings: openModelsSettings,
         onOpenApprovalsSettings: openApprovalsSettings,
+        onOpenComputers: openComputerPairing,
         onOpenAttentionSheet: () => boardInbox.show(),
         peopleEvents,
         onOpenAction: openActionTarget,
@@ -1133,7 +1124,7 @@ export default function App() {
   };
 
   // The signed-in Chat surface: the shell object is built once per account, so
-  // the composed surfaces (Setup, the workspace failure) mount once.
+  // the composed surfaces (the workspace failure and its resizer) mount once.
   function ChatSurface(props: {
     deps: ChatPageDeps;
     account: ChatShellPorts["session"]["account"];
@@ -1259,9 +1250,15 @@ export default function App() {
                           collapsed={paneWidths.layout().rosterCollapsed}
                           onExpand={() => paneWidths.setRosterCollapsed(false)}
                           onCreateBot={(name, computer, picture, instructions, description) =>
-                            createBot(name, computer, picture, instructions, description)
+                            createBot(
+                              name,
+                              computer,
+                              picture,
+                              instructions,
+                              description,
+                              newBotModel(),
+                            )
                           }
-                          onPrimaryBot={(bot) => setPrimaryBot(bot)}
                           onDetails={(bot) => void openBotDetails(bot)}
                           onDelete={requestDelete}
                           onChat={(chat, waiting) => {
@@ -1317,6 +1314,7 @@ export default function App() {
                           onAllTasks={() => selectView("all-tasks")}
                           onAutomations={() => selectView("automations")}
                           onSettings={() => openSettings()}
+                          onOpenComputers={openComputerPairing}
                           onSpaceSettings={() => {
                             openSettings();
                             chooseSettingsSection("general");
@@ -1500,7 +1498,6 @@ export default function App() {
                                 onInstructions={saveBotInstructions}
                                 onPicture={saveBotPicture}
                                 onAccess={(access) => updateBotAccess(access)}
-                                onPrimaryBot={(bot) => setPrimaryBot(bot)}
                                 onResponseMode={(mode) => setResponseMode(mode)}
                                 onManagePlugins={() => openPluginsTab("added")}
                                 onOpenChannels={() => {
@@ -1733,7 +1730,6 @@ export default function App() {
                             bot={bot}
                             status={chatStates()[bot.chat] ?? "idle"}
                             computerName={deleteComputerName(bot)}
-                            nextPrimary={nextPrimaryAfter(bot)}
                             onConfirm={() => deleteBot(bot.id)}
                             onClose={() => setPendingDeleteBot(null)}
                           />

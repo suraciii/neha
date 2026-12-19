@@ -1,4 +1,4 @@
-// End-to-end tests for pre-setup Primary Bot (Neha) and in-chat model
+// End-to-end tests for a model-less Primary Bot (Neha) and in-chat model
 // onboarding: Roster readiness state, inline Provider connect for Admins and
 // Members (Personal Provider auto-binding), unavailable-model recovery with
 // history preserved, and mobile first-run entry into Neha's Chat.
@@ -68,14 +68,12 @@ describe("In-chat Primary Bot onboarding", () => {
     seedPreSetupNeha();
     const view = renderApp();
 
-    // Lands directly in Neha's real Chat rather than the standalone SetupPage.
+    // Lands directly in Neha's real Chat.
     await waitFor(() =>
       expect(element(view, '[data-chat-onboarding="needs_setup"]').textContent).toContain(
         "Hi, I'm Neha. I don't have a model yet.",
       ),
     );
-    expect(view.container.querySelector(".setup")).toBeNull();
-
     // Roster marks Neha with Needs a model while keeping the Primary badge.
     const nehaRow = element(view, `[data-bot-row="${space.bot.id}"]`);
     expect(nehaRow.textContent).toContain("Neha");

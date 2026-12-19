@@ -1,5 +1,5 @@
 // The startup lists did not read. The Space is not known to be empty, so this
-// is a read failure with a retry, never first-run setup.
+// is a read failure with a retry, never the 0-Bot pairing card.
 import { createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { reloadToCurrentShell } from "@/shared/lib/browser";

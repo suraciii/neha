@@ -223,7 +223,6 @@ export default function SettingsPage(props: SettingsPageProps) {
     onSetRole: settings.setUserRole,
     onTransfer: settings.transferSpace,
     onRenameSpace: settings.renameSpace,
-    onWelcomeBot: settings.setWelcomeBot,
     onStandingWorkPaused: settings.setStandingWorkPaused,
     onAllowPersonalProviders: settings.setAllowPersonalProviders,
     onRefreshMyUsage: settings.refreshMyUsage,
@@ -302,9 +301,6 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get invitations() {
             return props.state.invitations;
-          },
-          get welcomeBot() {
-            return props.state.welcomeBot;
           },
           get standingWorkPaused() {
             return props.state.standingWorkPaused;

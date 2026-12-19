@@ -47,7 +47,6 @@ describe("DeleteBotDialog", () => {
         bot={bot}
         status="idle"
         computerName={null}
-        nextPrimary={null}
         onConfirm={onConfirm}
         onClose={onClose}
       />

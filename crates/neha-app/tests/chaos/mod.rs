@@ -46,7 +46,6 @@ struct Cluster {
     admin: PgPool,
     token: String,
     space_id: Id,
-    bot_id: Id,
     chat_id: Id,
     computer_id: Id,
     space_url: String,
@@ -527,7 +526,6 @@ impl Cluster {
             admin,
             token,
             space_id,
-            bot_id,
             chat_id,
             computer_id,
             space_url,
@@ -1421,8 +1419,10 @@ async fn pause_resume_fences_the_old_owner(cluster: &mut Cluster) -> Result<()> 
     let _ = direct
         .command_with_id(
             command,
-            CommandCall::UserPrimaryBotSet {
-                bot: Some(cluster.bot_id),
+            CommandCall::SpaceUpdate {
+                welcome_bot: None,
+                standing_work_paused: Some(true),
+                allow_personal_providers: None,
             },
         )
         .await;

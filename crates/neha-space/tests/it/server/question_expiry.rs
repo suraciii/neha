@@ -918,8 +918,8 @@ async fn an_attended_question_has_no_deadline_and_does_not_expire() {
         &mut fixture.local.socket,
         Id::new(),
         CommandCall::SpaceUpdate {
-            welcome_bot: true,
-            standing_work_paused: false,
+            welcome_bot: Some(true),
+            standing_work_paused: Some(false),
             allow_personal_providers: None,
         },
     )

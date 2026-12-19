@@ -75,6 +75,10 @@
     margin-top: var(--sp-2);
   }
 
+  .side-empty__action {
+    margin-top: var(--sp-2);
+  }
+
   /* ---------------------------------------------------------- management --- */
 
   /* The Bot page and the Settings surface: one header, then the panels that hold

@@ -521,9 +521,12 @@ pub enum CommandCall {
         /// the Space's default resolution.
         model: Option<Id>,
     },
-    /// Sets the Bot the caller opens first, or clears the choice.
+    /// Confirms the caller's built-in Primary Bot.
+    ///
+    /// Kept for older clients: naming the current Primary Bot answers
+    /// idempotently, while any other Bot or a clear is refused.
     UserPrimaryBotSet {
-        /// The Bot the caller owns, or none to clear the choice.
+        /// The Bot the caller names, which must be the current Primary Bot.
         bot: Option<Id>,
     },
     /// Reports this desktop session's active conversation lease.
@@ -1700,12 +1703,16 @@ pub enum CommandCall {
     /// Reads the Space's name, authoritative origin, and Computer support.
     SpaceInfo,
     /// Changes the Space's settings. Only the Space Owner or an Admin may.
+    ///
+    /// Each setting is a patch: an absent field keeps the current value.
     SpaceUpdate {
-        /// Whether a User who joins receives their first Bot.
-        welcome_bot: bool,
-        /// Whether all Standing Work is paused; absent preserves false for old clients.
-        #[serde(default)]
-        standing_work_paused: bool,
+        /// Retired: ignored, because a joining User always receives a Primary
+        /// Bot. Old clients still send the boolean.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        welcome_bot: Option<bool>,
+        /// Whether all Standing Work is paused; absent keeps the current value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing_work_paused: Option<bool>,
         /// Whether Members may configure Personal Providers; absent keeps current value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allow_personal_providers: Option<bool>,

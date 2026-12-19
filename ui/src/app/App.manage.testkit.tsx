@@ -136,7 +136,7 @@ export function openaiPreview(): CatalogPreview {
 }
 
 // The field the test names, by its name. The Settings dialog overlays the
-// shell, so its own fields win over the setup form a first run shows behind it.
+// shell, so its own fields win over the Chat behind it.
 export function field<T extends HTMLElement>(view: View, name: string): T {
   const scope = view.baseElement.querySelector(".settings") ?? view.baseElement;
   const found = scope.querySelector<T>(`[name="${name}"]`);

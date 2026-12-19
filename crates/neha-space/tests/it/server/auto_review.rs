@@ -1639,10 +1639,22 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
     running.shutdown().await;
 }
 
-/// Makes one test Bot the acting User's Primary Bot, which carries Space
-/// management.
-async fn make_primary(socket: &mut Socket, bot: Id) {
-    command(socket, Id::new(), user_primary_bot_set(bot)).await;
+/// Makes one test Bot the acting User's Primary Bot through a historical
+/// record event, as records written before the slot was fixed could.
+async fn make_primary(running: &Running, bot: Id) {
+    let owner = running.test_fields().state.read().unwrap().bots[&bot].owner;
+    running
+        .append_for_test(neha_space::store::AppendRequest::new(
+            Id::new(),
+            format!("legacy-primary:{bot}"),
+            vec![neha::record::EventDraft::new(
+                EventKind::UserPrimaryBotSet,
+                neha::record::Author::User(owner),
+                json!({"user": owner, "bot": bot}),
+            )],
+        ))
+        .await
+        .unwrap();
 }
 
 /// A tainted attended Run's routine management write asks for review, and a
@@ -1667,7 +1679,7 @@ async fn a_tainted_attended_run_reviews_a_routine_management_write() {
     command(&mut socket, Id::new(), provider_add_review(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let _source_task = enable_source_mcp(&mut socket, bot).await;
-    make_primary(&mut socket, bot).await;
+    make_primary(&running, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -1725,7 +1737,7 @@ async fn a_tainted_attended_run_keeps_a_review_card_under_a_lasting_allow() {
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let _source_task = enable_source_mcp(&mut socket, bot).await;
-    make_primary(&mut socket, bot).await;
+    make_primary(&running, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -1872,7 +1884,7 @@ async fn minimal_prompts_skips_a_tainted_management_write_in_a_solo_chat() {
     command(&mut socket, Id::new(), provider_add_review(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let _source_task = enable_source_mcp(&mut socket, bot).await;
-    make_primary(&mut socket, bot).await;
+    make_primary(&running, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -1946,7 +1958,7 @@ async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery 
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let _source_task = enable_source_mcp(&mut socket, bot).await;
-    make_primary(&mut socket, bot).await;
+    make_primary(&running, bot).await;
     command(
         &mut socket,
         Id::new(),

@@ -6045,6 +6045,54 @@ async fn deleting_a_bot_removes_its_runs_one_off_values() {
         .expect("the one-off entry");
     assert_eq!(vault_row_count(&space, entry).await, 1);
 
+    // Give the owner another Primary Bot, so deleting this Bot exercises the
+    // same command path a User's delete takes.
+    let primary_computer = Id::new();
+    let primary = Id::new();
+    let primary_chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "vault-other-primary",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": primary_computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/primary-workspace",
+                        "name": "Primary Computer",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": primary,
+                        "owner": owner.id,
+                        "name": "Neha",
+                        "computer": primary_computer,
+                        "chat": primary_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner.id),
+                    json!({"chat": primary_chat, "owner": owner.id, "bot": primary}),
+                ),
+                EventDraft::new(
+                    EventKind::UserPrimaryBotSet,
+                    Author::User(owner.id),
+                    json!({"user": owner.id, "bot": primary}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
     // Deleting the Bot ends its active Runs through the same command path a
     // User's delete takes; the sealed row goes with the RunFinished event.
     super::super::execute(

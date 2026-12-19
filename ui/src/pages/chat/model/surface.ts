@@ -79,7 +79,6 @@ export interface ChatShellPorts {
     chatView: Accessor<boolean>;
     showChat: Accessor<boolean>;
     chatSurface: Accessor<boolean>;
-    needsSetup: Accessor<boolean>;
   };
 
   viewport: {
@@ -101,9 +100,8 @@ export interface ChatShellPorts {
   };
 
   surfaces: {
-    // The setup step belongs to pages/setup and the panel resizer to app/shell:
-    // the Chat page may not import either, so the host composes them.
-    setup: JSX.Element;
+    // The panel resizer belongs to app/shell: the Chat page may not import it,
+    // so the host composes it.
     failure: JSX.Element;
     resizer: (onClose: () => void) => JSX.Element;
   };
@@ -117,6 +115,8 @@ export interface ChatShellPorts {
     onOpenPlugins: () => void;
     onOpenModelsSettings: () => void;
     onOpenApprovalsSettings: () => void;
+    // Opens Settings → Computers and asks it for the pairing-add flow.
+    onOpenComputers: () => void;
     // Opens the Space's on-demand waiting sheet from the Primary Bot's one
     // digest card.
     onOpenAttentionSheet: () => void;

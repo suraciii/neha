@@ -52,7 +52,6 @@ export type MemorySave = Omit<Extract<CommandCall, { name: "memory_save" }>["arg
 
 export type BotPageWrite =
   | "bot_update"
-  | "user_primary_bot_set"
   | "bot_sharing"
   | "bot_move"
   | "rule_add"
@@ -237,44 +236,6 @@ export function createBotPage(deps: BotPageDeps) {
     options?: { surfaceError?: boolean },
   ): Promise<boolean> {
     return (await updateBotOutcome(patch, options)).ok;
-  }
-
-  // The Primary Bot is a User setting, but the details panel is where the owner
-  // changes it. The page and the roster read the same projection after the write.
-  async function setPrimaryBot(bot: string): Promise<boolean> {
-    const known = pageBot();
-    // A roster row sets the slot without its page being open, and may set it
-    // while another Bot's page is. The Space checks the target is owned.
-    if (!known) {
-      updateSettings({ managing: true, manageError: null });
-      try {
-        await commands.write("user_primary_bot_set", { bot });
-        updateSettings({ managing: false });
-        await refreshBots();
-        return true;
-      } catch (reason) {
-        updateSettings({ managing: false });
-        return false;
-      }
-    }
-    const gen = pageGen;
-    updateSettings({ managing: true, manageError: null });
-    try {
-      await commands.write("user_primary_bot_set", { bot });
-      if (gen !== pageGen) return false;
-      const readGen = ++pageReads;
-      const read = await readPage(known.id);
-      if (gen !== pageGen || readGen !== pageReads) return false;
-      // A shared Bot's read carries no Models. The shell keeps the Space's
-      // list, so a switch made from another Bot's row cannot empty it.
-      adopt(read, "owner");
-      await refreshBots();
-      return true;
-    } catch (reason) {
-      if (gen !== pageGen) return false;
-      updateSettings({ manageError: reason, managing: false });
-      return false;
-    }
   }
 
   // Changes who else may use the Bot. Only the owner's page offers this, and
@@ -579,7 +540,6 @@ export function createBotPage(deps: BotPageDeps) {
     invalidateBotReads,
     updateBot,
     updateBotOutcome,
-    setPrimaryBot,
     updateBotAccess,
     moveBotTo,
     refreshRules,

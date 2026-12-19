@@ -684,8 +684,8 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
         &mut fixture.local.socket,
         Id::new(),
         CommandCall::SpaceUpdate {
-            welcome_bot: false,
-            standing_work_paused: true,
+            welcome_bot: Some(false),
+            standing_work_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -723,8 +723,8 @@ async fn an_admin_global_pause_records_skipped_and_resumes_from_now() {
         &mut fixture.local.socket,
         Id::new(),
         CommandCall::SpaceUpdate {
-            welcome_bot: false,
-            standing_work_paused: false,
+            welcome_bot: Some(false),
+            standing_work_paused: Some(false),
             allow_personal_providers: None,
         },
     )
@@ -3118,15 +3118,22 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     fixture.shutdown().await;
 }
 
-/// Makes the local Bot the acting User's Primary Bot, which carries Space
-/// management.
-async fn make_primary(local: &mut LocalBot) {
-    command(
-        &mut local.socket,
-        Id::new(),
-        user_primary_bot_set(local.bot),
-    )
-    .await;
+/// Makes the local Bot the acting User's Primary Bot through a historical
+/// record event, as records written before the slot was fixed could.
+async fn make_primary(running: &Running, bot: Id) {
+    let owner = running.test_fields().state.read().unwrap().bots[&bot].owner;
+    running
+        .append_for_test(neha_space::store::AppendRequest::new(
+            Id::new(),
+            format!("legacy-primary:{bot}"),
+            vec![neha::record::EventDraft::new(
+                EventKind::UserPrimaryBotSet,
+                neha::record::Author::User(owner),
+                json!({"user": owner, "bot": bot}),
+            )],
+        ))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3149,7 +3156,7 @@ async fn an_unattended_management_write_asks() {
         text("check done"),
     ])
     .await;
-    make_primary(&mut fixture.local).await;
+    make_primary(&fixture.running, fixture.local.bot).await;
     command(
         &mut fixture.local.socket,
         Id::new(),
@@ -3309,7 +3316,7 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
         text("second check done"),
     ])
     .await;
-    make_primary(&mut fixture.local).await;
+    make_primary(&fixture.running, fixture.local.bot).await;
     let (_created, work, _) = create_work(&mut fixture).await;
 
     // The first unattended update asks, and offers no lasting answer: a Run
@@ -3725,7 +3732,7 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
         text("check done"),
     ])
     .await;
-    make_primary(&mut fixture.local).await;
+    make_primary(&fixture.running, fixture.local.bot).await;
     let (_created, work, _) = create_work(&mut fixture).await;
     watch_twice(&mut fixture, work).await;
     let card = wait_management_card(&fixture, |_| true).await;

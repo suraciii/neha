@@ -8,7 +8,6 @@ interface DeleteBotDialogProps {
   bot: Bot;
   status: ChatStatus;
   computerName: string | null;
-  nextPrimary: Bot | null;
   onConfirm: () => Promise<string | null>;
   onClose: () => void;
 }
@@ -24,7 +23,6 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
       bot: props.bot,
       status: props.status,
       computerName: props.computerName,
-      nextPrimary: props.nextPrimary,
     });
 
   function close() {

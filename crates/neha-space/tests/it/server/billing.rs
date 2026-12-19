@@ -330,8 +330,8 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         &mut owner_ws,
         Id::new(),
         CommandCall::SpaceUpdate {
-            welcome_bot: true,
-            standing_work_paused: false,
+            welcome_bot: Some(true),
+            standing_work_paused: Some(false),
             allow_personal_providers: Some(false),
         },
     )

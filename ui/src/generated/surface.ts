@@ -366,7 +366,7 @@ approval_mode: ApprovalMode, } } | { "name": "space_review_model_set", "args": {
  */
 model: string | null, } } | { "name": "user_primary_bot_set", "args": {
 /**
- * The Bot the caller owns, or none to clear the choice.
+ * The Bot the caller names, which must be the current Primary Bot.
  */
 bot: string | null, } } | { "name": "presence_report", "args": {
 /**
@@ -1333,13 +1333,14 @@ value?: string | null,
  */
 secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_info" } | { "name": "space_update", "args": {
 /**
- * Whether a User who joins receives their first Bot.
+ * Retired: ignored, because a joining User always receives a Primary
+ * Bot. Old clients still send the boolean.
  */
-welcome_bot: boolean,
+welcome_bot?: boolean | null,
 /**
- * Whether all Standing Work is paused; absent preserves false for old clients.
+ * Whether all Standing Work is paused; absent keeps the current value.
  */
-standing_work_paused: boolean,
+standing_work_paused?: boolean | null,
 /**
  * Whether Members may configure Personal Providers; absent keeps current value.
  */

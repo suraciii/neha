@@ -110,12 +110,14 @@ function entrySection(
   entry: BotPanelEntry | "share" | undefined,
   standingSupported: boolean,
   soloLocal: boolean,
+  primary: boolean,
 ): Section {
   const requested = entry ?? "info";
   if (requested === "standing" && !standingSupported) return "info";
-  // A personal Local Deployment hides who may use the Bot, so a deep link to
-  // that page lands on the settings home instead.
-  if (requested === "share" && soloLocal) return "info";
+  // A personal Local Deployment hides who may use the Bot, and the built-in
+  // Primary Bot is always the owner's own, so a deep link to that page lands
+  // on the settings home instead.
+  if (requested === "share" && (soloLocal || primary)) return "info";
   return requested;
 }
 
@@ -180,7 +182,6 @@ interface BotPanelProps {
   onDescription: (text: string) => Promise<boolean>;
   onInstructions: (text: string) => Promise<boolean>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
-  onPrimaryBot: (bot: string) => Promise<boolean>;
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
@@ -246,29 +247,31 @@ export default function BotPanel(props: BotPanelProps) {
     const saved = SECTIONS.find((page) => page === state.nehaBotSection);
     if (saved === "rules" && props.bot.owner !== props.account.id) return "info";
     if (saved === "standing" && !props.standing.supported) return "info";
-    if (saved === "share" && props.soloLocal) return "info";
+    if (saved === "share" && (props.soloLocal || props.bot.primary === true)) return "info";
     return saved;
   }
   const entry = () =>
     recordedSection() ??
-    entrySection(props.initialTab, props.standing.supported, props.soloLocal === true);
+    entrySection(
+      props.initialTab,
+      props.standing.supported,
+      props.soloLocal === true,
+      props.bot?.primary === true,
+    );
   const [section, setSection] = createSignal<Section>(untrack(entry));
-  // The access page is unreachable in a personal Local Deployment, including a
-  // section the panel was already showing when the deployment changed.
+  // The access page is unreachable in a personal Local Deployment and for the
+  // Primary Bot, including a section the panel was already showing when the
+  // Deployment or the Bot's Primary state changed.
   createEffect(
-    () => [props.soloLocal, section()] as const,
-    ([soloLocal, page]) => {
-      if (soloLocal && page === "share") setSection("info");
+    () => [props.soloLocal, props.bot?.primary === true, section()] as const,
+    ([soloLocal, primary, page]) => {
+      if ((soloLocal || primary) && page === "share") setSection("info");
     },
   );
   // Advanced settings start folded, so the home stays the short page the
   // everyday owner needs; opening another Bot folds them again.
   const [advanced, setAdvanced] = createSignal(false);
-  const [settingsError, setSettingsError] = createSignal<"primary" | null>(null);
   const [editingPicture, setEditingPicture] = createSignal(false);
-  // The action stays disabled until the Space's projection answers, so a
-  // refused write leaves the Bot's real Primary state unchanged.
-  const [pendingPrimary, setPendingPrimary] = createSignal(false);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
   // Whether the WeChat channel posts to this Bot. A quiet read follows the
   // home, which is the only place the row shows.
@@ -367,9 +370,7 @@ export default function BotPanel(props: BotPanelProps) {
     setDraft(draftOf(props.bot));
     setSection(untrack(entry));
     setAdvanced(false);
-    setSettingsError(null);
     setEditingPicture(false);
-    setPendingPrimary(false);
     setInstructionSaved(props.bot?.instructions ?? "");
     setInstructionUndo(null);
     setInstructionRedo(false);
@@ -541,16 +542,6 @@ export default function BotPanel(props: BotPanelProps) {
   // Whether the reader owns the Bot. Only the owner changes it; another User
   // the Bot is shared with reads the same page read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
-
-  async function setPrimary() {
-    const known = props.bot;
-    if (!known || props.busy || pendingPrimary()) return;
-    setSettingsError(null);
-    setPendingPrimary(true);
-    const saved = await props.onPrimaryBot(known.id);
-    setPendingPrimary(false);
-    if (!saved) setSettingsError("primary");
-  }
 
   // Who may use this Bot, in the reader's words. A named User the Space no
   // longer lists keeps the identifier rather than vanishing.
@@ -987,21 +978,6 @@ export default function BotPanel(props: BotPanelProps) {
     if (known === null) return [];
     const items: ActionMenuItem[] = [];
     if (isOwner()) {
-      if (known.primary === true) {
-        items.push({
-          label: t("bot.primary.label"),
-          icon: "star",
-          disabled: true,
-          onSelect: () => undefined,
-        });
-      } else {
-        items.push({
-          label: t("bot.primary.set"),
-          icon: "star",
-          disabled: props.busy || pendingPrimary(),
-          onSelect: () => void setPrimary(),
-        });
-      }
       items.push({
         label: t("plugins.managePlugins"),
         icon: "grid",
@@ -1016,7 +992,7 @@ export default function BotPanel(props: BotPanelProps) {
         onSelect: () => props.onOpenChannels?.(),
       });
     }
-    if (isOwner()) {
+    if (isOwner() && known.primary !== true) {
       items.push({
         label: t("bot.delete.action"),
         icon: "trash",
@@ -1169,12 +1145,6 @@ export default function BotPanel(props: BotPanelProps) {
                       <span class="field__hint field__hint--warn">{t("bot.name.required")}</span>
                     </Show>
                   </div>
-
-                  <Show when={settingsError() === "primary"}>
-                    <p class="field__error" role="alert" data-bot-primary-error>
-                      {t("bot.primary.error")}
-                    </p>
-                  </Show>
 
                   <Show when={props.bot?.primary === true}>
                     <p class="panel__note" data-bot-primary-note>
@@ -1405,7 +1375,7 @@ export default function BotPanel(props: BotPanelProps) {
                     )}
                   </Show>
 
-                  <Show when={!props.soloLocal}>
+                  <Show when={!props.soloLocal && bot().primary !== true}>
                     <div class="bot-settings__group">
                       <button
                         class="bot-settings__row"
@@ -1445,6 +1415,29 @@ export default function BotPanel(props: BotPanelProps) {
                       )}
                     </Show>
                   </div>
+
+                  {/* A Primary Bot shared before the built-in rule stays usable
+                      as its owner's own: one gentle note and one press makes it
+                      private again. */}
+                  <Show
+                    when={isOwner() && bot().primary === true && bot().access.kind !== "owner_only"}
+                  >
+                    <div class="bot-settings__group" data-bot-primary-shared>
+                      <div class="bot-settings__row">
+                        <span class="bot-settings__row-note">
+                          {t("bot.access.primary.shared.note")}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="soft"
+                          disabled={props.busy}
+                          onClick={() => void props.onAccess({ kind: "owner_only" })}
+                        >
+                          {t("bot.access.primary.reclaim")}
+                        </Button>
+                      </div>
+                    </div>
+                  </Show>
 
                   <Show when={props.soloLocal}>
                     <div class="bot-settings__group">{groupResponseSection()}</div>
@@ -1544,7 +1537,7 @@ export default function BotPanel(props: BotPanelProps) {
                     />
                   </Match>
 
-                  <Match when={section() === "share"}>
+                  <Match when={section() === "share" && props.bot?.primary !== true}>
                     <section class="bot-section" aria-label={t("bot.settings.access")}>
                       <h2 class="bot-section__title">{t("bot.settings.access")}</h2>
                       <Show

@@ -312,13 +312,6 @@ async fn create_primary_bot(server: &Arc<SpaceServer>) -> Id {
         .expect("a Bot id")
         .parse()
         .expect("a Bot id");
-    server_test::execute_command(
-        server,
-        &account,
-        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
-    )
-    .await
-    .expect("the Primary Bot");
     bot
 }
 

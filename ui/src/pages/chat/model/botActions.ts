@@ -7,6 +7,7 @@ import type {
   BotPicture,
   Chat,
   Commands,
+  Model,
   Provider,
   ThinkingLevel,
 } from "@/shared/api";
@@ -14,9 +15,43 @@ import { t } from "@/shared/i18n";
 import { isWaitingApproval } from "@/shared/lib/chat";
 import { orderBots } from "@/shared/lib/domain";
 import { invalidArgumentReason, isInvalidArgument, messageFor } from "@/shared/lib/errors";
+import { modelUsable } from "@/shared/lib/models";
 import type { ChatRouteScreen, ChatView } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
+
+// Whether the Space has a Model a new Bot can run with: the Space's default,
+// or a usable Personal Model while the Space allows Personal Providers.
+export function canCreateBotWith(
+  models: readonly Model[],
+  providers: readonly Provider[],
+  allowPersonalProviders: boolean,
+): boolean {
+  return (
+    models.some((model) => model.is_default && (model.scope ?? "space") !== "personal") ||
+    (allowPersonalProviders &&
+      models.some((model) => model.scope === "personal" && modelUsable(model, providers)))
+  );
+}
+
+// The Model a new Bot binds to when the Space has no default Model but a
+// usable Personal Model is allowed: the first tool-capable one, else the first
+// usable one. A Bot created in that Space then runs instead of waiting for
+// setup, and a Space with a default keeps following it.
+export function personalBotModel(
+  models: readonly Model[],
+  providers: readonly Provider[],
+  allowPersonalProviders: boolean,
+): string | undefined {
+  const hasSpaceDefault = models.some(
+    (model) => model.is_default && (model.scope ?? "space") !== "personal",
+  );
+  if (!allowPersonalProviders || hasSpaceDefault) return undefined;
+  const usable = models.filter(
+    (model) => model.scope === "personal" && modelUsable(model, providers),
+  );
+  return (usable.find((model) => model.tools) ?? usable[0])?.id;
+}
 
 export interface BotActionsDeps {
   commands: Commands;
@@ -64,15 +99,14 @@ export function createBotActions(deps: BotActionsDeps) {
     picture?: BotPicture,
     instructions?: string,
     description?: string,
+    model?: string,
   ): Promise<string | null> {
-    // A Space with no Provider has no Model for a Bot to work with, so the
-    // client makes none.
-    if (deps.providers().length === 0) return t("bots.new.noProvider");
     deps.updateShell({ busy: true, error: null });
     let created: BotCreateResult;
     try {
       created = await deps.commands.command("bot_create", {
         name,
+        ...(model === undefined ? {} : { model }),
         ...(computer === undefined ? {} : { computer }),
         ...(picture === undefined ? {} : { picture }),
         ...(instructions === undefined || instructions.trim() === "" ? {} : { instructions }),

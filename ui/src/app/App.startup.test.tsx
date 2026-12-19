@@ -271,7 +271,6 @@ describe("App startup", () => {
       await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
       expect(view.baseElement.querySelector(".boot")).toBeTruthy();
       expect(view.baseElement.querySelector(".app")).toBeNull();
-      expect(view.baseElement.querySelector(".setup")).toBeNull();
     } finally {
       release();
     }
@@ -587,45 +586,15 @@ describe("App startup", () => {
     expect(view.baseElement.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("opens the automatic Neha Chat after the first Provider connection", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    const view = renderApp();
-
-    await waitFor(() => expect(element(view, 'input[name="base_url"]')).toBeTruthy());
-    // A custom endpoint asks for its Model explicitly; the manual entry is a
-    // disclosure, so the first run opens it before naming the Model.
-    flush(() => fireEvent.click(button(view, "Enter Model IDs manually")));
-    await waitFor(() => expect(element(view, '[name="model"]')).toBeTruthy());
-    flush(() => {
-      fireEvent.input(element(view, 'input[name="base_url"]'), {
-        target: { value: "http://127.0.0.1:8000/v1" },
-      });
-      fireEvent.input(element(view, 'input[name="api_key"]'), { target: { value: "sk-test" } });
-      fireEvent.input(element(view, '[name="model"]'), { target: { value: "atlas" } });
-    });
-    await waitFor(() => expect(button(view, "Connect Provider").disabled).toBe(false));
-    flush(() => fireEvent.click(button(view, "Connect Provider")));
-
-    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Neha"));
-    expect(view.baseElement.querySelector(".setup")).toBeNull();
-    expect(view.baseElement.querySelector('input[name="bot_name"]')).toBeNull();
-    expect(space.primaryBot).not.toBeNull();
-    expect(space.chats[0]?.bot).toBe(space.primaryBot);
-    await drain();
-  });
-
   it("keeps the opening surface until the Space's workspace has loaded", async () => {
     const release = space.holdCommand("bot_list");
     const view = renderApp();
     try {
       await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
       // The account is known, but the lists are not. Painting the signed-in
-      // frame now would show first-run setup before the real roster arrives.
+      // frame now would show an empty Space before the real roster arrives.
       expect(view.baseElement.querySelector(".boot")).toBeTruthy();
       expect(view.baseElement.querySelector(".app")).toBeNull();
-      expect(view.baseElement.querySelector(".setup")).toBeNull();
     } finally {
       release();
     }
@@ -672,14 +641,13 @@ describe("App startup", () => {
     }
   });
 
-  it("shows a read failure instead of first-run setup and retries in place", async () => {
+  it("shows a read failure and retries in place", async () => {
     space.refuse = { provider_list: new Error("read failed") };
     const view = renderApp();
     try {
       await waitFor(() =>
         expect(element(view, ".select-chat h2").textContent).toBe("Could not read the Space"),
       );
-      expect(view.baseElement.querySelector(".setup")).toBeNull();
       expect(view.baseElement.textContent).toContain("Could not read Bots.");
 
       space.refuse = {};
@@ -719,7 +687,6 @@ describe("App startup", () => {
           "This page needs a reload",
         ),
       );
-      expect(view.baseElement.querySelector(".setup")).toBeNull();
       expect(view.baseElement.querySelector(".roster")).toBeNull();
       expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     } finally {
@@ -773,38 +740,6 @@ describe("App startup", () => {
     } finally {
       space.refuse = {};
       history.replaceState({}, "", "/");
-    }
-  });
-
-  it("offers the workspace retry on the setup surface after a failed refresh", async () => {
-    space.providers = [];
-    space.models = [];
-    space.chats = [];
-    space.groups = [];
-    const view = renderApp();
-    try {
-      await waitFor(() => expect(element(view, 'input[name="base_url"]')).toBeTruthy());
-      await waitFor(() => expect(space.handlers).not.toBeNull());
-      space.refuse.bot_list = new Error("the list read failed");
-      space.handlers?.onEvent?.({
-        seq: "1",
-        kind: "neha.provider.added",
-        version: 1,
-        at: "2026-01-01T00:00:01.000Z",
-        author: { kind: "user", id: "u1" },
-        data: { provider: "p1" },
-      } as unknown as RecordEvent);
-      await waitFor(() =>
-        expect(view.baseElement.querySelector(".setup .banner__retry")).toBeTruthy(),
-      );
-      space.refuse = {};
-      flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".setup .banner__retry")));
-      await waitFor(() =>
-        expect(view.baseElement.querySelector(".setup .banner__retry")).toBeNull(),
-      );
-      expect(view.baseElement.querySelector(".setup")).toBeTruthy();
-    } finally {
-      space.refuse = {};
     }
   });
 

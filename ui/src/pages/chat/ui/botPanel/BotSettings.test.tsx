@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Commands, MemoryList, Model } from "@/shared/api";
+import type { Bot, BotAccess, Commands, MemoryList, Model } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
@@ -20,7 +20,7 @@ interface Options {
   onRename?: (name: string) => Promise<boolean>;
   onInstructions?: (text: string) => Promise<boolean>;
   onRequestDelete?: () => void;
-  onPrimaryBot?: (bot: string) => Promise<boolean>;
+  onAccess?: (access: BotAccess) => void | Promise<unknown>;
   standingSupported?: boolean;
 }
 
@@ -56,8 +56,7 @@ function renderPanel(options: Options = {}) {
       onDescription={answer}
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
-      onPrimaryBot={options.onPrimaryBot ?? answer}
-      onAccess={() => {}}
+      onAccess={options.onAccess ?? (() => {})}
       onResponseMode={answer}
       onManagePlugins={() => {}}
       onRequestDelete={options.onRequestDelete ?? (() => {})}
@@ -311,7 +310,7 @@ describe("the Bot settings home", () => {
     const labels = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map(
       (item) => item.textContent,
     );
-    expect(labels).toContain("Set as Primary Bot");
+    expect(labels).not.toContain("Set as Primary Bot");
     expect(labels).toContain("Manage plugins");
     expect(labels).toContain("Delete Bot");
     const remove = [
@@ -413,25 +412,45 @@ describe("the Bot settings home", () => {
     expect(other.container.querySelector("[data-bot-primary-note]")).toBeNull();
   });
 
-  it("offers no management switch in Advanced settings and marks the Primary Bot in its menu", async () => {
-    const view = renderPanel({ bot: { ...space.bot, primary: true } });
-    flush(() =>
-      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
-    );
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeTruthy(),
-    );
-    expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
+  it("hides the access editor and Delete action for the Primary Bot", async () => {
+    const view = renderPanel({ bot: { ...space.bot, primary: true }, initialTab: "share" });
+    expect(panel(view).getAttribute("data-bot-section")).toBe("info");
+    expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Who can use it");
+    expect(view.container.querySelector("[data-bot-primary-shared]")).toBeNull();
 
     const trigger = view.container.querySelector<HTMLButtonElement>("[data-bot-more] button");
     flush(() => fireEvent.click(trigger as HTMLButtonElement));
     await waitFor(() =>
       expect(view.baseElement.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0),
     );
-    const labels = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map(
-      (item) => item.textContent,
+    const labels = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
+      item.textContent?.trim(),
     );
-    expect(labels).toContain("Primary Bot");
+    expect(labels).toContain("Manage plugins");
+    expect(labels).not.toContain("Delete Bot");
     expect(labels).not.toContain("Set as Primary Bot");
+    expect(labels).not.toContain("Primary Bot");
+  });
+
+  it("offers to take back an earlier share on the Primary Bot in one press", async () => {
+    const onAccess = vi.fn(async () => {});
+    const view = renderPanel({
+      bot: {
+        ...space.bot,
+        primary: true,
+        access: { kind: "named", users: ["u2"] },
+      },
+      onAccess,
+    });
+    const block = view.container.querySelector<HTMLElement>("[data-bot-primary-shared]");
+    if (!block) throw new Error("no primary share block");
+    expect(block.textContent).toContain(
+      "This Primary Bot keeps an earlier share setting. Take it back so only you can use it.",
+    );
+    const reclaim = block.querySelector<HTMLButtonElement>("button");
+    if (!reclaim) throw new Error("no reclaim button");
+    flush(() => fireEvent.click(reclaim));
+    await waitFor(() => expect(onAccess).toHaveBeenCalledWith({ kind: "owner_only" }));
   });
 });

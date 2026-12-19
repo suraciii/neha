@@ -18,15 +18,17 @@ use crate::computer_link::AccessCapabilities;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::seam::DeploymentModelCatalog;
-use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_command};
+use crate::state::{
+    BotUsage, BotView, ModelView, State, primary_bot_offer_command, primary_bot_restore_command,
+};
 use neha_bot::run::check_thinking_capability;
 
 use crate::commands::{
     CommandContext, Outcome, append, append_confirming, checked_grant, computer_users,
-    discard_hosted_workspace, effective_space_default_model_id, ensure_space_computer, existing,
-    existing_outcome, fresh_hosted, hosted_workspace, json_error, load_deployment_catalog,
-    local_computer, normalized_grants_for, offer_computer, read, recorded_outcome, replay_owned,
-    stop_end_events, store_error, viewed_computer, viewed_computer_for,
+    discard_hosted_workspace, effective_space_default_model_id, existing, existing_outcome,
+    fresh_hosted, hosted_workspace, json_error, load_deployment_catalog, local_computer,
+    normalized_grants_for, offer_computer, read, recorded_outcome, replay_owned, stop_end_events,
+    store_error, viewed_computer, viewed_computer_for,
 };
 
 /// Notes that a Bot was assigned to a Hosted Computer.
@@ -460,7 +462,9 @@ pub(crate) async fn bot_create(
     let bot = Id::new();
     let chat = Id::new();
     // A named Computer must be one the caller owns. Without a name the Bot
-    // joins its owner's Space Computer, which is created when it is absent.
+    // joins the offered Computer: a Space Computer when one can be provided,
+    // otherwise the caller's paired Local Computer (or an Owner's local
+    // default when the Space runs on their machine).
     let (computer, computer_view, created_computer, created_workspace) = match arguments.computer {
         Some(BotComputer::Local) => {
             let view = local_computer(context.state, account.id)?.ok_or_else(|| {
@@ -542,7 +546,7 @@ pub(crate) async fn bot_create(
             )
         }
         None => {
-            let (view, draft) = ensure_space_computer(context, account)?;
+            let (view, draft) = offer_computer(context, account)?;
             let workspace = local_workspace_rollback(context, draft.is_some(), &view);
             (
                 view.id,
@@ -677,28 +681,25 @@ pub(crate) async fn bot_create(
 /// Gives a User who has no Primary Bot one named `Neha`, and points the slot
 /// at it.
 ///
-/// The offer is the Space's, not a Bot's: a Space offers `Neha` even before a
-/// default Model exists (unless First Bot is turned off), so first-run
-/// onboarding happens inside `Neha`'s Chat. The deterministic command is what
-/// makes the offer happen once per User: deleting the Bot leaves the recorded
-/// command behind, so the same User is never offered another.
+/// Every Member has a built-in Primary Bot: a Space offers `Neha` even before
+/// a default Model exists, so first-run onboarding happens inside `Neha`'s
+/// Chat. The deterministic command is what makes the offer happen once per
+/// User. A historical record that deleted every owned Bot still has the offer
+/// recorded and `primary_bot_initialized` set; it restores one `Neha` through
+/// the distinct restore command instead.
 pub async fn ensure_primary_bot(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
-    // Fast path: once a User already has a Primary Bot (or already received
-    // the one-time offer), return without contending on command write locks so
-    // concurrent WebSocket handshakes never block behind in-flight writes.
+    // Fast path: once a User already has a Primary Bot, return without
+    // contending on command write locks so concurrent WebSocket handshakes
+    // never block behind in-flight writes.
     {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !state.users.contains_key(&account.id)
-            || !state.welcome_bot()
-            || state.primary_bot(account.id).is_some()
-            || state.primary_bot_initialized(account.id)
-        {
+        if !state.users.contains_key(&account.id) || state.primary_bot(account.id).is_some() {
             return Ok(None);
         }
     }
@@ -710,7 +711,7 @@ pub async fn ensure_primary_bot(
     // a connection that races another cannot make a second Space Computer or Bot.
     let _decisions = context.locks.approvals().await;
     let _assignment = context.locks.computer_assignments().await;
-    {
+    let restore = {
         let state = context
             .state
             .read()
@@ -721,17 +722,15 @@ pub async fn ensure_primary_bot(
         if !state.users.contains_key(&account.id) {
             return Ok(None);
         }
-        // The Space may have turned the first Bot off; a joining User then
-        // creates their own Bot after a Provider is connected.
-        if !state.welcome_bot() {
+        // A User who already has a Primary Bot is not offered another.
+        if state.primary_bot(account.id).is_some() {
             return Ok(None);
         }
-        // A User who already has a Primary Bot, or who was offered one before
-        // and deleted it, is not offered another.
-        if state.primary_bot(account.id).is_some() || state.primary_bot_initialized(account.id) {
-            return Ok(None);
-        }
-    }
+        // A historical record that already offered the initial Bot and then
+        // deleted every owned Bot restores through its own deterministic
+        // command instead of reusing the spent offer command.
+        state.primary_bot_initialized(account.id)
+    };
 
     let bot = Id::new();
     let chat = Id::new();
@@ -764,7 +763,7 @@ pub async fn ensure_primary_bot(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null, "picture": picture, "manage_bots": true, "workspace_dir": workspace_dir}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer.id, "chat": chat, "thinking": null, "model": null, "picture": picture, "manage_bots": false, "workspace_dir": workspace_dir}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -781,7 +780,7 @@ pub async fn ensure_primary_bot(
             "id": bot,
             "owner": account.id,
             "access": {"kind": "owner_only"},
-            "manage_bots": true,
+            "manage_bots": false,
             "name": name,
             "computer": computer.id,
             "chat": chat,
@@ -808,54 +807,93 @@ pub async fn ensure_primary_bot(
     if visible_workspace_dir {
         result["bot"]["workspace_dir"] = json!(workspace_dir);
     }
-    let appended = match append(
-        context.store,
-        // The offer is a stable command: every trigger names the same one, so
-        // the Store answers a second offer with the recorded outcome.
+    let offer = (
         primary_bot_offer_command(account.id),
         format!("primary_bot_init:{}", account.id),
-        drafts,
-        Some(result.clone()),
-        None,
-    )
-    .await
-    {
-        Ok(appended) => appended,
-        Err(error) => {
+    );
+    let restore_command = (
+        primary_bot_restore_command(account.id),
+        format!("primary_bot_restore:{}", account.id),
+    );
+    let (first, second) = if restore {
+        (restore_command, offer)
+    } else {
+        (offer, restore_command)
+    };
+    // The stable offer and restore commands can outlive the membership that
+    // recorded them: a User who left and rejoined within the command-receipt
+    // window has no Primary Bot while the old receipt still answers its
+    // command id. Only the locks above serialize handshakes, so a still-empty
+    // slot falls through to the other stable command and then to a fresh id.
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let (command, fingerprint) = match attempt {
+            1 => first.clone(),
+            2 => second.clone(),
+            _ => {
+                let command = Id::new();
+                (
+                    command,
+                    format!("primary_bot_rejoin:{}:{command}", account.id),
+                )
+            }
+        };
+        let appended = match append(
+            context.store,
+            command,
+            fingerprint,
+            drafts.clone(),
+            Some(result.clone()),
+            None,
+        )
+        .await
+        {
+            Ok(appended) => appended,
+            Err(error) => {
+                if computer_created && computer.kind == "hosted" {
+                    discard_hosted_workspace(context, computer.id);
+                }
+                if let Some(workspace) = &workspace {
+                    let _ = std::fs::remove_dir_all(workspace);
+                }
+                return Err(error);
+            }
+        };
+        if !appended.existing {
+            note_bot_assigned(
+                context,
+                computer.id,
+                assigned_hosted,
+                assigned_non_default_hosted,
+            )
+            .await;
+            return Ok(Some(Outcome {
+                committed: appended.events.last().map(|event| event.seq),
+                result,
+                queued: Vec::new(),
+                events: appended.events,
+            }));
+        }
+        // The recorded command either belongs to a handshake that already
+        // landed, or to an earlier membership whose Bot was removed.
+        let still_empty = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state.primary_bot(account.id).is_none()
+        };
+        if !still_empty || attempt >= 3 {
             if computer_created && computer.kind == "hosted" {
                 discard_hosted_workspace(context, computer.id);
             }
             if let Some(workspace) = &workspace {
                 let _ = std::fs::remove_dir_all(workspace);
             }
-            return Err(error);
+            return Ok(None);
         }
-    };
-    if appended.existing {
-        if computer_created && computer.kind == "hosted" {
-            discard_hosted_workspace(context, computer.id);
-        }
-        // The offer already happened. The trigger before the append cannot see
-        // that when the recorded command is older than the projection's Bot,
-        // so the cleanup above covers the Workspace this attempt made.
-        if let Some(workspace) = &workspace {
-            let _ = std::fs::remove_dir_all(workspace);
-        }
-        return Ok(None);
     }
-    note_bot_assigned(
-        context,
-        computer.id,
-        assigned_hosted,
-        assigned_non_default_hosted,
-    )
-    .await;
-    Ok(Some(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: Vec::new(),
-        events: appended.events,
-    }))
 }
 
 /// Returns the path only when this attempt created a process-local Workspace.
@@ -869,16 +907,14 @@ fn local_workspace_rollback(
         .then(|| std::path::PathBuf::from(&computer.workspace))
 }
 
-/// Sets the Bot the caller opens first.
+/// Confirms the caller's fixed Primary Bot slot.
 ///
-/// The slot names only a Bot the caller owns: a shared Bot stays usable, not
-/// the caller's entry point. A tap on a Bot the caller cannot own answers as
-/// if it did not exist, like every other off-limits Bot. An old client's
-/// `None` writes no pointer, and the resolver chooses the first owned Bot.
-///
-/// The Primary Bot is its owner's single Space manager, so a switch holds the
-/// management lock with the approvals lock through the ownership re-check and
-/// the append.
+/// The slot always names the caller's built-in Primary Bot: a request naming
+/// the current Primary Bot answers idempotently, while a request to switch to
+/// another Bot or clear the slot is refused. The variant stays for older
+/// clients. A Bot the caller cannot own answers as if it did not exist, like
+/// every other off-limits Bot. The management lock is held with the approvals
+/// lock through the ownership check so the answer sees one stable slot.
 pub(crate) async fn user_primary_bot_set(
     context: &CommandContext<'_>,
     account: &Account,
@@ -889,47 +925,35 @@ pub(crate) async fn user_primary_bot_set(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    // Switching the Primary Bot changes who may manage the Space, so it must
-    // not land inside a management write that already passed its authority
-    // check. Management ranks before Approvals in the global lock order, and
-    // both stay held through the ownership re-check and the append.
     let _management = context.locks.management().await;
-    // A Bot's delete holds this lock while it reads the Bot and appends its
-    // end, so the check below cannot admit a pointer to a Bot that is gone by
-    // the time the pointer lands.
     let _decisions = context.locks.approvals().await;
-    if let Some(bot) = bot {
+    let current = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if state.owned_bot(bot, account.id).is_none() {
+        if let Some(bot) = bot
+            && state.owned_bot(bot, account.id).is_none()
+        {
             return Err(ApiError::not_found("no such Bot"));
         }
+        state.primary_bot(account.id)
+    };
+    if bot.is_none() || bot != current {
+        return Err(ApiError::invalid_argument("Primary Bot cannot be changed"));
     }
     let result = json!({"user": account.id, "primary_bot": bot});
-    let appended = append(
-        context.store,
-        command_id,
-        fingerprint,
-        vec![EventDraft::new(
-            EventKind::UserPrimaryBotSet,
-            Author::User(account.id),
-            json!({"user": account.id, "bot": bot}),
-        )],
-        Some(result.clone()),
-        None,
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
+    context
+        .store
+        .record_command_result(command_id, fingerprint, result.clone())
+        .await
+        .map_err(store_error)?;
 
     Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
+        committed: None,
         result,
         queued: Vec::new(),
-        events: appended.events,
+        events: Vec::new(),
     })
 }
 
@@ -1270,6 +1294,12 @@ pub(crate) async fn bot_delete_inner(
         state
             .owned_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        // A Member's own delete leaves their built-in Primary Bot in place.
+        // The departure cleanup (notice_reason None) is the only path that
+        // disposes of a Member's Primary Bot with the rest of their assets.
+        if notice_reason.is_some() && state.primary_bot(account.id) == Some(bot) {
+            return Err(ApiError::invalid_argument("Primary Bot cannot be deleted"));
+        }
         let mut containers = state
             .groups
             .keys()
@@ -1853,6 +1883,11 @@ pub(crate) async fn bot_sharing(
             .owned_bot(arguments.bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?
             .clone();
+        if state.primary_bot(account.id) == Some(arguments.bot)
+            && arguments.access != BotAccess::OwnerOnly
+        {
+            return Err(ApiError::invalid_argument("Primary Bot cannot be shared"));
+        }
         let access = checked_bot_access(&state, bot.owner, arguments.access)?;
         if access != BotAccess::OwnerOnly && crate::model::personal::uses(&state, &bot) {
             return Err(ApiError::invalid_argument(
@@ -1986,7 +2021,7 @@ pub(crate) async fn bot_update(
     // than reporting an empty change. A replay already answered above.
     if update.manage_bots.is_some() {
         return Err(ApiError::invalid_argument(
-            "Space management belongs to the User's Primary Bot; use user_primary_bot_set to choose a different Primary Bot instead of setting manage_bots",
+            "Space management belongs to the User's Primary Bot; manage_bots is retired",
         ));
     }
     // A management write holds this lock across its authority check and its
@@ -3241,8 +3276,7 @@ mod tests {
         assert!(
             error
                 .message()
-                .contains("belongs to the User's Primary Bot")
-                && error.message().contains("user_primary_bot_set"),
+                .contains("belongs to the User's Primary Bot"),
             "the refusal points at the Primary Bot instead: {error}"
         );
         let state = selections.space.plane.state.read().unwrap();
@@ -3253,7 +3287,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switching_the_primary_bot_moves_space_management() {
+    async fn the_primary_bot_cannot_be_switched_or_cleared() {
         let (selections, first, second) = space_with_two_owned_bots().await;
         let initial = selections
             .space
@@ -3270,7 +3304,7 @@ mod tests {
             assert!(!state.manages_space(other, selections.owner.id));
         }
 
-        user_primary_bot_set(
+        let error = user_primary_bot_set(
             &selections.space.context(),
             &selections.owner,
             Id::new(),
@@ -3278,14 +3312,137 @@ mod tests {
             Some(other),
         )
         .await
+        .err()
+        .expect("the command is refused");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), "Primary Bot cannot be changed");
+
+        let error = user_primary_bot_set(
+            &selections.space.context(),
+            &selections.owner,
+            Id::new(),
+            "primary:clear".to_owned(),
+            None,
+        )
+        .await
+        .err()
+        .expect("the command is refused");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), "Primary Bot cannot be changed");
+
+        let confirmed = user_primary_bot_set(
+            &selections.space.context(),
+            &selections.owner,
+            Id::new(),
+            "primary:confirm".to_owned(),
+            Some(initial),
+        )
+        .await
         .unwrap();
+        assert_eq!(confirmed.result["user"], json!(selections.owner.id));
+        assert_eq!(confirmed.result["primary_bot"], json!(initial));
+        assert_eq!(confirmed.committed, None);
+        assert!(confirmed.events.is_empty());
 
         let state = selections.space.plane.state.read().unwrap();
-        assert_eq!(state.primary_bot(selections.owner.id), Some(other));
-        assert!(state.manages_space(other, selections.owner.id));
+        assert_eq!(state.primary_bot(selections.owner.id), Some(initial));
+        assert!(state.manages_space(initial, selections.owner.id));
         assert!(
-            !state.manages_space(initial, selections.owner.id),
-            "the old Primary Bot loses management"
+            !state.manages_space(other, selections.owner.id),
+            "another Bot never gains management"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_primary_bot_cannot_be_switched_to_an_unknown_or_foreign_bot() {
+        let (selections, first, second) = space_with_two_owned_bots().await;
+        let primary = selections
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .primary_bot(selections.owner.id)
+            .expect("an owner with a Bot has a Primary Bot");
+        let other = if primary == first { second } else { first };
+        assert_ne!(primary, other);
+
+        let unknown = user_primary_bot_set(
+            &selections.space.context(),
+            &selections.owner,
+            Id::new(),
+            "primary:unknown".to_owned(),
+            Some(Id::new()),
+        )
+        .await
+        .err()
+        .expect("the command is refused");
+        assert_eq!(unknown.code(), ErrorCode::NotFound);
+        assert_eq!(unknown.message(), "no such Bot");
+
+        let foreign_owner = Id::new();
+        let foreign_computer = Id::new();
+        let foreign_bot = Id::new();
+        selections
+            .space
+            .record(
+                Id::new(),
+                "foreign-bot",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(foreign_owner),
+                        json!({"display_name": "Bo", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(foreign_owner),
+                        json!({
+                            "computer": foreign_computer,
+                            "owner": foreign_owner,
+                            "kind": "local",
+                            "workspace": "",
+                            "name": "Laptop",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(foreign_owner),
+                        json!({
+                            "bot": foreign_bot,
+                            "owner": foreign_owner,
+                            "name": "Foreign",
+                            "computer": foreign_computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let foreign = user_primary_bot_set(
+            &selections.space.context(),
+            &selections.owner,
+            Id::new(),
+            "primary:foreign".to_owned(),
+            Some(foreign_bot),
+        )
+        .await
+        .err()
+        .expect("the command is refused");
+        assert_eq!(foreign.code(), ErrorCode::NotFound);
+        assert_eq!(foreign.message(), "no such Bot");
+        assert_eq!(
+            selections
+                .space
+                .plane
+                .state
+                .read()
+                .unwrap()
+                .primary_bot(selections.owner.id),
+            Some(primary)
         );
     }
 
@@ -3439,9 +3596,32 @@ mod tests {
         assert!(!derived.join("reset-me").exists());
         assert!(legacy.join("keep-me").exists());
 
+        let primary = space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .primary_bot(account.id)
+            .expect("the owner has a Primary Bot");
+        assert_ne!(
+            primary, bot,
+            "the helper deletes a non-Primary Bot on the Computer"
+        );
         bot_delete(&context, account, Id::new(), "delete-bot".to_owned(), bot)
             .await
             .unwrap();
+        // Departure cleanup still removes the Primary Bot so the Computer can
+        // be recycled.
+        bot_delete_inner(
+            &context,
+            account,
+            Id::new(),
+            "delete-primary-bot".to_owned(),
+            primary,
+            None,
+        )
+        .await
+        .unwrap();
         std::fs::write(derived.join("delete-me"), "derived").unwrap();
         std::fs::write(legacy.join("keep-me-too"), "legacy").unwrap();
         crate::commands::computer_delete_for_member_leave(
@@ -3508,8 +3688,15 @@ mod tests {
         );
 
         let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        assert_eq!(
+            space.plane.state.read().unwrap().primary_bot(account.id),
+            Some(bot)
+        );
+        let removed =
+            create_named_bot(&space, &account, computer, "Scout", "legacy-runtime-helper").await;
+        let removed: Id = serde_json::from_value(removed.result["bot"]["id"].clone()).unwrap();
         assert_reset_and_delete_use_runtime_root(
-            &space, &account, computer, bot, &derived, &legacy,
+            &space, &account, computer, removed, &derived, &legacy,
         )
         .await;
     }
@@ -3555,13 +3742,20 @@ mod tests {
     async fn bot_create_heals_a_missing_runtime_root_for_an_existing_legacy_computer() {
         let (space, account, computer, derived, legacy) = primary_space(true).await;
         let computer = computer.expect("the existing Space Computer");
+        let context = space.context();
+        // Give the owner their Primary Bot first, so the Bot under test is a
+        // non-Primary Bot the owner may delete.
+        let primary = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the Owner receives the primary Bot");
+        let primary_id: Id = serde_json::from_value(primary.result["bot"]["id"].clone()).unwrap();
         space
             .plane
             .runtime
             .lock()
             .unwrap()
             .remove_hosted_workspace(computer);
-        let context = space.context();
         let outcome = bot_create(
             &context,
             &account,
@@ -3598,6 +3792,7 @@ mod tests {
             legacy.to_string_lossy()
         );
         let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        assert_ne!(bot, primary_id, "the healing Bot is not Primary");
         assert_reset_and_delete_use_runtime_root(
             &space, &account, computer, bot, &derived, &legacy,
         )
@@ -3829,6 +4024,444 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn primary_offer_is_unconditional_and_never_marks_manage_bots() {
+        let (space, account, _, _, _) = primary_space(false).await;
+        space
+            .record(
+                Id::new(),
+                "historical-welcome-bot-off",
+                vec![EventDraft::new(
+                    EventKind::SpaceUpdated,
+                    Author::User(account.id),
+                    json!({"welcome_bot": false, "standing_work_paused": false}),
+                )],
+                json!({}),
+            )
+            .await;
+
+        let outcome = ensure_primary_bot(&space.context(), &account)
+            .await
+            .unwrap()
+            .expect("the member receives Neha despite the historical setting");
+        let bot: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        assert_eq!(outcome.result["bot"]["name"], json!("Neha"));
+        assert_eq!(outcome.result["bot"]["manage_bots"], json!(false));
+        let state = space.plane.state.read().unwrap();
+        assert!(!state.bots[&bot].manage_bots);
+        assert_eq!(state.primary_bot(account.id), Some(bot));
+        assert!(state.primary_bot_initialized(account.id));
+        assert!(state.manages_space(bot, account.id));
+        assert_eq!(state.bots.len(), 1);
+        assert_eq!(state.computers.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_legacy_zero_bot_user_restores_one_primary_bot_through_the_restore_command() {
+        let (space, account, _, _, _) = primary_space(false).await;
+        let context = space.context();
+        let first = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the initial offer");
+        let first_bot: Id = serde_json::from_value(first.result["bot"]["id"].clone()).unwrap();
+
+        // A historical record deleted the offered Bot before the Primary Bot
+        // became permanent.
+        space
+            .record(
+                Id::new(),
+                "historical-primary-delete",
+                vec![EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(account.id),
+                    json!({"bot": first_bot, "deleted_by": account.id, "groups": []}),
+                )],
+                json!({}),
+            )
+            .await;
+        {
+            let state = space.plane.state.read().unwrap();
+            assert!(state.primary_bot_initialized(account.id));
+            assert_eq!(state.primary_bot(account.id), None);
+            assert!(state.bots.is_empty());
+        }
+
+        // Two concurrent handshakes restore through the deterministic restore
+        // command and create exactly one Bot.
+        let (first_restore, second_restore) = tokio::join!(
+            ensure_primary_bot(&context, &account),
+            ensure_primary_bot(&context, &account),
+        );
+        let first_restore = first_restore.unwrap();
+        let second_restore = second_restore.unwrap();
+        assert_eq!(
+            usize::from(first_restore.is_some()) + usize::from(second_restore.is_some()),
+            1,
+            "one concurrent handshake records the restore"
+        );
+        let restored = first_restore
+            .or(second_restore)
+            .expect("the restore happened");
+        assert_eq!(restored.result["bot"]["name"], json!("Neha"));
+        assert_eq!(restored.result["bot"]["manage_bots"], json!(false));
+        let restored_bot: Id =
+            serde_json::from_value(restored.result["bot"]["id"].clone()).unwrap();
+        assert_ne!(restored_bot, first_bot);
+        {
+            let state = space.plane.state.read().unwrap();
+            assert_eq!(state.primary_bot(account.id), Some(restored_bot));
+            assert!(state.primary_bot_initialized(account.id));
+            assert_eq!(state.bots.len(), 1);
+            assert!(!state.bots[&restored_bot].manage_bots);
+        }
+        let events = space
+            .plane
+            .store
+            .events_from(neha::seq::Seq::ZERO, 100_000)
+            .await
+            .unwrap()
+            .events;
+        let restore_events: Vec<_> = events
+            .iter()
+            .filter(|event| event.command == Some(primary_bot_restore_command(account.id)))
+            .collect();
+        assert_eq!(
+            restore_events.len(),
+            3,
+            "the restore records BotCreated, ChatCreated, and UserPrimaryBotSet"
+        );
+        assert_eq!(
+            restore_events
+                .iter()
+                .filter(|event| event.kind == EventKind::UserPrimaryBotSet)
+                .count(),
+            1
+        );
+
+        // A repeated handshake creates nothing more.
+        assert!(
+            ensure_primary_bot(&context, &account)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(space.plane.state.read().unwrap().bots.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rejoined_member_whose_offer_receipt_survives_receives_a_primary_bot() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let member = Id::new();
+        space
+            .record(
+                Id::new(),
+                "join-owner-and-member",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member),
+                        json!({"display_name": "Bo", "is_admin": false}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let context = space.context();
+        let account = Account {
+            id: member,
+            display_name: "Bo".to_owned(),
+            is_admin: false,
+            role: neha::role::Role::Member,
+        };
+        let first = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the member receives Neha");
+        let first_bot: Id = serde_json::from_value(first.result["bot"]["id"].clone()).unwrap();
+
+        // The member's departure removes the Bot and clears the initialized
+        // flag, while the deterministic offer command receipt stays recorded.
+        space
+            .record(
+                Id::new(),
+                "leave-deletes-bot",
+                vec![EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(member),
+                    json!({"bot": first_bot, "deleted_by": member, "groups": []}),
+                )],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "member-leaves",
+                vec![EventDraft::new(
+                    EventKind::UserRemoved,
+                    Author::User(member),
+                    json!({"user": member, "owner": owner}),
+                )],
+                json!({}),
+            )
+            .await;
+        {
+            let state = space.plane.state.read().unwrap();
+            assert!(state.primary_bot(member).is_none());
+            assert!(!state.primary_bot_initialized(member));
+        }
+
+        space
+            .record(
+                Id::new(),
+                "member-rejoins",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Bo", "is_admin": false}),
+                )],
+                json!({}),
+            )
+            .await;
+        let rejoined = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the rejoined member receives a fresh Neha");
+        let rejoined_bot: Id =
+            serde_json::from_value(rejoined.result["bot"]["id"].clone()).unwrap();
+        assert_ne!(rejoined_bot, first_bot);
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.primary_bot(member), Some(rejoined_bot));
+        assert_eq!(state.bots.len(), 1);
+        assert_eq!(state.bots[&rejoined_bot].name, "Neha");
+    }
+
+    #[tokio::test]
+    async fn the_primary_bot_cannot_be_deleted_but_other_bots_can() {
+        let (space, account, computer, _, _) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let context = space.context();
+        let outcome = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the primary Bot");
+        let primary: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        let created = create_named_bot(&space, &account, computer, "Scout", "delete-other").await;
+        let other: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+
+        let error = bot_delete(
+            &context,
+            &account,
+            Id::new(),
+            "delete-primary".to_owned(),
+            primary,
+        )
+        .await
+        .err()
+        .expect("the Primary Bot cannot be deleted");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), "Primary Bot cannot be deleted");
+        {
+            let state = space.plane.state.read().unwrap();
+            assert!(state.bots.contains_key(&primary));
+            assert_eq!(state.primary_bot(account.id), Some(primary));
+        }
+
+        bot_delete(
+            &context,
+            &account,
+            Id::new(),
+            "delete-other".to_owned(),
+            other,
+        )
+        .await
+        .unwrap();
+        let state = space.plane.state.read().unwrap();
+        assert!(state.bots.contains_key(&primary));
+        assert!(!state.bots.contains_key(&other));
+    }
+
+    #[tokio::test]
+    async fn the_primary_bot_cannot_be_shared_but_a_historical_share_can_be_reclaimed() {
+        let (space, account, computer, _, _) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let context = space.context();
+        let outcome = ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the primary Bot");
+        let primary: Id = serde_json::from_value(outcome.result["bot"]["id"].clone()).unwrap();
+        let created = create_named_bot(&space, &account, computer, "Scout", "share-other").await;
+        let other: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+        let member = Id::new();
+        space
+            .record(
+                Id::new(),
+                "add-member",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Bo", "is_admin": false}),
+                )],
+                json!({}),
+            )
+            .await;
+
+        for access in [
+            BotAccess::Everyone,
+            BotAccess::Named {
+                users: vec![member],
+            },
+        ] {
+            let error = bot_sharing(
+                &context,
+                &account,
+                Id::new(),
+                "share-primary".to_owned(),
+                BotSharing {
+                    bot: primary,
+                    access,
+                },
+            )
+            .await
+            .err()
+            .expect("the Primary Bot cannot be shared");
+            assert_eq!(error.code(), ErrorCode::InvalidArgument);
+            assert_eq!(error.message(), "Primary Bot cannot be shared");
+        }
+        assert_eq!(
+            space.plane.state.read().unwrap().bots[&primary].access,
+            BotAccess::OwnerOnly
+        );
+
+        // A historical record already shared the Primary Bot: replay accepts
+        // it, and the owner may take it back to OwnerOnly.
+        space
+            .record(
+                Id::new(),
+                "historical-primary-share",
+                vec![EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(account.id),
+                    json!({"bot": primary, "access": {"kind": "named", "users": [member]}}),
+                )],
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            space.plane.state.read().unwrap().bots[&primary].access,
+            BotAccess::Named {
+                users: vec![member]
+            }
+        );
+        let reclaimed = bot_sharing(
+            &context,
+            &account,
+            Id::new(),
+            "reclaim-primary".to_owned(),
+            BotSharing {
+                bot: primary,
+                access: BotAccess::OwnerOnly,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reclaimed.result["access"], json!({"kind": "owner_only"}));
+        {
+            let state = space.plane.state.read().unwrap();
+            assert_eq!(state.bots[&primary].access, BotAccess::OwnerOnly);
+            assert_eq!(state.primary_bot(account.id), Some(primary));
+        }
+
+        // Another Bot still shares normally.
+        let shared = bot_sharing(
+            &context,
+            &account,
+            Id::new(),
+            "share-other".to_owned(),
+            BotSharing {
+                bot: other,
+                access: BotAccess::Everyone,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(shared.result["access"], json!({"kind": "everyone"}));
+    }
+
+    #[tokio::test]
+    async fn bot_create_without_a_computer_prefers_a_paired_local_computer_without_a_hosted_sandbox()
+     {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let local = Id::new();
+        space
+            .record(
+                Id::new(),
+                "paired-local-owner",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": local,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "",
+                            "name": "MacBook",
+                            "sharing": "shared",
+                            "space": false,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let context = space.context_without_hosted_backend();
+
+        let created = bot_create(
+            &context,
+            &account,
+            Id::new(),
+            "create-paired-local".to_owned(),
+            BotCreate {
+                description: None,
+                name: "Scout".to_owned(),
+                computer: None,
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await
+        .unwrap();
+        let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+        assert_eq!(created.result["bot"]["computer"], json!(local));
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.computers.len(), 1);
+        assert_eq!(state.computers[&local].kind, "local");
+        assert_eq!(state.bots[&bot].computer, local);
+    }
+
+    #[tokio::test]
     async fn a_non_default_hosted_computer_tracks_assignment_for_archive() {
         use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
@@ -3869,6 +4502,10 @@ mod tests {
             is_admin: true,
             role: neha::role::Role::Owner,
         };
+        ensure_primary_bot(&space.context(), &account)
+            .await
+            .unwrap()
+            .expect("the owner has a Primary Bot");
         space.plane.store.set_workspace_archive_idle_days(7);
         space.plane.store.set_workspace_archive_enabled(true);
         space
@@ -4052,6 +4689,11 @@ mod tests {
         let (space, account, computer, _, _) = primary_space(true).await;
         let computer = computer.expect("the existing Space Computer");
         let context = space.context();
+        // Give the owner a Primary Bot so the deleted Bot is not Primary.
+        ensure_primary_bot(&context, &account)
+            .await
+            .unwrap()
+            .expect("the owner has a Primary Bot");
         let first = create_named_bot(&space, &account, computer, "Scout", "tombstone-first").await;
         let first_id: Id = serde_json::from_value(first.result["bot"]["id"].clone()).unwrap();
         assert_eq!(first.result["bot"]["workspace_dir"], json!("Scout"));
@@ -4397,14 +5039,29 @@ mod tests {
             assert_eq!(cached.target_bot(&state), Some(primary));
         }
 
-        // Deleting the Primary Bot needs no row write: the same connection
-        // follows the next Primary Bot.
-        bot_delete(
+        // An owner's delete refuses the Primary Bot.
+        let refused = bot_delete(
             &context,
             &account,
             Id::new(),
             "primary-target-delete".to_owned(),
             primary,
+        )
+        .await
+        .err()
+        .expect("the Primary Bot cannot be deleted");
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+        assert_eq!(refused.message(), "Primary Bot cannot be deleted");
+
+        // Departure cleanup deletes the Primary Bot without a row write: the
+        // same connection follows the next Primary Bot.
+        bot_delete_inner(
+            &context,
+            &account,
+            Id::new(),
+            "primary-leave-delete".to_owned(),
+            primary,
+            None,
         )
         .await
         .unwrap();

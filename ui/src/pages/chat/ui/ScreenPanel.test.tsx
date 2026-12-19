@@ -1391,7 +1391,7 @@ describe("the screen's Vault blind fill", () => {
 
     flush(() => setLocale("zh-CN"));
     flush(() => current().callbacks.onError("the Space's own words", "vault_fill_failed"));
-    expect(banner()).toContain("无法填入已保存的凭据，请重试。");
+    expect(banner()).toContain("无法填入已保存的凭证，请重试。");
   });
 });
 

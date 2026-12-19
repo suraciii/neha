@@ -5,7 +5,6 @@ export interface DeleteConsequencesInput {
   bot: Bot;
   status: ChatStatus;
   computerName: string | null;
-  nextPrimary: Bot | null;
 }
 
 export interface DeleteConsequence {
@@ -16,7 +15,7 @@ export interface DeleteConsequence {
 // The fixed consequence comes first; each following line states one effect
 // that applies to this Bot. The dialog owns focus and command delivery.
 export function deleteConsequences(input: DeleteConsequencesInput): DeleteConsequence[] {
-  const { bot, status, computerName, nextPrimary } = input;
+  const { bot, status, computerName } = input;
   const lines: DeleteConsequence[] = [{ key: "bot.delete.confirm" }];
   if (bot.access.kind === "named") {
     lines.push({
@@ -34,13 +33,6 @@ export function deleteConsequences(input: DeleteConsequencesInput): DeleteConseq
   }
   if (computerName !== null) {
     lines.push({ key: "bot.delete.files", values: { computer: computerName } });
-  }
-  if (bot.primary === true) {
-    lines.push(
-      nextPrimary === null
-        ? { key: "bot.delete.primary.none" }
-        : { key: "bot.delete.primary.next", values: { name: nextPrimary.name } },
-    );
   }
   return lines;
 }

@@ -56,6 +56,13 @@ function soloUsers(): void {
   space.users = space.users.filter((user) => user.id === space.account.id);
 }
 
+// Scout stays an ordinary Bot whose access the owner edits; Quill owns the
+// built-in Primary Bot seat.
+function ordinaryBot(): void {
+  space.extraBots = [space.otherBot];
+  space.primaryBot = space.otherBot.id;
+}
+
 // Stands in for the Desktop Space page's preload bridge, whose presence is
 // what tells the client it runs inside the app.
 function installDesktopBridge(): void {
@@ -255,6 +262,7 @@ describe("a personal Local Deployment", () => {
 
   it("moves the App-derived posture live when a Member joins and leaves", async () => {
     soloUsers();
+    ordinaryBot();
     const view = await openLocal();
     await openBotPanel(view);
     expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
@@ -435,6 +443,7 @@ describe("a personal Local Deployment", () => {
 
   it("keeps the collaboration shell when a Local Space has another member", async () => {
     // The fake Space's default three Users make this a shared Local Space.
+    ordinaryBot();
     const view = await openLocal();
 
     chooseNew(view, "New Group");

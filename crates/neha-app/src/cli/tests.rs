@@ -2816,11 +2816,11 @@ fn channel_target_label_names_a_followed_primary_bot() {
     let mut following = channel_summary("active");
     following.target_bot_name = Some("WeChat Bot".to_owned());
     following.target_follows_primary = true;
-    assert_eq!(target_label(&following), "主助手（WeChat Bot）");
+    assert_eq!(target_label(&following), "主 Bot（WeChat Bot）");
 
     let mut following_none = channel_summary("active");
     following_none.target_follows_primary = true;
-    assert_eq!(target_label(&following_none), "主助手（当前无可用 Bot）");
+    assert_eq!(target_label(&following_none), "主 Bot（当前无可用 Bot）");
 
     let mut explicit = channel_summary("active");
     explicit.target_bot_name = Some("Other Bot".to_owned());

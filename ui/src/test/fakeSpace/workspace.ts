@@ -30,7 +30,9 @@ export function workspaceState() {
     invitationSeq: 0,
     invitationReads: 0,
     invitationCreates: [] as { label: string; secret: string; recipient?: string }[],
-    // Whether a User receives the initial Bot, like `space_settings` answers.
+    // Every Member keeps a built-in Primary Bot: the Space has no switch for
+    // it and `space_settings` always answers true. The field stays so older
+    // tests that set it still compile; nothing reads it.
     welcomeBot: true,
     allowPersonalProviders: true,
     defaultMonthlyLimitMicroUsd: null as number | null,
@@ -110,7 +112,7 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
       return {
         your_spaces_url: space.yourSpacesUrl,
         space_name: space.spaceName,
-        welcome_bot: space.welcomeBot,
+        welcome_bot: true,
         standing_work_paused: space.standingWorkPaused,
         allow_personal_providers: space.allowPersonalProviders,
         default_thinking: space.defaultThinking,
@@ -124,23 +126,27 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
           "only the Space Owner or an Admin changes the Space's settings",
         );
       }
-      const asked = args as {
-        welcome_bot: boolean;
+      // Like the Space, an absent field keeps its value: two admins editing
+      // different policies never overwrite each other. `welcome_bot` is
+      // retired, so any value for it is ignored.
+      const asked = (args ?? {}) as {
+        welcome_bot?: boolean;
         standing_work_paused?: boolean;
         allow_personal_providers?: boolean | null;
       };
-      space.welcomeBot = asked.welcome_bot;
-      space.standingWorkPaused = asked.standing_work_paused ?? false;
+      if (typeof asked.standing_work_paused === "boolean") {
+        space.standingWorkPaused = asked.standing_work_paused;
+      }
       if (typeof asked.allow_personal_providers === "boolean") {
         space.allowPersonalProviders = asked.allow_personal_providers;
       }
       emit("neha.space.updated", {
-        welcome_bot: space.welcomeBot,
+        welcome_bot: true,
         standing_work_paused: space.standingWorkPaused,
         allow_personal_providers: space.allowPersonalProviders,
       });
       return {
-        welcome_bot: space.welcomeBot,
+        welcome_bot: true,
         standing_work_paused: space.standingWorkPaused,
         allow_personal_providers: space.allowPersonalProviders,
         user: account.id,

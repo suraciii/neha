@@ -456,9 +456,13 @@ impl State {
     }
 
     /// Returns whether a User who joins without a Bot receives one.
+    ///
+    /// The Space setting is retired: every joining User receives their
+    /// Primary Bot. `welcome_bot_setting` stays hydrated and exported so
+    /// historical records replay and the projection stays consistent.
     #[must_use]
     pub fn welcome_bot(&self) -> bool {
-        self.welcome_bot_setting.unwrap_or(true)
+        true
     }
 
     /// Returns whether Members may configure Personal Providers in this Space.

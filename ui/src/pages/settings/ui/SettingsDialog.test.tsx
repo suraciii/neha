@@ -158,7 +158,6 @@ function defaults(): Props {
       users,
       members,
       invitations: [],
-      welcomeBot: true,
       spaceSettingsLoaded: true,
       computersCapability: {
         desktops: true,
@@ -254,7 +253,6 @@ function defaults(): Props {
       onLeaveImpact: async () => null,
       onLeave: async () => false,
       onLeaveSpace: () => {},
-      onWelcomeBot: async () => true,
       onAuthenticatorStart: async () => null,
       onAuthenticatorConfirm: async () => true,
       onAuthenticatorRemove: async () => true,
@@ -425,15 +423,12 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it("keeps General writable for a Hosted Space Admin", async () => {
-    const onWelcomeBot = vi.fn(async () => true);
     const onStandingWorkPaused = vi.fn(async () => true);
     const view = renderDialog("general", {
       state: {},
-      actions: { onWelcomeBot, onStandingWorkPaused },
+      actions: { onStandingWorkPaused },
     });
 
-    fireEvent.click(field(view.baseElement, "welcome_bot"));
-    await waitFor(() => expect(onWelcomeBot).toHaveBeenCalledWith(false));
     flush(() => fireEvent.click(field(view.baseElement, "automations_running")));
     expect(onStandingWorkPaused).not.toHaveBeenCalled();
     fireEvent.click(button(view.baseElement, "Pause Automations"));
@@ -510,7 +505,7 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onRefreshPolicies },
     });
 
-    expect(field(view.baseElement, "welcome_bot").checked).toBe(true);
+    expect(field(view.baseElement, "automations_running").checked).toBe(true);
     expect(view.baseElement.textContent).not.toContain("This could not be read.");
     expect(() => button(view.baseElement, "Try again")).toThrow();
 
@@ -533,7 +528,6 @@ describe("SettingsDialog section boundaries", () => {
 
     expect(view.baseElement.textContent).toContain("This could not be read.");
     expect(view.baseElement.textContent).not.toContain("Loading…");
-    expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     fireEvent.click(button(view.baseElement, "Try again"));
     expect(onRefreshPolicies).toHaveBeenCalledOnce();
@@ -544,9 +538,8 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("general", {
       state: { policiesStatus: status, spaceSettingsLoaded: false },
     });
-    expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
-    expect(view.baseElement.querySelectorAll(".badge")).toHaveLength(3);
+    expect(view.baseElement.querySelectorAll(".badge")).toHaveLength(2);
     expect(view.baseElement.textContent).toContain("Loading…");
   });
 
@@ -580,18 +573,17 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps General's last policy values read-only while a reread waits", () => {
     const view = renderGeneralPolicies();
-    expect(field(view.baseElement, "welcome_bot").checked).toBe(true);
+    expect(field(view.baseElement, "automations_running").checked).toBe(true);
 
     flush(() => view.setStatus("loading"));
-    expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     expect(
       Array.from(view.baseElement.querySelectorAll(".badge")).map((badge) => badge.textContent),
-    ).toEqual(["On", "Running", "On"]);
+    ).toEqual(["Running", "On"]);
     expect(view.baseElement.textContent).not.toContain("Loading…");
 
     flush(() => view.setStatus("ready"));
-    expect(field(view.baseElement, "welcome_bot").checked).toBe(true);
+    expect(field(view.baseElement, "automations_running").checked).toBe(true);
   });
 
   it("keeps General's last policy values after a failed reread", () => {
@@ -599,11 +591,10 @@ describe("SettingsDialog section boundaries", () => {
 
     flush(() => view.setStatus("error"));
     expect(view.baseElement.textContent).toContain("This could not be read.");
-    expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     expect(
       Array.from(view.baseElement.querySelectorAll(".badge")).map((badge) => badge.textContent),
-    ).toEqual(["On", "Running", "On"]);
+    ).toEqual(["Running", "On"]);
     expect(button(view.baseElement, "Try again")).toBeTruthy();
   });
 
@@ -1271,7 +1262,6 @@ describe("SettingsDialog section boundaries", () => {
       loopbackView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
     ).toBe("Preferences");
     expect(loopbackView.baseElement.querySelector('[name="automations_running"]')).toBeTruthy();
-    expect(loopbackView.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(loopbackView.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
     expect(
       loopbackView.baseElement.querySelector('fieldset[aria-label="Registration mode"]'),
@@ -1343,7 +1333,8 @@ describe("SettingsDialog section boundaries", () => {
       multiLocalView.baseElement.querySelector('.settings__item[data-section="computers"]')
         ?.textContent,
     ).toBe("Personal Computers");
-    expect(multiLocalView.baseElement.querySelector('[name="welcome_bot"]')).toBeTruthy();
+    // Every Member keeps a built-in Primary Bot: no Space switch turns it off.
+    expect(multiLocalView.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(
       multiLocalView.baseElement.querySelector('[name="allow_personal_providers"]'),
     ).toBeTruthy();

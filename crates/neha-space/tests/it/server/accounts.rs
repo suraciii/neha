@@ -143,7 +143,7 @@ async fn a_failed_welcome_leaves_the_join_and_no_workspace() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_space_can_turn_off_the_first_bot() {
+async fn a_space_update_patches_settings_and_ignores_welcome_bot() {
     let (_dir, running, invite) = running().await;
     let mut owner = admin_socket(&running, &invite).await;
     command(
@@ -153,85 +153,110 @@ async fn a_space_can_turn_off_the_first_bot() {
     )
     .await;
 
-    // The setting starts on for a Space that never wrote it.
+    // Settings start on for a Space that never wrote them. This Local test
+    // Space is not a Hosted deployment.
     let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
     assert_eq!(settings["welcome_bot"], true);
     assert_eq!(settings["standing_work_paused"], false);
-    assert_eq!(settings["your_spaces_url"], Value::Null);
-    assert_eq!(settings["space_name"], Value::Null);
-    let changed = command(
-        &mut owner,
-        Id::new(),
-        CommandCall::SpaceUpdate {
-            welcome_bot: false,
-            standing_work_paused: false,
-            allow_personal_providers: None,
-        },
-    )
-    .await;
-    assert_eq!(changed["welcome_bot"], false);
-    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
-    assert_eq!(settings["welcome_bot"], false);
-    assert_eq!(settings["standing_work_paused"], false);
+    assert_eq!(settings["allow_personal_providers"], true);
+    assert_eq!(settings["hosted"], false);
     assert_eq!(settings["your_spaces_url"], Value::Null);
     assert_eq!(settings["space_name"], Value::Null);
 
-    // The test Control Plane admits the Member, but this Space creates no Bot.
+    // An old client's full payload still decodes into the patch fields.
+    let old: CommandCall = serde_json::from_value(json!({
+        "name": "space_update",
+        "args": {
+            "welcome_bot": false,
+            "standing_work_paused": false,
+            "allow_personal_providers": true,
+        }
+    }))
+    .expect("an old client's SpaceUpdate payload decodes");
+    assert_eq!(
+        old,
+        CommandCall::SpaceUpdate {
+            welcome_bot: Some(false),
+            standing_work_paused: Some(false),
+            allow_personal_providers: Some(true),
+        }
+    );
+    let changed = command(&mut owner, Id::new(), old).await;
+    assert_eq!(changed["welcome_bot"], true);
+    assert_eq!(changed["standing_work_paused"], false);
+    assert_eq!(changed["allow_personal_providers"], true);
+
+    // A new client may omit unchanged fields entirely. Patching one setting
+    // keeps the value an earlier patch set on another.
+    let patch: CommandCall = serde_json::from_value(json!({
+        "name": "space_update",
+        "args": {"standing_work_paused": true},
+    }))
+    .expect("a partial SpaceUpdate payload decodes");
+    assert_eq!(
+        patch,
+        CommandCall::SpaceUpdate {
+            welcome_bot: None,
+            standing_work_paused: Some(true),
+            allow_personal_providers: None,
+        }
+    );
+    let paused = command(&mut owner, Id::new(), patch).await;
+    assert_eq!(paused["welcome_bot"], true);
+    assert_eq!(paused["standing_work_paused"], true);
+    assert_eq!(paused["allow_personal_providers"], true);
+    let restricted = command(
+        &mut owner,
+        Id::new(),
+        CommandCall::SpaceUpdate {
+            welcome_bot: Some(false),
+            standing_work_paused: None,
+            allow_personal_providers: Some(false),
+        },
+    )
+    .await;
+    assert_eq!(restricted["welcome_bot"], true);
+    assert_eq!(restricted["standing_work_paused"], true);
+    assert_eq!(restricted["allow_personal_providers"], false);
+    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
+    assert_eq!(settings["welcome_bot"], true);
+    assert_eq!(settings["standing_work_paused"], true);
+    assert_eq!(settings["allow_personal_providers"], false);
+
+    // A joining Member still receives Neha after `welcome_bot: false`.
     let session = join(&running, "", "Eve", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
     let mut member = open_socket(&running, token).await;
-    assert!(
-        command(&mut member, Id::new(), CommandCall::BotList)
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
+    let bots = command(&mut member, Id::new(), CommandCall::BotList).await;
+    let bots = bots.as_array().unwrap();
+    assert_eq!(bots.len(), 1);
+    assert_eq!(bots[0]["name"], "Neha");
+    assert_eq!(bots[0]["primary"], true);
+    assert_eq!(
         command(&mut member, Id::new(), CommandCall::ChatList)
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .len(),
+        1
     );
 
-    // Every User reads the setting; only the Owner or an Admin changes it.
+    // Every User reads the settings; only the Owner or an Admin changes them.
     let settings = command(&mut member, Id::new(), CommandCall::SpaceSettings).await;
-    assert_eq!(settings["welcome_bot"], false);
+    assert_eq!(settings["welcome_bot"], true);
+    assert_eq!(settings["standing_work_paused"], true);
+    assert_eq!(settings["allow_personal_providers"], false);
     let refused = try_command(
         &mut member,
         Id::new(),
         CommandCall::SpaceUpdate {
-            welcome_bot: true,
-            standing_work_paused: false,
-            allow_personal_providers: None,
+            welcome_bot: Some(true),
+            standing_work_paused: Some(false),
+            allow_personal_providers: Some(true),
         },
     )
     .await;
     assert_eq!(refused.unwrap_err().0, ErrorCode::Forbidden);
-
-    // The Owner turns it back on.
-    command(
-        &mut owner,
-        Id::new(),
-        CommandCall::SpaceUpdate {
-            welcome_bot: true,
-            standing_work_paused: false,
-            allow_personal_providers: None,
-        },
-    )
-    .await;
-    let settings = command(&mut owner, Id::new(), CommandCall::SpaceSettings).await;
-    assert_eq!(settings["welcome_bot"], true);
-    // The setting changes what a join creates; a User who already joined keeps
-    // no Bot from the switch going back on.
-    assert!(
-        command(&mut member, Id::new(), CommandCall::BotList)
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
 
     member.close(None).await.unwrap();
     owner.close(None).await.unwrap();
@@ -244,8 +269,8 @@ async fn a_space_settings_update_replays_its_recorded_result() {
     let mut owner = admin_socket(&running, &invite).await;
     let command_id = Id::new();
     let update = CommandCall::SpaceUpdate {
-        welcome_bot: false,
-        standing_work_paused: false,
+        welcome_bot: Some(false),
+        standing_work_paused: Some(false),
         allow_personal_providers: None,
     };
 
@@ -257,6 +282,9 @@ async fn a_space_settings_update_replays_its_recorded_result() {
     // or writing a second event.
     assert_eq!(first.0, second.0);
     assert_eq!(first.1, second.1);
+    assert_eq!(first.1["welcome_bot"], true);
+    assert_eq!(first.1["standing_work_paused"], false);
+    assert_eq!(first.1["allow_personal_providers"], true);
     let owner_id = running
         .test_fields()
         .identity
@@ -272,12 +300,16 @@ async fn a_space_settings_update_replays_its_recorded_result() {
         .await
         .unwrap()
         .events;
+    let updated: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::SpaceUpdated)
+        .collect();
+    assert_eq!(updated.len(), 1);
+    // `welcome_bot` is always written on, and an absent setting stays out of
+    // the event.
     assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.kind == EventKind::SpaceUpdated)
-            .count(),
-        1
+        updated[0].data,
+        json!({"welcome_bot": true, "standing_work_paused": false})
     );
 
     owner.close(None).await.unwrap();
@@ -298,8 +330,8 @@ async fn a_member_sees_a_space_settings_change() {
         &mut owner,
         Id::new(),
         CommandCall::SpaceUpdate {
-            welcome_bot: false,
-            standing_work_paused: false,
+            welcome_bot: None,
+            standing_work_paused: Some(true),
             allow_personal_providers: None,
         },
     )
@@ -311,7 +343,7 @@ async fn a_member_sees_a_space_settings_change() {
         wait_for_event(&mut member, |event| event.kind == EventKind::SpaceUpdated).await;
     assert_eq!(
         member_event.data,
-        json!({"welcome_bot": false, "standing_work_paused": false})
+        json!({"welcome_bot": true, "standing_work_paused": true})
     );
     // The command answer can overtake its broadcast. Use the frames captured
     // before Confirmed first, and only then wait on the owner's socket.
@@ -325,7 +357,7 @@ async fn a_member_sees_a_space_settings_change() {
     };
     assert_eq!(
         owner_event.data,
-        json!({"welcome_bot": false, "standing_work_paused": false})
+        json!({"welcome_bot": true, "standing_work_paused": true})
     );
     assert_eq!(owner_event.seq, member_event.seq);
     if !owner_events
