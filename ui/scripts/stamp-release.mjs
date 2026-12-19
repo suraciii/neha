@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertNoTopLevelAwait } from "./no-top-level-await.mjs";
 
 const ui = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(ui, "dist");
@@ -40,6 +41,16 @@ for (const file of (await walk(dist)).sort()) {
   if (file === index) continue;
   digest.update(`\n${relative(dist, file)}\0`);
   digest.update(await readFile(file));
+}
+
+// A lazy chunk whose module evaluation awaits a browser API that never settles
+// leaves its import() pending forever (novnc/noVNC#2034 deadlocked the Screen
+// panel on Android Chromium). Every built module must finish evaluation before
+// the runtime attaches it; refuse any top-level await in the shipped assets.
+const assets = join(dist, "assets");
+for (const file of (await walk(assets)).sort()) {
+  if (!file.endsWith(".js")) continue;
+  assertNoTopLevelAwait(await readFile(file, "utf8"), relative(dist, file));
 }
 
 const identity = `${pkg.version}+${digest.digest("hex").slice(0, 12)}`;

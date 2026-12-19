@@ -4,13 +4,16 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@novnc/novnc@1.7.0': 5e34ad371c7a3c927b8616007924411c99d6a3e0c27d3e52261602c1bdf693b5
+
 importers:
 
   .:
     dependencies:
       '@novnc/novnc':
         specifier: 1.7.0
-        version: 1.7.0
+        version: 1.7.0(patch_hash=5e34ad371c7a3c927b8616007924411c99d6a3e0c27d3e52261602c1bdf693b5)
       '@solidjs/web':
         specifier: 2.0.4
         version: 2.0.4(solid-js@2.0.4)
@@ -1836,7 +1839,7 @@ snapshots:
       '@nodelib/fs.scandir': 2.1.5
       fastq: 1.20.3
 
-  '@novnc/novnc@1.7.0': {}
+  '@novnc/novnc@1.7.0(patch_hash=5e34ad371c7a3c927b8616007924411c99d6a3e0c27d3e52261602c1bdf693b5)': {}
 
   '@oxc-project/types@0.156.0': {}
 

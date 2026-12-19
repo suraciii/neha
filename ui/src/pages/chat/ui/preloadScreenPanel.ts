@@ -11,6 +11,11 @@ type ScreenPanelModule = typeof import("./ScreenPanel");
 // before the panel's chunk competes with it.
 const PRELOAD_FALLBACK_MS = 1500;
 
+// The bounded wait a reader's explicit open gives the panel's chunk before the
+// Screen turns into a retryable failure. Idle warm-ups are never timed: they
+// stay silent and cannot mark a screen the reader has not opened as failed.
+export const SCREEN_PANEL_LOAD_TIMEOUT_MS = 15_000;
+
 let panelLoad: Promise<ScreenPanelModule> | null = null;
 // Releases the speculative-preload hold on the shared `panelLoad`. A reader
 // opening the Screen releases it early so a user-triggered load that shares an

@@ -2,24 +2,42 @@
 // pane mounted for a bounded handoff, and only the Chat on screen may render
 // the room or write the history step.
 import { render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Account, Bot, Computer } from "@/shared/api";
 import { preloadScreenPanelWhenIdle } from "../preloadScreenPanel";
+import type { ScreenPanelProps } from "../ScreenPanel";
 import ChatScreen from "./ChatScreen";
+
+const loadScreenPanel = vi.hoisted(() => vi.fn());
 
 // The idle warm-up downloads the Screen panel's chunk; the test checks that the
 // Chat asks for it when this client may open a screen, and leaves the download
-// to the browser.
+// to the browser. An open Screen's wait reads a chunk promise the tests settle.
 vi.mock("../preloadScreenPanel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../preloadScreenPanel")>()),
   preloadScreenPanelWhenIdle: vi.fn(),
+  loadScreenPanel,
 }));
 
 const account = { id: "u1" } as Account;
 const computer = { kind: "hosted", screen: true, online: true } as unknown as Computer;
 const bot = { id: "b1", name: "Karl" } as unknown as Bot;
+
+function StubPanel(props: ScreenPanelProps) {
+  return <section class="screen screen--stub" data-stub-bot={props.bot} />;
+}
+
+function pendingPanel() {
+  let resolve!: (module: { default: typeof StubPanel }) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<{ default: typeof StubPanel }>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function screen(retiring: boolean) {
   return (
@@ -35,6 +53,26 @@ function screen(retiring: boolean) {
       mobile
       conversationId="h1"
       retiring={retiring}
+      activity={null}
+      files={{}}
+    />
+  );
+}
+
+function reactiveScreen(open: () => boolean, toggle: () => void, shownBot: () => Bot = () => bot) {
+  return (
+    <ChatScreen
+      account={account}
+      computer={computer}
+      localComputerId={null}
+      screenOpen={open()}
+      bot={shownBot()}
+      onScreenToggle={toggle}
+      claim={false}
+      onClaimed={() => {}}
+      mobile={false}
+      conversationId="h1"
+      retiring={false}
       activity={null}
       files={{}}
     />
@@ -62,6 +100,11 @@ function chat(
     />
   );
 }
+
+beforeEach(() => {
+  loadScreenPanel.mockReset();
+  loadScreenPanel.mockResolvedValue({ default: StubPanel });
+});
 
 describe("a phone pane's Screen step", () => {
   it("stays with the Chat on screen and leaves a retiring pane alone", () => {
@@ -121,5 +164,208 @@ describe("a Chat's Screen preload", () => {
     flush();
     expect(preloadScreenPanelWhenIdle).not.toHaveBeenCalled();
     noBot.unmount();
+  });
+});
+
+describe("an open Screen's chunk wait", () => {
+  const starting = ".screen__note[role='status']";
+  const failed = ".screen__note[role='alert']";
+  const retry = ".screen__retry";
+
+  function opened() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const chunk = pendingPanel();
+    loadScreenPanel.mockReturnValue(chunk.promise);
+    const [open, setOpen] = createSignal(true);
+    const view = render(() => reactiveScreen(open, () => setOpen((isOpen) => !isOpen)));
+    flush();
+    return { chunk, setOpen, view };
+  }
+
+  it("turns a chunk that misses fifteen seconds into a retryable failure", async () => {
+    const { view } = opened();
+    try {
+      await vi.advanceTimersByTimeAsync(14_999);
+      flush();
+      expect(view.container.querySelector(starting)).toBeTruthy();
+      expect(view.container.querySelector(failed)).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1);
+      flush();
+      expect(view.container.querySelector(failed)).toBeTruthy();
+      expect(view.container.querySelector(retry)?.getAttribute("href")).toBe("/");
+      expect(view.container.querySelector(".screen__note")?.textContent).toContain(
+        "The screen could not be shown.",
+      );
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the wait when the Screen closes before the timeout", async () => {
+    const { chunk, setOpen, view } = opened();
+    try {
+      await vi.advanceTimersByTimeAsync(14_999);
+      flush();
+      expect(view.container.querySelector(starting)).toBeTruthy();
+
+      setOpen(false);
+      flush();
+      expect(view.container.querySelector(".screen")).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      flush();
+      expect(view.container.querySelector(failed)).toBeNull();
+
+      // A chunk that settles after the Screen closed mounts nothing.
+      chunk.resolve({ default: StubPanel });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(view.container.querySelector(".screen")).toBeNull();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a fresh wait when the Screen reopens while the chunk is still loading", async () => {
+    const { setOpen, view } = opened();
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      flush();
+
+      setOpen(false);
+      flush();
+      setOpen(true);
+      flush();
+      expect(view.container.querySelector(starting)).toBeTruthy();
+
+      // Five more seconds would have been the first open's deadline.
+      await vi.advanceTimersByTimeAsync(5_000);
+      flush();
+      expect(view.container.querySelector(failed)).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(9_999);
+      flush();
+      expect(view.container.querySelector(starting)).toBeTruthy();
+
+      await vi.advanceTimersByTimeAsync(1);
+      flush();
+      expect(view.container.querySelector(failed)).toBeTruthy();
+      expect(view.container.querySelector(retry)?.getAttribute("href")).toBe("/");
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("restarts the wait when the Chat switches Bot", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const chunk = pendingPanel();
+    loadScreenPanel.mockReturnValue(chunk.promise);
+    const [shownBot, setShownBot] = createSignal(bot);
+    const view = render(() =>
+      reactiveScreen(
+        () => true,
+        () => {},
+        shownBot,
+      ),
+    );
+    try {
+      flush();
+      await vi.advanceTimersByTimeAsync(10_000);
+      flush();
+
+      setShownBot({ ...bot, id: "b2", name: "Nova" } as Bot);
+      flush();
+      expect(view.container.querySelector(starting)).toBeTruthy();
+
+      // Five more seconds would have been the first Bot's deadline.
+      await vi.advanceTimersByTimeAsync(5_000);
+      flush();
+      expect(view.container.querySelector(failed)).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(9_999);
+      flush();
+      expect(view.container.querySelector(starting)).toBeTruthy();
+
+      await vi.advanceTimersByTimeAsync(1);
+      flush();
+      expect(view.container.querySelector(failed)).toBeTruthy();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("mounts the Screen on reopen when a timed-out chunk finally arrives", async () => {
+    const { chunk, setOpen, view } = opened();
+    try {
+      await vi.advanceTimersByTimeAsync(15_000);
+      flush();
+      expect(view.container.querySelector(failed)).toBeTruthy();
+
+      setOpen(false);
+      flush();
+      expect(view.container.querySelector(".screen")).toBeNull();
+
+      chunk.resolve({ default: StubPanel });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(view.container.querySelector(".screen")).toBeNull();
+
+      setOpen(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(view.container.querySelector(".screen--stub")?.getAttribute("data-stub-bot")).toBe(
+        bot.id,
+      );
+      expect(view.container.querySelector(failed)).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops waiting for a chunk that fails to load", async () => {
+    const { chunk, view } = opened();
+    try {
+      chunk.reject(new Error("the screen chunk failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(view.container.querySelector(failed)).toBeTruthy();
+      expect(view.container.querySelector(retry)?.getAttribute("href")).toBe("/");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the wait when the Chat unmounts before the timeout", async () => {
+    const { chunk, view } = opened();
+    try {
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(vi.getTimerCount()).toBe(1);
+
+      view.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      // A chunk that arrives after the Chat is gone changes nothing.
+      chunk.resolve({ default: StubPanel });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

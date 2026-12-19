@@ -196,6 +196,18 @@ export function screenUrl(bot: string, origin = location): string {
   return `${scheme}://${origin.host}/api/screens/${bot}`;
 }
 
+// How long the client waits for a WebSocket handshake to reach OPEN. Only
+// CONNECTING -> OPEN is bounded: once open, the Space may legitimately take up
+// to 10 minutes to pull the runtime image before it sends the picture, so an
+// open connection is never timed out from here.
+export const SCREEN_WS_OPEN_TIMEOUT_MS = 15_000;
+
+// The close the frame buffer client sees when the handshake stalled. It is
+// unclean so the panel offers a retry instead of treating the screen as done.
+function handshakeTimeoutClose(): CloseEvent {
+  return new CloseEvent("close", { code: 1006, reason: "", wasClean: false });
+}
+
 // The raw channel noVNC's own buffering layer attaches to. noVNC installs its
 // handlers on these properties and sends the handshake through `send`, so the
 // object forwards both to the socket and keeps `readyState` live.
@@ -213,9 +225,28 @@ interface Channel {
 
 // Opens the real connection and routes its text frames to the control
 // protocol; everything binary is the picture, which noVNC reads.
-function connectScreen(url: string, onText: (text: string) => void): ScreenTransport {
+export function connectScreen(url: string, onText: (text: string) => void): ScreenTransport {
   const socket = new WebSocket(url);
   socket.binaryType = "arraybuffer";
+  // Whether the close has already been reported to the frame buffer client.
+  // A handshake timeout reports it itself, so the browser's later close event
+  // must not report the same drop twice; once settled, no socket event is
+  // forwarded to the client any more.
+  let settled = false;
+  // The handshake is the only part bounded here. The timer is cleared as soon
+  // as the socket opens, closes, or this side closes it, so an open screen may
+  // wait for the Space's picture as long as the Space allows.
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearOpenTimer = () => {
+    if (openTimer !== null) {
+      clearTimeout(openTimer);
+      openTimer = null;
+    }
+  };
+  const closeSocket = () => {
+    clearOpenTimer();
+    socket.close();
+  };
   const channel: Channel = {
     get readyState() {
       return socket.readyState;
@@ -229,12 +260,39 @@ function connectScreen(url: string, onText: (text: string) => void): ScreenTrans
     onerror: null,
     onmessage: null,
     send: (data) => socket.send(data),
-    close: () => socket.close(),
+    close: closeSocket,
   };
-  socket.addEventListener("open", (event) => channel.onopen?.(event));
-  socket.addEventListener("close", (event) => channel.onclose?.(event));
-  socket.addEventListener("error", (event) => channel.onerror?.(event));
+  openTimer = setTimeout(() => {
+    openTimer = null;
+    // The handshake may have finished while the browser queued the open or
+    // close event; only a socket still in CONNECTING is stalled.
+    if (settled || socket.readyState !== WebSocket.CONNECTING) return;
+    settled = true;
+    try {
+      socket.close();
+    } catch {
+      // A half-dead socket may refuse to close; the synthesized close below
+      // still ends the frame buffer client's wait.
+    }
+    channel.onclose?.(handshakeTimeoutClose());
+  }, SCREEN_WS_OPEN_TIMEOUT_MS);
+  socket.addEventListener("open", (event) => {
+    clearOpenTimer();
+    if (settled) return;
+    channel.onopen?.(event);
+  });
+  socket.addEventListener("close", (event) => {
+    clearOpenTimer();
+    if (settled) return;
+    settled = true;
+    channel.onclose?.(event);
+  });
+  socket.addEventListener("error", (event) => {
+    if (settled) return;
+    channel.onerror?.(event);
+  });
   socket.addEventListener("message", (event) => {
+    if (settled) return;
     if (typeof event.data === "string") {
       onText(event.data);
       return;
@@ -247,7 +305,7 @@ function connectScreen(url: string, onText: (text: string) => void): ScreenTrans
       if (socket.readyState !== WebSocket.OPEN) return;
       socket.send(JSON.stringify(frame));
     },
-    close: () => socket.close(),
+    close: closeSocket,
   };
 }
 
