@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Approval, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/approvals";
 import ApprovalCard from "./ApprovalCard";
 
 // The first action of a Bot on the User's own Computer.
@@ -141,6 +142,25 @@ const byRule: Approval = {
   lasting_scope: null,
 };
 
+// A routine shell approval: a rule-asked command with a model-authored intent
+// in the Space's scrubbed arguments, no caution, and no boundary reason.
+const lowRisk: Approval = {
+  approval: "a4",
+  run: "r4",
+  bot: "b1",
+  chat: "h1",
+  action: "act4",
+  step: 1,
+  tool: "shell",
+  arguments: { command: "rm -rf build/cache", summary: "正在清理旧构建缓存" },
+  summary: "shell: rm -rf build/cache",
+  reason: "rule",
+  rule: "rule4",
+  path_style: "posix",
+  cautions: [],
+  cwd: "projects/web",
+};
+
 function card(
   approval: Approval,
   pending = false,
@@ -215,6 +235,7 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
 
 afterEach(() => {
   cleanup();
+  localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
   flush(() => setLocale("en-US"));
 });
 
@@ -276,23 +297,152 @@ describe("ApprovalCard", () => {
     );
   });
 
-  it("folds a long summary until the reader opens it", () => {
+  it("keeps a high-risk long summary open by default and folds it only when asked", () => {
     const summary = `shell: ${"printf 42 && ".repeat(40)}printf done`;
     const screen = card({ ...firstUse, summary });
-
-    expect(element(screen.container, ".approval__summary").className).toContain(
-      "approval__summary--folded",
-    );
-    const expand = element<HTMLButtonElement>(screen.container, ".approval__expand");
-    expect(expand.textContent).toBe("Show the full action");
-    expect(expand.getAttribute("aria-expanded")).toBe("false");
-
-    flush(() => fireEvent.click(expand));
 
     expect(element(screen.container, ".approval__summary").className).not.toContain(
       "approval__summary--folded",
     );
+    const expand = element<HTMLButtonElement>(screen.container, ".approval__expand");
+    expect(expand.textContent).toBe("Show less");
+    expect(expand.getAttribute("aria-expanded")).toBe("true");
+
+    flush(() => fireEvent.click(expand));
+
+    expect(element(screen.container, ".approval__summary").className).toContain(
+      "approval__summary--folded",
+    );
+    expect(element(screen.container, ".approval__expand").textContent).toBe("Show the full action");
+    expect(element(screen.container, ".approval__expand").getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+
+    flush(() => fireEvent.click(element(screen.container, ".approval__expand")));
+    expect(element(screen.container, ".approval__summary").className).not.toContain(
+      "approval__summary--folded",
+    );
     expect(element(screen.container, ".approval__expand").textContent).toBe("Show less");
+  });
+
+  it("shows the Bot note and folds a low-risk command until asked, remembering the choice", () => {
+    localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
+    const screen = card(lowRisk);
+
+    // The model's phrase is labelled as the Bot's words, apart from the
+    // system's tool, summary, and directory facts.
+    expect(element(screen.container, ".approval__intent-label").textContent).toBe("Bot note");
+    expect(element(screen.container, ".approval__intent-text").textContent).toBe("清理旧构建缓存");
+    expect(element(screen.container, ".approval__tool").textContent).toBe("Shell command");
+    expect(element(screen.container, ".approval__cwd").textContent).toBe("Runs in projects/web");
+
+    const summary = () => element<HTMLPreElement>(screen.container, ".approval__summary");
+    expect(summary().className).toContain("approval__summary--collapsed");
+    expect(summary().textContent).toBe("Shell command: rm -rf build/cache");
+    const toggle = () => element<HTMLButtonElement>(screen.container, ".approval__toggle");
+    expect(toggle().textContent).toBe("Show command");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+
+    flush(() => fireEvent.click(toggle()));
+    expect(summary().className).not.toContain("approval__summary--collapsed");
+    expect(toggle().textContent).toBe("Show less");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem(APPROVAL_EXPAND_DETAILS_KEY)).toBe("true");
+
+    // The remembered preference opens the next low-risk card without a click.
+    screen.unmount();
+    const next = card({ ...lowRisk, approval: "a5" });
+    expect(element(next.container, ".approval__summary").className).not.toContain(
+      "approval__summary--collapsed",
+    );
+    expect(element(next.container, ".approval__toggle").textContent).toBe("Show less");
+
+    flush(() => fireEvent.click(element(next.container, ".approval__toggle")));
+    expect(localStorage.getItem(APPROVAL_EXPAND_DETAILS_KEY)).toBe("false");
+    expect(element(next.container, ".approval__summary").className).toContain(
+      "approval__summary--collapsed",
+    );
+    expect(element(next.container, ".approval__toggle").textContent).toBe("Show command");
+  });
+
+  it("escapes control characters in the Bot note and keeps it distinct from the command", () => {
+    const screen = card({
+      ...lowRisk,
+      arguments: { summary: "检查\u202e部署\n配置" },
+    });
+    expect(element(screen.container, ".approval__intent-text").textContent).toBe(
+      "检查\\u{202e}部署 配置",
+    );
+    expect(screen.container.textContent).not.toContain("\u202e");
+    expect(element(screen.container, ".approval__summary").textContent).toBe(
+      "Shell command: rm -rf build/cache",
+    );
+  });
+
+  it("forces the real command open on every high-risk category despite the preference", () => {
+    const highRiskApprovals: Approval[] = [
+      { ...lowRisk, approval: "a-caution-undo", cautions: ["not_undoable"] },
+      { ...lowRisk, approval: "a-caution-security", cautions: ["changes_security"] },
+      { ...lowRisk, approval: "a-caution-share", cautions: ["shares_data"] },
+      ...(
+        [
+          "cross_computer_pivot",
+          "ssh_action",
+          "first_use_local",
+          "first_app_control",
+          "space_management",
+        ] as const
+      ).map((reason) => ({ ...lowRisk, approval: `a-${reason}`, reason })),
+      { ...lowRisk, approval: "a-no-intent", arguments: { command: "rm -rf build/cache" } },
+      {
+        ...lowRisk,
+        approval: "a-command-fallback",
+        arguments: { command: "rm -rf build/cache", summary: "rm -rf build/cache" },
+      },
+      {
+        ...lowRisk,
+        approval: "a-file",
+        tool: "write_file",
+        arguments: { path: "notes.txt" },
+        summary: "write_file: notes.txt",
+      },
+    ];
+
+    localStorage.setItem(APPROVAL_EXPAND_DETAILS_KEY, "false");
+    for (const approval of highRiskApprovals) {
+      const screen = card(approval);
+      const pre = element(screen.container, ".approval__summary");
+      expect(pre.className, approval.approval).not.toContain("approval__summary--collapsed");
+      expect(pre.className, approval.approval).not.toContain("approval__summary--folded");
+      expect(screen.container.querySelector(".approval__toggle"), approval.approval).toBeNull();
+      screen.unmount();
+    }
+  });
+
+  it("keeps a routine long summary unfolded once the preference is on", () => {
+    localStorage.setItem(APPROVAL_EXPAND_DETAILS_KEY, "true");
+    const summary = `shell: ${"echo hi && ".repeat(40)}done`;
+    const screen = card({ ...lowRisk, summary });
+    const pre = element(screen.container, ".approval__summary");
+    expect(pre.className).not.toContain("approval__summary--collapsed");
+    expect(pre.className).not.toContain("approval__summary--folded");
+    expect(screen.container.querySelector(".approval__expand")).toBeNull();
+  });
+
+  it("localizes the Bot note and command toggle in Chinese", async () => {
+    flush(() => setLocale("zh-CN"));
+    const screen = card(lowRisk);
+    await waitFor(() =>
+      expect(element(screen.container, ".approval__intent-label").textContent).toBe("Bot 说明"),
+    );
+    expect(element(screen.container, ".approval__intent-text").textContent).toBe("清理旧构建缓存");
+    expect(element(screen.container, ".approval__toggle").textContent).toBe("查看具体命令");
+    flush(() => fireEvent.click(element(screen.container, ".approval__toggle")));
+    expect(element(screen.container, ".approval__toggle").textContent).toBe("收起");
+    expect(element(screen.container, ".approval__summary").className).not.toContain(
+      "approval__summary--collapsed",
+    );
+    expect(screen.container.textContent).not.toContain("计算机");
   });
 
   it("treats a server's tool as the server's, whatever the tool is called", () => {

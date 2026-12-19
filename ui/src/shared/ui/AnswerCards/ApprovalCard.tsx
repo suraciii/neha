@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import type {
   Approval,
   ApprovalScope,
@@ -8,7 +8,16 @@ import type {
   OutgoingDraftValues,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "@/shared/lib/approvals";
+import {
+  approvalIntent,
+  cautionsOf,
+  isHighRiskApproval,
+  isLongSummary,
+  isWaitingApproval,
+  localScope,
+  readApprovalExpandDetails,
+  rememberApprovalExpandDetails,
+} from "@/shared/lib/approvals";
 import { computerDisplayName, computerNameOf } from "@/shared/lib/computerIdentity";
 import { computerKind } from "@/shared/lib/computerKind";
 import { escapeControls } from "@/shared/lib/format";
@@ -163,17 +172,42 @@ function isAnswerable(approval: Approval): boolean {
 
 // One action a Bot waits to run until the User answers.
 export default function ApprovalCard(props: ApprovalCardProps) {
-  const [expanded, setExpanded] = createSignal(false);
+  const summaryId = createUniqueId();
+  // A long summary starts open; high-risk cards keep the full command visible
+  // by default, and a reader can still fold the long detail explicitly.
+  const [longOpen, setLongOpen] = createSignal(true);
+  // The remembered browser preference for low-risk cards. A high-risk card
+  // ignores it and always shows its real command.
+  const [detailsOpen, setDetailsOpen] = createSignal(readApprovalExpandDetails());
 
   // The stream shows one waiting card at a time, in the same component: a
-  // reader who folded the previous card's summary does not find the next
-  // card's summary already open.
+  // reader who folded the previous card's long summary does not find the
+  // next card's summary folded, and a new card reads the current preference.
   createEffect(
     () => props.approval.approval,
     (id, previous) => {
-      if (previous !== undefined && previous !== id) setExpanded(false);
+      if (previous !== undefined && previous !== id) {
+        setLongOpen(true);
+        setDetailsOpen(readApprovalExpandDetails());
+      }
     },
   );
+
+  // The Bot's own phrase when the Space recorded a trustworthy model intent
+  // in the card's arguments. A raw command, path, or kind chain is never
+  // shown as intent.
+  const intent = () => approvalIntent(props.approval);
+  // A card with cautions, a cross-boundary reason, an outgoing draft, or no
+  // trustworthy intent must show the real command regardless of preference.
+  const highRisk = () => isHighRiskApproval(props.approval, intent());
+  // Whether the real command is visible on this card.
+  const commandOpen = () => highRisk() || detailsOpen();
+  const toggleCommand = () => {
+    if (highRisk()) return;
+    const next = !detailsOpen();
+    setDetailsOpen(next);
+    rememberApprovalExpandDetails(next);
+  };
 
   // A built-in tool is named in the reader's language through the one catalog;
   // the tool names an MCP server chose are external text, so the card shows
@@ -258,7 +292,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // must reach the reader rather than a raw argument the Space did not send.
   const summary = () => actionSummary(props.approval.tool, props.approval.summary, server());
   const long = () => isLongSummary(props.approval.summary);
-  const folded = () => long() && !expanded();
+  // A long summary is clipped only after an explicit fold on a high-risk
+  // card; the default state always shows the full command.
+  const folded = () => long() && highRisk() && !longOpen();
+  const collapsed = () => !commandOpen();
 
   // The directory the run works in, when the list named one: the action lands
   // there, so the card names it next to the action it belongs to. The Space
@@ -512,23 +549,49 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             </div>
           </header>
 
+          {/* The Bot's own phrase for the action, marked as the Bot's words
+          so it stays distinct from the system facts around it. */}
+          <Show when={intent()}>
+            {(note) => (
+              <p class="approval__intent">
+                <span class="approval__intent-label">{t("approval.botNote")}</span>
+                <span class="approval__intent-text">{note()}</span>
+              </p>
+            )}
+          </Show>
+
           {/* The action's identity: its tool, the summary the Space bounded, and
           the directory it lands in. The tool stays visible, because a server
           may name a tool after a built-in one and the summary may repeat its
           tool's name. */}
           <div class="approval__action">
             <p class={`approval__tool${server() ? " mono" : ""}`}>{tool()}</p>
-            <pre class={`approval__summary${folded() ? " approval__summary--folded" : ""}`}>
+            <pre
+              id={summaryId}
+              class={`approval__summary${collapsed() ? " approval__summary--collapsed" : ""}${folded() ? " approval__summary--folded" : ""}`}
+            >
               {summary()}
             </pre>
-            <Show when={long()}>
+            <Show when={long() && highRisk()}>
               <Button
                 variant="link"
                 class="approval__expand"
-                ariaExpanded={expanded()}
-                onClick={() => setExpanded(!expanded())}
+                ariaExpanded={longOpen()}
+                onClick={() => setLongOpen(!longOpen())}
               >
-                {expanded() ? t("approval.showLess") : t("approval.showFull")}
+                {longOpen() ? t("approval.showLess") : t("approval.showFull")}
+              </Button>
+            </Show>
+            <Show when={!highRisk()}>
+              <Button
+                variant="link"
+                class="approval__toggle"
+                ariaExpanded={commandOpen()}
+                ariaControls={summaryId}
+                iconEnd={commandOpen() ? "chevron-up" : "chevron-down"}
+                onClick={toggleCommand}
+              >
+                {commandOpen() ? t("approval.showLess") : t("approval.showCommand")}
               </Button>
             </Show>
             <Show when={cwd()}>

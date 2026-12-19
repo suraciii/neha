@@ -12,6 +12,7 @@ import type {
 } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { compareSeq } from "@/shared/lib/seq";
+import { approvalIntent } from "./approvalIntent";
 import { readOutgoingDraft, readOutgoingDraftValues } from "./outgoingDraft";
 
 // Approvals arrive in order of their identifiers, which carry the time.
@@ -240,6 +241,19 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
     decided: data.decided === true ? true : data.decided === false ? false : null,
     can_answer: data.can_answer === true,
   };
+  // The server's bounded projection names the same machine, action, and
+  // scrubbed arguments the full ask carries. Passing them through keeps a
+  // live Group Card identical to the history a refresh reads.
+  const computer = text("computer");
+  if (computer) view.computer = computer;
+  const action = text("action");
+  if (action) view.action = action;
+  const arguments_ = data.arguments;
+  if (arguments_ !== null && typeof arguments_ === "object" && !Array.isArray(arguments_)) {
+    view.arguments = arguments_ as Record<string, unknown>;
+  }
+  const summary = text("summary");
+  if (summary) view.summary = summary;
   // The Space names the Subagent whose Run asks, and the Thread it waits in,
   // when it knows them: a Group member reads the source instead of a bare tool.
   const server = text("server");
@@ -248,8 +262,21 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   if (subagentTitle) view.subagent_title = subagentTitle;
   const reviewReason = text("review_reason");
   if (reviewReason) view.review_reason = reviewReason;
+  const reason = data.reason;
+  if (typeof reason === "string" && APPROVAL_REASONS.has(reason as ApprovalReason)) {
+    view.reason = reason as ApprovalReason;
+  }
   const thread = text("thread");
   if (thread) view.thread = thread;
+  const cwd = text("cwd");
+  if (cwd) view.cwd = cwd;
+  const lastingScope = data.lasting_scope;
+  if (lastingScope !== null && typeof lastingScope === "object" && !Array.isArray(lastingScope)) {
+    view.lasting_scope = lastingScope as ApprovalScope;
+  }
+  const expiresAt = text("expires_at");
+  if (expiresAt) view.expires_at = expiresAt;
+  if (data.expired === true) view.expired = true;
   const outgoingDraft = readOutgoingDraft((data as { outgoing_draft?: unknown }).outgoing_draft);
   if (outgoingDraft !== undefined) view.outgoing_draft = outgoingDraft;
   const decidedOutgoingDraft = readOutgoingDraftValues(
@@ -298,6 +325,66 @@ export function knownCautions(value: unknown): Caution[] {
 // because a tool alone cannot say what an action changes or shares.
 export function cautionsOf(approval: Approval): Caution[] {
   return knownCautions(approval.cautions);
+}
+
+// The reasons whose card shows the real command regardless of the reader's
+// fold preference: a cross-computer pivot, an SSH or first-use boundary, an
+// app-control or Space-management change, or an outgoing draft.
+const HIGH_RISK_REASONS: ReadonlySet<string> = new Set([
+  "cross_computer_pivot",
+  "ssh_action",
+  "first_use_local",
+  "first_app_control",
+  "space_management",
+  "outgoing_draft",
+]);
+
+// The card facts that decide whether a real command stays open.
+export interface ApprovalRiskFacts {
+  tool: string;
+  server?: string | null;
+  arguments?: Record<string, unknown> | null;
+  reason?: ApprovalReason;
+  cautions?: Caution[] | null;
+  outgoing_draft?: unknown;
+}
+
+/**
+ * Whether an Approval Card must show the real command regardless of the
+ * reader's fold preference. A card with any caution, a cross-boundary or
+ * first-use reason, an outgoing draft, or no trustworthy model intent is
+ * high risk.
+ */
+export function isHighRiskApproval(
+  approval: ApprovalRiskFacts,
+  intent: string | null = approvalIntent(approval),
+): boolean {
+  if (approval.outgoing_draft !== undefined && approval.outgoing_draft !== null) return true;
+  if (knownCautions(approval.cautions).length > 0) return true;
+  if (typeof approval.reason === "string" && HIGH_RISK_REASONS.has(approval.reason)) return true;
+  return intent === null;
+}
+
+// The browser preference for showing a low-risk card's real command. It is
+// personal UI state, never the record itself.
+export const APPROVAL_EXPAND_DETAILS_KEY = "neha.approval.expandDetails";
+
+// The remembered fold preference, folded by default when storage is absent.
+export function readApprovalExpandDetails(): boolean {
+  try {
+    return localStorage.getItem(APPROVAL_EXPAND_DETAILS_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+// Remembers the reader's choice for later low-risk cards and reloads.
+export function rememberApprovalExpandDetails(expanded: boolean): void {
+  try {
+    localStorage.setItem(APPROVAL_EXPAND_DETAILS_KEY, expanded ? "true" : "false");
+  } catch {
+    // Storage can refuse writes; the card's own toggle still works.
+  }
 }
 
 // The cautions a caught-up event names in the vocabulary written before the

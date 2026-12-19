@@ -81,6 +81,41 @@
     font-size: var(--text-sm);
   }
 
+  /* The Bot's own phrase for the action, tagged so it reads as the Bot's
+   words beside the system's facts rather than another assertion. */
+
+  .approval__intent {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    min-width: 0;
+    margin: var(--sp-3) 0 0;
+    color: var(--ink);
+    font-size: var(--text-base);
+    line-height: 1.45;
+  }
+
+  .approval__intent-label {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    min-height: var(--h-badge);
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-pill);
+    background: var(--sunken);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.35;
+  }
+
+  .approval__intent-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   /* The action's identity: its tool, the summary, and where it runs. */
 
   .approval__action {
@@ -115,8 +150,19 @@
     overflow: hidden;
   }
 
+  /* A low-risk card's real command starts folded behind its reveal control. */
+
+  .approval__summary--collapsed {
+    display: none;
+  }
+
   .approval__expand {
     margin-top: 4px;
+    font-size: var(--text-sm);
+  }
+
+  .approval__toggle {
+    margin-top: var(--sp-1);
     font-size: var(--text-sm);
   }
 

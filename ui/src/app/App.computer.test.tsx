@@ -578,7 +578,7 @@ describe("the Chat's Computer panel", () => {
     expect(fact(view, "共享方式")).toBe("共享");
     expect(view.getByText("详情")).toBeTruthy();
     expect(view.getByRole("tab", { name: "活动" }).getAttribute("aria-selected")).toBe("true");
-    expect(fact(view, "Workspace")).toBe("/w");
+    expect(fact(view, "工作目录")).toBe("/w");
   });
 
   it("derives the Chat plan count from one shared rule across roster, activity, and panel", async () => {

@@ -1,7 +1,14 @@
-import { For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import type { ApprovalAudienceView, BotPicture, Caution, OutgoingDraftValues } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { knownCautions, outgoingDraftSourceLabel } from "@/shared/lib/approvals";
+import {
+  approvalIntent,
+  isHighRiskApproval,
+  knownCautions,
+  outgoingDraftSourceLabel,
+  readApprovalExpandDetails,
+  rememberApprovalExpandDetails,
+} from "@/shared/lib/approvals";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -37,10 +44,34 @@ interface GroupApprovalCardProps {
 // The Group audience projection: the Bot, tool, cautions, and waiting User. It
 // intentionally has no action details, answer controls, or lasting scope.
 export default function GroupApprovalCard(props: GroupApprovalCardProps) {
+  const summaryId = createUniqueId();
+  // A low-risk Group card folds its real command until the reader asks for
+  // it; the same browser preference is shared with Chat cards.
+  const [detailsOpen, setDetailsOpen] = createSignal(readApprovalExpandDetails());
+  createEffect(
+    () => props.approval.approval,
+    (id, previous) => {
+      if (previous !== undefined && previous !== id) {
+        setDetailsOpen(readApprovalExpandDetails());
+      }
+    },
+  );
   const external = () => props.approval.server !== undefined && props.approval.server !== null;
   const tool = () => toolDisplayName(props.approval.tool, external());
   const summary = () =>
     actionSummary(props.approval.tool, props.approval.summary ?? "", external());
+  // A Group member reads the same Bot note and high-risk rule as the Acting
+  // User's Card; an audience projection without a trustworthy intent is high
+  // risk and keeps the real command visible.
+  const intent = () => approvalIntent(props.approval);
+  const highRisk = () => isHighRiskApproval(props.approval, intent());
+  const commandOpen = () => highRisk() || detailsOpen();
+  const toggleCommand = () => {
+    if (highRisk()) return;
+    const next = !detailsOpen();
+    setDetailsOpen(next);
+    rememberApprovalExpandDetails(next);
+  };
   const cautions = () => knownCautions(props.approval.cautions);
   const outcome = () => {
     if (props.approval.decided === true) return t("approval.outcome.allowed");
@@ -79,12 +110,46 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               </Show>
             </div>
           </header>
+          {/* The Bot's own phrase for the action, marked as the Bot's words
+          so it stays distinct from the system facts around it. */}
+          <Show when={intent()}>
+            {(note) => (
+              <p class="approval__intent">
+                <span class="approval__intent-label">{t("approval.botNote")}</span>
+                <span class="approval__intent-text">{note()}</span>
+              </p>
+            )}
+          </Show>
           <div class="approval__action">
             <p class="approval__tool">{tool()}</p>
+            <Show when={props.approval.summary}>
+              {(_summary) => (
+                <>
+                  <pre
+                    id={summaryId}
+                    class={`approval__summary${commandOpen() ? "" : " approval__summary--collapsed"}`}
+                  >
+                    {summary()}
+                  </pre>
+                  <Show when={!highRisk()}>
+                    <Button
+                      variant="link"
+                      class="approval__toggle"
+                      ariaExpanded={commandOpen()}
+                      ariaControls={summaryId}
+                      iconEnd={commandOpen() ? "chevron-up" : "chevron-down"}
+                      onClick={toggleCommand}
+                    >
+                      {commandOpen() ? t("approval.showLess") : t("approval.showCommand")}
+                    </Button>
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={props.approval.cwd}>
+              {(path) => <p class="approval__cwd">{t("approval.cwd", { path: path() })}</p>}
+            </Show>
           </div>
-          <Show when={props.approval.summary}>
-            {(_summary) => <pre class="approval__summary">{summary()}</pre>}
-          </Show>
           <Show when={cautions().length > 0}>
             <ul class="approval__cautions">
               <For each={cautions()}>
