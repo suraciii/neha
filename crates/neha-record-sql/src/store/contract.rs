@@ -21,8 +21,8 @@ use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use crate::store::preload::PreloadRequest;
 use crate::store::read::{
     BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
-    HistoryWindowRequest, PushNotificationRequest, RunListQuery, StandingBaselineRequest,
-    SubagentQuery, WakeupHydrationRequest,
+    HistoryWindowRequest, PushNotificationRequest, READ_BATCH_ROWS, RunListQuery,
+    StandingBaselineRequest, SubagentQuery, WakeupHydrationRequest,
 };
 use crate::store::{
     AppendRequest, ContinuationWrite, InboundClaim, MemberQuotaWrite, QuotaPolicyWrite,
@@ -3886,7 +3886,7 @@ async fn projection_reads_serve_the_recorded_corpus<F: ContractFixture>() {
     );
     assert_eq!(threads[0].thread.reply_count, 1);
 
-    let files = reader.files_after(group, Seq::ZERO).await.unwrap();
+    let files = reader.files_page(group, None, 10).await.unwrap();
     assert_eq!(
         files.iter().map(|file| file.id).collect::<Vec<_>>(),
         vec![file]
@@ -8609,6 +8609,375 @@ async fn terminal_run_finished_at_survives_event_pruning<F: ContractFixture>() {
     );
 }
 
+/// Appends the minimal owner, Computer, Bot, Chat, and Group keyset tests read.
+async fn append_keyset_scope(
+    fixture: &ContractStores,
+    owner: Id,
+    bot: Id,
+    computer: Id,
+    chat: Id,
+    group: Id,
+) {
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "keyset:scope",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Keyset"}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+}
+
+/// Keyset Page windows walk every Page once in `(updated DESC, page_id DESC)`
+/// order, including equal update times and cursor exhaustion.
+async fn page_windows_walk_every_page_once<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
+    let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
+    let older = Id::new();
+    let newer = Id::new();
+    let ties = [Id::new(), Id::new(), Id::new()];
+    let page_event = |page: Id, title: &str| {
+        EventDraft::new(
+            EventKind::PageCreated,
+            Author::Bot(bot),
+            json!({
+                "page": page,
+                "owner": owner,
+                "bot": bot,
+                "source_chat": chat,
+                "title": title,
+            }),
+        )
+        .acting(owner)
+    };
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "page-windows:ties",
+                ties.iter().map(|page| page_event(*page, "Tie")).collect(),
+            )
+            .with_at(at(20)),
+        )
+        .await
+        .unwrap();
+    for (page, seconds, title) in [(older, 10, "Older"), (newer, 30, "Newer")] {
+        fixture
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("page-windows:{page}"),
+                    vec![page_event(page, title)],
+                )
+                .with_at(at(seconds)),
+            )
+            .await
+            .unwrap();
+    }
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+
+    let mut tie_order = ties.to_vec();
+    tie_order.sort_by_key(|page| std::cmp::Reverse(page.to_string()));
+    let expected = vec![newer, tie_order[0], tie_order[1], tie_order[2], older];
+
+    let mut by_chat = Vec::new();
+    let mut after = None;
+    loop {
+        let window = reader.pages_by_chat_page(chat, after, 2).await.unwrap();
+        assert!(window.pages.len() <= 2);
+        by_chat.extend(window.pages.iter().map(|page| page.id));
+        match window.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(by_chat, expected);
+
+    let mut by_owner = Vec::new();
+    let mut after = None;
+    loop {
+        let window = reader.pages_by_owner_page(owner, after, 2).await.unwrap();
+        assert!(window.pages.len() <= 2);
+        by_owner.extend(window.pages.iter().map(|page| page.id));
+        match window.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(by_owner, expected);
+
+    let mut by_bot = Vec::new();
+    let mut after = None;
+    loop {
+        let window = reader.pages_by_bot_page(bot, after, 2).await.unwrap();
+        assert!(window.pages.len() <= 2);
+        by_bot.extend(window.pages.iter().map(|page| page.id));
+        match window.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(by_bot, expected);
+
+    let zero = reader.pages_by_chat_page(chat, None, 0).await.unwrap();
+    assert!(zero.pages.is_empty() && zero.next.is_none());
+    let absent = reader
+        .pages_by_owner_page(Id::new(), None, 2)
+        .await
+        .unwrap();
+    assert!(absent.pages.is_empty() && absent.next.is_none());
+}
+
+/// Memory and Vault-use reads cross the per-statement row bound without
+/// truncating or reordering any entry.
+async fn memories_and_vault_uses_read_every_row_past_one_batch<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
+    let total = READ_BATCH_ROWS + 1;
+
+    let memory_ids: Vec<Id> = (0..total).map(|_| Id::new()).collect();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "keyset:memories",
+            memory_ids
+                .iter()
+                .enumerate()
+                .map(|(index, memory)| {
+                    EventDraft::new(
+                        EventKind::MemoryAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "memory": memory,
+                            "bot": bot,
+                            "kind": "rule",
+                            "scope": "owner",
+                            "author": owner,
+                            "author_bot": false,
+                            "acting": owner,
+                            "source": Id::new(),
+                            "source_kind": "command",
+                            "text": format!("memory-{index}"),
+                        }),
+                    )
+                    .acting(owner)
+                })
+                .collect(),
+        ))
+        .await
+        .unwrap();
+
+    let entry_ids: Vec<Id> = (0..total).map(|_| Id::new()).collect();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "keyset:vault-uses",
+            entry_ids
+                .iter()
+                .map(|entry| {
+                    EventDraft::new(
+                        EventKind::VaultUsed,
+                        Author::Bot(bot),
+                        json!({"entry": entry, "bot": bot, "computer": computer}),
+                    )
+                    .acting(owner)
+                })
+                .collect(),
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+
+    let all_memories = reader.bot_memories(bot, false).await.unwrap();
+    assert_eq!(
+        all_memories
+            .iter()
+            .map(|memory| memory.memory)
+            .collect::<Vec<_>>(),
+        memory_ids
+    );
+    let active_memories = reader.bot_memories(bot, true).await.unwrap();
+    assert_eq!(
+        active_memories
+            .iter()
+            .map(|memory| memory.memory)
+            .collect::<Vec<_>>(),
+        memory_ids
+    );
+
+    let uses = reader.vault_uses_on_computer(computer).await.unwrap();
+    let mut expected_entries = entry_ids.clone();
+    expected_entries.sort_by_key(Id::to_string);
+    assert_eq!(uses, expected_entries);
+}
+
+/// Thread and Vault-request reads cross the per-statement row bound without
+/// truncating or reordering any row.
+async fn threads_and_vault_requests_read_every_row_past_one_batch<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
+    let total = READ_BATCH_ROWS + 1;
+
+    let thread_ids: Vec<Id> = (0..total).map(|_| Id::new()).collect();
+    let thread_drafts = thread_ids
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": message,
+                    "chat": group,
+                    "text": format!("thread-{index}"),
+                }),
+            )
+        })
+        .collect();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "keyset:threads",
+            thread_drafts,
+        ))
+        .await
+        .unwrap();
+
+    let request_ids: Vec<Id> = (0..total).map(|_| Id::new()).collect();
+    let mut request_drafts = Vec::with_capacity(total * 2);
+    for (index, request) in request_ids.iter().enumerate() {
+        let run = Id::new();
+        let command = Id::new();
+        let message = Id::new();
+        request_drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        );
+        request_drafts.push(
+            EventDraft::new(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                json!({
+                    "request": request,
+                    "run": run,
+                    "chat": group,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-1",
+                    "kind": "secret",
+                    "name": format!("key-{index:04}"),
+                    "label": "Site API key",
+                    "purpose": "Use it to call the site.",
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "keyset:vault-requests",
+            request_drafts,
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+
+    let threads = reader.threads_for_group(group).await.unwrap();
+    let mut expected_threads = thread_ids.clone();
+    expected_threads.reverse();
+    assert_eq!(
+        threads
+            .iter()
+            .map(|thread| thread.thread.id)
+            .collect::<Vec<_>>(),
+        expected_threads
+    );
+    let requests = reader.vault_requests_in_chat(owner, group).await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.request)
+            .collect::<Vec<_>>(),
+        request_ids
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -8722,6 +9091,12 @@ macro_rules! contract_tests {
             contract_case!(terminal_run_finished_at_survives_event_pruning);
 
             contract_case!(int4_projections_preload_metadata_and_aux_parity);
+
+            contract_case!(page_windows_walk_every_page_once);
+
+            contract_case!(memories_and_vault_uses_read_every_row_past_one_batch);
+
+            contract_case!(threads_and_vault_requests_read_every_row_past_one_batch);
         }
     };
 }

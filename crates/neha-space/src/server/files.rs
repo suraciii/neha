@@ -725,10 +725,10 @@ async fn bot_library_items(
     token: &BotToken,
 ) -> Result<commands::responses::BoardLibraryResult, ApiError> {
     let reader = server.store.reader();
-    let raw_pages = reader
-        .pages_by_chat(token.chat, None)
-        .await
-        .map_err(|_| ApiError::internal("the Page could not be read"))?;
+    let raw_pages =
+        crate::commands::read_library_pages(&reader, &server.state, token.chat, token.acting)
+            .await
+            .map_err(|_| ApiError::internal("the Page could not be read"))?;
     let files = reader
         .files_page(token.chat, None, neha::surface::MAX_LIBRARY_ITEMS)
         .await

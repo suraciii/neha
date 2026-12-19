@@ -2424,14 +2424,6 @@ async fn content_contract(fixture: &Fixture) {
         .await;
     assert_eq!(files[0]["id"], json!(chat_file));
     assert_eq!(files[1]["id"], json!(bot_file));
-    let cursor: Seq = serde_json::from_value(files[0]["seq"].clone()).unwrap();
-    let after = fixture
-        .reader()
-        .files_after(base.chat, cursor)
-        .await
-        .unwrap();
-    assert_eq!(after.len(), 1);
-    assert_eq!(after[0].id, bot_file);
     assert_eq!(
         http_get(fixture, &base.owner, &format!("/api/files/{chat_file}"))
             .await

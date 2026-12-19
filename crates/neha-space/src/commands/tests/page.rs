@@ -2583,3 +2583,165 @@ async fn deleting_a_bot_removes_the_public_snapshot_of_its_removed_pages() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn board_library_pages_past_a_full_batch_of_unreadable_pages() {
+    let space = TestSpace::open().await;
+    let (owner, member, bot, computer, chat) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    {
+        let mut state = space.plane.state.write().unwrap();
+        for (seq, user, admin) in [(1, owner, true), (2, member, false)] {
+            state
+                .apply(&event(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    None,
+                    json!({"display_name": user.to_string(), "is_admin": admin}),
+                    seq,
+                ))
+                .unwrap();
+        }
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                None,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+                5,
+            ))
+            .unwrap();
+    }
+    let board: Id = serde_json::from_value(
+        run_as(
+            &space,
+            owner,
+            Id::new(),
+            CommandCall::BoardCreate {
+                description: None,
+                name: "Library".to_owned(),
+                users: vec![member],
+                bots: vec![bot],
+                claimants: vec![],
+                tags: vec![],
+                public: false,
+            },
+        )
+        .await
+        .unwrap()
+        .result["board"]
+            .clone(),
+    )
+    .unwrap();
+    let old_at = Timestamp::now();
+    let new_at = Timestamp::from_microseconds(old_at.as_microseconds() + 10_000_000).unwrap();
+    let readable_old = Id::new();
+    space
+        .plane
+        .store
+        .append(
+            crate::store::AppendRequest::new(
+                Id::new(),
+                "library-starvation:old".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::PageCreated,
+                        Author::Bot(bot),
+                        json!({
+                            "page": readable_old,
+                            "source_chat": board,
+                            "owner": owner,
+                            "bot": bot,
+                            "title": "Readable old",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(old_at),
+        )
+        .await
+        .unwrap();
+    let batch = neha_record::store::read::READ_BATCH_ROWS;
+    let mut drafts = Vec::with_capacity(batch * 2);
+    for index in 0..=batch {
+        let page = Id::new();
+        drafts.push(
+            EventDraft::new(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                json!({
+                    "page": page,
+                    "source_chat": board,
+                    "owner": member,
+                    "bot": bot,
+                    "title": format!("Private {index}"),
+                }),
+            )
+            .acting(member),
+        );
+        drafts.push(EventDraft::new(
+            EventKind::PageAccessChanged,
+            Author::User(member),
+            json!({
+                "page": page,
+                "previous": {"kind": "board"},
+                "access": {"kind": "owner_only"},
+            }),
+        ));
+    }
+    space
+        .plane
+        .store
+        .append(
+            crate::store::AppendRequest::new(
+                Id::new(),
+                "library-starvation:unreadable".to_owned(),
+                drafts,
+            )
+            .with_at(new_at),
+        )
+        .await
+        .unwrap();
+    let library = run_as(
+        &space,
+        owner,
+        Id::new(),
+        CommandCall::BoardLibrary { board },
+    )
+    .await
+    .unwrap()
+    .result;
+    let pages = library["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0]["id"], json!(readable_old));
+}

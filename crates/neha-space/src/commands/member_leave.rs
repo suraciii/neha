@@ -654,36 +654,57 @@ fn solo_standalone_boards(context: &CommandContext<'_>, account: Id) -> Result<V
     Ok(boards)
 }
 
+/// Reads every Page `account` owns in bounded keyset windows and maps each
+/// Page through the live state, dropping rows the mapper declines.
+async fn owned_pages<T>(
+    context: &CommandContext<'_>,
+    account: Id,
+    mut map: impl FnMut(&crate::state::State, neha::surface::PageView) -> Option<T>,
+) -> Result<Vec<T>, ApiError> {
+    let reader = context.store.reader();
+    let mut items = Vec::new();
+    let mut after = None;
+    loop {
+        let window = reader
+            .pages_by_owner_page(account, after, neha_record::store::read::READ_BATCH_ROWS)
+            .await
+            .map_err(store_error)?;
+        if !window.pages.is_empty() {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            for page in window.pages {
+                if let Some(item) = map(&state, page) {
+                    items.push(item);
+                }
+            }
+        }
+        match window.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
+}
+
 async fn private_pages(
     context: &CommandContext<'_>,
     account: Id,
     deleted_solo_boards: &std::collections::BTreeSet<Id>,
 ) -> Result<Vec<Id>, ApiError> {
-    let owned = context
-        .store
-        .reader()
-        .pages_by_owner(account)
-        .await
-        .map_err(store_error)?;
-    let state = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    let pages: Vec<Id> = owned
-        .into_iter()
-        .filter_map(|page| {
-            is_private_page_for_departure(
-                &state,
-                page.owner,
-                &page.access,
-                page.chat,
-                account,
-                deleted_solo_boards,
-            )
-            .then_some(page.id)
-        })
-        .collect::<Vec<_>>();
-    Ok(pages)
+    owned_pages(context, account, |state, page| {
+        is_private_page_for_departure(
+            state,
+            page.owner,
+            &page.access,
+            page.chat,
+            account,
+            deleted_solo_boards,
+        )
+        .then_some(page.id)
+    })
+    .await
 }
 
 /// One Page the departing Member still owns when the transfer lock is held.
@@ -698,28 +719,17 @@ struct DeparturePage {
 
 /// Reads every Page owned by `account` under the library lock, with the
 /// current access and read-only state splitting explicit transfers from
-/// Pages that only need their public link closed.
+/// Pages that only need their public link closed. Pages are read in bounded
+/// keyset batches so a large owner never issues one unbounded query.
 async fn departure_pages(
     context: &CommandContext<'_>,
     account: Id,
     deleted_solo_boards: &std::collections::BTreeSet<Id>,
 ) -> Result<Vec<DeparturePage>, ApiError> {
-    let owned = context
-        .store
-        .reader()
-        .pages_by_owner(account)
-        .await
-        .map_err(store_error)?;
-    let state = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    let pages = owned
-        .into_iter()
-        .filter(|page| page.owner == account)
-        .map(|page| {
+    owned_pages(context, account, |state, page| {
+        (page.owner == account).then(|| {
             let private = is_private_page_for_departure(
-                &state,
+                state,
                 page.owner,
                 &page.access,
                 page.chat,
@@ -732,8 +742,8 @@ async fn departure_pages(
                 transfer: !private && !page.read_only,
             }
         })
-        .collect::<Vec<_>>();
-    Ok(pages)
+    })
+    .await
 }
 
 /// Tells each other Member whose Standing Work ran on a deleted Bot that it
