@@ -3061,9 +3061,22 @@ impl FileAdded {
     }
 
     /// Checks that the File fits the bounds every Space accepts.
+    ///
+    /// Historical events predating strict upload MIME validation only checked
+    /// the printable-ASCII length envelope, so record replay and Space import
+    /// keep that envelope here while upload boundaries call
+    /// [`Self::check_media_type`].
     pub fn validate(&self) -> Result<(), FileError> {
         Self::check_name(&self.name)?;
-        Self::check_media_type(&self.media_type)?;
+        if self.media_type.is_empty()
+            || self.media_type.len() > MAX_MEDIA_TYPE_BYTES
+            || !self
+                .media_type
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+        {
+            return Err(FileError::MediaType);
+        }
         if self.size > MAX_FILE_BYTES {
             return Err(FileError::Size);
         }
@@ -3089,18 +3102,18 @@ fn valid_media_type(media_type: &str) -> Result<(), FileError> {
     if !media_type_token(&bytes[..slash]) {
         return Err(FileError::MediaType);
     }
-    let rest = &bytes[slash + 1..];
-    let subtype_end = rest
-        .iter()
-        .position(|byte| *byte == b';')
-        .unwrap_or(rest.len());
-    if !media_type_token(&rest[..subtype_end]) {
+    let subtype_start = slash + 1;
+    let mut cursor = subtype_start;
+    while cursor < bytes.len() && media_type_tchar(bytes[cursor]) {
+        cursor += 1;
+    }
+    if cursor == subtype_start {
         return Err(FileError::MediaType);
     }
 
-    let mut cursor = slash + 1 + subtype_end;
     while cursor < bytes.len() {
-        if bytes[cursor] != b';' {
+        cursor = skip_media_type_spaces(bytes, cursor);
+        if cursor == bytes.len() || bytes[cursor] != b';' {
             return Err(FileError::MediaType);
         }
         cursor += 1;
@@ -3151,7 +3164,6 @@ fn valid_media_type(media_type: &str) -> Result<(), FileError> {
                 return Err(FileError::MediaType);
             }
         }
-        cursor = skip_media_type_spaces(bytes, cursor);
     }
 
     Ok(())

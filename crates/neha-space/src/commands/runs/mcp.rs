@@ -586,6 +586,10 @@ impl RedactingRuntime<'_> {
                         parts.push(format!("[an image of {} bytes was too large]", data.len()));
                         continue;
                     }
+                    if FileAdded::check_media_type(media_type).is_err() {
+                        parts.push("[an image had an invalid media type]".to_owned());
+                        continue;
+                    }
                     let name = format!("mcp-image-{}.{}", index + 1, media_extension(media_type));
                     let sha256 = match self.blobs.put_slice(data).await {
                         Ok(sha256) => sha256,

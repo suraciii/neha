@@ -1366,6 +1366,8 @@ fn a_file_keeps_the_bounds_a_space_accepts() {
     for media_type in [
         "text/plain",
         "text/plain; charset=utf-8",
+        "application/pdf ; version=1",
+        "application/pdf ; version=1 ; charset=utf-8",
         "application/vnd.example+json; version=1",
         "text/plain; charset=\"utf-8\"",
         "text/plain; note=\"a b;c\\\"d\\\\e\"",
@@ -1394,11 +1396,18 @@ fn a_file_keeps_the_bounds_a_space_accepts() {
         &digest,
     );
     assert_eq!(long_type.validate(), Err(FileError::MediaType));
+    assert_eq!(
+        FileAdded::check_media_type(&long_type.media_type),
+        Err(FileError::MediaType)
+    );
     for media_type in [
         "",
         "text/plain\n",
         "text/plain\t; charset=utf-8",
         "tëxt/plain",
+        " text/plain",
+        "text/plain ",
+        "text/plain; charset=utf-8 ",
         "textplain",
         "text/",
         "/plain",
@@ -1419,8 +1428,35 @@ fn a_file_keeps_the_bounds_a_space_accepts() {
         "text/plain; note=\"a,b\"",
     ] {
         assert_eq!(
-            file("a.txt", media_type, 1, &digest).validate(),
-            Err(FileError::MediaType)
+            FileAdded::check_media_type(media_type),
+            Err(FileError::MediaType),
+            "{media_type:?}"
+        );
+    }
+
+    // Historical events recorded before strict upload MIME checks must keep
+    // validating and decoding cleanly during record replay and Space import,
+    // while empty, oversized, or non-ASCII/control values remain rejected.
+    for historical in ["text/plain ", "pdf", "video/mp4; codecs=\"avc1, mp4a\""] {
+        let entry = file("a.bin", historical, 1, &digest);
+        assert_eq!(entry.validate(), Ok(()), "{historical:?}");
+        let encoded = serde_json::to_value(&entry).unwrap();
+        assert_eq!(
+            EventKind::FileAdded.decode(&encoded).unwrap(),
+            EventData::FileAdded(entry),
+            "{historical:?}"
+        );
+    }
+    for invalid_envelope in [
+        "",
+        "text/plain\n",
+        "text/plain\t; charset=utf-8",
+        "tëxt/plain",
+    ] {
+        assert_eq!(
+            file("a.txt", invalid_envelope, 1, &digest).validate(),
+            Err(FileError::MediaType),
+            "{invalid_envelope:?}"
         );
     }
 

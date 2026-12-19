@@ -320,7 +320,7 @@ pub(crate) fn pause_open_for_test(id: Id) -> OpenPause {
     pause
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(feature = "test-support", all(test, feature = "postgres")))]
 pub(crate) fn pause_cold_provision_for_test(id: Id) -> OpenPause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),
@@ -348,7 +348,7 @@ pub(crate) async fn pause_cold_provision(id: Id) {
 }
 
 /// Pauses the next synchronous unfreeze cleanup for integration assertions.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn pause_unfreeze_cleanup_for_test(id: Id) -> UnfreezePause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),
@@ -374,7 +374,7 @@ pub(crate) async fn pause_unfreeze_cleanup(id: Id) {
 }
 
 /// Returns a notification fired when one unfreeze handler leaves.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn unfreeze_done_for_test(id: Id) -> Arc<tokio::sync::Notify> {
     let done = Arc::new(tokio::sync::Notify::new());
     let mut completions = UNFREEZE_DONE.lock().expect("unfreeze completion lock");
@@ -414,13 +414,13 @@ static UNFREEZE_TIMEOUTS: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::N
 /// Dropping the hold removes an unfired installation, so a test that fails
 /// before its unfreeze request cannot leave the timeout installed for the same
 /// Space later.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub struct UnfreezeTimeoutHold {
     id: Id,
     trigger: Arc<tokio::sync::Notify>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl UnfreezeTimeoutHold {
     /// Fires the held timeout so the Host compensates as it does on expiry.
     pub fn expire(&self) {
@@ -428,7 +428,7 @@ impl UnfreezeTimeoutHold {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 impl Drop for UnfreezeTimeoutHold {
     fn drop(&mut self) {
         if let Ok(mut holds) = UNFREEZE_TIMEOUTS.lock()
@@ -447,7 +447,7 @@ impl Drop for UnfreezeTimeoutHold {
 /// While held, the request's own timer is far longer than the test needs, so
 /// the test decides when the timeout fires after arranging the Space's state.
 /// The hold is consumed by that request; later requests use the real timeout.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn hold_unfreeze_timeout_for_test(id: Id) -> UnfreezeTimeoutHold {
     let trigger = Arc::new(tokio::sync::Notify::new());
     let mut holds = UNFREEZE_TIMEOUTS
@@ -488,18 +488,20 @@ pub mod test_support {
 
     /// Enables or disables the process-level channel manager for the
     /// deployments a test starts afterwards.
+    #[cfg(feature = "test-support")]
     pub fn set_channel_manager_for_test(enabled: bool) {
         crate::channel::set_manager_for_test(enabled);
     }
 
     /// Shortens the channel manager's reconcile cadence for tests that must
     /// observe a poller takeover without waiting out the production interval.
+    #[cfg(feature = "test-support")]
     pub fn set_channel_reconcile_interval_for_test(interval: std::time::Duration) {
         neha_space::channel::set_reconcile_interval_for_test(interval);
     }
 
     /// Returns the PostgreSQL Pod id of one running Cluster deployment.
-    #[cfg(feature = "postgres")]
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
     pub fn pod_id_for_test(running: &super::RunningHosting) -> Option<String> {
         running
             .hosting
@@ -512,7 +514,7 @@ pub mod test_support {
     ///
     /// The marked node stops competing in the channel poller election while a
     /// Space it already serves keeps answering requests.
-    #[cfg(feature = "postgres")]
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
     pub async fn drain_pod_for_test(running: &super::RunningHosting) -> Result<(), String> {
         let node = running
             .hosting
@@ -523,7 +525,7 @@ pub mod test_support {
     }
 
     /// Self-fences one running Cluster deployment's Pod.
-    #[cfg(feature = "postgres")]
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
     pub fn fence_pod_for_test(running: &super::RunningHosting) {
         if let Some(node) = running.hosting.placement.cluster_node() {
             node.expire_watchdog_for_test();
@@ -540,6 +542,7 @@ pub mod test_support {
 
     /// Pauses the next MemberProvision control before the Owner rechecks its
     /// lease. The first notification is reached; the second releases it.
+    #[cfg(feature = "test-support")]
     pub fn pause_member_provision_for_test(
         space_id: Id,
     ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
@@ -548,6 +551,7 @@ pub mod test_support {
 
     /// Pauses cold bootstrap after its Record is provisioned and before the
     /// Host row is activated.
+    #[cfg(any(feature = "test-support", all(test, feature = "postgres")))]
     pub fn pause_cold_provision_for_test(space_id: Id) -> super::OpenPause {
         super::pause_cold_provision_for_test(space_id)
     }
@@ -565,6 +569,7 @@ pub mod test_support {
     }
 
     /// Seals a test Authenticator seed with the production Host-key format.
+    #[cfg(any(feature = "test-support", all(test, feature = "postgres")))]
     pub fn seal_authenticator_seed(key: &[u8; 32], account: Id, seed: &[u8]) -> Vec<u8> {
         neha_space::crypto::seal(
             key,

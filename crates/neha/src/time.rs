@@ -158,7 +158,9 @@ fn parse_calendar_date(text: &str) -> Option<jiff::civil::Date> {
 ///
 /// `weekday` uses Monday = 1 through Sunday = 7. `month_day` clamps to the
 /// month's last day, so the 31st fires on the 30th or 28th/29th when needed.
-/// Nonexistent DST wall times are skipped rather than moved to another instant.
+/// Nonexistent spring-forward DST wall times are skipped rather than moved to
+/// another instant, and repeated fall-back wall times fire once at their
+/// earlier occurrence.
 #[must_use]
 pub fn next_local_time(
     after: Timestamp,
@@ -191,7 +193,9 @@ pub fn next_local_time(
 /// local calendar day accepted by `matches_day`, searching at most `max_days`
 /// calendar days ahead.
 ///
-/// Nonexistent DST wall times are skipped rather than moved to another instant.
+/// Nonexistent spring-forward DST wall times are skipped rather than moved to
+/// another instant, and repeated fall-back wall times fire once at their
+/// earlier occurrence.
 #[must_use]
 pub fn next_local_time_on_day(
     after: Timestamp,
@@ -213,10 +217,14 @@ pub fn next_local_time_on_day(
             continue;
         }
         let datetime = date.at(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0);
-        if let Ok(zoned) = zone.to_ambiguous_zoned_datetime(datetime).unambiguous()
-            && zoned.timestamp() > after.0
+        let ambiguous = zone.to_ambiguous_timestamp(datetime);
+        if matches!(ambiguous.offset(), jiff::tz::AmbiguousOffset::Gap { .. }) {
+            continue;
+        }
+        if let Ok(ts) = ambiguous.earlier()
+            && ts > after.0
         {
-            return Some(Timestamp(zoned.timestamp()));
+            return Some(Timestamp(ts));
         }
     }
     None
@@ -343,5 +351,47 @@ mod tests {
         // the Unix epoch.
         assert!(Timestamp::parse_history_bound("9999-12-31", false).is_none());
         assert!(Timestamp::parse_history_bound("9999-12-30", true).is_none());
+    }
+
+    #[test]
+    fn next_local_time_skips_dst_spring_forward_gap() {
+        // America/New_York DST rule (2nd Sunday of March 02:00 EST -> 03:00 EDT,
+        // 1st Sunday of November 02:00 EDT -> 01:00 EST) without requiring tzdb.
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0")
+            .expect("America/New_York POSIX rule");
+        // On 2026-03-08 clocks jump from 02:00 EST (-05:00) to 03:00 EDT (-04:00),
+        // so 02:30 does not exist and is skipped to 2026-03-09 02:30 EDT (06:30Z).
+        let after: Timestamp = "2026-03-08T06:00:00Z".parse().unwrap();
+        let next = super::next_local_time(after, zone, None, None, 2, 30);
+        assert_eq!(next, Some("2026-03-09T06:30:00Z".parse().unwrap()));
+    }
+
+    #[test]
+    fn next_local_time_fires_once_at_earlier_dst_fall_back_fold() {
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0")
+            .expect("America/New_York POSIX rule");
+        // On 2026-11-01 clocks repeat 01:00..02:00 (EDT -04:00 then EST -05:00).
+        // 01:30 fires once at the earlier EDT instant (05:30Z), never twice.
+        let before: Timestamp = "2026-11-01T05:00:00Z".parse().unwrap();
+        let earlier_edt: Timestamp = "2026-11-01T05:30:00Z".parse().unwrap();
+        let next_day_est: Timestamp = "2026-11-02T06:30:00Z".parse().unwrap();
+
+        assert_eq!(
+            super::next_local_time(before, zone.clone(), None, None, 1, 30),
+            Some(earlier_edt)
+        );
+        // After the earlier EDT firing, the next occurrence advances to the
+        // following day instead of double-firing at the second EST 01:30 (06:30Z).
+        assert_eq!(
+            super::next_local_time(earlier_edt, zone.clone(), None, None, 1, 30),
+            Some(next_day_est)
+        );
+        // Even between the two 01:30 instants (01:00 EST = 06:00Z), the repeated
+        // occurrence does not fire a second time on 2026-11-01.
+        let between: Timestamp = "2026-11-01T06:00:00Z".parse().unwrap();
+        assert_eq!(
+            super::next_local_time(between, zone, None, None, 1, 30),
+            Some(next_day_est)
+        );
     }
 }

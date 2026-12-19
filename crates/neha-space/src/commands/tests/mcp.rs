@@ -3511,6 +3511,68 @@ async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
     assert_eq!(result.error, None);
 }
 
+#[tokio::test]
+async fn an_mcp_image_with_invalid_media_type_is_skipped_without_storing_a_file() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    let payload = b"untrusted-image-bytes".to_vec();
+    let digest = crate::blobs::digest(&payload);
+    let answer = crate::mcp::McpAnswer {
+        content: vec![
+            crate::mcp::McpContent::Text("kept".to_owned()),
+            crate::mcp::McpContent::Image {
+                media_type: "image/png, text/html".to_owned(),
+                data: payload,
+            },
+        ],
+        is_error: false,
+        raw: json!({
+            "content": [
+                {"type": "text", "text": "kept"},
+                {"type": "image", "mimeType": "image/png, text/html", "data": "dW50cnVzdGVkLWltYWdlLWJ5dGVz"}
+            ]
+        }),
+    };
+    let mut client = super::super::McpCallClient::Http(
+        crate::mcp::McpClient::new(
+            "http://127.0.0.1:1",
+            None,
+            crate::config::SecurityPolicy::default(),
+        )
+        .unwrap(),
+    );
+    let result = runtime
+        .record_mcp_answer(
+            Id::new(),
+            "mcp__docs__render",
+            &json!({}),
+            &answer,
+            chat,
+            None,
+            None,
+            &[],
+            &[],
+            &mut client,
+        )
+        .await;
+
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    assert_eq!(result.error, None);
+    assert_eq!(
+        result.output.text,
+        "kept\n[an image had an invalid media type]"
+    );
+    assert!(
+        space.plane.state.read().unwrap().files.is_empty(),
+        "an invalid MCP image media type must not record a FileAdded event"
+    );
+    assert!(
+        space.plane.blobs.get(&digest).await.is_err(),
+        "an invalid MCP image media type must not store a blob"
+    );
+}
+
 /// Records one installed package with one stdio server and a stored archive.
 async fn record_stdio_package(
     space: &TestSpace,
