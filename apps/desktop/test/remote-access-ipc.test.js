@@ -7,12 +7,7 @@ const { test } = require("node:test");
 const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
-const {
-  emptyModel,
-  emptyRemoteAccess,
-  withLocal,
-  withRemoteAccess,
-} = require("../src/selection");
+const { emptyModel, emptyRemoteAccess, withLocal, withRemoteAccess } = require("../src/selection");
 const { flush, loadMain } = require("./support/main-harness");
 
 const LAUNCHER = "neha://ui/desktop.html?remote-access=1";
@@ -146,10 +141,10 @@ test("Remote Access IPC refuses a Space-page sender", async (t) => {
     ok: false,
     message: "this page cannot change Remote Access",
   });
-  assert.deepEqual(
-    await handlers.get(CHANNELS.remoteAccessTest)(space, ENABLED.externalOrigin),
-    { ok: false, reason: "invalid" },
-  );
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccessTest)(space, ENABLED.externalOrigin), {
+    ok: false,
+    reason: "invalid",
+  });
   assert.equal(probed, 0, "a Space page never reaches the probe");
 
   // A missing frame and a subframe of the genuine launcher are refused even
@@ -259,15 +254,15 @@ test("the trusted launcher saves, tests, and turns off Remote Access", async (t)
   assert.ok(Number.isInteger(tested.latencyMs));
   assert.equal(probes, 1);
 
-  assert.deepEqual(
-    await handlers.get(CHANNELS.remoteAccessTest)(launcher, "https://localhost"),
-    { ok: false, reason: "invalid" },
-  );
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccessTest)(launcher, "https://localhost"), {
+    ok: false,
+    reason: "invalid",
+  });
   // An emptied field is invalid; it must not silently probe the erased address.
-  assert.deepEqual(
-    await handlers.get(CHANNELS.remoteAccessTest)(launcher, ""),
-    { ok: false, reason: "invalid" },
-  );
+  assert.deepEqual(await handlers.get(CHANNELS.remoteAccessTest)(launcher, ""), {
+    ok: false,
+    reason: "invalid",
+  });
   assert.equal(probes, 1);
 
   const off = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
@@ -500,7 +495,10 @@ test("a failed relay token write cleans its temporary file and leaves the model 
     "the temporary token file is removed on failure",
   );
   assert.equal(fs.existsSync(path.join(main.home, "desktop-space.json")), false);
-  assert.equal(main.logLines.some((line) => line.includes("atomic-token")), false);
+  assert.equal(
+    main.logLines.some((line) => line.includes("atomic-token")),
+    false,
+  );
 });
 
 test("the Remote Access view exposes live relay fields only for a running relay child", async (t) => {
@@ -519,10 +517,7 @@ test("the Remote Access view exposes live relay fields only for a running relay 
   assert.equal(initial.relayProbeStatus, null);
   assert.equal(initial.relayProbeReason, null);
 
-  main.context.__model = withRemoteAccess(
-    withLocal(emptyModel(), { localComputer: false }),
-    RELAY,
-  );
+  main.context.__model = withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY);
   vm.runInContext("model = __model;", main.context);
   const stopped = await view();
   assert.equal(stopped.enabled, true);
@@ -661,7 +656,10 @@ test("Space remote-access navigation is only for the Local Space's main frame", 
     "({ activeKey: activeKey, rootActive: rootActive })",
     main.context,
   );
-  for (const [key, value] of Object.entries({ activeKey: "https://space.example.com", rootActive: true })) {
+  for (const [key, value] of Object.entries({
+    activeKey: "https://space.example.com",
+    rootActive: true,
+  })) {
     main.context[`__${key}`] = value;
     vm.runInContext(`${key} = __${key};`, main.context);
     assert.deepEqual(
@@ -720,24 +718,22 @@ test("only the trusted launcher can ask for the pairing dialog", async (t) => {
     main.context,
   );
 
-  assert.deepEqual(
-    plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)),
-    { ok: true },
-  );
+  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)), {
+    ok: true,
+  });
   assert.equal(paired, 1);
   // The handler passes the shell's own result through: a refusal never turns
   // into a fake success.
   main.context.__pairingResult = { ok: false, message: "The relay is not connected." };
-  assert.deepEqual(
-    plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)),
-    { ok: false, message: "The relay is not connected." },
-  );
+  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)), {
+    ok: false,
+    message: "The relay is not connected.",
+  });
   assert.equal(paired, 2);
 
-  assert.deepEqual(
-    plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(local)),
-    { ok: false },
-  );
+  assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(local)), {
+    ok: false,
+  });
   assert.equal(paired, 2);
   assert.deepEqual(
     plain(await handlers.get(CHANNELS.remoteAccessShowPairing)({ sender: trusted.sender })),
@@ -782,7 +778,7 @@ test("a model write refusal rolls the relay token back to its previous state", a
   // new token so the config and token stay untouched.
   const fresh = loadMain(t, { fs: guardedFs });
   let handlers = register(fresh);
-  let launcher = trustedSender(fresh);
+  const launcher = trustedSender(fresh);
   failModelWrite = true;
   const created = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
     ...RELAY,
@@ -793,7 +789,10 @@ test("a model write refusal rolls the relay token back to its previous state", a
   assert.equal(fs.existsSync(path.join(fresh.home, "desktop-space.json")), false);
   const retryWithoutToken = await handlers.get(CHANNELS.remoteAccessSet)(launcher, RELAY);
   assert.equal(retryWithoutToken.ok, false, "the failed save also kept the model unsaved");
-  assert.equal(fresh.logLines.some((line) => line.includes("uncommitted-token")), false);
+  assert.equal(
+    fresh.logLines.some((line) => line.includes("uncommitted-token")),
+    false,
+  );
 
   // A token replacement: a failed model write restores the old token.
   failModelWrite = false;
@@ -815,7 +814,10 @@ test("a model write refusal rolls the relay token back to its previous state", a
     "first-token\n",
     "the previous token is restored",
   );
-  assert.equal(fresh.logLines.some((line) => line.includes("second-token")), false);
+  assert.equal(
+    fresh.logLines.some((line) => line.includes("second-token")),
+    false,
+  );
 });
 
 test("parseRelayToken bounds length and rejects non-ASCII and control characters", (t) => {
@@ -904,7 +906,10 @@ test("a failed legacy migration keeps the old file and reports no token", async 
     [],
     "the failed attempt leaves no temporary file",
   );
-  assert.equal(main.logLines.some((line) => line.includes("legacy-token")), false);
+  assert.equal(
+    main.logLines.some((line) => line.includes("legacy-token")),
+    false,
+  );
   const prepared = plain(vm.runInContext("prepareRelayToken()", main.context));
   assert.equal(prepared.ok, false);
   assert.match(prepared.message, /migrated/i);
@@ -928,7 +933,10 @@ test("saving a new token replaces a legacy file instead of keeping it", async (t
   assert.equal(saved.ok, true);
   assert.equal(fs.readFileSync(tokenFile(main.home), "utf8"), "fresh-token\n");
   assert.equal(fs.existsSync(legacy), false);
-  assert.equal(main.logLines.some((line) => /old-legacy-token|fresh-token/.test(line)), false);
+  assert.equal(
+    main.logLines.some((line) => /old-legacy-token|fresh-token/.test(line)),
+    false,
+  );
 });
 
 test("a relay address change requires a new token and never reuses the old one", async (t) => {
@@ -989,8 +997,7 @@ test("clearRelayToken is write-only and refuses ambiguous or enabled-token state
   const handlers = register(main);
   const launcher = trustedSender(main);
   const token = tokenFile(main.home);
-  const save = (payload) =>
-    handlers.get(CHANNELS.remoteAccessSet)(launcher, payload);
+  const save = (payload) => handlers.get(CHANNELS.remoteAccessSet)(launcher, payload);
   const first = await save({ ...RELAY, relayToken: "first-token" });
   assert.equal(first.ok, true);
 
@@ -1050,11 +1057,12 @@ test("a failed model write leaves the token in place when clearing", async (t) =
   });
   assert.equal(cleared.ok, false);
   assert.equal(fs.readFileSync(token, "utf8"), "kept-token\n", "the token remains on disk");
-  const body = JSON.parse(
-    fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
-  );
+  const body = JSON.parse(fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"));
   assert.equal(body.remoteAccess.enabled, true, "the saved model is untouched");
-  assert.equal(main.logLines.some((line) => line.includes("kept-token")), false);
+  assert.equal(
+    main.logLines.some((line) => line.includes("kept-token")),
+    false,
+  );
 });
 
 test("a token write syncs both the token file and its directory", async (t) => {
@@ -1125,7 +1133,10 @@ test("a legacy token whose old copy cannot be removed is not reported as migrate
     "legacy-invite-token\n",
     "the fenced copy is kept so the token is not lost",
   );
-  assert.equal(main.logLines.some((line) => line.includes("legacy-invite-token")), false);
+  assert.equal(
+    main.logLines.some((line) => line.includes("legacy-invite-token")),
+    false,
+  );
 
   // A relay start refuses with the migration problem instead of claiming success.
   const prepared = plain(vm.runInContext("prepareRelayToken()", main.context));
@@ -1156,7 +1167,11 @@ test("a token save warns while the legacy copy cannot be removed and succeeds on
   });
   assert.equal(saved.ok, true);
   assert.match(saved.warning, /legacy|old location/i);
-  assert.equal(saved.view.hasRelayToken, false, "the token is not usable while the old copy remains");
+  assert.equal(
+    saved.view.hasRelayToken,
+    false,
+    "the token is not usable while the old copy remains",
+  );
   assert.equal(fs.readFileSync(tokenFile(home), "utf8"), "new-token\n");
   assert.equal(fs.existsSync(legacy), true, "the old copy stays until it can be removed");
   assert.equal(JSON.stringify(saved).includes("new-token"), false, "the token never echoes");
@@ -1227,8 +1242,7 @@ test("a failed legacy removal refuses to clear the token and keeps the saved sta
   assert.equal(refused.ok, false);
   assert.match(refused.message, /legacy|old location/i);
   assert.equal(
-    JSON.parse(fs.readFileSync(path.join(home, "desktop-space.json"), "utf8")).remoteAccess
-      .enabled,
+    JSON.parse(fs.readFileSync(path.join(home, "desktop-space.json"), "utf8")).remoteAccess.enabled,
     true,
     "the saved model is restored",
   );

@@ -198,7 +198,11 @@ test("a main-frame load failure leaves a readable page and never loops or leaks 
     html,
     /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">/,
   );
-  assert.equal(html.includes("https://down.example"), false, "the failed URL stays out of the page");
+  assert.equal(
+    html.includes("https://down.example"),
+    false,
+    "the failed URL stays out of the page",
+  );
   assert.equal(html.includes("ERR_"), false, "protocol diagnostics stay out of the page");
   assert.equal(/[!！]/.test(html.replace(/^<!doctype html>/, "")), false);
 
@@ -244,7 +248,12 @@ test("the fallback page neither settles a Space address nor marks it online", ()
 test("closing the window to the tray explains once that Neha keeps running", () => {
   const first = makeWindows({ locale: "en-US", platform: "darwin", hidesOnClose: () => true });
   first.windows.createWindow();
-  const event = () => ({ prevented: false, preventDefault() { this.prevented = true; } });
+  const event = () => ({
+    prevented: false,
+    preventDefault() {
+      this.prevented = true;
+    },
+  });
 
   const closed = event();
   first.ctx.mainWindow.emit("close", closed);
@@ -291,7 +300,12 @@ test("closing the window to the tray explains once that Neha keeps running", () 
 test("the keep-running notice never shows when closing quits or notices are unsupported", () => {
   const closing = makeWindows({ hidesOnClose: () => false });
   closing.windows.createWindow();
-  const closed = { prevented: false, preventDefault() { this.prevented = true; } };
+  const closed = {
+    prevented: false,
+    preventDefault() {
+      this.prevented = true;
+    },
+  };
   closing.ctx.mainWindow.emit("close", closed);
   assert.equal(closed.prevented, false);
   assert.equal(closing.fake.notifications.length, 0);

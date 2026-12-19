@@ -23,9 +23,17 @@ function cliArgs(call) {
 /** Saves one pairing row the way the CLI's locked writer would. */
 function savePairing(main, key, workspace) {
   const file = path.join(main.home, "computer", "computer.json");
-  const current = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 2, spaces: [] };
+  const current = fs.existsSync(file)
+    ? JSON.parse(fs.readFileSync(file, "utf8"))
+    : { version: 2, spaces: [] };
   const spaces = (current.spaces ?? []).filter((entry) => entry.space_key !== key);
-  spaces.push({ space_key: key, space_url: key, computer: COMPUTER, token: "token-never-exposed", workspace });
+  spaces.push({
+    space_key: key,
+    space_url: key,
+    computer: COMPUTER,
+    token: "token-never-exposed",
+    workspace,
+  });
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // Write through a rename so the shell's table stamp changes even when the
   // new path has the same byte length.
@@ -74,7 +82,10 @@ test("new Workspaces default under the test base and the real default is ~/.neha
     vm.runInContext(`hostedComputerWorkspace("local")`, main.context),
     path.join(base, "local"),
   );
-  assert.equal(vm.runInContext("legacyLocalComputerWorkspace()", main.context), path.join(main.home, "workspace"));
+  assert.equal(
+    vm.runInContext("legacyLocalComputerWorkspace()", main.context),
+    path.join(main.home, "workspace"),
+  );
 
   // Without the test override the default is this user's ~/.neha.
   const saved = main.context.process.env.NEHA_WORKSPACE_BASE;
@@ -111,7 +122,10 @@ test("the Local Space default degrades when another paired Space holds ~/.neha/l
   const ownBase = path.join(own.home, "workspaces");
   vm.runInContext(`localOrigin = ${JSON.stringify(LOCAL_ORIGIN)};`, own.context);
   savePairing(own, LOCAL_KEY, path.join(ownBase, "local"));
-  assert.equal(vm.runInContext("localComputerWorkspace()", own.context), path.join(ownBase, "local"));
+  assert.equal(
+    vm.runInContext("localComputerWorkspace()", own.context),
+    path.join(ownBase, "local"),
+  );
 
   // A workspace that contains ~/.neha/local occupies it too.
   const containing = loadMain(t);
@@ -198,7 +212,12 @@ test("the daemon starts with the saved Workspace and follows a changed one", asy
     main.context,
   );
   assert.deepEqual(cliArgs(calls[0]), [
-    "computer", "run", "--space", LOCAL_KEY, "--workspace", path.join(main.home, "workspaces", "local"),
+    "computer",
+    "run",
+    "--space",
+    LOCAL_KEY,
+    "--workspace",
+    path.join(main.home, "workspaces", "local"),
   ]);
   assert.equal(fs.statSync(path.join(main.home, "workspaces", "local")).isDirectory(), true);
 
@@ -214,9 +233,7 @@ test("the daemon starts with the saved Workspace and follows a changed one", asy
     `startControllerDaemon(computerController("local"), ${JSON.stringify(LOCAL_ORIGIN)})`,
     main.context,
   );
-  assert.deepEqual(cliArgs(calls[1]), [
-    "computer", "run", "--space", LOCAL_KEY,
-  ]);
+  assert.deepEqual(cliArgs(calls[1]), ["computer", "run", "--space", LOCAL_KEY]);
   assert.equal(fs.existsSync(oldWorkspace), false, "the shell does not create a saved Workspace");
 
   children[1].emit("close", 0, null);
@@ -231,9 +248,7 @@ test("the daemon starts with the saved Workspace and follows a changed one", asy
     `startControllerDaemon(computerController("local"), ${JSON.stringify(LOCAL_ORIGIN)})`,
     main.context,
   );
-  assert.deepEqual(cliArgs(calls[2]), [
-    "computer", "run", "--space", LOCAL_KEY,
-  ]);
+  assert.deepEqual(cliArgs(calls[2]), ["computer", "run", "--space", LOCAL_KEY]);
   assert.equal(fs.existsSync(changedWorkspace), false);
 });
 

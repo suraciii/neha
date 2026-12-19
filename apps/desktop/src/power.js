@@ -15,7 +15,11 @@
  * @param {{ remoteEnabled?: boolean, preventSleep?: boolean, spaceRunning?: boolean }} state
  * @returns {boolean}
  */
-function shouldPreventSleep({ remoteEnabled = false, preventSleep = false, spaceRunning = false } = {}) {
+function shouldPreventSleep({
+  remoteEnabled = false,
+  preventSleep = false,
+  spaceRunning = false,
+} = {}) {
   return remoteEnabled === true && preventSleep === true && spaceRunning === true;
 }
 
@@ -28,7 +32,12 @@ function shouldPreventSleep({ remoteEnabled = false, preventSleep = false, space
  *
  * @param {{ powerSaveBlocker?: { start(type: string): number, stop(id: number): void, isStarted(id: number): boolean }, type?: string, log?: (message: string) => void }} options
  */
-function createSleepBlocker({ powerSaveBlocker, type = "prevent-app-suspension", log = () => {} } = {}) {
+function createSleepBlocker({
+  powerSaveBlocker,
+  type = "prevent-app-suspension",
+  log = () => {},
+} = {}) {
+  /** @type {number | null} */
   let blockerId = null;
 
   function supported() {
@@ -40,7 +49,10 @@ function createSleepBlocker({ powerSaveBlocker, type = "prevent-app-suspension",
     const id = blockerId;
     blockerId = null;
     try {
-      if (typeof powerSaveBlocker.isStarted !== "function" || powerSaveBlocker.isStarted(id)) {
+      if (
+        powerSaveBlocker &&
+        (typeof powerSaveBlocker.isStarted !== "function" || powerSaveBlocker.isStarted(id))
+      ) {
         powerSaveBlocker.stop(id);
       }
     } catch {
@@ -50,12 +62,13 @@ function createSleepBlocker({ powerSaveBlocker, type = "prevent-app-suspension",
     return true;
   }
 
+  /** @param {{ remoteEnabled?: boolean, preventSleep?: boolean, spaceRunning?: boolean }} state */
   function apply(state) {
     if (!shouldPreventSleep(state)) {
       stop();
       return false;
     }
-    if (blockerId !== null || !supported()) return blockerId !== null;
+    if (blockerId !== null || !supported() || !powerSaveBlocker) return blockerId !== null;
     const id = powerSaveBlocker.start(type);
     if (Number.isInteger(id) && id >= 0) {
       blockerId = id;

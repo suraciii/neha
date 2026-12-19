@@ -65,7 +65,7 @@ function localSpace(main) {
 
 function pair(file, key) {
   const spaces = fs.existsSync(file)
-    ? JSON.parse(fs.readFileSync(file, "utf8")).spaces ?? []
+    ? (JSON.parse(fs.readFileSync(file, "utf8")).spaces ?? [])
     : [];
   spaces.push({
     space_key: key,
@@ -86,7 +86,10 @@ test("the folder picker opens only for the Local Space or a Space paired to this
   // The Local Space picks even before this machine is paired.
   const local = localSpace(main);
   activate(main, "local");
-  main.setOpenDialogResult({ canceled: false, filePaths: ["/projects/tickets", "/projects/other"] });
+  main.setOpenDialogResult({
+    canceled: false,
+    filePaths: ["/projects/tickets", "/projects/other"],
+  });
   assert.equal(await pick(eventOf(local)), "/projects/tickets");
   assert.equal(main.openDialogs.length, 1);
   assert.equal(main.openDialogs[0].window, null, "no window means the windowless overload");
@@ -114,7 +117,10 @@ test("the folder picker opens only for the Local Space or a Space paired to this
   activate(main, STUDIO);
   main.setOpenDialogResult({ canceled: false, filePaths: ["/should/not/return"] });
   assert.equal(await pick(eventOf(unpaired)), null);
-  assert.equal(await pick({ sender: launcher, senderFrame: { url: "neha://ui/desktop.html" } }), null);
+  assert.equal(
+    await pick({ sender: launcher, senderFrame: { url: "neha://ui/desktop.html" } }),
+    null,
+  );
   assert.equal(await pick({ sender: root, senderFrame: { url: "https://example.com/" } }), null);
   assert.equal(await pick(eventOf({ isDestroyed: () => false, mainFrame: {} })), null);
   assert.equal(main.openDialogs.length, 2, "denied requests never open the dialog");

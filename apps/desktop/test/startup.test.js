@@ -8,24 +8,18 @@ test("parses the Space's startup lines", () => {
     listening: "http://127.0.0.1:4100",
   });
   assert.equal(parseStartupLine("Invite: http://127.0.0.1:4100/invite#secret"), null);
-  assert.deepEqual(
-    parseStartupLine("Setup: http://neha-abc.localhost:4100/setup#secret"),
-    { setup: "http://neha-abc.localhost:4100/setup#secret" },
-  );
-  assert.deepEqual(
-    parseStartupLine("Open in a browser: http://neha-abc.localhost:4100/"),
-    { browser: "http://neha-abc.localhost:4100/" },
-  );
+  assert.deepEqual(parseStartupLine("Setup: http://neha-abc.localhost:4100/setup#secret"), {
+    setup: "http://neha-abc.localhost:4100/setup#secret",
+  });
+  assert.deepEqual(parseStartupLine("Open in a browser: http://neha-abc.localhost:4100/"), {
+    browser: "http://neha-abc.localhost:4100/",
+  });
   // A Dual-Origin start (Remote Access on) prints the local browser host
   // instead of the single-origin line.
-  assert.deepEqual(
-    parseStartupLine("Local browser: http://neha-abc.localhost:4100"),
-    { browser: "http://neha-abc.localhost:4100" },
-  );
-  assert.deepEqual(
-    parseStartupLine("Remote browser: https://my-pc.tailnet.ts.net"),
-    null,
-  );
+  assert.deepEqual(parseStartupLine("Local browser: http://neha-abc.localhost:4100"), {
+    browser: "http://neha-abc.localhost:4100",
+  });
+  assert.deepEqual(parseStartupLine("Remote browser: https://my-pc.tailnet.ts.net"), null);
   // Relay status lines from `neha serve --relay`; the connected line names
   // the external origin the relay serves for this computer.
   assert.deepEqual(
@@ -48,17 +42,23 @@ test("parses the Space's startup lines", () => {
   );
   assert.equal(parseStartupLine(" Relay status: disconnected"), null);
   assert.equal(parseStartupLine("Relay status: disconnected trailing"), null);
-  assert.equal(parseStartupLine("Relay status: connected https://abc.relay.example.com extra"), null);
+  assert.equal(
+    parseStartupLine("Relay status: connected https://abc.relay.example.com extra"),
+    null,
+  );
   assert.equal(parseStartupLine("Press Ctrl-C to stop."), null);
 });
 
 test("first launch keeps the Setup fragment ahead of the plain browser origin", () => {
   const origin = "http://neha-abc.localhost:4100";
   assert.equal(
-    startupUrl({
-      setup: `${origin}/setup#secret`,
-      browser: origin,
-    }, origin),
+    startupUrl(
+      {
+        setup: `${origin}/setup#secret`,
+        browser: origin,
+      },
+      origin,
+    ),
     `${origin}/setup#secret`,
   );
   assert.equal(startupUrl({ browser: origin }, origin), origin);

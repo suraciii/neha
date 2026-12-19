@@ -9,7 +9,11 @@ const vm = require("node:vm");
 const { exposeMain } = require("./support/main-harness");
 
 const { buildMenuTemplate } = require("../src/menu");
-const { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed } = require("../src/lifecycle");
+const {
+  hidesOnClose,
+  keepsRunningOnClose,
+  quitsWhenAllWindowsClosed,
+} = require("../src/lifecycle");
 
 const noop = () => {};
 const FORBIDDEN_EN = /stop|start|reconnect|connect this computer/i;
@@ -61,7 +65,10 @@ test("macOS has one application menu and the native top-level menus", () => {
     ["Neha", "Spaces", "Local Computer", "Remote Access", "editMenu", "Window"],
   );
   assert.equal(menu.filter((item) => item.label === "Neha").length, 1);
-  assert.equal(menu.some((item) => item.role === "appMenu"), false);
+  assert.equal(
+    menu.some((item) => item.role === "appMenu"),
+    false,
+  );
 
   const app = menu[0].submenu;
   assert.deepEqual(
@@ -99,16 +106,21 @@ test("macOS has one application menu and the native top-level menus", () => {
 
 test("macOS puts Spaces and the read-only Local Computer menu in their own menus", () => {
   let checked;
-  const menu = buildMenuTemplate(menuState({
-    quitOnClose: true,
-    onQuitOnClose: (value) => (checked = value),
-  }));
+  const menu = buildMenuTemplate(
+    menuState({
+      quitOnClose: true,
+      onQuitOnClose: (value) => (checked = value),
+    }),
+  );
   const app = menu[0].submenu;
   const preference = app.find((item) => item.label === "Quit when window closes");
   assert.equal(preference.checked, true);
   preference.click({ checked: false });
   assert.equal(checked, false);
-  assert.equal(app.some((item) => item.label === "Settings"), false);
+  assert.equal(
+    app.some((item) => item.label === "Settings"),
+    false,
+  );
 
   const spaces = menu[1].submenu;
   assert.equal(spaces[0].label, "Spaces…");
@@ -116,7 +128,10 @@ test("macOS puts Spaces and the read-only Local Computer menu in their own menus
   assert.equal(spaces[1].label, "Your Spaces");
   assert.deepEqual(
     spaces.filter((item) => item.type === "radio").map((item) => [item.label, item.checked]),
-    [["This computer", true], ["Acme (2)", false]],
+    [
+      ["This computer", true],
+      ["Acme (2)", false],
+    ],
   );
   assert.equal(spaces.at(-1).label, "Add a Space…");
 
@@ -142,45 +157,52 @@ test("macOS puts Spaces and the read-only Local Computer menu in their own menus
 
 test("macOS shows driver Settings only while a driver state exists", () => {
   let retried = false;
-  const menu = buildMenuTemplate(menuState({
-    driverState: "unavailable",
-    onRetryDriver: () => (retried = true),
-  }));
+  const menu = buildMenuTemplate(
+    menuState({
+      driverState: "unavailable",
+      onRetryDriver: () => (retried = true),
+    }),
+  );
   const settings = menu[0].submenu.find((item) => item.label === "Settings");
   assert.ok(settings);
   assert.deepEqual(
     settings.submenu.map((item) => [item.label, item.enabled]),
-    [["App control driver unavailable", false], ["Retry driver installation", undefined]],
+    [
+      ["App control driver unavailable", false],
+      ["Retry driver installation", undefined],
+    ],
   );
   settings.submenu[1].click();
   assert.equal(retried, true);
 });
 
 test("the Local Computer menu shows read-only status for the active Space and the aggregate", () => {
-  const menu = buildMenuTemplate(menuState({
-    computerStatus: "Controlled remotely",
-    showComputerSummary: true,
-    activeComputer: {
-      key: "https://acme.example.com",
-      label: "Acme",
-      status: "Being watched remotely",
-      canConnect: false,
-      canStart: false,
-      canStop: true,
-      inUse: true,
-    },
-    // Legacy stop/connect inputs are ignored: the menu only renders state.
-    computerStops: [
-      { key: "https://acme.example.com", label: "Acme", click: noop },
-      { key: "https://studio.example.com", label: "Studio", click: noop },
-    ],
-    canStopComputer: true,
-    canStopAllComputers: true,
-    onConnectLocalComputer: noop,
-    onStartLocalComputer: noop,
-    onStopLocalComputer: noop,
-    onStopAllLocalComputers: noop,
-  }));
+  const menu = buildMenuTemplate(
+    menuState({
+      computerStatus: "Controlled remotely",
+      showComputerSummary: true,
+      activeComputer: {
+        key: "https://acme.example.com",
+        label: "Acme",
+        status: "Being watched remotely",
+        canConnect: false,
+        canStart: false,
+        canStop: true,
+        inUse: true,
+      },
+      // Legacy stop/connect inputs are ignored: the menu only renders state.
+      computerStops: [
+        { key: "https://acme.example.com", label: "Acme", click: noop },
+        { key: "https://studio.example.com", label: "Studio", click: noop },
+      ],
+      canStopComputer: true,
+      canStopAllComputers: true,
+      onConnectLocalComputer: noop,
+      onStartLocalComputer: noop,
+      onStopLocalComputer: noop,
+      onStopAllLocalComputers: noop,
+    }),
+  );
   const local = menu.find((item) => item.label === "Local Computer");
   assert.deepEqual(
     local.submenu.map((item) => [item.label ?? item.type, item.enabled]),
@@ -204,20 +226,24 @@ test("the Local Computer menu has no Start, Stop, Reconnect, or Connect action f
   ];
   for (const state of states) {
     let actionCalls = 0;
-    const menu = buildMenuTemplate(menuState({
-      computerStatus: state.status,
-      activeComputer: {
-        key: "https://acme.example.com",
-        label: "Acme",
-        ...state,
-      },
-      canStopComputer: true,
-      computerStops: [{ key: "https://acme.example.com", label: "Acme", click: () => actionCalls++ }],
-      onConnectLocalComputer: () => actionCalls++,
-      onStartLocalComputer: () => actionCalls++,
-      onStopLocalComputer: () => actionCalls++,
-      onStopAllLocalComputers: () => actionCalls++,
-    }));
+    const menu = buildMenuTemplate(
+      menuState({
+        computerStatus: state.status,
+        activeComputer: {
+          key: "https://acme.example.com",
+          label: "Acme",
+          ...state,
+        },
+        canStopComputer: true,
+        computerStops: [
+          { key: "https://acme.example.com", label: "Acme", click: () => actionCalls++ },
+        ],
+        onConnectLocalComputer: () => actionCalls++,
+        onStartLocalComputer: () => actionCalls++,
+        onStopLocalComputer: () => actionCalls++,
+        onStopAllLocalComputers: () => actionCalls++,
+      }),
+    );
     const local = menu.find((item) => item.label === "Local Computer");
     assert.deepEqual(
       local.submenu.map((item) => [item.label, item.enabled]),
@@ -231,23 +257,25 @@ test("the Local Computer menu has no Start, Stop, Reconnect, or Connect action f
 
 test("the Local Computer menu offers Open Local Space in Browser only with a saved Local Space", () => {
   let opened = 0;
-  const menu = buildMenuTemplate(menuState({
-    remoteAccess: { enabled: false, port: 7337, hasLocalSpace: true },
-    onOpenInBrowser: () => opened++,
-  }));
-  const local = menu.find((item) => item.label === "Local Computer");
-  const item = local.submenu.find(
-    (entry) => entry.label === "Open Local Space in Browser",
+  const menu = buildMenuTemplate(
+    menuState({
+      remoteAccess: { enabled: false, port: 7337, hasLocalSpace: true },
+      onOpenInBrowser: () => opened++,
+    }),
   );
+  const local = menu.find((item) => item.label === "Local Computer");
+  const item = local.submenu.find((entry) => entry.label === "Open Local Space in Browser");
   assert.ok(item);
   assert.notEqual(item.enabled, false);
   item.click();
   assert.equal(opened, 1);
   assertNoRemovedActions(menu);
 
-  const without = buildMenuTemplate(menuState({
-    remoteAccess: { enabled: false, port: 7337, hasLocalSpace: false },
-  }));
+  const without = buildMenuTemplate(
+    menuState({
+      remoteAccess: { enabled: false, port: 7337, hasLocalSpace: false },
+    }),
+  );
   const localWithout = without.find((entry) => entry.label === "Local Computer");
   assert.equal(
     localWithout.submenu.some((entry) => entry.label === "Open Local Space in Browser"),
@@ -256,16 +284,20 @@ test("the Local Computer menu offers Open Local Space in Browser only with a sav
 });
 
 test("macOS shows the updater controls in the app menu and a ready update menu", () => {
-  const menu = buildMenuTemplate(menuState({
-    updateItems: [
-      { label: "Neha v1.2.3", enabled: false },
-      { label: "Check for Updates…", click: noop },
-    ],
-    updateAvailableItems: [{
-      label: "Update Available",
-      submenu: [{ label: "Restart to Update to v1.3.0", click: noop }],
-    }],
-  }));
+  const menu = buildMenuTemplate(
+    menuState({
+      updateItems: [
+        { label: "Neha v1.2.3", enabled: false },
+        { label: "Check for Updates…", click: noop },
+      ],
+      updateAvailableItems: [
+        {
+          label: "Update Available",
+          submenu: [{ label: "Restart to Update to v1.3.0", click: noop }],
+        },
+      ],
+    }),
+  );
   const app = menu[0].submenu;
   assert.deepEqual(
     app.slice(3, 5).map((item) => item.label),
@@ -282,7 +314,10 @@ test("non-macOS keeps the Neha, Local Computer, Edit structure and Windows offer
       menu.map((item) => item.label ?? item.role),
       ["Neha", "Local Computer", "editMenu"],
     );
-    assert.equal(menu.some((item) => item.role === "windowMenu"), false);
+    assert.equal(
+      menu.some((item) => item.role === "windowMenu"),
+      false,
+    );
     assert.deepEqual(
       menu[0].submenu.map((item) => item.label ?? item.role ?? item.type),
       [
@@ -312,22 +347,26 @@ test("non-macOS keeps the Neha, Local Computer, Edit structure and Windows offer
 
 test("Windows offers the Quit when window closes checkbox and Linux does not", () => {
   let linuxChecks = 0;
-  const linux = buildMenuTemplate(menuState({
-    platform: "linux",
-    quitOnClose: false,
-    onQuitOnClose: () => (linuxChecks += 1),
-  }));
+  const linux = buildMenuTemplate(
+    menuState({
+      platform: "linux",
+      quitOnClose: false,
+      onQuitOnClose: () => (linuxChecks += 1),
+    }),
+  );
   assert.equal(
     linux[0].submenu.some((item) => item.label === "Quit when window closes"),
     false,
   );
 
   let checked;
-  const winMenu = buildMenuTemplate(menuState({
-    platform: "win32",
-    quitOnClose: true,
-    onQuitOnClose: (value) => (checked = value),
-  }));
+  const winMenu = buildMenuTemplate(
+    menuState({
+      platform: "win32",
+      quitOnClose: true,
+      onQuitOnClose: (value) => (checked = value),
+    }),
+  );
   const preference = winMenu[0].submenu.find((item) => item.label === "Quit when window closes");
   assert.equal(preference.type, "checkbox");
   assert.equal(preference.checked, true);
@@ -344,12 +383,14 @@ test("Windows offers the Quit when window closes checkbox and Linux does not", (
 
 test("both platforms show Remote Access status and only actionable items", () => {
   const calls = { settings: 0, phone: 0, off: 0 };
-  const menu = buildMenuTemplate(menuState({
-    remoteAccess: { enabled: true, port: 7337 },
-    onRemoteAccessSettings: () => calls.settings++,
-    onConnectPhone: () => calls.phone++,
-    onTurnOffRemoteAccess: () => calls.off++,
-  }));
+  const menu = buildMenuTemplate(
+    menuState({
+      remoteAccess: { enabled: true, port: 7337 },
+      onRemoteAccessSettings: () => calls.settings++,
+      onConnectPhone: () => calls.phone++,
+      onTurnOffRemoteAccess: () => calls.off++,
+    }),
+  );
   const remote = menu.find((item) => item.label === "Remote Access");
   assert.ok(remote);
   assert.deepEqual(
@@ -403,13 +444,15 @@ test("the application menu disables Connect Phone while the relay is not connect
 });
 
 test("buildMenuTemplate localizes labels for zh-CN", () => {
-  const menu = buildMenuTemplate(menuState({
-    locale: "zh-CN",
-    driverLabels: null,
-    computerStatus: "Online (2 Spaces)",
-    canStopComputer: false,
-    remoteAccess: { enabled: true, port: 7337, hasLocalSpace: true },
-  }));
+  const menu = buildMenuTemplate(
+    menuState({
+      locale: "zh-CN",
+      driverLabels: null,
+      computerStatus: "Online (2 Spaces)",
+      canStopComputer: false,
+      remoteAccess: { enabled: true, port: 7337, hasLocalSpace: true },
+    }),
+  );
   assert.deepEqual(
     menu.map((item) => item.label ?? item.role),
     ["Neha", "Space", "本地电脑", "远程访问", "editMenu", "窗口"],
@@ -426,18 +469,25 @@ test("buildMenuTemplate localizes labels for zh-CN", () => {
   );
   assert.deepEqual(
     menu[3].submenu.map((item) => item.label ?? item.type),
-    ["远程访问：已开启 (127.0.0.1:7337)", "连接手机…", "远程访问设置…", "separator", "关闭远程访问"],
+    [
+      "远程访问：已开启 (127.0.0.1:7337)",
+      "连接手机…",
+      "远程访问设置…",
+      "separator",
+      "关闭远程访问",
+    ],
   );
   assertNoRemovedActions(menu, FORBIDDEN_ZH);
 
-  const winMenu = buildMenuTemplate(menuState({ platform: "win32", locale: "zh-CN", driverLabels: null }));
+  const winMenu = buildMenuTemplate(
+    menuState({ platform: "win32", locale: "zh-CN", driverLabels: null }),
+  );
   assert.equal(winMenu[0].submenu.at(-1).label, "退出 Neha");
   assert.equal(winMenu[0].submenu.at(-1).role, "quit");
-  assert.equal(
-    winMenu[0].submenu.find((item) => item.label === "关闭窗口时退出").type,
-    "checkbox",
+  assert.equal(winMenu[0].submenu.find((item) => item.label === "关闭窗口时退出").type, "checkbox");
+  const linuxMenu = buildMenuTemplate(
+    menuState({ platform: "linux", locale: "zh-CN", driverLabels: null }),
   );
-  const linuxMenu = buildMenuTemplate(menuState({ platform: "linux", locale: "zh-CN", driverLabels: null }));
   assert.equal(
     linuxMenu[0].submenu.some((item) => item.label === "关闭窗口时退出"),
     false,
@@ -486,11 +536,12 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   const trays = [];
   const dialogs = [];
   let quitCalls = 0;
-  let focusCalls = [];
+  const focusCalls = [];
   let appMenu = [];
   Object.assign(app, {
     isPackaged: false,
     requestSingleInstanceLock: () => true,
+    // biome-ignore lint/suspicious/noThenProperty: test fake mirrors Electron's thenable whenReady.
     whenReady: () => ({ then: () => ({ catch() {} }) }),
     getPath: () => os.tmpdir(),
     focus: (options) => focusCalls.push(options),
@@ -513,14 +564,28 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
       };
       windows.push(this);
     }
-    hide() { this.hidden = true; }
-    show() { this.hidden = false; }
-    focus() { this.focused = true; }
-    isMinimized() { return false; }
+    hide() {
+      this.hidden = true;
+    }
+    show() {
+      this.hidden = false;
+    }
+    focus() {
+      this.focused = true;
+    }
+    isMinimized() {
+      return false;
+    }
     restore() {}
-    isDestroyed() { return this.destroyed; }
-    getContentSize() { return [1200, 800]; }
-    setTitle(title) { this.title = title; }
+    isDestroyed() {
+      return this.destroyed;
+    }
+    getContentSize() {
+      return [1200, 800];
+    }
+    setTitle(title) {
+      this.title = title;
+    }
   }
   class WebContentsView {
     constructor() {
@@ -538,7 +603,9 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
       };
       createdViews.push(this);
     }
-    setBounds(rect) { this.bounds.push(rect); }
+    setBounds(rect) {
+      this.bounds.push(rect);
+    }
   }
   class Tray {
     constructor(iconPath) {
@@ -548,7 +615,9 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     }
     setToolTip() {}
     setContextMenu() {}
-    destroy() { this.destroyCalls++; }
+    destroy() {
+      this.destroyCalls++;
+    }
   }
   const electron = {
     app,
@@ -625,9 +694,16 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
   let confirmedInstallCalls = 0;
   let nextCheckResult = { ok: true, status: "upToDate" };
   context.__fakeUpdater = {
-    getState: () => ({ status: "ready", currentVersion: "1.0.0", availableVersion: "1.1.0", progress: 100 }),
+    getState: () => ({
+      status: "ready",
+      currentVersion: "1.0.0",
+      availableVersion: "1.1.0",
+      progress: 100,
+    }),
     check: async () => nextCheckResult,
-    openReleaseNotes: async () => { releaseNotesOpened += 1; },
+    openReleaseNotes: async () => {
+      releaseNotesOpened += 1;
+    },
     install: async ({ confirmed = false } = {}) => {
       if (confirmed) {
         confirmedInstallCalls += 1;
@@ -636,7 +712,9 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
       return { ok: false, confirmationRequired: true, remoteSession: false };
     },
     stop() {},
-    consumeLibraryQuit() { return { fromLibrary: false, failed: false }; },
+    consumeLibraryQuit() {
+      return { fromLibrary: false, failed: false };
+    },
   };
   vm.runInContext("desktopUpdater = __fakeUpdater; installMenu();", context);
   await vm.runInContext("checkForUpdateFromMenu()", context);

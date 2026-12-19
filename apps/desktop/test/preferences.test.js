@@ -158,9 +158,7 @@ test("setLocale and setTimeZone persist and broadcast to every view but the root
   assert.equal(savedFile(main).locale, "zh-CN");
 
   // Both trusted pages and the live Space hear the same payload once.
-  const viewKeys = Object.keys(
-    plain(handlers.get(CHANNELS.getPreferences)(pages.launcher)),
-  ).sort();
+  const viewKeys = Object.keys(plain(handlers.get(CHANNELS.getPreferences)(pages.launcher))).sort();
   for (const list of [pages.sent.launcher, pages.sent.picker, pages.sent.space]) {
     const preferences = preferenceEvents(list);
     assert.equal(preferences.length, 1);
@@ -204,9 +202,7 @@ test("saved preferences survive a restart on a new Local Space port", (t) => {
   vm.runInContext("model = readModel();", second.context);
   const secondHandlers = register(second);
   const secondPages = wire(second);
-  const preferences = plain(
-    secondHandlers.get(CHANNELS.getPreferences)(secondPages.space),
-  );
+  const preferences = plain(secondHandlers.get(CHANNELS.getPreferences)(secondPages.space));
   assert.equal(preferences.locale, "zh-CN");
   assert.equal(preferences.timeZone, "Europe/Kyiv");
   assert.equal(preferences.systemLocale, "en-US");
@@ -245,10 +241,7 @@ test("preference handlers refuse anything but a trusted page or a Space main fra
     ["the deployment-root view", pages.root],
     ["an unknown sender", { sender: { isDestroyed: () => false } }],
     ["a trusted page without a frame", { sender: pages.launcher.sender }],
-    [
-      "a Space view without a mainFrame",
-      { sender: frameless, senderFrame: frameOnly },
-    ],
+    ["a Space view without a mainFrame", { sender: frameless, senderFrame: frameOnly }],
     ["a Space subframe", { sender: pages.space.sender, senderFrame: subframe }],
     ["a destroyed frame", { sender: pages.launcher.sender, senderFrame: destroyed }],
   ];
@@ -264,11 +257,7 @@ test("preference handlers refuse anything but a trusted page or a Space main fra
     assert.deepEqual(plain(setLocale(event, "en-US")), { ok: false }, name);
     assert.deepEqual(plain(setTimeZone(event, "UTC")), { ok: false }, name);
   }
-  assert.equal(
-    fs.readFileSync(file, "utf8"),
-    before,
-    "no refused call changes desktop-space.json",
-  );
+  assert.equal(fs.readFileSync(file, "utf8"), before, "no refused call changes desktop-space.json");
 
   // An authorized sender still cannot save a value the Space could not use.
   assert.deepEqual(plain(setLocale(pages.space, "fr-FR")), { ok: false });
@@ -428,10 +417,9 @@ test("a disk failure is a refusal, not an uncaught IPC rejection", (t) => {
   assert.deepEqual(plain(handlers.get(CHANNELS.setLocale)(pages.launcher, "zh-CN")), {
     ok: false,
   });
-  assert.deepEqual(
-    plain(handlers.get(CHANNELS.setTimeZone)(pages.launcher, "Asia/Shanghai")),
-    { ok: false },
-  );
+  assert.deepEqual(plain(handlers.get(CHANNELS.setTimeZone)(pages.launcher, "Asia/Shanghai")), {
+    ok: false,
+  });
   assert.equal(vm.runInContext("model.locale", main.context), null);
   assert.equal(vm.runInContext("model.timeZone", main.context), null);
   assert.equal(fs.existsSync(path.join(main.home, "desktop-space.json")), false);
@@ -448,10 +436,10 @@ test("an old Space's initial sync never overrides a saved language", (t) => {
     { ok: true, locale: "zh-CN" },
   );
   assert.equal(savedFile(main).locale, "zh-CN");
-  assert.deepEqual(
-    plain(handlers.get(CHANNELS.setLocale)(pages.space, null, { initial: true })),
-    { ok: true, locale: "zh-CN" },
-  );
+  assert.deepEqual(plain(handlers.get(CHANNELS.setLocale)(pages.space, null, { initial: true })), {
+    ok: true,
+    locale: "zh-CN",
+  });
   assert.equal(savedFile(main).locale, "zh-CN");
 
   // With no saved choice yet, the same legacy sync may establish the language.
@@ -467,10 +455,7 @@ test("an old Space's initial sync never overrides a saved language", (t) => {
 
 test("native update prompts follow the effective language", async (t) => {
   const main = loadMain(t);
-  vm.runInContext(
-    'app.getPreferredSystemLanguages = () => ["zh-Hans-CN"];',
-    main.context,
-  );
+  vm.runInContext('app.getPreferredSystemLanguages = () => ["zh-Hans-CN"];', main.context);
 
   main.context.__unsupported = {
     check: async () => ({

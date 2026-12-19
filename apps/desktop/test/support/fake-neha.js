@@ -62,8 +62,12 @@ async function withLock(operation) {
   try {
     return await operation();
   } finally {
-    try { fs.closeSync(descriptor); } catch {}
-    try { fs.unlinkSync(lock); } catch {}
+    try {
+      fs.closeSync(descriptor);
+    } catch {}
+    try {
+      fs.unlinkSync(lock);
+    } catch {}
   }
 }
 

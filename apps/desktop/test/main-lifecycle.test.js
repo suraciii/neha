@@ -38,16 +38,8 @@ function assertQuiesceProbe(scenario) {
     encoding: "utf8",
     timeout: 5000,
   });
-  assert.equal(
-    result.error,
-    undefined,
-    `${scenario} probe exceeded its watchdog: ${result.error}`,
-  );
-  assert.equal(
-    result.status,
-    0,
-    `${scenario} probe failed:\n${result.stdout}\n${result.stderr}`,
-  );
+  assert.equal(result.error, undefined, `${scenario} probe exceeded its watchdog: ${result.error}`);
+  assert.equal(result.status, 0, `${scenario} probe failed:\n${result.stdout}\n${result.stderr}`);
 }
 
 function fakeClock() {
@@ -60,13 +52,17 @@ function fakeClock() {
       tasks.set(id, { callback, at: now + delay, interval: 0 });
       return id;
     },
-    clearTimeout(id) { tasks.delete(id); },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
     setInterval(callback, delay) {
       const id = nextId++;
       tasks.set(id, { callback, at: now + delay, interval: delay });
       return id;
     },
-    clearInterval(id) { tasks.delete(id); },
+    clearInterval(id) {
+      tasks.delete(id);
+    },
     advance(milliseconds) {
       const end = now + milliseconds;
       for (;;) {
@@ -88,14 +84,11 @@ function fakeClock() {
 test("the Local Computer watcher uses the unified Host cookie", (t) => {
   const main = loadMain(t);
   assert.equal(
-    vm.runInContext(
-      `sessionCookieName("http://neha-abc.localhost:7337")`,
-      main.context,
-    ),
+    vm.runInContext(`sessionCookieName("http://neha-abc.localhost:7337")`, main.context),
     "neha_host",
   );
-  assert.throws(() =>
-    vm.runInContext(`sessionCookieName("https://neha.example")`, main.context),
+  assert.throws(
+    () => vm.runInContext(`sessionCookieName("https://neha.example")`, main.context),
     /not a local Space origin/,
   );
 });
@@ -142,7 +135,9 @@ test("a flat-home upgrade archives the paired Computer with the old Space", (t) 
 test("an archive rename failure still reaches the Space chooser", async (t) => {
   let ready;
   const main = loadMain(t, {
-    onReady: (callback) => { ready = callback; },
+    onReady: (callback) => {
+      ready = callback;
+    },
     modules: {
       "./updater": {
         createDesktopUpdater: () => ({
@@ -162,7 +157,8 @@ test("an archive rename failure still reaches the Space chooser", async (t) => {
     throw Object.assign(new Error("permission denied"), { code: "EACCES" });
   });
   let chooser = false;
-  vm.runInContext(`
+  vm.runInContext(
+    `
     installUiProtocol = () => {};
     installTray = () => {};
     createWindow = () => {};
@@ -170,20 +166,27 @@ test("an archive rename failure still reaches the Space chooser", async (t) => {
     installMenu = () => {};
     openSavedSpace = async () => { throw new Error("offline"); };
     showLauncher = async () => { __chooser = true; };
-  `, main.context);
+  `,
+    main.context,
+  );
   main.context.__chooser = false;
   await ready();
   chooser = main.context.__chooser;
   assert.equal(chooser, true);
-  assert.ok(main.dialogs.some((dialog) =>
-    dialog.type === "warning" &&
-    dialog.message ===
-      "Old local data could not be archived. Neha will continue, but the Local Computer may need to be paired again." &&
-    dialog.noLink === true &&
-    dialog.buttons.length === 1,
-  ));
+  assert.ok(
+    main.dialogs.some(
+      (dialog) =>
+        dialog.type === "warning" &&
+        dialog.message ===
+          "Old local data could not be archived. Neha will continue, but the Local Computer may need to be paired again." &&
+        dialog.noLink === true &&
+        dialog.buttons.length === 1,
+    ),
+  );
   assert.equal(
-    main.dialogs.some((dialog) => dialog.message.includes(space) || dialog.message.includes("permission denied")),
+    main.dialogs.some(
+      (dialog) => dialog.message.includes(space) || dialog.message.includes("permission denied"),
+    ),
     false,
     "the dialog never shows the local path or the raw error",
   );
@@ -191,16 +194,9 @@ test("an archive rename failure still reaches the Space chooser", async (t) => {
     main.logLines.some((line) => line.includes(space) && line.includes("permission denied")),
     "the log still records the path and the underlying error",
   );
-  assert.equal(
-    fs.readFileSync(path.join(space, "db", "neha.sqlite3"), "utf8"),
-    "old record",
-  );
-  assert.equal(
-    fs.readFileSync(path.join(main.home, "computer", "computer.json"), "utf8"),
-    "{}",
-  );
+  assert.equal(fs.readFileSync(path.join(space, "db", "neha.sqlite3"), "utf8"), "old record");
+  assert.equal(fs.readFileSync(path.join(main.home, "computer", "computer.json"), "utf8"), "{}");
 });
-
 
 function fakeChild(clock, closeDelay) {
   const child = new EventEmitter();
@@ -232,10 +228,7 @@ function localSpaceStarter(main, clock) {
     });
   };
   main.context.__discoverOrigin = async () => "http://neha-abc.localhost:7337";
-  vm.runInContext(
-    "startSpace = __startSpace; discoverOrigin = __discoverOrigin;",
-    main.context,
-  );
+  vm.runInContext("startSpace = __startSpace; discoverOrigin = __discoverOrigin;", main.context);
   return {
     async start(delay) {
       closeDelay = delay;
@@ -341,7 +334,9 @@ function nsisContractUpdater(main) {
     electronAutoUpdater,
     launches: () => launches,
     ignored: () => ignored,
-    succeed() { fails = false; },
+    succeed() {
+      fails = false;
+    },
   };
 }
 
@@ -349,8 +344,12 @@ test("before-quit waits for the same in-flight cleanup instead of quitting early
   const main = loadMain(t);
   let releaseDriver;
   let releaseSpace;
-  const driver = new Promise((resolve) => { releaseDriver = resolve; });
-  const space = new Promise((resolve) => { releaseSpace = resolve; });
+  const driver = new Promise((resolve) => {
+    releaseDriver = resolve;
+  });
+  const space = new Promise((resolve) => {
+    releaseSpace = resolve;
+  });
   let localStops = 0;
   let spaceStops = 0;
   main.context.__driver = driver;
@@ -373,7 +372,11 @@ test("before-quit waits for the same in-flight cleanup instead of quitting early
   assert.equal(vm.runInContext("cleanupDone", main.context), false);
 
   let prevented = false;
-  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
   assert.equal(prevented, true);
   assert.equal(vm.runInContext("userQuitting", main.context), true);
   assert.equal(main.quitCalls(), 0);
@@ -411,7 +414,9 @@ test("an aborted install makes a stopped Local Space startable again", async (t)
     return { child: {}, listening: "http://127.0.0.1:7337", invite: null, browser: null };
   };
   main.context.__discoverOrigin = async () => "http://neha-abc.localhost:7337";
-  main.context.__closeLocal = () => { closed += 1; };
+  main.context.__closeLocal = () => {
+    closed += 1;
+  };
   vm.runInContext(
     `
       localUrl = "http://old.localhost:7337/";
@@ -444,7 +449,9 @@ test("an aborted install makes a stopped Local Space startable again", async (t)
 test("Local Space restart waits for a timed-out cleanup to finish", async (t) => {
   const main = loadMain(t);
   let releaseCleanup;
-  main.context.__cleanupGate = new Promise((resolve) => { releaseCleanup = resolve; });
+  main.context.__cleanupGate = new Promise((resolve) => {
+    releaseCleanup = resolve;
+  });
   vm.runInContext("cleanupTask = __cleanupGate", main.context);
   let starts = 0;
   main.context.__startSpace = async () => {
@@ -515,7 +522,11 @@ test("a late cleanup completion cannot mark a restarted Local Space as cleaned",
   const third = await local.start(1_000);
   assert.equal(vm.runInContext("cleanupDone", main.context), false);
   let prevented = false;
-  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
   await flush();
   assert.equal(prevented, true);
   assert.equal(third.killed, true, "normal quit must stop the restarted Local Space");
@@ -542,7 +553,11 @@ test("an immediate quit after an install timeout waits for the real late cleanup
   assert.equal((await installing).reason, "cleanup-timeout");
 
   let prevented = false;
-  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
   await flush();
   assert.equal(prevented, true);
   assert.equal(child.killed, true);
@@ -627,7 +642,9 @@ test("a missing installer clears its task and a fresh install launches once", as
   fs.writeFileSync(installer, "installer");
   updater.__autoUpdater.installerPath = installer;
   let launches = 0;
-  updater.__autoUpdater.quitAndInstall = () => { launches += 1; };
+  updater.__autoUpdater.quitAndInstall = () => {
+    launches += 1;
+  };
   const retry = updater.install({ confirmed: true });
   await flush();
   assert.equal(child.killed, true);
@@ -643,7 +660,9 @@ test("a late NSIS library quit is blocked after failure and a retry can launch",
   const nsis = nsisContractUpdater(main);
   assert.notEqual(nsis.autoUpdater, nsis.electronAutoUpdater);
   let resolveExit;
-  const exited = new Promise((resolve) => { resolveExit = resolve; });
+  const exited = new Promise((resolve) => {
+    resolveExit = resolve;
+  });
   const updater = readyUpdater(main, clock, main.home, {
     autoUpdater: nsis.autoUpdater,
     electronAutoUpdater: nsis.electronAutoUpdater,
@@ -684,12 +703,16 @@ test("a late NSIS library quit is blocked after failure and a retry can launch",
 test("quiesce waits for a stopped pairing write before reporting done", async (t) => {
   const main = loadMain(t);
   let release;
-  const settled = new Promise((resolve) => { release = resolve; });
+  const settled = new Promise((resolve) => {
+    release = resolve;
+  });
   main.context.__settled = settled;
   vm.runInContext("pairingSessions.add({ done: __settled })", main.context);
 
   let finished = false;
-  const running = vm.runInContext("quiesce()", main.context).then(() => { finished = true; });
+  const running = vm.runInContext("quiesce()", main.context).then(() => {
+    finished = true;
+  });
   for (let attempt = 0; attempt < 20; attempt += 1) await flush();
   assert.equal(finished, false, "quiesce does not finish while a pairing write can still run");
   assert.equal(vm.runInContext("hasLocalServices()", main.context), true);
@@ -701,9 +724,12 @@ test("quiesce waits for a stopped pairing write before reporting done", async (t
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });
 
-test("a first request that fails on its own is not reported as cancelled", { timeout: 10000 }, async (t) => {
+test("a first request that fails on its own is not reported as cancelled", {
+  timeout: 10000,
+}, async (t) => {
   const main = loadMain(t, {
-    fetch: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
+    fetch: () =>
+      Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
   });
   vm.runInContext("installDriver = () => {}", main.context);
   main.context.__origin = "https://b.example.com";
@@ -732,14 +758,21 @@ test("a first request that fails on its own is not reported as cancelled", { tim
     main.context,
   );
   let failure = null;
-  await started.catch((error) => { failure = error; });
-  assert.notEqual(failure?.code, "PAIRING_ABORTED",
-    "a network failure is reported as one, not as a User cancellation");
+  await started.catch((error) => {
+    failure = error;
+  });
+  assert.notEqual(
+    failure?.code,
+    "PAIRING_ABORTED",
+    "a network failure is reported as one, not as a User cancellation",
+  );
   assert.equal(failure?.code, "ECONNREFUSED");
   assert.equal(vm.runInContext("pairingSessions.size", main.context), 0);
 });
 
-test("quiesce aborts a pairing that is still on its first request", { timeout: 10000 }, async (t) => {
+test("quiesce aborts a pairing that is still on its first request", {
+  timeout: 10000,
+}, async (t) => {
   const main = loadMain(t, {
     fetch: (url, options) =>
       new Promise((resolve, reject) => {
@@ -773,7 +806,9 @@ test("quiesce aborts a pairing that is still on its first request", { timeout: 1
     main.context,
   );
   let failure = null;
-  const settled = started.catch((error) => { failure = error; });
+  const settled = started.catch((error) => {
+    failure = error;
+  });
   // Let the session register and issue its POST.
   for (let attempt = 0; attempt < 5; attempt += 1) await flush();
   assert.equal(vm.runInContext("pairingSessions.size", main.context), 1);
@@ -790,11 +825,15 @@ test("quiesce aborts a pairing that is still on its first request", { timeout: 1
   assert.equal(vm.runInContext("cleanupDone", main.context), true);
 });
 
-test("a Local Computer spawn error clears its handle so quiesce converges", { timeout: 10000 }, () => {
+test("a Local Computer spawn error clears its handle so quiesce converges", {
+  timeout: 10000,
+}, () => {
   assertQuiesceProbe("spawn-error");
 });
 
-test("quiesce waits out an exit-before-close Local Computer without starving timers", { timeout: 10000 }, () => {
+test("quiesce waits out an exit-before-close Local Computer without starving timers", {
+  timeout: 10000,
+}, () => {
   assertQuiesceProbe("exit-before-close");
 });
 
@@ -810,7 +849,11 @@ test("a failed cleanup cancels the quit and allows a retry", { timeout: 10000 },
   vm.runInContext("stopAllLocalComputers = __failingStop;", main.context);
 
   let prevented = false;
-  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
   assert.equal(prevented, true);
   for (let attempt = 0; attempt < 50; attempt += 1) await flush();
 
@@ -822,7 +865,11 @@ test("a failed cleanup cancels the quit and allows a retry", { timeout: 10000 },
 
   main.context.__stopOk = async () => {};
   vm.runInContext("stopAllLocalComputers = __stopOk;", main.context);
-  main.handlers.get("before-quit")({ preventDefault: () => { prevented = true; } });
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
   for (let attempt = 0; attempt < 50 && main.quitCalls() === 0; attempt += 1) await flush();
   assert.equal(main.quitCalls(), 1, "a retry after cleanup succeeds");
 });
@@ -923,7 +970,9 @@ test("native update failures log the cause and show calm copy", async (t) => {
   assert.equal(main.errors.at(-1).title, "Neha update failed");
 
   assert.equal(
-    main.errors.some((error) => error.message.includes("EACCES") || error.message.includes("/home/ada")),
+    main.errors.some(
+      (error) => error.message.includes("EACCES") || error.message.includes("/home/ada"),
+    ),
     false,
     "no native dialog shows the log path or the raw error",
   );
@@ -940,8 +989,12 @@ function closeMainWindow({ platform, quitOnClose, quitting = false, capture = fa
       this.hidden = false;
       this.destroyed = false;
     }
-    hide() { this.hidden = true; }
-    isDestroyed() { return this.destroyed; }
+    hide() {
+      this.hidden = true;
+    }
+    isDestroyed() {
+      return this.destroyed;
+    }
   }
   const ctx = {
     REPO_ROOT: "/repo",
@@ -981,7 +1034,11 @@ function closeMainWindow({ platform, quitOnClose, quitting = false, capture = fa
   windows.createWindow();
   const win = ctx.mainWindow;
   let prevented = false;
-  win.emit("close", { preventDefault: () => { prevented = true; } });
+  win.emit("close", {
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
   return { prevented, hidden: win.hidden };
 }
 
@@ -1005,8 +1062,14 @@ test("closing the window hides it on macOS and Windows until Quit on close wins"
     assert.equal(linux.prevented, false, "Linux always closes its window");
     assert.equal(linux.hidden, false);
   }
-  assert.equal(closeMainWindow({ platform: "win32", quitOnClose: false, quitting: true }).prevented, false);
-  assert.equal(closeMainWindow({ platform: "win32", quitOnClose: false, capture: true }).prevented, false);
+  assert.equal(
+    closeMainWindow({ platform: "win32", quitOnClose: false, quitting: true }).prevented,
+    false,
+  );
+  assert.equal(
+    closeMainWindow({ platform: "win32", quitOnClose: false, capture: true }).prevented,
+    false,
+  );
 });
 
 test("window-all-closed keeps macOS and Windows running until Quit on close wins", async (t) => {
@@ -1030,7 +1093,11 @@ test("window-all-closed keeps macOS and Windows running until Quit on close wins
     vm.runInContext("model = selection.setQuitOnClose(model, true)", main.context);
     main.handlers.get("window-all-closed")();
     for (let attempt = 0; attempt < 50 && main.quitCalls() === 0; attempt += 1) await flush();
-    assert.equal(main.quitCalls(), 1, `${platform} quits with its last window when Quit on close is on`);
+    assert.equal(
+      main.quitCalls(),
+      1,
+      `${platform} quits with its last window when Quit on close is on`,
+    );
   }
   const linux = loadMain(t);
   linux.context.process.platform = "linux";
@@ -1048,9 +1115,7 @@ test("the keep-running notice marker is saved once in the desktop model", (t) =>
     false,
     "a second close never spends the marker again",
   );
-  const saved = JSON.parse(
-    fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
-  );
+  const saved = JSON.parse(fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"));
   assert.equal(saved.keepRunningNoticeSeen, true);
   assert.equal(vm.runInContext("model.keepRunningNoticeSeen", main.context), true);
 });

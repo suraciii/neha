@@ -12,11 +12,13 @@ const LOG_FILE = "neha-desktop.log";
 /// The size at which Electron rotates the file to `neha-desktop.old.log`.
 const MAX_BYTES = 5 * 1024 * 1024;
 
+/** @param {{ getPath(name: string): string }} app */
 function logFile(app) {
   return path.join(app.getPath("logs"), LOG_FILE);
 }
 
 /// Wires electron-log to the platform logs directory and catches crashes.
+/** @param {{ getPath(name: string): string }} app */
 function configure(app) {
   const log = require("electron-log");
   log.transports.file.resolvePathFn = () => logFile(app);
@@ -28,6 +30,7 @@ function configure(app) {
 }
 
 /// Returns an address that is safe to log: an origin, never a query or hash.
+/** @param {unknown} value */
 function redactUrl(value) {
   try {
     const url = new URL(String(value));
@@ -38,11 +41,16 @@ function redactUrl(value) {
 }
 
 /// Removes an invitation secret from text before it is logged or shown.
+/** @param {unknown} value */
 function redactText(value) {
   return String(value).replace(/(invite#)[A-Za-z0-9_-]+/g, "$1<redacted>");
 }
 
 /// Returns the last `lines` non-empty lines of a log's text.
+/**
+ * @param {string} text
+ * @param {number} lines
+ */
 function tailText(text, lines) {
   return text
     .split(/\r?\n/)
@@ -52,6 +60,10 @@ function tailText(text, lines) {
 }
 
 /// Returns the tail of this machine's log, or an empty string.
+/**
+ * @param {{ getPath(name: string): string }} app
+ * @param {number} [lines]
+ */
 function tail(app, lines = 20) {
   try {
     return tailText(fs.readFileSync(logFile(app), "utf8"), lines);

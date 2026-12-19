@@ -38,6 +38,34 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
   return { label: copy.connectPhone, click: onClick };
 }
 
+/**
+ * @typedef {{
+ *   platform: string,
+ *   locale?: unknown,
+ *   quitOnClose?: boolean,
+ *   driverState?: "installing" | "installed" | "unavailable" | null,
+ *   driverLabels?: Record<string, string> | null,
+ *   rootItem?: Record<string, any> | null,
+ *   spaceItems?: Array<Record<string, any>>,
+ *   updateItems?: Array<Record<string, any>>,
+ *   updateAvailableItems?: Array<Record<string, any>>,
+ *   computerStatus?: string,
+ *   activeComputer?: { status: string } | null,
+ *   showComputerSummary?: boolean,
+ *   remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null },
+ *   onOpenSpaces?: () => void,
+ *   onAddSpace?: () => void,
+ *   onOpenLogsFolder?: () => void,
+ *   onRemoteAccessSettings?: () => void,
+ *   onConnectPhone?: () => void,
+ *   onOpenInBrowser?: () => void,
+ *   onTurnOffRemoteAccess?: () => void,
+ *   onRetryDriver?: () => void,
+ *   onQuitOnClose?: (checked: boolean) => void,
+ * }} MenuTemplateOptions
+ */
+
+/** @param {MenuTemplateOptions} options */
 function buildMenuTemplate({
   platform,
   locale = "en-US",
@@ -51,7 +79,7 @@ function buildMenuTemplate({
   computerStatus = "Offline",
   activeComputer = null,
   showComputerSummary = false,
-  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean, relayStatus?: string | null }} */ ({
+  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }} */ ({
     enabled: false,
     port: 7337,
   }),
@@ -69,15 +97,20 @@ function buildMenuTemplate({
   const copy = messages(activeLocale);
   const resolvedDriverLabels = driverLabels ?? copy.driverLabels;
   const settings = driverState
-    ? [{
-      label: copy.menuSettings,
-      submenu: [
-        { label: resolvedDriverLabels[driverState] ?? copy.driverLabels[driverState], enabled: false },
-        ...(driverState === "unavailable"
-          ? [{ label: copy.retryDriver, click: onRetryDriver }]
-          : []),
-      ],
-    }]
+    ? [
+        {
+          label: copy.menuSettings,
+          submenu: [
+            {
+              label: resolvedDriverLabels[driverState] ?? copy.driverLabels[driverState],
+              enabled: false,
+            },
+            ...(driverState === "unavailable"
+              ? [{ label: copy.retryDriver, click: onRetryDriver }]
+              : []),
+          ],
+        },
+      ]
     : [];
   const rootItems = rootItem ? [rootItem] : [];
   const savedSpaces = spaceItems.length ? [{ type: "separator" }, ...spaceItems] : [];
@@ -87,9 +120,7 @@ function buildMenuTemplate({
   // Running state is read-only: Spaces stay online until the user quits, so
   // the Local Computer menu never offers Start, Stop, or Connect controls.
   /** @type {Array<Record<string, any>>} */
-  const computerItems = [
-    { label: formattedActiveStatus ?? formattedStatus, enabled: false },
-  ];
+  const computerItems = [{ label: formattedActiveStatus ?? formattedStatus, enabled: false }];
   if (showComputerSummary && active && computerStatus !== active.status) {
     computerItems.push({ label: copy.menuAllSpacesStatus(formattedStatus), enabled: false });
   }
@@ -113,28 +144,28 @@ function buildMenuTemplate({
   const hasLocalSpace = remoteAccess?.hasLocalSpace !== false;
   const remoteAccessItems = remoteAccessOn
     ? [
-      {
-        label:
-          remoteAccess.mode === "relay"
-            ? copy.remoteAccessOnRelay
-            : copy.remoteAccessOn(remoteAccess.port),
-        enabled: false,
-      },
-      ...(hasLocalSpace ? [connectPhoneItem(copy, remoteAccess, onConnectPhone)] : []),
-      { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
-      { type: "separator" },
-      { label: copy.turnOffRemoteAccess, click: onTurnOffRemoteAccess },
-    ]
+        {
+          label:
+            remoteAccess.mode === "relay"
+              ? copy.remoteAccessOnRelay
+              : copy.remoteAccessOn(remoteAccess.port),
+          enabled: false,
+        },
+        ...(hasLocalSpace ? [connectPhoneItem(copy, remoteAccess, onConnectPhone)] : []),
+        { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
+        { type: "separator" },
+        { label: copy.turnOffRemoteAccess, click: onTurnOffRemoteAccess },
+      ]
     : [
-      { label: copy.remoteAccessOff, enabled: false },
-      { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
-    ];
+        { label: copy.remoteAccessOff, enabled: false },
+        { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
+      ];
   const remoteAccessMenu = { label: copy.menuRemoteAccess, submenu: remoteAccessItems };
   const quitOnCloseItem = {
     label: copy.menuQuitOnClose,
     type: "checkbox",
     checked: quitOnClose === true,
-    click: (item) => onQuitOnClose(item.checked),
+    click: (/** @type {{ checked?: boolean }} */ item) => onQuitOnClose?.(item.checked === true),
   };
 
   if (platform === "darwin") {
@@ -159,7 +190,11 @@ function buildMenuTemplate({
       {
         label: copy.menuSpaces,
         submenu: [
-          { label: copy.menuSpacesEllipsis, accelerator: "CommandOrControl+Shift+K", click: onOpenSpaces },
+          {
+            label: copy.menuSpacesEllipsis,
+            accelerator: "CommandOrControl+Shift+K",
+            click: onOpenSpaces,
+          },
           ...rootItems,
           ...savedSpaces,
           { type: "separator" },
@@ -188,7 +223,11 @@ function buildMenuTemplate({
     {
       label: "Neha",
       submenu: [
-        { label: copy.menuSpacesEllipsis, accelerator: "CommandOrControl+Shift+K", click: onOpenSpaces },
+        {
+          label: copy.menuSpacesEllipsis,
+          accelerator: "CommandOrControl+Shift+K",
+          click: onOpenSpaces,
+        },
         ...rootItems,
         ...settings,
         ...savedSpaces,

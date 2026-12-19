@@ -13,7 +13,15 @@
 const POLL_FLOOR_MS = 500;
 const CONFIG_TIMEOUT_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 8_000;
+/** @typedef {import("./shell-context").ShellContext} ShellContext */
+/** @typedef {{ method?: string, headers?: Record<string, string>, body?: string }} JsonRequestInit */
+/** @typedef {{ status: string, message?: string }} LoginResult */
+/** @typedef {{ kind: "fallback", bootstrap?: any, location?: URL } | { kind: "sign-in", root: string, target: unknown, token?: string, invitation: boolean, bootstrap?: any }} PreparedLogin */
+/** @typedef {{ status: string, root: string, target: unknown, bootstrap: any, token?: string, device: string, expiresIn: number, interval: number, waiters: Array<(result: LoginResult) => void>, abort: AbortController }} PendingLogin */
 
+/**
+ * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any>, pollFloorMs?: number, pollTimeoutMs?: number }} deps
+ */
 module.exports = function createRemoteLogin({
   ctx,
   electron,
@@ -25,13 +33,21 @@ module.exports = function createRemoteLogin({
   const { URL, selection } = lib;
 
   // The one browser sign-in this shell is waiting on, if any.
+  /** @type {PendingLogin | null} */
   let pending = null;
 
+  /** @param {number} ms */
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  /** One JSON request through the shell's own session, so its cookies apply. */
+  /**
+   * One JSON request through the shell's own session, so its cookies apply.
+   * @param {string} origin
+   * @param {string} path
+   * @param {JsonRequestInit} [init]
+   * @param {AbortSignal} [signal]
+   */
   async function jsonRequest(origin, path, init = {}, signal) {
     const response = await session.defaultSession.fetch(`${origin}${path}`, {
       ...init,
@@ -44,6 +60,7 @@ module.exports = function createRemoteLogin({
   }
 
   /** The deployment's public facts, or null when the root cannot answer. */
+  /** @param {string} origin */
   async function readConfig(origin) {
     try {
       const answer = await jsonRequest(
@@ -59,12 +76,14 @@ module.exports = function createRemoteLogin({
   }
 
   /** The invitation token an address carries, when it carries one. */
+  /** @param {URL} location */
   function invitationToken(location) {
     if (location.pathname !== "/space-invite") return null;
     const token = location.hash.replace(/^#/, "").trim();
     return token === "" ? null : token;
   }
 
+  /** @param {string} origin */
   function hostLabel(origin) {
     try {
       return new URL(origin).host;
@@ -79,6 +98,11 @@ module.exports = function createRemoteLogin({
    * The invitation names the Space, not a URL, so its public lookup answers
    * with the Space's subdomain address. The lookup must happen before anyone
    * approves: approving consumes the invitation.
+   */
+  /**
+   * @param {string} root
+   * @param {string} token
+   * @param {unknown} addressMode
    */
   async function invitationTarget(root, token, addressMode) {
     try {
@@ -112,6 +136,7 @@ module.exports = function createRemoteLogin({
    * Space page already handles setup, and an invitation it can read is best
    * finished where the person can see it.
    */
+  /** @param {unknown} url @returns {Promise<PreparedLogin>} */
   async function prepare(url) {
     // The address policy runs before any request: a non-loopback `http`
     // address must never be fetched in the clear, even when this module is
@@ -124,9 +149,9 @@ module.exports = function createRemoteLogin({
     }
     const location = new URL(normalized);
     const token = invitationToken(location);
-    const bootstrap = await ctx
-      .fetchSpaceBootstrap(location.origin)
-      .catch(() => null);
+    const bootstrap = /** @type {{ addressMode?: string, rootOrigin?: string } | null} */ (
+      await ctx.fetchSpaceBootstrap(location.origin).catch(() => null)
+    );
     const root =
       bootstrap?.addressMode === "subdomain" && bootstrap.rootOrigin
         ? bootstrap.rootOrigin
@@ -147,7 +172,9 @@ module.exports = function createRemoteLogin({
   }
 
   /** Opens one request on the deployment, carrying the invitation when it has one. */
+  /** @param {{ root: string, token?: string }} prepared */
   async function startRequest(prepared) {
+    /** @type {{ client_kind: string, space_invite?: string }} */
     const body = { client_kind: "desktop" };
     if (prepared.token) body.space_invite = prepared.token;
     try {
@@ -167,6 +194,7 @@ module.exports = function createRemoteLogin({
     }
   }
 
+  /** @param {PendingLogin} state @param {LoginResult} result */
   function settle(state, result) {
     if (state.status !== "waiting") return;
     state.status = result.status;
@@ -176,6 +204,7 @@ module.exports = function createRemoteLogin({
   }
 
   /** Saves and opens the Space once its browser approval has landed. */
+  /** @param {PendingLogin} state */
   async function finishApproved(state) {
     // A decision that landed while the person was cancelling must not open
     // anything.
@@ -186,12 +215,13 @@ module.exports = function createRemoteLogin({
     } catch (error) {
       settle(state, {
         status: "failed",
-        message: error?.message || String(error),
+        message: /** @type {{ message?: string }} */ (error)?.message || String(error),
       });
     }
   }
 
   /** Polls one request until a person decides, it expires, or it is cancelled. */
+  /** @param {PendingLogin} state */
   async function poll(state) {
     const deadline = Date.now() + state.expiresIn * 1_000;
     while (state.status === "waiting" && Date.now() < deadline) {
@@ -244,6 +274,7 @@ module.exports = function createRemoteLogin({
    * Answers `{status:"ready"}` when the existing in-app path applies, or
    * `{status:"waiting", host}` once the browser is open.
    */
+  /** @param {unknown} url */
   async function beginRemoteConnect(url) {
     if (pending) cancelRemoteLogin();
     const prepared = await prepare(url);
@@ -254,6 +285,7 @@ module.exports = function createRemoteLogin({
     if (started === null) {
       return { status: "ready", bootstrap: prepared.bootstrap ?? null };
     }
+    /** @type {PendingLogin} */
     const state = {
       status: "waiting",
       root: prepared.root,
@@ -278,7 +310,10 @@ module.exports = function createRemoteLogin({
     try {
       await shell.openExternal(browser);
     } catch (error) {
-      ctx.log("the browser did not open:", error?.message || String(error));
+      ctx.log(
+        "the browser did not open:",
+        /** @type {{ message?: string }} */ (error)?.message || String(error),
+      );
       settle(state, { status: "failed" });
       return { status: "failed" };
     }
@@ -289,10 +324,11 @@ module.exports = function createRemoteLogin({
   /** Resolves when the browser sign-in that is open ends. */
   function waitRemoteLogin() {
     if (pending === null) return Promise.resolve({ status: "idle" });
-    if (pending.status !== "waiting") {
-      return Promise.resolve({ status: pending.status });
+    const state = pending;
+    if (state.status !== "waiting") {
+      return Promise.resolve({ status: state.status });
     }
-    return new Promise((resolve) => pending.waiters.push(resolve));
+    return new Promise((resolve) => state.waiters.push(resolve));
   }
 
   /** Stops waiting for the browser; the request itself expires on its own. */

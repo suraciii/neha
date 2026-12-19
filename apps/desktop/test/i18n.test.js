@@ -219,6 +219,9 @@ test("native dialog failures use calm user-facing copy", () => {
       assert.equal(/[!！]/.test(copy[key]), false, `${locale} ${key}`);
     }
     // The older keys stay present for callers that still reference them.
-    assert.equal(copy.logsLabel("/tmp/neha-desktop.log"), `${locale === "zh-CN" ? "日志：" : "Logs: "}/tmp/neha-desktop.log`);
+    assert.equal(
+      copy.logsLabel("/tmp/neha-desktop.log"),
+      `${locale === "zh-CN" ? "日志：" : "Logs: "}/tmp/neha-desktop.log`,
+    );
   }
 });

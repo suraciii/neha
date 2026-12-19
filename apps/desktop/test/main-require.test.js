@@ -94,6 +94,7 @@ function fakeElectron(home, calls, options = {}) {
       on: (name, handler) => calls.appHandlers.set(name, handler),
       once: () => {},
       whenReady: () => ({
+        // biome-ignore lint/suspicious/noThenProperty: test fake mirrors Electron's thenable whenReady.
         then: (callback) => {
           calls.ready = callback;
           return { catch: () => {} };
@@ -391,13 +392,10 @@ if (args[0] === "serve") {
   await calls.ready();
 
   let ticket = null;
-  await until(
-    () => {
-      ticket = findTicket(config);
-      return ticket !== null;
-    },
-    "the pairing ticket was written",
-  );
+  await until(() => {
+    ticket = findTicket(config);
+    return ticket !== null;
+  }, "the pairing ticket was written");
   assert.deepEqual(JSON.parse(fs.readFileSync(ticket, "utf8")), {
     ticket: "ticket-from-space",
     url: canonical,

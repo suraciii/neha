@@ -91,7 +91,11 @@ test("pickerView covers the full window while sending clamped panel coordinates 
   const openHandler = app.ipc.get(CHANNELS.spaceOpenPicker);
   assert.ok(openHandler, "spaceOpenPicker IPC is registered");
 
-  openHandler({ sender: context.spaces.get("local").view.webContents }, { x: 54, y: 13, height: 34 }, "zh-CN");
+  openHandler(
+    { sender: context.spaces.get("local").view.webContents },
+    { x: 54, y: 13, height: 34 },
+    "zh-CN",
+  );
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(context.pickerOpen, true);

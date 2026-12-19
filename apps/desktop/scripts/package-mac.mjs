@@ -70,7 +70,9 @@ export function assertBinaryArchitecture(output, arch, label = "sidecar") {
   const actual = output.trim().split(/\s+/).filter(Boolean);
   const expected = binaryArchitecture(arch);
   if (actual.length !== 1 || actual[0] !== expected) {
-    throw new Error(`${label} architecture mismatch: expected ${expected}, got ${actual.join(" ") || "none"}`);
+    throw new Error(
+      `${label} architecture mismatch: expected ${expected}, got ${actual.join(" ") || "none"}`,
+    );
   }
   return actual;
 }
@@ -303,7 +305,9 @@ function capture(command, args) {
   const result = spawnSync(command, args, { cwd: desktop, encoding: "utf8" });
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`${command} exited with status ${result.status ?? "unknown"}: ${result.stderr.trim()}`);
+    throw new Error(
+      `${command} exited with status ${result.status ?? "unknown"}: ${result.stderr.trim()}`,
+    );
   }
   return `${result.stdout}\n${result.stderr}`;
 }
@@ -326,7 +330,9 @@ function findApp(arch) {
     const app = path.join(desktop, "dist", directory, "Neha.app");
     if (fs.existsSync(app)) return app;
   }
-  throw new Error(`electron-builder did not produce a ${arch} Neha.app under ${path.join(desktop, "dist")}`);
+  throw new Error(
+    `electron-builder did not produce a ${arch} Neha.app under ${path.join(desktop, "dist")}`,
+  );
 }
 
 function verifyPackage(arch, version, signing) {
@@ -346,7 +352,10 @@ function verifyPackage(arch, version, signing) {
   ]) {
     requireFile(path.join(appResources, entry));
   }
-  for (const [binary, label] of [[desktopBinary, "desktop app"], [sidecar, "sidecar"]]) {
+  for (const [binary, label] of [
+    [desktopBinary, "desktop app"],
+    [sidecar, "sidecar"],
+  ]) {
     fs.accessSync(binary, fs.constants.X_OK);
     assertBinaryArchitecture(capture("lipo", ["-archs", binary]), arch, label);
   }
@@ -391,7 +400,9 @@ function main() {
   assertMacOS(process.platform);
   const options = parseArgs(process.argv.slice(2));
   const signing = signingConfiguration(process.env);
-  const workspaceVersion = parseWorkspaceVersion(fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8"));
+  const workspaceVersion = parseWorkspaceVersion(
+    fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8"),
+  );
   const version = resolveMacVersion(workspaceVersion, options, signing, process.env);
   assertPublishable(options.publish, signing, version, workspaceVersion, process.env);
   const target = rustTarget(options.arch);
