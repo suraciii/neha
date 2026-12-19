@@ -5,7 +5,8 @@
 //! accepted, and using one never submits a write.
 
 use neha::record::{
-    ActionCardInput, MAX_ACTION_DESCRIPTION_CHARS, MAX_ACTION_LABEL_CHARS, MAX_ACTION_PLUGIN_CHARS,
+    ActionCardInput, ActionTarget, MAX_ACTION_DESCRIPTION_CHARS, MAX_ACTION_LABEL_CHARS,
+    MAX_ACTION_PLUGIN_CHARS, SettingsSection,
 };
 use serde_json::{Value, json};
 
@@ -38,8 +39,7 @@ pub fn present_action_spec() -> ToolSpec {
                                     "type": "string",
                                     "enum": [
                                         "preferences", "models", "computers", "channels",
-                                        "approvals", "usage", "vault", "account", "general",
-                                        "members"
+                                        "approvals", "usage", "vault", "account", "members"
                                     ]
                                 }
                             },
@@ -131,6 +131,10 @@ pub fn present_action_spec() -> ToolSpec {
 }
 
 /// Parses and validates one `present_action` call strictly.
+///
+/// The retired `general` Settings section still decodes, so an older Card
+/// replays; this gate refuses it so no new Card opens a section the app no
+/// longer has.
 pub fn parse(arguments: &str) -> Result<ActionCardInput, String> {
     let mut value: Value = serde_json::from_str(arguments).map_err(|error| error.to_string())?;
     if !value.is_object() {
@@ -142,6 +146,19 @@ pub fn parse(arguments: &str) -> Result<ActionCardInput, String> {
     let input = ActionCardInput::from_json_value(&value).map_err(|error| error.to_string())?;
     let input = input.normalized();
     input.validate().map_err(|error| error.to_string())?;
+    if matches!(
+        input.target,
+        ActionTarget::Settings {
+            section: SettingsSection::General,
+            ..
+        }
+    ) {
+        return Err(
+            "present_action no longer opens the general Settings section; open `members` for a \
+             Space's Members or `preferences` for a personal Local Space"
+                .to_owned(),
+        );
+    }
     Ok(input)
 }
 
@@ -149,6 +166,17 @@ pub fn parse(arguments: &str) -> Result<ActionCardInput, String> {
 mod tests {
     use super::*;
     use neha::record::{ActionTarget, BoardOpen, GroupOpen, PluginsTab, SettingsSection};
+
+    /// The Settings sections the schema still offers.
+    fn offered_sections() -> Vec<String> {
+        let spec = present_action_spec();
+        spec.parameters["properties"]["target"]["oneOf"][0]["properties"]["section"]["enum"]
+            .as_array()
+            .expect("the settings section enum")
+            .iter()
+            .map(|section| section.as_str().expect("a section name").to_owned())
+            .collect()
+    }
 
     #[test]
     fn the_schema_is_strict_and_names_every_target_shape() {
@@ -169,6 +197,10 @@ mod tests {
                     .is_some_and(|required| required.contains(&json!("kind")))
             );
         }
+        // The retired General section stays decodable for old Cards but is
+        // no longer offered to the Model.
+        assert!(!offered_sections().contains(&"general".to_owned()));
+        assert!(offered_sections().contains(&"members".to_owned()));
     }
 
     #[test]
@@ -184,7 +216,6 @@ mod tests {
             json!({"target":{"kind":"settings","section":"usage"},"label":"Usage"}),
             json!({"target":{"kind":"settings","section":"vault"},"label":"Vault"}),
             json!({"target":{"kind":"settings","section":"account"},"label":"Account"}),
-            json!({"target":{"kind":"settings","section":"general"},"label":"General"}),
             json!({"target":{"kind":"settings","section":"members"},"label":"Members"}),
             json!({"target":{"kind":"remote_access"},"label":"Remote"}),
             json!({"target":{"kind":"plugins","tab":"discover"},"label":"Discover"}),
@@ -216,28 +247,28 @@ mod tests {
         );
         assert_eq!(input.description.as_deref(), Some("Choose a model"));
         assert_eq!(
-            parse(&accepted[17].to_string()).unwrap().target,
+            parse(&accepted[16].to_string()).unwrap().target,
             ActionTarget::Board {
                 board_id: board,
                 open: BoardOpen::Share,
             }
         );
         assert_eq!(
-            parse(&accepted[18].to_string()).unwrap().target,
+            parse(&accepted[17].to_string()).unwrap().target,
             ActionTarget::Group {
                 group_id: group,
                 open: GroupOpen::View,
             }
         );
         assert_eq!(
-            parse(&accepted[19].to_string()).unwrap().target,
+            parse(&accepted[18].to_string()).unwrap().target,
             ActionTarget::Group {
                 group_id: group,
                 open: GroupOpen::Members,
             }
         );
         assert_eq!(
-            parse(&accepted[11].to_string()).unwrap().target,
+            parse(&accepted[10].to_string()).unwrap().target,
             ActionTarget::PluginsTab {
                 tab: PluginsTab::Discover,
             }
@@ -266,10 +297,38 @@ mod tests {
     }
 
     #[test]
+    fn parse_refuses_the_retired_general_section_and_names_the_replacement() {
+        let error = parse(
+            &json!({"target":{"kind":"settings","section":"general"},"label":"General"})
+                .to_string(),
+        )
+        .expect_err("the general section is retired");
+        assert!(
+            error.contains("no longer opens the general Settings section"),
+            "{error}"
+        );
+        assert!(
+            error.contains("`members`") && error.contains("`preferences`"),
+            "{error}"
+        );
+        // The record still decodes the old target, so a historical Card replays.
+        let old = json!({"target":{"kind":"settings","section":"general"},"label":"General"});
+        let input = ActionCardInput::from_json_value(&old).expect("an old general Card decodes");
+        assert_eq!(
+            input.target,
+            ActionTarget::Settings {
+                section: SettingsSection::General,
+                add: false,
+            }
+        );
+    }
+
+    #[test]
     fn parse_refuses_free_form_urls_unknown_fields_nulls_and_bad_bounds() {
         let board = neha::id::Id::new();
         for arguments in [
             json!({"target":{"kind":"settings","section":"billing"},"label":"Open"}),
+            json!({"target":{"kind":"settings","section":"general"},"label":"Open"}),
             json!({"target":{"kind":"settings","section":"models","add":true},"label":"Open"}),
             json!({"target":{"kind":"settings","section":"computers","add":false},"label":"Open"}),
             json!({"target":{"kind":"remote_access","url":"https://example.com"},"label":"Open"}),

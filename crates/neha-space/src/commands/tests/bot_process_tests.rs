@@ -896,6 +896,95 @@ mod standing_work {
     }
 
     #[tokio::test]
+    async fn creating_while_the_space_is_paused_reports_space_paused() {
+        let (_directory, store) = store().await;
+        let (state, user, bot, chat) = base_state();
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        let runs = neha_bot::run::RunQueue::new();
+        let links = crate::computer_link::ComputerLinks::new();
+        let expiry = Expiry::with_clock(
+            Arc::new(neha_record::clock::ManualClock::default()),
+            Duration::from_secs(30 * 60),
+        );
+        let control = StandingControl::new(LimitsConfig::default());
+        let ops = StandingOps {
+            store: &store,
+            state: &state,
+            events: &events,
+            runs: &runs,
+            links: &links,
+            expiry: &expiry,
+            control: &control,
+            server: None,
+            quota: None,
+        };
+        let every_five_minutes = || {
+            StandingTrigger::Schedule(StandingSchedule {
+                every_seconds: Some(300),
+                ..StandingSchedule::default()
+            })
+        };
+
+        let command = Id::new();
+        let open = ops
+            .create(
+                command,
+                "create:open".to_owned(),
+                bot,
+                chat,
+                user,
+                "open".to_owned(),
+                every_five_minutes(),
+                "do it".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .unwrap();
+        let result = store
+            .command(command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(result["user"], json!(user));
+        assert_eq!(result["work"], json!(open.work));
+        assert!(result["next_due"].is_string());
+        assert!(
+            result.get("space_paused").is_none(),
+            "an unpaused Space keeps the existing result shape: {result}"
+        );
+
+        state.write().unwrap().standing_work_paused = true;
+        let command = Id::new();
+        let paused = ops
+            .create(
+                command,
+                "create:paused".to_owned(),
+                bot,
+                chat,
+                user,
+                "paused".to_owned(),
+                every_five_minutes(),
+                "do it".to_owned(),
+                "UTC".to_owned(),
+            )
+            .await
+            .unwrap();
+        let result = store
+            .command(command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(result["user"], json!(user));
+        assert_eq!(result["work"], json!(paused.work));
+        assert!(result["next_due"].is_string());
+        assert_eq!(result["space_paused"], json!(true));
+    }
+
+    #[tokio::test]
     async fn concurrency_and_hourly_limits_skip_without_moving_the_due_time() {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();

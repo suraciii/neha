@@ -172,22 +172,43 @@ export function modelUsable(model: Model, providers: readonly Provider[]): boole
 // - "needs_setup": the Bot follows the Space default and no Providers or Models
 //   exist yet (fresh Space or all Providers removed).
 // - "model_unavailable": a Provider or explicit Model exists, or the Bot was
-//   pinned to a Model that is now missing, disabled, or on a paused Provider.
+//   pinned to a Model that is now missing, disabled, on a paused Provider, or
+//   a Personal Model the Space policy no longer allows.
 export type BotModelReadiness = "ready" | "needs_setup" | "model_unavailable";
+
+// The Model a Bot resolves to: its own choice, or the Space's shared default
+// (never a Personal Model that happens to carry the flag).
+function resolvedBotModel(bot: Pick<Bot, "model">, models: readonly Model[]): Model | undefined {
+  return bot.model === null
+    ? models.find((known) => known.is_default && (known.scope ?? "space") !== "personal")
+    : models.find((known) => known.id === bot.model);
+}
+
+// Whether the Bot's resolved Model is a Personal Model that the Space policy
+// turned off. The caller can name this reason instead of reporting a generic
+// unavailable Model.
+export function botPersonalModelDisabled(
+  bot: Pick<Bot, "model">,
+  models: readonly Model[],
+  allowPersonalProviders: boolean,
+): boolean {
+  if (allowPersonalProviders) return false;
+  const resolved = resolvedBotModel(bot, models);
+  return resolved !== undefined && (resolved.scope ?? "space") === "personal";
+}
 
 export function botModelReadiness(
   bot: Pick<Bot, "model">,
   models: readonly Model[],
   providers: readonly Provider[],
+  allowPersonalProviders = true,
 ): BotModelReadiness {
-  // A default-following Bot follows the Space's shared default, never a
-  // Personal Model that happens to carry the flag.
-  const resolved =
-    bot.model === null
-      ? models.find((known) => known.is_default && (known.scope ?? "space") !== "personal")
-      : models.find((known) => known.id === bot.model);
-  if (resolved !== undefined && modelUsable(resolved, providers)) {
-    return "ready";
+  const resolved = resolvedBotModel(bot, models);
+  if (resolved !== undefined) {
+    if ((resolved.scope ?? "space") === "personal" && !allowPersonalProviders) {
+      return "model_unavailable";
+    }
+    if (modelUsable(resolved, providers)) return "ready";
   }
   if (bot.model === null && providers.length === 0 && models.length === 0) {
     return "needs_setup";

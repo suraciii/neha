@@ -292,6 +292,81 @@ describe("MembersSection", () => {
     expect(view.getByRole("button", { name: "Leave Space" })).toBeTruthy();
   });
 
+  it("leads with the Space's identity and lets the Owner rename it inline", async () => {
+    const onRenameSpace = vi.fn(async () => true);
+    const onNote = vi.fn();
+    const view = renderSection({ spaceName: "Design Team", onRenameSpace, onNote });
+
+    // The card comes before the roster: the Space's name, how many people are
+    // in it, and what the reader is called here.
+    const card = view.container.querySelector(".settings-members__space");
+    expect(card?.textContent).toContain("Space name");
+    expect(card?.textContent).toContain("Design Team");
+    expect(card?.textContent).toContain("2 people · Space Owner (you)");
+    expect(
+      (card?.compareDocumentPosition(
+        view.container.querySelector(".settings-members__head") as Node,
+      ) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Edit" })).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Edit" })));
+    const input = view.getByRole("textbox", { name: "Space name" }) as HTMLInputElement;
+    expect(input.value).toBe("Design Team");
+    const form = input.closest("form") as HTMLFormElement;
+    const save = () => within(form).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    // An unchanged or blank name has nothing to save.
+    expect(save().disabled).toBe(true);
+    flush(() => fireEvent.input(input, { target: { value: "   " } }));
+    expect(save().disabled).toBe(true);
+
+    flush(() => fireEvent.input(input, { target: { value: "  Platform Space  " } }));
+    expect(save().disabled).toBe(false);
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(onRenameSpace).toHaveBeenCalledWith("Platform Space"));
+    await waitFor(() => expect(view.queryByRole("textbox", { name: "Space name" })).toBeNull());
+    expect(onNote).toHaveBeenLastCalledWith("settings.general.spaceName.saved");
+  });
+
+  it("cancels an inline rename without writing and keeps the name read-only for a Member", async () => {
+    const onRenameSpace = vi.fn(async () => true);
+    const ownerView = renderSection({ spaceName: "Design Team", onRenameSpace });
+    flush(() => fireEvent.click(ownerView.getByRole("button", { name: "Edit" })));
+    const input = ownerView.getByRole("textbox", { name: "Space name" }) as HTMLInputElement;
+    flush(() => fireEvent.input(input, { target: { value: "Platform Space" } }));
+    flush(() =>
+      fireEvent.click(
+        within(input.closest("form") as HTMLElement).getByRole("button", { name: "Cancel" }),
+      ),
+    );
+    expect(onRenameSpace).not.toHaveBeenCalled();
+    expect(ownerView.queryByRole("textbox", { name: "Space name" })).toBeNull();
+    expect(ownerView.container.textContent).toContain("Design Team");
+    // Cancel hands the keyboard back to the Edit control.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(ownerView.getByRole("button", { name: "Edit" })),
+    );
+
+    const memberView = renderSection({
+      spaceName: "Design Team",
+      onRenameSpace,
+      account: { ...account, id: "u2", role: "member", is_admin: false },
+      canManage: false,
+    });
+    expect(memberView.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(memberView.container.textContent).toContain("2 people · Member (you)");
+  });
+
+  it("names the reader's role without a (you) marker when the roster does not list them", () => {
+    const view = renderSection({
+      spaceName: "Design Team",
+      account: { ...account, id: "u9", role: "admin", is_admin: true },
+    });
+    expect(view.container.textContent).toContain("2 people · Admin");
+    expect(view.container.textContent).not.toContain("(you)");
+    expect(view.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+
   it("keeps the Owner transfer last and safe behind its disclosure", () => {
     const view = renderSection();
     expect(view.getByRole("heading", { name: "Ownership" })).toBeTruthy();

@@ -24,6 +24,43 @@
     padding: 24px 0;
   }
 
+  .automations-page__policy {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+  }
+
+  .automations-page__policy-copy {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .automations-page__policy-title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .automations-page__policy-note {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .automations-page__policy-action {
+    flex: none;
+  }
+
   .automations-page__group {
     display: flex;
     flex-direction: column;
@@ -123,6 +160,11 @@
       flex-wrap: wrap;
       gap: 8px 12px;
       padding: 14px 12px;
+    }
+
+    .automations-page__policy {
+      flex-wrap: wrap;
+      padding: var(--sp-3);
     }
 
     .automations-page__text {

@@ -263,6 +263,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
     currentSpaceName,
     showThisComputerSetup,
     canGrant,
+    canMakeExclusive,
     removalOf,
     removalLabel,
     removalConfirm,
@@ -709,15 +710,22 @@ export default function ComputersSection(props: ComputersSectionProps) {
   }
 
   // An exclusive Computer refuses a second Bot, so making it shared is how its
-  // owner lets another one use it.
-  async function shareComputer(computer: Computer) {
+  // owner lets another one use it; sharing may return to one Bot only while
+  // that Bot is alone on the machine.
+  async function updateComputerSharing(computer: Computer, sharing: Computer["sharing"]) {
     if (props.busy) return;
     props.onNote(null);
-    const shared =
+    const saved =
       computer.kind === "ssh"
-        ? await props.onUpdateSsh({ computer: computer.id, sharing: "shared" })
-        : await props.onShare(computer.id);
-    if (shared) props.onNote("settings.computers.share.done");
+        ? await props.onUpdateSsh({ computer: computer.id, sharing })
+        : await props.onShare(computer.id, sharing);
+    if (saved) {
+      props.onNote(
+        sharing === "shared"
+          ? "settings.computers.share.done"
+          : "settings.computers.makeExclusive.done",
+      );
+    }
   }
 
   async function addComputer() {
@@ -1138,7 +1146,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
           label={removalLabel(removal)}
           ariaLabel={rowActionLabel(removalLabel(removal), displayName(computer))}
           confirmLabel={removalConfirm(removal, computer)}
-          hint={removalHint(removal)}
+          hint={removalHint(removal, computer)}
           actionVariant="ghost-danger"
           actionClass="computers-detail__remove-trigger"
           disabled={props.busy}
@@ -1214,7 +1222,17 @@ export default function ComputersSection(props: ComputersSectionProps) {
               label: t("settings.computers.share"),
               ariaLabel: rowActionLabel(t("settings.computers.share"), name),
               disabled: props.busy,
-              onSelect: () => void shareComputer(computer),
+              onSelect: () => void updateComputerSharing(computer, "shared"),
+            },
+          ]
+        : []),
+      ...(canMakeExclusive(computer)
+        ? [
+            {
+              label: t("settings.computers.makeExclusive"),
+              ariaLabel: rowActionLabel(t("settings.computers.makeExclusive"), name),
+              disabled: props.busy,
+              onSelect: () => void updateComputerSharing(computer, "exclusive"),
             },
           ]
         : []),

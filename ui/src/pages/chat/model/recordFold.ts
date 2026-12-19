@@ -23,6 +23,7 @@ import {
 } from "./runs";
 import { screenIntentOf } from "./screenIntent";
 import { newestRequestRun } from "./selectors";
+import type { SpacePolicyState } from "./store";
 import {
   expireApproval,
   expireQuestion,
@@ -192,11 +193,18 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     event.kind === "neha.space.updated" ||
     event.kind === "neha.space.quotas_updated"
   ) {
-    if (
-      event.kind === "neha.space.updated" &&
-      typeof event.data.standing_work_paused === "boolean"
-    ) {
-      host.standingWork.applySpacePaused(event.data.standing_work_paused);
+    if (event.kind === "neha.space.updated") {
+      const allow = event.data.allow_personal_providers;
+      const paused = event.data.standing_work_paused;
+      const policy: Partial<SpacePolicyState> = {};
+      if (typeof allow === "boolean") policy.allowPersonalProviders = allow;
+      if (typeof paused === "boolean") policy.standingWorkPaused = paused;
+      if (Object.keys(policy).length > 0) host.updateSpacePolicy(policy);
+      if (typeof paused === "boolean") host.standingWork.applySpacePaused(paused);
+      host.updateSettings({
+        ...(typeof allow === "boolean" ? { allowPersonalProviders: allow } : {}),
+        ...(typeof paused === "boolean" ? { standingWorkPaused: paused } : {}),
+      });
     }
     host.setPeopleEvents((count) => count + 1);
     return;

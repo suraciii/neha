@@ -1,18 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  Account,
-  Bot,
-  Computer,
-  EffectiveReviewModel,
-  LocalExecutionPolicy,
-  Model,
-  Provider,
-  ReviewModelSource,
-  Rule,
-  User,
-} from "@/shared/api";
+import type { Account, Bot, Computer, Model, ReviewModelSource, Rule, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import ApprovalsSection from "./ApprovalsSection";
@@ -92,19 +81,6 @@ function model(overrides: Partial<Model> = {}): Model {
   };
 }
 
-function provider(overrides: Partial<Provider> = {}): Provider {
-  return {
-    id: "v1",
-    protocol: "chat_completions",
-    base_url: "http://provider",
-    vendor: null,
-    name: null,
-    enabled: true,
-    scope: "space",
-    ...overrides,
-  };
-}
-
 function rule(overrides: Partial<Rule> = {}): Rule {
   return {
     rule: "r1",
@@ -130,15 +106,14 @@ function defaults(overrides: Partial<Props> = {}): Props {
     reviewModelConfigured: null,
     reviewModelEffective: null,
     models: [],
-    providers: [],
     computers: [],
     bots: [],
     users,
     rules: [],
     rulesStatus: "ready",
     onApprovalMode: async () => true,
-    onReviewModel: async () => true,
-    onSetExecutionPolicy: async () => true,
+    onOpenReviewModel: () => {},
+    onOpenComputer: () => {},
     onRefreshRules: async () => {},
     onRemoveRules: async () => true,
     ...overrides,
@@ -215,113 +190,32 @@ describe("ApprovalsSection approval mode", () => {
 });
 
 describe("ApprovalsSection approval model", () => {
-  it("shows the model row only when it has something to say", () => {
+  it("reports the review Model only under Auto review and sends an Admin to Space → Models", () => {
+    // A Standard reader has no Model reviewing anything, so the row stays out
+    // of the first screen even when a choice is recorded.
     const standard = renderSection({
       approvalMode: "standard",
       autoReviewAvailable: true,
+      reviewModelConfigured: "m1",
       reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
     });
-    expect(standard.queryByRole("combobox", { name: "Review model" })).toBeNull();
     expect(standard.queryByText("Approval model")).toBeNull();
     standard.unmount();
 
-    const configured = renderSection({
-      approvalMode: "standard",
-      reviewModelConfigured: "m1",
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
-    });
-    expect(configured.getByText("Approval model")).toBeTruthy();
-    expect(configured.getByRole("combobox", { name: "Review model" })).toBeTruthy();
-    configured.unmount();
-
+    const onOpenReviewModel = vi.fn();
     const auto = renderSection({
       approvalMode: "auto",
       reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
+      onOpenReviewModel,
     });
     expect(auto.getByText("Approval model")).toBeTruthy();
+    expect(auto.getByText("Space-wide")).toBeTruthy();
     expect(auto.getByText("Current: Atlas · Default model")).toBeTruthy();
-  });
-
-  it("lets an Admin choose, save, and clear a usable Space review Model", async () => {
-    const models = [
-      model({ id: "m1", name: "Atlas", display_name: null }),
-      model({ id: "m2", name: "mini-model", display_name: "Mini" }),
-      model({ id: "m3", name: "Personal", scope: "personal" }),
-      model({ id: "m4", name: "Paused", provider: "v2" }),
-      model({ id: "m5", name: "No tools", tools: false }),
-    ];
-    const providers = [
-      provider(),
-      provider({ id: "v2", enabled: false }),
-      provider({ id: "vp", scope: "personal" }),
-    ];
-    const [configured, setConfigured] = createSignal<string | null>(null);
-    const [effective, setEffective] = createSignal<EffectiveReviewModel | null>(null);
-    const [available, setAvailable] = createSignal(false);
-    const onReviewModel = vi.fn(async (next: string | null) => {
-      setConfigured(next);
-      setAvailable(true);
-      setEffective(
-        next === null
-          ? { id: "m1", name: "Atlas", source: "default" }
-          : { id: next, name: next === "m2" ? "Mini" : "Atlas", source: "space" },
-      );
-      return true;
-    });
-    const base = defaults({
-      account: owner,
-      approvalMode: "auto",
-      models,
-      providers,
-      onReviewModel,
-    });
-    const view = render(() => (
-      <ApprovalsSection
-        {...base}
-        reviewModelConfigured={configured()}
-        reviewModelEffective={effective()}
-        autoReviewAvailable={available()}
-      />
-    ));
-
-    expect(view.getByText("No usable review model")).toBeTruthy();
-    const select = view.getByRole("combobox", { name: "Review model" }) as HTMLSelectElement;
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
-      "Follow the automatic choice",
-      "Atlas",
-      "Mini",
-    ]);
-
-    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
-    await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith("m2"));
-    expect(select.value).toBe("m2");
-    await waitFor(() => expect(select.disabled).toBe(false));
-    expect(view.getByText("Current: Mini · Space model")).toBeTruthy();
-
-    flush(() => fireEvent.change(select, { target: { value: "" } }));
-    await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith(null));
-    await waitFor(() => expect(select.value).toBe(""));
-    await waitFor(() => expect(view.getByText("Current: Atlas · Default model")).toBeTruthy());
-  });
-
-  it("keeps the admin's confirmed choice when the Space refuses the review Model", async () => {
-    const onReviewModel = vi.fn(async () => false);
-    const view = renderSection({
-      account: owner,
-      models: [model({ id: "m1" }), model({ id: "m2", name: "Mini" })],
-      providers: [provider()],
-      reviewModelConfigured: "m1",
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
-      onReviewModel,
-    });
-    const select = view.getByRole("combobox", { name: "Review model" }) as HTMLSelectElement;
-
-    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
-    await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith("m2"));
-    await waitFor(() => expect(select.value).toBe("m1"));
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe("The review model was not saved."),
-    );
+    // The Model is chosen in one place; this row never offers a picker.
+    expect(auto.queryByRole("combobox", { name: "Review model" })).toBeNull();
+    const open = auto.getByRole("button", { name: "Open model settings" });
+    flush(() => fireEvent.click(open));
+    expect(onOpenReviewModel).toHaveBeenCalledOnce();
   });
 
   it.each<[ReviewModelSource, string]>([
@@ -329,7 +223,7 @@ describe("ApprovalsSection approval model", () => {
     ["config", "Deployment config"],
     ["default", "Default model"],
     ["personal", "your personal model"],
-  ])("shows a Member the effective review model and its %s source", (source, label) => {
+  ])("shows everyone the effective review model and its %s source", (source, label) => {
     const view = renderSection({
       account: member,
       approvalMode: "auto",
@@ -337,7 +231,10 @@ describe("ApprovalsSection approval model", () => {
     });
     expect(view.queryByRole("combobox", { name: "Review model" })).toBeNull();
     expect(view.container.textContent).toContain(`Current: Claude Haiku · ${label}`);
-    expect(view.container.textContent).toContain("Only an Admin can change this");
+    // The Space's choice is not a Member's to change, and the pane does not
+    // rub that in: the row simply reports and offers no way out.
+    expect(view.container.textContent).not.toContain("Only an Admin can change this");
+    expect(view.queryByRole("button", { name: "Open model settings" })).toBeNull();
     expect(view.container.textContent).not.toContain("config.toml");
   });
 
@@ -352,21 +249,19 @@ describe("ApprovalsSection approval model", () => {
     expect(view.queryByText("No usable review model")).toBeNull();
   });
 
-  it("leaves a Member's model row without value content", () => {
+  it("names the effective review Model by its display name", () => {
     const view = renderSection({
-      account: member,
       approvalMode: "auto",
-      reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
+      models: [model({ id: "m1", name: "mini-model", display_name: "Mini" })],
+      reviewModelEffective: { id: "m1", name: "mini-model", source: "space" },
     });
-    // The page sheet hides the empty value cell and keeps the note on the
-    // whole row; any text or element inside would open the picker's column.
-    const value = view.container.querySelector(".approvals-model .detail-row__value");
-    expect(value?.matches(":empty")).toBe(true);
+    expect(view.container.textContent).toContain("Current: Mini · Space model");
   });
 
   it("says when the effective review model cannot be called", () => {
     const view = renderSection({
       account: owner,
+      approvalMode: "auto",
       autoReviewAvailable: false,
       reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
     });
@@ -378,9 +273,10 @@ describe("ApprovalsSection approval model", () => {
     ).toBeTruthy();
   });
 
-  it("names a Member's configured review Model when it is not the effective one", () => {
+  it("names the configured review Model when it is not the effective one", () => {
     const differs = renderSection({
       account: member,
+      approvalMode: "auto",
       reviewModelConfigured: "retired-model",
       reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
     });
@@ -389,6 +285,7 @@ describe("ApprovalsSection approval model", () => {
 
     const same = renderSection({
       account: member,
+      approvalMode: "auto",
       reviewModelConfigured: "m1",
       reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
     });
@@ -397,76 +294,37 @@ describe("ApprovalsSection approval model", () => {
 });
 
 describe("ApprovalsSection Personal computers", () => {
-  it("writes a Local Computer's policy with a pending value and rolls back on refusal", async () => {
-    const [computers, setComputers] = createSignal<Computer[]>([
-      computer({ id: "p1", name: "Workstation", execution_policy: "ask_first" }),
-      computer({ id: "h1", kind: "hosted", name: "Hosted Box" }),
-      computer({ id: "p2", owner: "u2", name: "Other Box" }),
-    ]);
-    let accept = false;
-    let settle!: (value: boolean) => void;
-    const pending = new Promise<boolean>((resolve) => {
-      settle = resolve;
-    });
-    const onSetExecutionPolicy = vi.fn((target: Computer, policy: LocalExecutionPolicy) => {
-      if (!accept) return pending;
-      setComputers((current) =>
-        current.map((known) =>
-          known.id === target.id ? { ...known, execution_policy: policy } : known,
-        ),
-      );
-      return Promise.resolve(true);
-    });
-    const base = defaults({
+  it("summarizes each Local Computer's policy and opens its detail page on request", () => {
+    const onOpenComputer = vi.fn();
+    const view = renderSection({
       account: member,
-      computers: computers(),
-      onSetExecutionPolicy,
+      computers: [
+        computer({ id: "p1", name: "Workstation", execution_policy: "ask_first" }),
+        computer({ id: "h1", kind: "hosted", name: "Hosted Box" }),
+        computer({ id: "p2", owner: "u2", name: "Other Box" }),
+      ],
+      onOpenComputer,
     });
-    const view = render(() => <ApprovalsSection {...base} computers={computers()} />);
 
     expect(view.getByRole("heading", { name: "Personal Computers" })).toBeTruthy();
-    // Only the caller's Local Computers get a policy control; the model row
-    // stays out of the first screen in Standard mode.
-    expect(view.getAllByRole("combobox")).toHaveLength(1);
-    const select = view.getByRole("combobox", {
-      name: "Execution policy · Workstation",
-    }) as HTMLSelectElement;
-    expect(select.value).toBe("ask_first");
+    // Only the caller's Local Computers are listed, and the policy is a
+    // summary: the one control that changes it lives on the Computer.
+    expect(view.queryAllByRole("combobox")).toHaveLength(0);
+    expect(
+      view.getByText(
+        "Each Computer's execution policy applies only after the approval mode above lets a Bot act.",
+      ),
+    ).toBeTruthy();
     const rowName = view.container.querySelector(".approvals-computer__name")?.textContent;
     expect(rowName).toContain("Workstation");
     expect(rowName).toContain("Online");
-    const hint = () => view.container.querySelector(".approvals-computer__hint")?.textContent;
-    expect(hint()).toBe("Confirm once before each Bot's first use.");
-
-    flush(() => fireEvent.change(select, { target: { value: "allow" } }));
-    expect(select.value).toBe("allow");
-    expect(select.disabled).toBe(true);
-    expect(hint()).toContain(
-      "All Bots run directly in your private Chats and solo Groups or Boards.",
+    expect(view.container.querySelector(".approvals-computer__hint")?.textContent).toBe(
+      "Confirm once before each Bot's first use.",
     );
-    await waitFor(() =>
-      expect(onSetExecutionPolicy).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "p1" }),
-        "allow",
-      ),
-    );
-    settle(false);
-    await waitFor(() => expect(select.value).toBe("ask_first"));
-    expect(select.disabled).toBe(false);
-    expect(hint()).toBe("Confirm once before each Bot's first use.");
-    expect(view.getByRole("alert").textContent).toBe("The execution policy was not saved.");
-
-    accept = true;
-    flush(() => fireEvent.change(select, { target: { value: "ask_every" } }));
-    await waitFor(() =>
-      expect(onSetExecutionPolicy).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "p1" }),
-        "ask_every",
-      ),
-    );
-    await waitFor(() => expect(select.value).toBe("ask_every"));
-    expect(hint()).toBe("Reads run directly; writes and commands ask every time.");
-    expect(view.queryByRole("alert")).toBeNull();
+    const open = view.getAllByRole("button", { name: "Open computer settings" });
+    expect(open).toHaveLength(1);
+    flush(() => fireEvent.click(open[0] as HTMLElement));
+    expect(onOpenComputer).toHaveBeenCalledWith("p1");
   });
 
   it("hides the whole Personal computers block when the reader has none", () => {

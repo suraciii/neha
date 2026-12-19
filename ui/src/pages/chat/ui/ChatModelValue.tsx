@@ -26,6 +26,9 @@ export default function ChatModelValue(props: {
   // Whether this Bot is strictly private (owner_only and not in any Group).
   // A Personal Model is usable only from such a Bot.
   privateBot?: boolean;
+  // Whether the Space policy allows Personal Models. A false policy removes
+  // Personal Models from the chooser instead of letting a pick fail at the Space.
+  allowPersonalProviders?: boolean;
   // The Space's resolved default thinking level, when the Bot follows the
   // default Model.
   defaultThinking?: ThinkingLevel | null;
@@ -253,6 +256,7 @@ export default function ChatModelValue(props: {
           providers={props.providers}
           vendors={props.vendors}
           privateBot={props.privateBot}
+          allowPersonalProviders={props.allowPersonalProviders !== false}
           model={current().model}
           modelName={props.bot.model_name ?? undefined}
           thinking={current().thinking}

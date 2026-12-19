@@ -279,4 +279,18 @@ describe("SidebarSchedule", () => {
     expect(hint(undefined)).toContain("public-holiday table");
     expect(hint(false)).toContain("public-holiday table");
   });
+
+  it("calls Automations 自动化 in Chinese", () => {
+    setLocale("zh-CN");
+    const rendered = view({
+      soloLocal: true,
+      standing: standing({ spacePaused: true, rows: [work()] }),
+    });
+    expect(rendered.container.textContent).toContain("自动化");
+    expect(rendered.container.textContent).toContain("已暂停所有自动化");
+    expect(rendered.container.textContent).not.toContain("定时任务");
+    expect(
+      rendered.container.querySelector(".computer__schedule-add")?.getAttribute("aria-label"),
+    ).toBe("新建自动化");
+  });
 });

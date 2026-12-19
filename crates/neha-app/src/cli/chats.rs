@@ -1696,8 +1696,10 @@ fn action_place(target: &ActionTarget, show: &dyn Fn(&str) -> String) -> (String
                 "neha whoami".to_owned(),
             ),
             SettingsSection::General => (
-                "open Settings → General in Neha".to_owned(),
-                "neha space info".to_owned(),
+                "open Settings → Members in Neha (the retired General section lands \
+                 there; a personal Local Space opens Preferences)"
+                    .to_owned(),
+                "neha space settings".to_owned(),
             ),
             SettingsSection::Members => (
                 "open Settings → Members in Neha".to_owned(),
@@ -1727,7 +1729,7 @@ fn action_place(target: &ActionTarget, show: &dyn Fn(&str) -> String) -> (String
         }
         ActionTarget::Automations => (
             "open Automations in Neha".to_owned(),
-            "neha standing-work list".to_owned(),
+            "neha automation list".to_owned(),
         ),
         ActionTarget::Board { board_id, open } => match open {
             BoardOpen::View => (

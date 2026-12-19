@@ -971,7 +971,10 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     await waitFor(() => expect(location.pathname).toBe("/settings/preferences"));
     expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Preferences");
-    await waitFor(() => expect(element(view, '[name="automations_running"]')).toBeTruthy());
+    // The Automations pause lives on the Automations page now: Preferences
+    // keeps only the reader's own choices.
+    expect(element(view, ".settings__pane").textContent).toContain("Synced across all devices");
+    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     expect(space.invitationReads).toBe(0);
     expect(space.asked).not.toContain("computer_admin_inventory");
     expect(space.asked).not.toContain("space_quota_get");
@@ -1010,7 +1013,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     expect(space.asked).not.toContain("computer_admin_inventory");
     expect(space.asked).not.toContain("space_quota_get");
     expect(spaceUsageCommands()).toEqual([]);
-    await waitFor(() => expect(element(view, '[name="automations_running"]')).toBeTruthy());
+    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
   });
 
   it("keeps a Hosted Settings address on its own section", async () => {

@@ -1215,6 +1215,10 @@ export default function App() {
                           lockedOutIfSignedOut={lockedOutIfSignedOut()}
                           homeBanner={homeBanner()}
                           bots={chatState.bots}
+                          allowPersonalProviders={
+                            chatState.spacePolicy.allowPersonalProviders ??
+                            settingsState.allowPersonalProviders
+                          }
                           users={chatState.users}
                           chats={chatState.chats}
                           groups={chatState.groups}
@@ -1317,7 +1321,7 @@ export default function App() {
                           onOpenComputers={openComputerPairing}
                           onSpaceSettings={() => {
                             openSettings();
-                            chooseSettingsSection("general");
+                            chooseSettingsSection("members");
                           }}
                           hostedSpace={hostedSpace()}
                           consoleLinks={consoleLinks()}
@@ -1457,6 +1461,9 @@ export default function App() {
                               open={view() === "automations"}
                               commands={commands}
                               bots={chatState.bots}
+                              account={account()}
+                              soloLocal={soloLocal()}
+                              spacePaused={chatState.spacePolicy.standingWorkPaused}
                               onOpenBot={(bot) => void openBotDetails(bot, "standing")}
                               onBack={() => selectView("chats")}
                             />
@@ -1474,6 +1481,10 @@ export default function App() {
                                 computers={chatState.computers}
                                 models={shellState.models}
                                 providers={shellState.providers}
+                                allowPersonalProviders={
+                                  chatState.spacePolicy.allowPersonalProviders ??
+                                  settingsState.allowPersonalProviders
+                                }
                                 vendors={vendors()}
                                 rules={chatState.rules}
                                 memories={chatState.memories}

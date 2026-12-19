@@ -9,9 +9,9 @@ use neha::record::{ApprovalMode, InFlightMode};
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
     PreferenceApprovalModeSetResult, PreferenceListResult, PreferenceSetResult, ReviewModelSource,
-    SpaceReviewModelSetResult,
 };
 
+use super::spaces::{set_review_model, write_review_model};
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -24,7 +24,8 @@ pub(super) enum PreferenceCommand {
         #[arg(value_parser = ["steer", "queue"])]
         mode: String,
     },
-    /// Choose the Model the Space's Auto review calls.
+    /// Choose the Model the Space's Auto review calls; moved to
+    /// `neha space review-model`, kept here so older scripts keep working.
     #[command(group(
         clap::ArgGroup::new("review_model_choice")
             .args(["model", "clear"])
@@ -58,17 +59,9 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::PreferenceList).await?;
             println!("in-flight mode: {}", result.in_flight_mode.as_str());
             println!("approval mode: {}", result.approval_mode.as_str());
-            match result.review_model_configured {
-                Some(model) => println!("review model: {model}"),
-                None => println!("review model: follow automatic"),
-            }
-            match &result.review_model_effective {
-                Some(effective) => println!(
-                    "review model effective: {} ({})",
-                    effective.name,
-                    review_source(effective.source)
-                ),
-                None => println!("review model effective: none"),
+            {
+                let mut output = std::io::stdout().lock();
+                write_review_model(&mut output, &result, "")?;
             }
             if result.approval_mode == ApprovalMode::Auto && !result.auto_review_available {
                 if result.review_model_effective.is_some() {
@@ -83,14 +76,12 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
             }
         }
         PreferenceCommand::ReviewModel { model, clear } => {
-            let model = if clear { None } else { model };
-            let result: SpaceReviewModelSetResult =
-                client::command_typed(&credential, CommandCall::SpaceReviewModelSet { model })
-                    .await?;
-            match result.model {
-                Some(model) => println!("review model: {model}"),
-                None => println!("review model: follow automatic"),
-            }
+            // The note goes to stderr, so a script that reads stdout sees the
+            // same lines it always did.
+            eprintln!(
+                "note: `neha preference review-model` moved to `neha space review-model`; this alias keeps working"
+            );
+            set_review_model(&credential, if clear { None } else { model }).await?;
         }
         PreferenceCommand::Set { mode } => {
             let mode = InFlightMode::parse(&mode).expect("clap checked the mode");
@@ -120,7 +111,7 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
 }
 
 /// The CLI's word for where the effective review Model came from.
-fn review_source(source: ReviewModelSource) -> &'static str {
+pub(super) fn review_source(source: ReviewModelSource) -> &'static str {
     match source {
         ReviewModelSource::Space => "space",
         ReviewModelSource::Config => "config",

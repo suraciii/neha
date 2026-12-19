@@ -207,8 +207,10 @@ describe("the Hosted Space chip", () => {
     if (!item) throw new Error("no Space settings item");
     flush(() => fireEvent.click(item));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeTruthy());
+    // General is retired: the chip's "Space settings" entry lands on Members,
+    // where the Space's name and people now live.
     expect(
-      view.baseElement.querySelector('[data-section="general"]')?.getAttribute("aria-current"),
+      view.baseElement.querySelector('[data-section="members"]')?.getAttribute("aria-current"),
     ).toBe("page");
   });
 });

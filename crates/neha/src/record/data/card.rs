@@ -164,7 +164,11 @@ pub enum SettingsSection {
     Vault,
     /// Account and security.
     Account,
-    /// Space administration.
+    /// Retired Space administration section.
+    ///
+    /// It stays decodable so a historical action Card replays; the app
+    /// redirects it to Members or Preferences, and `present_action` offers
+    /// it no longer.
     General,
     /// Space members.
     Members,

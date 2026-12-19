@@ -246,6 +246,10 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Creates Standing Work for the acting User.
+    ///
+    /// While the Space's administrator paused every Automation, the result
+    /// carries `space_paused: true` so the Bot tells the User the saved item
+    /// runs only after they resume Automations.
     #[allow(clippy::too_many_arguments)]
     pub async fn create(
         &self,
@@ -272,14 +276,20 @@ impl<'a> StandingOps<'a> {
         };
         // Active means not completed or removed; paused items still occupy a
         // slot, so pausing cannot be used to bypass the cap.
-        let count = self
-            .state
-            .read()
-            .map_err(|_| BotError::internal("state lock"))?
-            .standing_work
-            .values()
-            .filter(|work| work.bot == bot && !work.done)
-            .count();
+        let (count, space_paused) = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| BotError::internal("state lock"))?;
+            (
+                state
+                    .standing_work
+                    .values()
+                    .filter(|work| work.bot == bot && !work.done)
+                    .count(),
+                state.standing_work_paused,
+            )
+        };
         if count >= self.control.limits.standing_work_per_bot as usize {
             return Err(BotError::invalid_argument(format!(
                 "a Bot holds at most {} Standing Work items",
@@ -317,6 +327,9 @@ impl<'a> StandingOps<'a> {
             "work": data.work,
             "next_due": next_due
         });
+        if space_paused {
+            result["space_paused"] = json!(true);
+        }
         if let Some(notice) = notice {
             result["notice"] = json!(notice);
         }

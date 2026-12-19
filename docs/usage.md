@@ -78,4 +78,4 @@ Every Run stops before its next Action when it reaches its wall-clock or Action 
 
 Automations use tighter defaults. The Operator sets all values in the [limits configuration](deploying.md#work-limits).
 
-An Admin can pause all Automations in Settings → Space → General. Due Firings are skipped while paused, and resuming schedules from the resume time without replaying missed Firings.
+An Admin can pause all Automations from the Automations page or with `neha space settings set --pause-automations true`. No Firing starts while paused, and resuming schedules from the resume time without replaying missed Firings.

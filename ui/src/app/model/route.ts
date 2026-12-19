@@ -659,15 +659,16 @@ export function createRoute(deps: RouteDeps) {
 
   // The section a Settings address names. A personal Local Space has no Space
   // governance pages: its bare `/settings` address and every folded section
-  // resolve to Preferences. Elsewhere `/settings` alone opens General and a
-  // segment this build does not know falls back to it too; the dialog narrows
-  // further to the first pane this User may read.
+  // resolve to Preferences. Elsewhere `/settings` alone opens Members (the
+  // retired General pane's successor) and a segment this build does not know
+  // falls back to it too; the dialog narrows further to the first pane this
+  // User may read.
   function settingsSectionAtAddress(): SettingsSection | null {
     if (!atSettingsAddress()) return null;
     const path = location.pathname.replace(/\/+$/, "");
     const segment = path.slice(SETTINGS_ADDRESS.length + 1);
     const solo = soloLocal();
-    const fallback: SettingsSection = solo ? "preferences" : "general";
+    const fallback: SettingsSection = solo ? "preferences" : "members";
     const named = segment === "" ? fallback : (normalizeSettingsSection(segment) ?? fallback);
     return effectiveSettingsSection(named, solo) ?? fallback;
   }

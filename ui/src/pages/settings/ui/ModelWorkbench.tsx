@@ -5,10 +5,15 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Model, Provider } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelUsable } from "@/shared/lib/models";
+import Banner from "@/shared/ui/Banner";
+import CheckRow from "@/shared/ui/CheckRow";
 import { Select } from "@/shared/ui/Field";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import type { SettingsReadStatus } from "../model/store";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
 import PersonalModelsSection from "./settings/PersonalModelsSection";
+import "./settings/SettingsGroup.css";
 
 // Whether a Member has a Personal Models scope to manage: they already hold
 // Personal Providers, or the Space lets Members connect their own. The usage
@@ -122,6 +127,91 @@ function ReviewModelSetting(props: {
   );
 }
 
+// Whether Members may connect their own Providers is the Space's one model
+// policy for everyone. It leads the Space scope, asks before it takes that
+// ability away, and only a Space with other Members has anyone to grant it to.
+function PersonalProvidersPolicy(props: {
+  admin: boolean;
+  allowed: boolean;
+  loaded: boolean;
+  status: SettingsReadStatus;
+  busy: boolean;
+  onChange?: (value: boolean) => Promise<boolean>;
+  onRefresh?: () => Promise<void>;
+}) {
+  const [confirming, setConfirming] = createSignal(false);
+  let group: HTMLDivElement | undefined;
+  const canWrite = () => props.loaded && props.status === "ready" && props.admin;
+  createEffect(canWrite, (writable) => {
+    if (!writable) setConfirming(false);
+  });
+  const switchFor = () =>
+    group?.querySelector<HTMLInputElement>('[name="allow_personal_providers"]') ?? null;
+  // Do not let the native thumb report a Space-wide change before confirmation.
+  function askBeforeDisabling() {
+    const input = switchFor();
+    if (input) input.checked = true;
+    setConfirming(true);
+  }
+  async function confirmDisable() {
+    if (props.busy || !canWrite()) return;
+    if (await props.onChange?.(false)) setConfirming(false);
+  }
+  return (
+    <div class="settings-group settings-policies" ref={group}>
+      <h3 class="settings-group__title">{t("settings.general.members.title")}</h3>
+      <div class="rows">
+        <CheckRow
+          label={t("settings.people.allowPersonalProviders")}
+          name="allow_personal_providers"
+          checked={props.allowed}
+          status={
+            props.loaded
+              ? props.allowed
+                ? t("settings.general.state.on")
+                : t("settings.general.state.off")
+              : props.status === "error"
+                ? ""
+                : t("common.loading")
+          }
+          disabled={props.busy}
+          onChange={
+            canWrite() && props.onChange
+              ? (value) => (value ? void props.onChange?.(true) : askBeforeDisabling())
+              : undefined
+          }
+        >
+          <InlineConfirm
+            armed={confirming()}
+            label={t("settings.general.disablePersonal")}
+            confirmLabel={t("settings.general.disablePersonal")}
+            hint={t("settings.people.allowPersonalProviders.hint")}
+            tone="neutral"
+            hiddenTrigger
+            disabled={props.busy}
+            onArm={askBeforeDisabling}
+            onCancel={() => setConfirming(false)}
+            onConfirm={confirmDisable}
+            fallback={switchFor}
+          />
+        </CheckRow>
+      </div>
+      <Show when={props.status === "error"}>
+        <Banner
+          tone="error"
+          retryLabel={t("common.retry")}
+          onRetry={props.onRefresh ? () => void props.onRefresh?.() : undefined}
+        >
+          {t("settings.read.error")}
+        </Banner>
+      </Show>
+      <Show when={props.loaded && props.status === "ready" && !props.admin}>
+        <p class="panel__note">{t("settings.general.readOnly")}</p>
+      </Show>
+    </div>
+  );
+}
+
 export default function ModelWorkbench(
   props: ModelSectionProps & {
     allowPersonalProviders: boolean;
@@ -132,6 +222,12 @@ export default function ModelWorkbench(
     reviewModelConfigured?: string | null;
     reviewModelFocus?: number;
     onReviewModel?: (model: string | null) => Promise<boolean>;
+    // The Space policy read's own state, so the personal Provider switch
+    // shows confirmed values and offers the Retry for a refused read.
+    policiesStatus?: SettingsReadStatus;
+    policiesLoaded?: boolean;
+    onAllowPersonalProviders?: (value: boolean) => Promise<boolean>;
+    onRefreshPolicies?: () => Promise<void>;
   },
 ) {
   const hasPersonal = () => props.providers.some((provider) => provider.scope === "personal");
@@ -177,6 +273,17 @@ export default function ModelWorkbench(
       </Show>
 
       <Show when={shownScope() === "space"}>
+        <Show when={props.memberCount > 1}>
+          <PersonalProvidersPolicy
+            admin={props.admin}
+            allowed={props.allowPersonalProviders}
+            loaded={props.policiesLoaded ?? false}
+            status={props.policiesStatus ?? "idle"}
+            busy={props.busy}
+            onChange={props.onAllowPersonalProviders}
+            onRefresh={props.onRefreshPolicies}
+          />
+        </Show>
         <ModelSection
           state={props.state}
           onHead={props.onHead}

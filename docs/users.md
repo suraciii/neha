@@ -16,7 +16,7 @@ The first User of a Space becomes its Space Owner.
 
 ## See who is in the Space
 
-In a shared Space, open Settings → Space → **Members** to see each User's role. Owners and Admins see **Members & invitations** instead. A personal Local Space (one Member) hides **Members** and **Members & invitations**, and its Settings is one flat list without Personal or Space headings. The CLI equivalent is `neha user list`.
+In a shared Space, open Settings → Space → **Members** to see each User's role. The pane starts with the Space's name, its Member count, and your role; the Space Owner renames the Space there inline. Owners and Admins see **Members & invitations** instead. A personal Local Space (one Member) hides **Members** and **Members & invitations**, and its Settings is one flat list without Personal or Space headings. The CLI equivalent is `neha user list`.
 
 ## Invite someone
 

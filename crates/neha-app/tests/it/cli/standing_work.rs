@@ -255,3 +255,83 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     );
     space.abort();
 }
+
+/// `neha automation` is the canonical name; `standing-work` stays an alias
+/// that prints the same lines, and help names it so an older script's
+/// command still reads as real.
+#[tokio::test(flavor = "multi_thread")]
+async fn automation_is_the_canonical_name_and_standing_work_stays_its_alias() {
+    use neha::surface::CommandCall;
+
+    let owner = Id::new();
+    let bot = Id::new();
+    let conversation = Id::new();
+    let work = Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::BotList => Ok(json!([{
+            "id": bot,
+            "owner": owner,
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": conversation,
+        }])),
+        CommandCall::StandingWorkList { bot: asked } => {
+            assert_eq!(asked, None, "a bare list names no Bot");
+            Ok(json!([standing_work_view(
+                work,
+                bot,
+                conversation,
+                owner,
+                "daily report",
+                false,
+                Some("2026-12-15T02:05:00Z"),
+            ),]))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+
+    let canonical = run(&home, &credential, &["automation", "list"]);
+    let alias = run(&home, &credential, &["standing-work", "list"]);
+    assert_eq!(canonical, alias, "the alias prints the canonical lines");
+    assert!(canonical.contains(&work.to_string()), "{canonical}");
+    // The catalog names the alias beside the canonical command, and the
+    // alias's own help prints the canonical name.
+    let catalog = run(&home, &credential, &["--help"]);
+    assert!(
+        catalog.lines().any(|line| {
+            line.trim_start().starts_with("automation")
+                && line.contains("List and manage Automations [alias: standing-work]")
+        }),
+        "{catalog}"
+    );
+    let help = run(&home, &credential, &["automation", "--help"]);
+    assert!(
+        help.contains("List Automations"),
+        "help names the Automations the command manages: {help}"
+    );
+    let alias_help = run(&home, &credential, &["standing-work", "--help"]);
+    assert!(
+        alias_help.contains("Usage: neha automation"),
+        "{alias_help}"
+    );
+    let misspelled = cli(&home, &credential, &["automations", "list"]);
+    assert!(!misspelled.status.success(), "a near name is no alias");
+
+    let commands = commands.lock().unwrap();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, CommandCall::StandingWorkList { .. }))
+            .count(),
+        2,
+        "each entry listed once: {commands:?}"
+    );
+    drop(commands);
+    space.abort();
+}

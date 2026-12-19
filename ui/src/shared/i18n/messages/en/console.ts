@@ -56,7 +56,7 @@ const console = {
   "console.admin.compute.pause": "Pause Hosted Computers",
   "console.admin.compute.pause_armed": "Confirm pause",
   "console.admin.compute.pause_hint":
-    "Running Hosted Computers that are billing sleep within 60 seconds. Their Workspaces stay saved.",
+    "Pausing stops every Hosted Computer, including free $0/hr ones. They sleep within 60 seconds; their Workspaces stay saved.",
   "console.admin.compute.paused": "Hosted Computers are paused",
   "console.admin.compute.rate": "Hourly rate (USD / hr)",
   "console.admin.compute.resume": "Resume Hosted Computers",

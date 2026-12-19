@@ -54,11 +54,21 @@ const app = {
   "automations.openBot": "Open Bot",
   "automations.state.enabled": "Enabled",
   "automations.state.waitingSpace": "Waiting for the Space to resume",
+  "automations.state.waitingSpacePersonal": "Waiting for Automations to resume",
   "automations.pause": "Pause",
+  "automations.pauseAll": "Pause all Automations",
+  "automations.pauseAll.confirm": "Pause all Automations?",
+  "automations.pauseAll.hint":
+    "New and scheduled runs wait until you resume. Individual settings are kept.",
   "automations.resume": "Resume",
+  "automations.resumeAll": "Resume all Automations",
   "automations.retry": "Try again",
+  "automations.running": "Automations are running",
+  "automations.running.hint": "Schedules and Watchers run as planned.",
   "automations.runNow": "Run now",
+  "automations.runPaused": "Run now is off while all Automations are paused.",
   "automations.spacePaused": "Automations for this Space are paused. Individual settings are kept.",
+  "automations.spacePausedPersonal": "All Automations are paused. Individual settings are kept.",
   "automations.title": "Automations",
   "auth.fine": "Your session stays in this client.",
   "auth.join.hint":
@@ -345,6 +355,9 @@ const app = {
   "bot.computer.reset.hint":
     "Clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and its Chats.",
   "bot.computer.sharing": "Sharing",
+  "bot.computer.unpaired":
+    "This Bot's computer is no longer paired with this Space. Move it to another computer to run computer actions again.",
+  "bot.computer.unpaired.action": "Move computer",
   "bot.computer.space": "Default Computer",
   "bot.computer.space.yes": "Yes",
   "bot.computer.sshReadOnlyNote":
@@ -613,6 +626,7 @@ const app = {
   "bot.standing.skip.throttled": "Skipped because the Space's run limit was reached",
   "bot.standing.spacePaused": "An admin has paused all Automations in this Space.",
   "bot.standing.spacePausedPersonal": "All Automations are paused.",
+  "bot.standing.runPaused": "Run now is off while all Automations are paused.",
   "bot.standing.status.active": "Active",
   "bot.standing.status.done": "Completed",
   "bot.standing.status.failureOne": "1 consecutive failure",
@@ -904,6 +918,8 @@ const app = {
   "chat.onboarding.member": "Hi, I'm {name}. I don't have a model yet.",
   "chat.onboarding.openModels": "Open Models settings",
   "chat.onboarding.personalHint": "Only your private Chats use a Personal Provider.",
+  "chat.onboarding.personalDisabled":
+    "Personal models are turned off in this Space. Switch to a Space model to continue.",
   "chat.onboarding.contactAdmin": "Ask the Space Admin to configure a shared model.",
   "chat.onboarding.ready": "Model connected — we're ready to chat.",
   "chat.onboarding.readyContinue": "Model is ready — you can continue chatting.",
@@ -1919,7 +1935,8 @@ const app = {
     "A review model checks routine writes and changes after reading external content, asking you when uncertain.",
   "settings.approvals.unavailable":
     "Auto review has no usable review model right now; standard rules apply for now.",
-  "settings.approvals.computers.error": "The execution policy was not saved.",
+  "settings.approvals.computers.note":
+    "Each Computer's execution policy applies only after the approval mode above lets a Bot act.",
   "settings.approvals.computers.policy.allow":
     "All Bots run directly in your private Chats and solo Groups or Boards.",
   "settings.approvals.computers.policy.askEvery":
@@ -1928,7 +1945,6 @@ const app = {
   "settings.approvals.computers.title": "Personal Computers",
   "settings.approvals.error": "The approval mode was not saved.",
   "settings.approvals.mode.title": "Approval mode",
-  "settings.approvals.model.adminOnly": "Only an Admin can change this",
   "settings.approvals.model.configured": "Configured model: {model} (not usable now)",
   "settings.approvals.model.effective": "Current: {name} · {source}",
   "settings.approvals.model.error": "The review model was not saved.",
@@ -2163,6 +2179,8 @@ const app = {
   "settings.computers.empty.body": "Add a computer to let your Bots run there.",
   "settings.computers.intro":
     "Choose a Computer for a Bot: Hosted runs in a Space-managed sandbox; Local runs on a machine you control and pair (this computer or a dev server), with full tools and background terminals; SSH runs remote commands without installing anything, but has no background terminal.",
+  "settings.computers.makeExclusive": "Make exclusive (one Bot only)",
+  "settings.computers.makeExclusive.done": "This Computer now takes one Bot only",
   "settings.computers.pair.commandHint":
     "Run this command on the computer or server you want to add.",
   "settings.computers.pair.address": "Space address",
@@ -2206,6 +2224,8 @@ const app = {
   "settings.computers.remove.done": "Computer removed",
   "settings.computers.remove.hint":
     "After removal, this computer disconnects from the current Space; any Bot that ran on it needs another computer.",
+  "settings.computers.remove.hintBots":
+    "After removal, this computer disconnects from the current Space. Move these Bots to another computer before their computer actions can work again: {names}.",
   "settings.computers.removeFrom": "Remove from {space}",
   "settings.computers.removeFrom.thisSpace": "Remove from this Space",
   "settings.computers.reset.confirm": "Reset {name}?",
@@ -2312,17 +2332,12 @@ const app = {
   "settings.computers.workspace.title": "Working directory",
   "settings.account.console": "Account & security in Console",
   "settings.general.members.title": "For every Member",
-  "settings.general.pause.confirm": "Pause Automations",
-  "settings.general.pause.hint":
-    "Pause every Member's Automations? They resume when you turn Automations back on.",
   "settings.general.readOnly": "Only the Space Owner and Admins can change these.",
   "settings.general.disablePersonal": "Disable personal models",
   "settings.general.spaceName": "Space name",
   "settings.general.spaceName.saved": "Space name saved",
   "settings.general.state.off": "Off",
   "settings.general.state.on": "On",
-  "settings.general.state.paused": "Paused",
-  "settings.general.state.running": "Running",
   "settings.group.personal": "Personal",
   "settings.group.space": "Space",
   "settings.invitations.empty": "No pending invitations.",
@@ -2525,8 +2540,6 @@ const app = {
   "settings.preferences.app": "This app",
   "settings.preferences.app.note":
     "Saved by the app for every Space; kept across restarts and updates.",
-  "settings.preferences.automations.pauseConfirm": "Pause Automations?",
-  "settings.preferences.automations.pauseHint": "They resume when you turn Automations back on.",
   "settings.preferences.browser": "This browser only",
   "settings.preferences.display": "Display",
   "settings.preferences.display.note": "Kept by this view alone; may reset when the app reopens.",
@@ -2608,7 +2621,6 @@ const app = {
   "settings.section.channels": "Channels",
   "settings.section.approvals": "Approvals",
   "settings.section.computers": "Personal Computers",
-  "settings.section.general": "General",
   "settings.section.invitations": "Invitations",
   "settings.section.members": "Members",
   "settings.section.models": "Models",

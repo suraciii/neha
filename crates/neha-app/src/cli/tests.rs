@@ -680,7 +680,7 @@ fn standing_work_triggers_read_as_human_sentences() {
 fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
     let work = Id::new();
     let id = work.to_string();
-    let Top::StandingWork {
+    let Top::Automation {
         command:
             StandingWorkCommand::Update {
                 work: parsed,
@@ -688,10 +688,18 @@ fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
             },
     } = parse(&["standing-work", "update", &id, "--workdays", "CN:07:30"])
     else {
-        panic!("standing-work update --workdays parses");
+        panic!("the standing-work alias parses");
     };
     assert_eq!(parsed, work);
     assert_eq!(workdays, "CN:07:30");
+    // `automation` is the canonical name and reads the same command line.
+    let Top::Automation {
+        command: StandingWorkCommand::List { bot },
+    } = parse(&["automation", "list"])
+    else {
+        panic!("neha automation list parses");
+    };
+    assert_eq!(bot, None);
     assert_eq!(
         parse_workdays("CN:07:30").unwrap(),
         neha::record::StandingWorkdays {
@@ -1242,7 +1250,7 @@ fn every_action_target_names_the_app_and_only_real_commands() {
         ),
         (
             settings(SettingsSection::General, false),
-            "neha space info".to_owned(),
+            "neha space settings".to_owned(),
         ),
         (
             settings(SettingsSection::Members, false),
@@ -1267,10 +1275,7 @@ fn every_action_target_names_the_app_and_only_real_commands() {
             },
             "neha plugin show gmail".to_owned(),
         ),
-        (
-            ActionTarget::Automations,
-            "neha standing-work list".to_owned(),
-        ),
+        (ActionTarget::Automations, "neha automation list".to_owned()),
         (
             ActionTarget::Board {
                 board_id: board,

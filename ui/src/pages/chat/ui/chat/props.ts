@@ -148,6 +148,10 @@ export interface ChatViewProps {
   // Moves when the record reports an invitation or member change, so an
   // Invitation Card rereads its live status.
   peopleEvents?: number;
+  // The live Space policy allowing Personal Providers. Undefined until the
+  // shell learns it from a SpaceUpdated event; the view keeps its own policy
+  // read as the fallback for that first answer.
+  allowPersonalProviders?: boolean;
   // Opens an action Card's target. Absent leaves the bar without a handler.
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
   // A Group's Members sheet opened from outside the Chat.

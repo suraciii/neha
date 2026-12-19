@@ -201,7 +201,7 @@ The machine keeps its pairings in one protected configuration file, `~/.config/n
 
 In **Settings → Personal Computers**, open a Computer to see its permissions, working directory, and the Bots that use it. A paired machine stays in the list while offline. When names match, the short suffix identifies the machine; choose **Rename**, where offered, to change the Computer's name on the Space, and every client sees the new name.
 
-Choose **Remove from {space}** or run `neha computer revoke <computer-id>` as its owner. The confirmation states that the connection ends and any Bot that ran on the computer needs another computer. This applies to a machine paired to a Hosted Space, or a second Local Computer the owner added. The Local Space's own machine is its execution environment and has no Remove action. The machine leaves Personal Computers and can no longer be selected for a new Bot or grant. Its daemon drops that Space's connection and stops retrying when its next reconnect is refused. The daemon keeps serving the machine's other Spaces. Existing Bots keep chatting, but tools on that machine answer offline.
+Choose **Remove from {space}** or run `neha computer revoke <computer-id>` as its owner. The confirmation states that the connection ends and any Bot that ran on the computer needs another computer; when Bots still run on it, the confirmation names them and says to move them to another computer before their computer actions work again. This applies to a machine paired to a Hosted Space, or a second Local Computer the owner added. The Local Space's own machine is its execution environment and has no Remove action. The machine leaves Personal Computers and can no longer be selected for a new Bot or grant. Its daemon drops that Space's connection and stops retrying when its next reconnect is refused. The daemon keeps serving the machine's other Spaces. Existing Bots keep chatting, but tools on that machine answer offline, and each such Bot's settings page shows a warning with a way to move it; [Moving a Bot](#moving-a-bot) covers it.
 
 Revocation is not deletion. The Computer record, its Workspace, and Bot assignments remain; `neha computer list` still includes the offline record. To withdraw an existing additional grant, open the Bot's **Advanced settings → Computer & permissions**. A saved approval rule does not grant access to a Computer by itself. If the selected Computer loses its pairing or the Bot loses access while you are writing a rule, choose a target again before saving.
 
@@ -273,7 +273,7 @@ target/debug/neha computer create --name staging
 target/debug/neha computer create --name team --shared
 ```
 
-A new Hosted Computer is exclusive unless `--shared` says otherwise, so it accepts one Bot; `--exclusive` names that default explicitly. `neha computer update <computer-id> --shared` makes an exclusive Computer shared, and `--exclusive` keeps it to one Bot; the change to exclusive is refused while more than one Bot uses it. The Default Computer stays shared, and a Local Computer is always shared.
+A new Hosted Computer is exclusive unless `--shared` says otherwise, so it accepts one Bot; `--exclusive` names that default explicitly. `neha computer update <computer-id> --shared` makes an exclusive Computer shared, and `--exclusive` keeps it to one Bot; the change to exclusive is refused while more than one Bot uses it. In **Settings → Personal Computers**, the menu of a Hosted Computer you created offers **Share with my Bots** while it is exclusive, and **Make exclusive (one Bot only)** while it is shared and holds at most one Bot. The Default Computer stays shared, and a Local Computer is always shared.
 
 In a process-local Hosted Computer, the shell runs in a `bubblewrap` sandbox built from an empty root, with the machine's system directories mounted read-only. In a worker container, the container is the fence: the shell starts in the container, with no nested sandbox, and the worker's root filesystem is read-only.
 
@@ -329,7 +329,7 @@ Editing an SSH Computer keeps the stored credential when the new credential is b
 
 Mark the Computer read-only to refuse `shell`, `write_file`, `run_skill_script`, and a write by `transfer_file` before any card. A read-only SSH Computer still reads and lists files. [Approvals](approvals.md#when-a-bot-asks) covers the card a writable one shows.
 
-Open the Computer in **Settings → Personal Computers** to rename it, make an exclusive Computer shared, or delete it when no Bot lives there. The Space refuses deletion while a Grant or a Run still uses the Computer, and the confirmation says the stored credential goes with it.
+Open the Computer in **Settings → Personal Computers** to rename it, change its sharing (**Share with my Bots** or **Make exclusive (one Bot only)** in its menu; exclusive takes effect only while at most one Bot uses it), or delete it when no Bot lives there. The Space refuses deletion while a Grant or a Run still uses the Computer, and the confirmation says the stored credential goes with it.
 
 The CLI creates and changes the same Computer:
 
@@ -475,7 +475,7 @@ A relative `transfer_file` destination uses the Run's directory. A Local Compute
 
 ### The execution policy
 
-Each Local Computer has one execution policy, which only its owner sets in Settings → Approvals or with `neha computer policy`:
+Each Local Computer has one execution policy, which only its owner sets on the Computer's page in **Settings → Personal Computers** or with `neha computer policy`:
 
 | Policy | What happens |
 | --- | --- |
@@ -483,7 +483,7 @@ Each Local Computer has one execution policy, which only its owner sets in Setti
 | Ask first | Each Bot asks once on this machine, then runs; the owner's lasting answer can allow every Bot they have there. Minimal prompts skips that once in your own attended Chat or single-owner private Group or Board. |
 | Ask every | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
 
-An unallowed machine starts at Ask first, so its first action asks once; **Only {Bot}** on that card lets that Bot use the machine, **Allow all Bots on {Computer}** records the owner's consent for every Bot (setting the policy to Allow), and the policy control in **Settings → Approvals** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory in **Settings → Personal Computers**. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Approvals**, or from the CLI:
+An unallowed machine starts at Ask first, so its first action asks once; **Only {Bot}** on that card lets that Bot use the machine, **Allow all Bots on {Computer}** records the owner's consent for every Bot (setting the policy to Allow), and the policy control on the Computer's page in **Settings → Personal Computers** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory there too. **Settings → Approvals** only summarizes each machine's policy with a link to that page. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy on the Computer's page, or from the CLI:
 
 ```bash
 target/debug/neha computer policy <computer-id> allow
@@ -823,6 +823,8 @@ Files do not move. The old Computer keeps its Workspace, so work the Bot did not
 A run already under way finishes on the old Computer. A run that starts after the move uses the new Computer, including a request that was still waiting in the queue for a reset or for Local Standing Work.
 
 The old Computer may be offline when you move the Bot. If the new Computer is offline too, the move is still recorded; a purely textual Run still answers, and its Computer tools answer offline until the new machine is back.
+
+A Bot whose Home Computer is a Local Computer that lost its pairing stays on that record: it keeps chatting, but its Computer tools answer offline. Its settings page shows the warning "This Bot's computer is no longer paired with this Space. Move it to another computer to run computer actions again." with **Move computer** for its owner, which opens the Computer tab to move it.
 
 ## Background processes
 

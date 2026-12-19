@@ -248,6 +248,7 @@ function defaults(): Props {
       onRevokeInvitation: async () => true,
       onSetRole: async () => true,
       onTransfer: async () => true,
+      onAllowPersonalProviders: async () => true,
       onRemoveImpact: async () => null,
       onRemoveMember: async () => false,
       onLeaveImpact: async () => null,
@@ -313,7 +314,9 @@ function renderDialog(section: SettingsSection, overrides: DialogOverrides = {})
   };
 }
 
-function renderGeneralPolicies() {
+// The Models pane carries the Space's personal Provider policy; this opens it
+// with a status the test can move so a reread's phases can be observed.
+function renderModelPolicies() {
   const [status, setStatus] = createSignal<Props["state"]["policiesStatus"]>("ready");
   const props = defaults();
   const state = mergeState(props.state, {
@@ -321,7 +324,7 @@ function renderGeneralPolicies() {
       return status();
     },
   });
-  const view = render(() => <SettingsDialog {...props} state={state} section="general" />);
+  const view = render(() => <SettingsDialog {...props} state={state} section="models" />);
   return { ...view, setStatus };
 }
 
@@ -422,17 +425,22 @@ describe("SettingsDialog section boundaries", () => {
     }
   });
 
-  it("keeps General writable for a Hosted Space Admin", async () => {
-    const onStandingWorkPaused = vi.fn(async () => true);
-    const view = renderDialog("general", {
+  it("keeps the personal Provider policy writable for a Hosted Space Admin", async () => {
+    const onAllowPersonalProviders = vi.fn(async () => true);
+    const view = renderDialog("models", {
       state: {},
-      actions: { onStandingWorkPaused },
+      actions: { onAllowPersonalProviders },
     });
 
-    flush(() => fireEvent.click(field(view.baseElement, "automations_running")));
-    expect(onStandingWorkPaused).not.toHaveBeenCalled();
-    fireEvent.click(button(view.baseElement, "Pause Automations"));
-    await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
+    // Turning the policy on is one write; taking it away from every Member
+    // asks first, and the native thumb never reports the unconfirmed change.
+    const allow = field(view.baseElement, "allow_personal_providers");
+    expect(allow.checked).toBe(true);
+    flush(() => fireEvent.click(allow));
+    expect(allow.checked).toBe(true);
+    expect(onAllowPersonalProviders).not.toHaveBeenCalled();
+    fireEvent.click(button(view.baseElement, "Disable personal models"));
+    await waitFor(() => expect(onAllowPersonalProviders).toHaveBeenCalledWith(false));
   });
 
   it("keeps Hosted Account and security in the Console, not in Settings", () => {
@@ -464,7 +472,7 @@ describe("SettingsDialog section boundaries", () => {
 
   it("closes on backdrop press when idle and stays open while busy", () => {
     const onClose = vi.fn();
-    const idle = renderDialog("general", { state: { busy: false }, actions: { onClose } });
+    const idle = renderDialog("members", { state: { busy: false }, actions: { onClose } });
     const idleLayer = idle.baseElement.querySelector<HTMLElement>(".dialog-layer");
     const idleDialog = idle.baseElement.querySelector<HTMLElement>(".dialog.settings");
     if (!idleLayer || !idleDialog) throw new Error("missing settings dialog layer");
@@ -477,7 +485,7 @@ describe("SettingsDialog section boundaries", () => {
 
     cleanup();
     const busyClose = vi.fn();
-    const busy = renderDialog("general", {
+    const busy = renderDialog("members", {
       state: { busy: true },
       actions: { onClose: busyClose },
     });
@@ -498,52 +506,55 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector(".settings__nav-link")).toBeNull();
   });
 
-  it("keeps General independent of unrelated write errors and retries its own read", async () => {
+  it("keeps the Models policy independent of unrelated write errors and retries its own read", async () => {
     const onRefreshPolicies = vi.fn(async () => {});
-    const view = renderDialog("general", {
+    const view = renderDialog("models", {
       state: { error: "An unrelated write failed." },
       actions: { onRefreshPolicies },
     });
 
-    expect(field(view.baseElement, "automations_running").checked).toBe(true);
+    expect(field(view.baseElement, "allow_personal_providers").checked).toBe(true);
     expect(view.baseElement.textContent).not.toContain("This could not be read.");
     expect(() => button(view.baseElement, "Try again")).toThrow();
 
+    view.open("members");
     view.open("models");
-    view.open("general");
     expect(view.baseElement.querySelector(".dialog__error")?.textContent).toContain(
       "An unrelated write failed.",
     );
-    expect(field(view.baseElement, "automations_running")).toBeTruthy();
+    expect(field(view.baseElement, "allow_personal_providers")).toBeTruthy();
     expect(onRefreshPolicies).not.toHaveBeenCalled();
   });
 
-  it("shows General's local read failure with a policies-only Retry", async () => {
+  it("shows the policy read failure with a policies-only Retry", async () => {
     const onRefreshPolicies = vi.fn(async () => {});
     const onRefreshPeople = vi.fn(async () => {});
-    const view = renderDialog("general", {
+    const view = renderDialog("models", {
       state: { policiesStatus: "error", spaceSettingsLoaded: false },
       actions: { onRefreshPolicies, onRefreshPeople },
     });
 
     expect(view.baseElement.textContent).toContain("This could not be read.");
-    expect(view.baseElement.textContent).not.toContain("Loading…");
-    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
+    expect(view.baseElement.querySelector(".settings-policies")?.textContent).not.toContain(
+      "Loading…",
+    );
+    expect(view.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
     fireEvent.click(button(view.baseElement, "Try again"));
     expect(onRefreshPolicies).toHaveBeenCalledOnce();
     expect(onRefreshPeople).not.toHaveBeenCalled();
   });
 
-  it.each(["idle", "loading"] as const)("waits for General's policies in %s", (status) => {
-    const view = renderDialog("general", {
+  it.each(["idle", "loading"] as const)("waits for the policy read in %s", (status) => {
+    const view = renderDialog("models", {
       state: { policiesStatus: status, spaceSettingsLoaded: false },
     });
-    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
-    expect(view.baseElement.querySelectorAll(".badge")).toHaveLength(2);
-    expect(view.baseElement.textContent).toContain("Loading…");
+    expect(view.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(view.baseElement.querySelector(".settings-policies .badge")?.textContent).toBe(
+      "Loading…",
+    );
   });
 
-  it.each(["general", "invitations"] as const)(
+  it.each(["models", "invitations"] as const)(
     "lets %s retry its failed read while unrelated work is busy",
     (section) => {
       const onRefreshPolicies = vi.fn(async () => {});
@@ -561,7 +572,7 @@ describe("SettingsDialog section boundaries", () => {
       expect(retry.disabled).toBe(false);
       fireEvent.click(retry);
       const expected = {
-        general: onRefreshPolicies,
+        models: onRefreshPolicies,
         invitations: onRefreshInvitations,
       }[section];
       expect(expected).toHaveBeenCalledOnce();
@@ -571,30 +582,25 @@ describe("SettingsDialog section boundaries", () => {
     },
   );
 
-  it("keeps General's last policy values read-only while a reread waits", () => {
-    const view = renderGeneralPolicies();
-    expect(field(view.baseElement, "automations_running").checked).toBe(true);
+  it("keeps the policy's last value read-only while a reread waits", () => {
+    const view = renderModelPolicies();
+    expect(field(view.baseElement, "allow_personal_providers").checked).toBe(true);
 
     flush(() => view.setStatus("loading"));
-    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
-    expect(
-      Array.from(view.baseElement.querySelectorAll(".badge")).map((badge) => badge.textContent),
-    ).toEqual(["Running", "On"]);
-    expect(view.baseElement.textContent).not.toContain("Loading…");
+    expect(view.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(view.baseElement.querySelector(".settings-policies .badge")?.textContent).toBe("On");
 
     flush(() => view.setStatus("ready"));
-    expect(field(view.baseElement, "automations_running").checked).toBe(true);
+    expect(field(view.baseElement, "allow_personal_providers").checked).toBe(true);
   });
 
-  it("keeps General's last policy values after a failed reread", () => {
-    const view = renderGeneralPolicies();
+  it("keeps the policy's last value after a failed reread", () => {
+    const view = renderModelPolicies();
 
     flush(() => view.setStatus("error"));
     expect(view.baseElement.textContent).toContain("This could not be read.");
-    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
-    expect(
-      Array.from(view.baseElement.querySelectorAll(".badge")).map((badge) => badge.textContent),
-    ).toEqual(["Running", "On"]);
+    expect(view.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(view.baseElement.querySelector(".settings-policies .badge")?.textContent).toBe("On");
     expect(button(view.baseElement, "Try again")).toBeTruthy();
   });
 
@@ -1151,7 +1157,7 @@ describe("SettingsDialog section boundaries", () => {
     await waitFor(() => expect(onSetMember).toHaveBeenCalledWith("u3", "custom", 15_000_000));
   });
 
-  it("renames the Space in General and links Hosted Users to the Console Account page", async () => {
+  it("renames the Space from the Members identity card and links Hosted Users to the Console Account page", async () => {
     const onRenameSpace = vi.fn(async () => true);
     const hostedDeployment: DeploymentConfig = {
       ...deployment,
@@ -1160,7 +1166,7 @@ describe("SettingsDialog section boundaries", () => {
       root_origin: "https://neha.test",
     };
 
-    const ownerView = renderDialog("general", {
+    const ownerView = renderDialog("members", {
       state: {
         deployment: hostedDeployment,
         account: { ...account, is_operator: true },
@@ -1177,6 +1183,8 @@ describe("SettingsDialog section boundaries", () => {
     expect(ownerLink?.hasAttribute("rel")).toBe(false);
 
     expect(screen.getByText("Core Space")).toBeTruthy();
+    // The card also says how many people are here and what the reader is.
+    expect(screen.getByText("2 people · Space Owner (you)")).toBeTruthy();
     flush(() => fireEvent.click(screen.getByRole("button", { name: "Edit" })));
     const nameInput = field(ownerView.baseElement, "space_name");
     type(nameInput, "Platform Space");
@@ -1184,7 +1192,7 @@ describe("SettingsDialog section boundaries", () => {
     await waitFor(() => expect(onRenameSpace).toHaveBeenCalledWith("Platform Space"));
     ownerView.unmount();
 
-    const memberView = renderDialog("general", {
+    const memberView = renderDialog("members", {
       state: {
         deployment: hostedDeployment,
         account: { ...account, id: "u2", role: "member", is_admin: false, is_operator: false },
@@ -1193,7 +1201,9 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onRenameSpace },
     });
     expect(memberView.baseElement.querySelector('[name="space_name"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(memberView.baseElement.textContent).toContain("Core Space");
+    expect(memberView.baseElement.textContent).toContain("2 people · Member (you)");
     // Every User of a Hosted Deployment reaches the Console Account page, not
     // only Operators.
     expect(
@@ -1221,7 +1231,6 @@ describe("SettingsDialog section boundaries", () => {
       },
       actions: {
         onAllowPersonalProviders: async () => true,
-        onStandingWorkPaused: async () => true,
       },
     });
     expect(loopbackView.baseElement.querySelector(".settings__nav-link")).toBeNull();
@@ -1256,12 +1265,12 @@ describe("SettingsDialog section boundaries", () => {
     expect(
       loopbackView.baseElement.querySelector('.settings__item[data-section="usage"]')?.textContent,
     ).toBe("Usage");
-    // A deep link to the folded-away General section lands on Preferences, where
-    // the one surviving Space switch now lives.
+    // A deep link to the retired General section lands on Preferences, and the
+    // Automations pause it used to hold lives on the Automations page now.
     expect(
       loopbackView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
     ).toBe("Preferences");
-    expect(loopbackView.baseElement.querySelector('[name="automations_running"]')).toBeTruthy();
+    expect(loopbackView.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     expect(loopbackView.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
     expect(
       loopbackView.baseElement.querySelector('fieldset[aria-label="Registration mode"]'),
@@ -1316,7 +1325,8 @@ describe("SettingsDialog section boundaries", () => {
     remoteView.unmount();
 
     // A historical Local Space with more than one Member restores both groups
-    // and the collaboration sections.
+    // and the collaboration sections. General is gone from the list, and its
+    // historical address lands on Members.
     const multiLocalView = renderDialog("general", {
       state: { deployment: localLoopback, users, members },
       actions: { onAllowPersonalProviders: async () => true },
@@ -1326,6 +1336,10 @@ describe("SettingsDialog section boundaries", () => {
         (title) => title.textContent,
       ),
     ).toEqual(["Personal", "Space"]);
+    expect(multiLocalView.baseElement.querySelector('[data-section="general"]')).toBeNull();
+    expect(
+      multiLocalView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
+    ).toBe("Members & invitations");
     expect(
       multiLocalView.baseElement.querySelector('.settings__item[data-section="members"]'),
     ).toBeTruthy();
@@ -1335,9 +1349,13 @@ describe("SettingsDialog section boundaries", () => {
     ).toBe("Personal Computers");
     // Every Member keeps a built-in Primary Bot: no Space switch turns it off.
     expect(multiLocalView.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
+    // The personal Provider policy moved into Models, where the Space's other
+    // model policy already lived.
+    multiLocalView.open("models");
     expect(
       multiLocalView.baseElement.querySelector('[name="allow_personal_providers"]'),
     ).toBeTruthy();
+    expect(multiLocalView.baseElement.textContent).toContain("For every Member");
   });
 
   it("leads the solo Local Account pane with devices and folds sign-in methods beneath them", () => {
@@ -1404,26 +1422,24 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
     expect(shared.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
-      "General",
+      "Members & invitations",
     );
     expect(shared.baseElement.querySelector('[data-section="members"]')).toBeTruthy();
   });
 
-  it("wires the Automations read failure to the Policies Retry in a solo Local Space", () => {
-    const onRefreshPolicies = vi.fn(async () => {});
-    const view = renderDialog("preferences", {
+  it("keeps the personal Provider policy out of a one-person Space", () => {
+    // A Space with no other Member has nobody to grant personal Providers to,
+    // so the row stays off its Models pane and off a personal Local Space.
+    const hosted = renderDialog("models", {
       state: {
-        deployment: { ...deployment, deployment_mode: "local" },
         users: [users[0] as User],
         members: [members[0] as SpaceMember],
-        policiesStatus: "error",
-        spaceSettingsLoaded: false,
       },
-      actions: { onRefreshPolicies },
+      memberCount: 1,
     });
-    expect(view.baseElement.textContent).toContain("This could not be read.");
-    fireEvent.click(button(view.baseElement, "Try again"));
-    expect(onRefreshPolicies).toHaveBeenCalledOnce();
+    expect(hosted.baseElement.querySelector(".settings-policies")).toBeNull();
+    expect(hosted.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(hosted.baseElement.textContent).not.toContain("For every Member");
   });
 
   it("marks sibling workspace elements inert while open and restores them on unmount", async () => {

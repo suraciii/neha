@@ -18,6 +18,8 @@ export interface ChatModelOnboardingProps {
   privateOwnBot: boolean;
   /** Whether Space policy lets Members connect Personal Providers. */
   allowPersonalProviders: boolean;
+  /** Whether the unavailable Model is a Personal Model the Space turned off. */
+  personalModelDisabled?: boolean;
   /** Whether the Bot owner has another enabled Model they can switch to right away. */
   canSwitchModel: boolean;
   /** Whether the Chat already holds recorded Messages above this prompt. */
@@ -72,7 +74,9 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
           <div class="chat-onboarding__bubble">
             <p class="chat-onboarding__greeting">
               {props.readiness === "model_unavailable"
-                ? t("chat.onboarding.unavailable", { name: props.bot.name })
+                ? props.personalModelDisabled
+                  ? t("chat.onboarding.personalDisabled")
+                  : t("chat.onboarding.unavailable", { name: props.bot.name })
                 : props.account.is_admin
                   ? t("chat.onboarding.admin", { name: props.bot.name })
                   : t("chat.onboarding.member", { name: props.bot.name })}

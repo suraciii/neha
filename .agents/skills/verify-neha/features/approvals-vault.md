@@ -5,6 +5,7 @@
 - `approval-cards`: Pausing a Run on a gated tool (`shell`, `write_file`, `run_skill_script`, MCP tool), deciding Allow / Always allow / Deny, and resuming.
 - `questions`: Pausing on a structured Question card and resolving via Answer (`--option` or text) or Skip.
 - `rules`: Managing Bot allow/ask Rules (`--tool`, prefixes, `--server`, `--skill`/`--script`) where equal-priority `Ask` beats `Allow`.
+- `approval-settings`: **Settings → Approvals** holds the approval mode and the saved rules and only reports the rest. Under Auto review an **Approval model** row marked **Space-wide** reads **Current: {name} · {source}** (or **No usable review model**) with **Open model settings** for an Admin, because the Space's review Model is chosen under **Approval model** in **Space → Models** (`select[name="space_review_model"]`) or with `neha space review-model set <model-id>`; a **Personal Computers** group summarizes each Local Computer's execution policy in one sentence with **Open computer settings**, because the policy is edited only on the Computer's detail page. The **Manage approval settings** link on an Approval card still opens this section (`ui/src/pages/settings/ui/settings/ApprovalsSection.tsx`).
 - `vault-entries`: Creating, editing, replacing, removing, and granting Vault credentials (`secret`, `ssh`, `login`, `database`, `contact`, `custom`) without ever passing raw secrets on CLI flags.
 
 ## How to get to it (user POV)
@@ -16,6 +17,7 @@
   - `neha question list [--chat <id> | --group <id>]`, `neha question answer <id> [--option N] [TEXT]`, `neha question skip <id>`
   - `neha rule list [--bot <id>]`, `neha rule add ...`
   - `neha vault list`, `neha vault requests`, `neha vault set <name> --label ... --hint ... [--secret-file KEY=PATH]`, `neha vault replace <id>`, `neha vault submit <request> [--grant-entry <id>]`, `neha vault decline <request>`
+  - `neha space review-model [set <model-id> | clear]` shows, chooses, or clears the Space's review Model for Auto review; `neha preference review-model` stays an alias that names its new home on stderr
 
 ## Driving it with control-neha
 

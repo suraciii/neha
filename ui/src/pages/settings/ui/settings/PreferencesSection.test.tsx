@@ -87,72 +87,11 @@ describe("PreferencesSection", () => {
     expect(view.queryByRole("button", { name: /Approvals/ })).toBeNull();
   });
 
-  it("offers the Space Automations switch only in a solo Local Space", async () => {
-    const hosted = renderSection();
-    expect(hosted.queryByRole("switch", { name: "Automations" })).toBeNull();
-    hosted.unmount();
-
-    const onStandingWorkPaused = vi.fn(async () => true);
-    const solo = renderSection({
-      soloLocal: true,
-      standingWorkPaused: false,
-      standingLoaded: true,
-      standingStatus: "ready",
-      canManageStanding: true,
-      onStandingWorkPaused,
-    });
-    const synced = solo
-      .getByRole("heading", { name: "Synced across all devices" })
-      .closest(".settings-group");
-    const automations = within(synced as HTMLElement).getByRole("switch", {
-      name: "Automations",
-    }) as HTMLInputElement;
-    expect(automations.checked).toBe(true);
-
-    // Pausing asks once with the personal copy, then writes the pause.
-    flush(() => fireEvent.click(automations));
-    expect(onStandingWorkPaused).not.toHaveBeenCalled();
-    expect(solo.getByText("Pause Automations?")).toBeTruthy();
-    flush(() => fireEvent.click(solo.getByRole("button", { name: "Pause Automations?" })));
-    await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
-  });
-
-  it("shows the Automations read failure with Retry in a personal Local Space", () => {
-    const onRefreshPolicies = vi.fn(async () => {});
-    const view = renderSection({
-      soloLocal: true,
-      standingWorkPaused: false,
-      standingLoaded: false,
-      standingStatus: "error",
-      canManageStanding: true,
-      onStandingWorkPaused: vi.fn(async () => true),
-      onRefreshPolicies,
-    });
-
-    expect(view.getByText("This could not be read.")).toBeTruthy();
-    const banner = view.getByText("This could not be read.").closest<HTMLElement>(".banner");
-    expect(banner).toBeTruthy();
-    expect(banner?.closest(".detail-row__value")).toBeNull();
-    const retry = view.getByRole("button", { name: "Try again" });
-    expect(retry.closest(".detail-row__value")).toBeNull();
-    flush(() => fireEvent.click(retry));
-    expect(onRefreshPolicies).toHaveBeenCalledOnce();
-  });
-
-  it("shows the Automations read failure without an empty Retry when no refresh is supplied", () => {
-    const view = renderSection({
-      soloLocal: true,
-      standingWorkPaused: false,
-      standingLoaded: false,
-      standingStatus: "error",
-      canManageStanding: true,
-      onStandingWorkPaused: vi.fn(async () => true),
-    });
-
-    const banner = view.getByText("This could not be read.").closest<HTMLElement>(".banner");
-    expect(banner).toBeTruthy();
-    expect(banner?.closest(".detail-row__value")).toBeNull();
-    expect(view.queryByRole("button", { name: "Try again" })).toBeNull();
+  it("keeps the Automations pause off Preferences: the Automations page owns it", () => {
+    const view = renderSection();
+    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
+    expect(view.queryByText("Automations")).toBeNull();
   });
 
   it("groups choices by where they survive in the app and in a browser", () => {

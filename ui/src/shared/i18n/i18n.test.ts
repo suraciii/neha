@@ -368,6 +368,30 @@ describe("i18n", () => {
     expect(chinese["workspace.failed.title"]).toBe("没读到 Space 的内容");
   });
 
+  it("calls Automations 自动化 in Chinese and keeps 定时 for times", () => {
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    expect(chinese["bot.sidebar.schedule"]).toBe("自动化");
+    expect(chinese["bot.sidebar.schedule.create"]).toBe("新建自动化");
+    expect(chinese["bot.sidebar.schedule.error"]).toBe("自动化未能更新，请重试。");
+    expect(chinese["chat.sidebar.scheduleDraft"]).toBe("请帮我创建一个自动化：");
+    expect(chinese["settings.channels.sync.smart.note"]).toContain("自动化");
+    for (const key of [
+      "bot.sidebar.schedule",
+      "bot.sidebar.schedule.create",
+      "bot.sidebar.schedule.error",
+      "chat.sidebar.scheduleDraft",
+      "settings.channels.sync.smart.note",
+    ]) {
+      expect(chinese[key], key).not.toContain("定时任务");
+    }
+    // A scheduled time still names the time, not an Automation.
+    expect(chinese["bot.standing.skip.stale"]).toContain("原定时间");
+    expect(chinese["automations.spacePausedPersonal"]).not.toContain("Space");
+    expect(chinese["chat.onboarding.personalDisabled"]).toBe(
+      "当前 Space 已停用个人模型，请切换至 Space 模型。",
+    );
+  });
+
   it("remembers the chosen locale", () => {
     flush(() => setLocale("zh-CN"));
     expect(localStorage.getItem("neha.locale")).toBe("zh-CN");

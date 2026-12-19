@@ -590,6 +590,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenModelsSettings={onOpenModelsSettings}
                 onOpenApprovalsSettings={onOpenApprovalsSettings}
                 peopleEvents={peopleEvents()}
+                allowPersonalProviders={chat.spacePolicy.allowPersonalProviders ?? undefined}
                 onOpenAction={onOpenAction}
                 groupMembersRequest={groupMembersRequest()}
                 onClearGroupMembersRequest={clearGroupMembersRequest}

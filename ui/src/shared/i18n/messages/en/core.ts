@@ -337,8 +337,6 @@ const core = {
   "desktop.remote.clear": "Clear address",
   "desktop.remote.title": "Connect to Neha remotely",
   "desktop.remote.url": "Invitation link or Space address",
-  "desktop.remoteAccess.advancedProxy": "Advanced: use your own HTTPS proxy",
-  "desktop.remoteAccess.advancedProxyActive": "Advanced: using your own HTTPS proxy",
   "desktop.remoteAccess.clearToken": "Clear saved invite token",
   "desktop.remoteAccess.clearTokenHint":
     "Removes the saved invite token from this computer. Relay Remote Access turns off if it was on.",
@@ -348,6 +346,9 @@ const core = {
   "desktop.remoteAccess.failed": "Remote access could not be saved.",
   "desktop.remoteAccess.loadFailed": "The current Remote Access settings could not be read.",
   "desktop.remoteAccess.loopback": "The loopback origin the Local Space answers on.",
+  "desktop.remoteAccess.mode": "Connection method",
+  "desktop.remoteAccess.mode.relay": "Relay service",
+  "desktop.remoteAccess.mode.proxy": "Own HTTPS proxy",
   "desktop.remoteAccess.origin": "External HTTPS address",
   "desktop.remoteAccess.originHint":
     "The address your reverse proxy or Tailscale Serve provides, with a valid certificate.",

@@ -159,7 +159,9 @@ export function createStandingWorkRuntime({
   }
 
   async function run(work: string): Promise<void> {
-    if (chatState.standing.busy !== null) return;
+    // A Space-wide pause skips every firing; the row disables Run now and
+    // this guard keeps a direct caller from reporting a silent no-op as sent.
+    if (chatState.standing.busy !== null || chatState.standing.spacePaused) return;
     const gen = pageGen;
     const botId = chatState.standing.botId;
     const stillOpen = () => gen === pageGen && chatState.standing.botId === botId;

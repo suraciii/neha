@@ -217,11 +217,11 @@ Durations are strings such as `90m`, `1h30m`, or `2 days`. Each duration must to
 
 An unknown key or invalid value refuses startup. The error names the key and, when the key is known, the allowed value or range. Restart the Space after changing the file.
 
-This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is in Settings → Space → General.
+This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is on the Automations page or with `neha space settings set --pause-automations true`.
 
 ### Auto review
 
-Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Space's review Model in Settings → Approvals or with `neha preference review-model <model-id>` (and `--clear` to return to the automatic order). A Space Operator can name a fallback review Model in the same `config.toml`:
+Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Space's review Model in Settings → Space → Models or with `neha space review-model set <model-id>` (and `neha space review-model clear` to return to the automatic order). A Space Operator can name a fallback review Model in the same `config.toml`:
 
 ```toml
 [approvals]

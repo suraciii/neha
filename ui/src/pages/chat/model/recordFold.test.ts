@@ -787,3 +787,63 @@ describe("Outgoing draft approvals", () => {
     expect(card?.decided_outgoing_draft).toBeUndefined();
   });
 });
+
+describe("Space policy events", () => {
+  function policyEvent(data: Record<string, unknown>): RecordEvent {
+    return {
+      seq: "7",
+      kind: "neha.space.updated",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { welcome_bot: true, ...data },
+    } as unknown as RecordEvent;
+  }
+
+  function policyHost() {
+    const updateSpacePolicy = vi.fn();
+    const applySpacePaused = vi.fn();
+    const updateSettings = vi.fn();
+    const setPeopleEvents = vi.fn();
+    return {
+      host: {
+        notifications: { applyEvent: () => false },
+        desktop: { notify: vi.fn() },
+        updateSpacePolicy,
+        updateSettings,
+        standingWork: { applySpacePaused },
+        setPeopleEvents,
+      } as unknown as RecordHost,
+      updateSpacePolicy,
+      applySpacePaused,
+      updateSettings,
+      setPeopleEvents,
+    };
+  }
+
+  it("applies both Space policies from one event without a read", () => {
+    const world = policyHost();
+    handleRecordEvent(
+      world.host,
+      policyEvent({ allow_personal_providers: false, standing_work_paused: true }),
+    );
+    expect(world.updateSpacePolicy).toHaveBeenCalledWith({
+      allowPersonalProviders: false,
+      standingWorkPaused: true,
+    });
+    expect(world.applySpacePaused).toHaveBeenCalledWith(true);
+    expect(world.updateSettings).toHaveBeenCalledWith({
+      allowPersonalProviders: false,
+      standingWorkPaused: true,
+    });
+    expect(world.setPeopleEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it("patches only the fields a later Space update names", () => {
+    const world = policyHost();
+    handleRecordEvent(world.host, policyEvent({ standing_work_paused: true }));
+    expect(world.updateSpacePolicy).toHaveBeenCalledWith({ standingWorkPaused: true });
+    expect(world.applySpacePaused).toHaveBeenCalledWith(true);
+    expect(world.updateSettings).toHaveBeenCalledWith({ standingWorkPaused: true });
+  });
+});

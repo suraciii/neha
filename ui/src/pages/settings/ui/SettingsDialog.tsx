@@ -70,7 +70,6 @@ import ApprovalsSection from "./settings/ApprovalsSection";
 import ChannelsSection from "./settings/ChannelsSection";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
-import GeneralSection from "./settings/GeneralSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
 import PreferencesSection from "./settings/PreferencesSection";
@@ -91,6 +90,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   "space-usage": "chart",
   computers: "monitor",
   "space-computers": "monitor",
+  // Retired as a row; the entry keeps the icon table total over the type.
   general: "gear",
   vault: "lock",
   members: "users",
@@ -120,7 +120,10 @@ const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] =
   },
   {
     group: "space",
-    sections: ["general", "members", "models", "space-computers", "space-usage"],
+    // General is gone: its Space name and member governance live in Members,
+    // its model policies in Models, and its Automations pause on the
+    // Automations page.
+    sections: ["members", "models", "space-computers", "space-usage"],
   },
 ];
 
@@ -174,8 +177,6 @@ export interface SettingsDialogState {
   invitations: SpaceInvitation[];
   /** From SettingsState.spaceSettingsLoaded. */
   spaceSettingsLoaded: boolean;
-  /** From SettingsState.standingWorkPaused. */
-  standingWorkPaused?: boolean;
   /** From SettingsState.allowPersonalProviders. */
   allowPersonalProviders?: boolean;
   /** From SettingsState.defaultThinking. */
@@ -264,7 +265,7 @@ export interface SettingsDialogActions {
   onRefreshPeople: () => Promise<void>;
   /** From createSettings().refreshProviders. */
   onRefreshProviders: () => Promise<void>;
-  /** From SettingsPage's wrapper around createSettings().refreshGeneral. */
+  /** From SettingsPage's wrapper around createSettings().refreshPolicies. */
   onRefreshPolicies: () => Promise<void>;
   /** From createSettings().refreshInvitations. */
   onRefreshInvitations: () => Promise<void>;
@@ -299,7 +300,7 @@ export interface SettingsDialogActions {
   /** From createSettings().deleteComputer. */
   onDelete: (computer: string) => Promise<boolean>;
   /** From createSettings().shareComputer. */
-  onShare: (computer: string) => Promise<boolean>;
+  onShare: (computer: string, sharing?: Computer["sharing"]) => Promise<boolean>;
   /** From createSettings().resetComputer. */
   onReset: (computer: string) => Promise<boolean>;
   /** From createSettings().setComputerExecutionPolicy. */
@@ -398,8 +399,6 @@ export interface SettingsDialogActions {
   onTransfer: (user: string) => Promise<boolean>;
   /** From createSettings().renameSpace. */
   onRenameSpace?: (name: string) => Promise<boolean>;
-  /** From createSettings().setStandingWorkPaused. */
-  onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
   /** From createSettings().setAllowPersonalProviders. */
   onAllowPersonalProviders?: (value: boolean) => Promise<boolean>;
   onRefreshMyUsage?: (period?: UsagePeriod, kind?: UsageKind) => Promise<void>;
@@ -580,18 +579,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       | null;
     return deployment?.allow_private_endpoints === false;
   };
-  // The switch shows the value the Admin just chose while the write is on its
-  // way: a switch that snapped back would say the press did nothing. When the
-  // answer lands, the Space's value is the one it shows again.
-  const [standingPauseWanted, setStandingPauseWanted] = createSignal<boolean | null>(null);
-  const standingPaused = () => standingPauseWanted() ?? props.state.standingWorkPaused ?? false;
-  async function chooseStandingWorkPaused(value: boolean) {
-    setStandingPauseWanted(value);
-    const changed = await props.actions.onStandingWorkPaused?.(value);
-    setStandingPauseWanted(null);
-    return changed ?? false;
-  }
-
   // What one section is called, in the User's words.
   function titleOf(section: SettingsSection): string {
     if (section === "account") {
@@ -600,7 +587,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if (section === "computers" && soloLocal()) return t("settings.solo.computers");
     if (section === "usage" && soloLocal()) return t("settings.solo.usage");
     if (section === "members" && administers()) return t("settings.membersAndInvitations");
-    return t(`settings.section.${section}`);
+    // The retired General address lands on Preferences or Members, so its
+    // title follows the same redirect and never names a missing section.
+    const named = section === "general" ? (soloLocal() ? "preferences" : "members") : section;
+    return t(`settings.section.${named}`);
   }
 
   // One declarative head for the right pane: the page title, an optional Back,
@@ -670,7 +660,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     // in the Console.
     if (section === "account") return localDeployment();
     if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
-    if (section === "general") return !soloLocal();
     if (section === "members") return showMembers();
     if (section === "space-computers") {
       return !soloLocal() && administers() && hasSpaceComputers();
@@ -920,13 +909,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               busy={props.state.busy}
               onInFlightMode={props.actions.onInFlightMode}
               onNote={noteFor("preferences")}
-              soloLocal={soloLocal()}
-              standingWorkPaused={standingPaused()}
-              standingStatus={props.state.policiesStatus}
-              standingLoaded={props.state.spaceSettingsLoaded}
-              canManageStanding={administers() && props.state.deployment !== null}
-              onStandingWorkPaused={chooseStandingWorkPaused}
-              onRefreshPolicies={props.actions.onRefreshPolicies}
             />
 
             <ApprovalsSection
@@ -938,15 +920,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               reviewModelConfigured={props.state.reviewModelConfigured}
               reviewModelEffective={props.state.reviewModelEffective}
               models={props.state.models}
-              providers={props.state.providers}
               computers={props.state.computers}
               bots={props.state.bots}
               users={props.state.users}
               rules={props.state.rules}
               rulesStatus={props.state.rulesStatus}
               onApprovalMode={props.actions.onApprovalMode}
-              onReviewModel={props.actions.onReviewModel}
-              onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
               onOpenReviewModel={() => {
                 setReviewModelFocus((current) => current + 1);
                 openSection("models");
@@ -1013,6 +992,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 busy={props.state.busy}
                 reviewModelConfigured={props.state.reviewModelConfigured}
                 onReviewModel={props.actions.onReviewModel}
+                policiesStatus={props.state.policiesStatus}
+                policiesLoaded={props.state.spaceSettingsLoaded}
+                onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
+                onRefreshPolicies={props.actions.onRefreshPolicies}
                 onConnect={props.actions.onConnect}
                 onProvider={props.actions.onProvider}
                 onProviderEdit={props.actions.onProviderEdit}
@@ -1063,25 +1046,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 (await props.actions.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
               }
               onOpenModels={() => openSection("models")}
-            />
-
-            <GeneralSection
-              shown={shown() === "general"}
-              account={props.state.account}
-              deployment={props.state.deployment}
-              spaceName={props.state.deployment?.space_name ?? null}
-              multiMember={multiMember()}
-              standingWorkPaused={standingPaused()}
-              allowPersonalProviders={allowPersonal()}
-              loaded={props.state.spaceSettingsLoaded}
-              status={props.state.policiesStatus}
-              canManage={administers() && props.state.deployment !== null}
-              busy={props.state.busy}
-              onRefresh={props.actions.onRefreshPolicies}
-              onRenameSpace={props.actions.onRenameSpace}
-              onStandingWorkPaused={chooseStandingWorkPaused}
-              onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
-              onNote={noteFor("general")}
             />
 
             <ComputersSection
@@ -1172,6 +1136,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onLeave={props.actions.onLeave}
               onLeaveSpace={props.actions.onLeaveSpace}
               deployment={props.state.deployment}
+              spaceName={props.state.deployment?.space_name ?? null}
+              onRenameSpace={props.actions.onRenameSpace}
+              memberCount={memberCount()}
               onRefresh={props.actions.onRefreshPeople}
               onNote={noteFor("members")}
               invitationsState={sections.invitations}

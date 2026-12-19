@@ -60,6 +60,9 @@ interface BotModelPickerProps {
   // Whether this Bot is strictly private (owner_only and not in any Group).
   // Personal Models are disabled when false.
   privateBot?: boolean;
+  // Whether the Space policy allows Personal Models. A false policy removes
+  // them from the chooser instead of letting a pick fail at the Space.
+  allowPersonalProviders?: boolean;
   // The Bot's own Model and thinking level. Empty follows the Space's default.
   model: string;
   // The name of the Model the Bot holds when the Space no longer lists it.
@@ -133,10 +136,14 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // Provider, in catalog order. The search narrows a group to the Models whose
   // name or identifier holds the typed words; the follow-default row is not a
   // Model and stays above the list.
+  const personalPolicyBlocked = (model: Model) =>
+    (model.scope ?? "space") === "personal" && props.allowPersonalProviders === false;
+
   const multiScope = createMemo(() => {
     const scopes = new Set<ProviderScope>();
     for (const model of props.models) {
       if (!modelEnabled(model)) continue;
+      if (personalPolicyBlocked(model)) continue;
       const provider = props.providers.find((known) => known.id === model.provider);
       if (provider !== undefined && !providerEnabled(provider)) continue;
       scopes.add(model.scope ?? "space");
@@ -167,6 +174,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     const grouped: { provider: string; scope: ProviderScope; models: Model[] }[] = [];
     for (const model of props.models) {
       if (!modelEnabled(model)) continue;
+      if (personalPolicyBlocked(model)) continue;
       const provider = props.providers.find((known) => known.id === model.provider);
       if (provider !== undefined && !providerEnabled(provider)) continue;
       if (
@@ -206,12 +214,14 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // stays in the list but cannot be chosen. Every path that picks a Model asks
   // this one question, including Enter on the search field.
   const selectable = (model: Model) =>
-    model.tools && modelEnabled(model) && !personalBlocked(model);
+    model.tools && modelEnabled(model) && !personalBlocked(model) && !personalPolicyBlocked(model);
 
   const noMatch = () => query().trim() !== "" && groups().length === 0;
 
-  const followsDefault = () => props.models.some((model) => model.is_default);
-  const defaultModel = () => props.models.find((model) => model.is_default);
+  const followsDefault = () =>
+    props.models.some((model) => model.is_default && !personalPolicyBlocked(model));
+  const defaultModel = () =>
+    props.models.find((model) => model.is_default && !personalPolicyBlocked(model));
   const gone = () => props.model !== "" && !props.models.some((known) => known.id === props.model);
 
   const chosen = () =>

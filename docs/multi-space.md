@@ -228,6 +228,14 @@ link mode. `neha space invite [--board <id> | --group <id>] [--max-uses <n>]
 new Member on the Board or Group it names, which you must manage; `--max-uses`
 is 1 to 10 and the link prints once. `neha user list|role|transfer|remove`
 manages its Members.
+`neha space settings` shows the Space's policy: whether Members may connect
+Personal Models, whether all Automations are paused, and the review Model.
+`neha space settings set [--allow-personal-providers true|false]
+[--pause-automations true|false]` changes only the policies it names; the
+Space Owner or an Admin may. `neha space quotas` shows the Hosted Computer
+limits and `neha space quotas set --per-user <n> --per-space <n>` changes
+both. `neha space review-model [set <model-id> | clear]` shows, chooses, or
+clears the Model the Space's Auto review calls.
 `neha logout [--all]` ends the Host Session and removes the unified credential;
 every Space it admitted loses access. The retired `neha space members`,
 `member`, `accept`, `register`, and `logout` commands are not offered.

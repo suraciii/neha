@@ -4,6 +4,7 @@ import type { CatalogVendor, Model, Provider } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   botModelReadiness,
+  botPersonalModelDisabled,
   modelLabel,
   modelNeedsSource,
   modelSourceLabel,
@@ -322,5 +323,35 @@ describe("Bot model readiness", () => {
     expect(botModelReadiness({ model: null }, [personalDefault], [enabledProvider])).toBe(
       "model_unavailable",
     );
+  });
+
+  it("reports a Personal Model the Space turned off as unavailable with its own reason", () => {
+    const providerOne = provider("p1", "https://api.example/v1");
+    const personal = model({
+      id: "m1",
+      provider: "p1",
+      scope: "personal",
+    });
+    const spaceModel = model({
+      id: "m2",
+      provider: "p1",
+      is_default: true,
+      scope: "space",
+    });
+    expect(botModelReadiness({ model: "m1" }, [personal, spaceModel], [providerOne], true)).toBe(
+      "ready",
+    );
+    expect(botModelReadiness({ model: "m1" }, [personal, spaceModel], [providerOne], false)).toBe(
+      "model_unavailable",
+    );
+    expect(botPersonalModelDisabled({ model: "m1" }, [personal, spaceModel], false)).toBe(true);
+    expect(botPersonalModelDisabled({ model: "m1" }, [personal, spaceModel], true)).toBe(false);
+    // A Space Model or a default-following Bot is unaffected by the policy.
+    expect(botModelReadiness({ model: "m2" }, [personal, spaceModel], [providerOne], false)).toBe(
+      "ready",
+    );
+    expect(botModelReadiness({ model: null }, [spaceModel], [providerOne], false)).toBe("ready");
+    expect(botPersonalModelDisabled({ model: "m2" }, [personal, spaceModel], false)).toBe(false);
+    expect(botPersonalModelDisabled({ model: null }, [spaceModel], false)).toBe(false);
   });
 });

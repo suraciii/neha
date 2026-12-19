@@ -164,7 +164,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onRefreshPeople: settings.refreshUsers,
     onRefreshProviders: settings.refreshProviders,
     onRefreshPolicies: async () => {
-      await settings.refreshGeneral();
+      await settings.refreshPolicies();
     },
     onRefreshInvitations: settings.refreshInvitations,
     onRename: settings.renameComputer,
@@ -223,7 +223,6 @@ export default function SettingsPage(props: SettingsPageProps) {
     onSetRole: settings.setUserRole,
     onTransfer: settings.transferSpace,
     onRenameSpace: settings.renameSpace,
-    onStandingWorkPaused: settings.setStandingWorkPaused,
     onAllowPersonalProviders: settings.setAllowPersonalProviders,
     onRefreshMyUsage: settings.refreshMyUsage,
     onRefreshSpaceUsage: settings.refreshSpaceUsage,
@@ -301,9 +300,6 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get invitations() {
             return props.state.invitations;
-          },
-          get standingWorkPaused() {
-            return props.state.standingWorkPaused;
           },
           get allowPersonalProviders() {
             return props.state.allowPersonalProviders;

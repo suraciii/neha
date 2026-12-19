@@ -115,6 +115,27 @@ export function createComputersModel(inputs: ComputersModelInputs) {
       .map((id) => byId.get(id))
       .filter((bot): bot is Bot => bot !== undefined);
   };
+  // Every Bot that uses one Computer: its Home roster and the Bots allowed in
+  // through a Computer Grant. The Space refuses more than one user when a
+  // shared Computer becomes exclusive, so the page counts both rosters.
+  const botsUsing = (computer: Computer): Bot[] => {
+    const seen = new Set<string>();
+    const users: Bot[] = [];
+    for (const known of [...homeBotsOf(computer), ...grantedBotsOf(computer)]) {
+      if (seen.has(known.id)) continue;
+      seen.add(known.id);
+      users.push(known);
+    }
+    return users;
+  };
+  // A shared Hosted or SSH Computer with one Bot at most can return to one Bot
+  // only. The Default Computer stays shared, and a Computer with more Bots is
+  // refused by the Space, so the action stays hidden instead of failing.
+  const canMakeExclusive = (computer: Computer): boolean =>
+    (computer.kind === "hosted" || computer.kind === "ssh") &&
+    !computer.space &&
+    computer.sharing === "shared" &&
+    botsUsing(computer).length <= 1;
   // A grant only names a Bot that does not already run there and does not hold
   // it yet. An exclusive Computer stays limited to one Bot across both rosters,
   // which matches what the Space refuses.
@@ -328,8 +349,12 @@ export function createComputersModel(inputs: ComputersModelInputs) {
     return t("settings.computers.desktop.delete.armed", { name: displayName(computer) });
   };
 
-  const removalHint = (removal: Removal): string => {
+  const removalHint = (removal: Removal, computer: Computer): string => {
     if (removal === "revoke") {
+      const names = botsUsing(computer).map(botName);
+      if (names.length > 0) {
+        return t("settings.computers.remove.hintBots", { names: names.join(", ") });
+      }
       return t("settings.computers.remove.hint");
     }
     if (removal === "ssh") return t("settings.computers.ssh.delete.hint");
@@ -405,6 +430,7 @@ export function createComputersModel(inputs: ComputersModelInputs) {
     grantedBotsOf,
     grantCandidatesOf,
     grantBlocked,
+    canMakeExclusive,
     resettable,
     canWake,
     canStop,

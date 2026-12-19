@@ -146,7 +146,7 @@ describe("the Android root-state contract", () => {
   });
 
   it("opens a Settings deep link as the root under the dialog", async () => {
-    history.replaceState(null, "", "/settings/general");
+    history.replaceState(null, "", "/settings/members");
     mobile();
     const before = history.length;
     const view = renderApp();
@@ -155,9 +155,9 @@ describe("the Android root-state contract", () => {
     // it: one step pushed over the entry the page loaded.
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     expect(history.length).toBe(before + 1);
-    expect(location.pathname).toBe("/settings/general");
+    expect(location.pathname).toBe("/settings/members");
     expect(history.state?.settings).toBe(true);
-    expect(history.state?.section).toBe("general");
+    expect(history.state?.section).toBe("members");
     // Entering Settings is a step inside the app, not the root.
     expect(androidSaysRoot()).toBe(false);
 
@@ -173,21 +173,37 @@ describe("the Android root-state contract", () => {
     expect(androidSaysRoot()).toBe(true);
   });
 
-  it("falls back to General for a Settings section this build does not know", async () => {
+  it("lands a historical General address on Members, the pane that owns its content", async () => {
+    history.replaceState(null, "", "/settings/general");
+    const view = renderApp();
+
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    // General is retired: its Space name and member governance live in Members,
+    // so the address follows in place instead of stranding the reader.
+    expect(location.pathname).toBe("/settings/members");
+    expect(history.state?.section).toBe("members");
+    expect(
+      view.baseElement
+        .querySelector('.settings__item[data-section="members"]')
+        ?.getAttribute("aria-current"),
+    ).toBe("page");
+  });
+
+  it("falls back to Members for a Settings section this build does not know", async () => {
     history.replaceState(null, "", "/settings/not-a-section");
     mobile();
     const view = renderApp();
 
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    expect(location.pathname).toBe("/settings/general");
-    expect(history.state?.section).toBe("general");
+    expect(location.pathname).toBe("/settings/members");
+    expect(history.state?.section).toBe("members");
   });
 
   it("leaves the root address when Settings closes on a wide window", async () => {
-    history.replaceState(null, "", "/settings/general");
+    history.replaceState(null, "", "/settings/members");
     const view = renderApp();
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    expect(location.pathname).toBe("/settings/general");
+    expect(location.pathname).toBe("/settings/members");
 
     fireEvent.click(element(view, ".settings .dialog__close"));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
