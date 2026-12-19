@@ -2,7 +2,7 @@ import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import ScreenPopover from "./ScreenPopover";
 
 afterEach(() => {

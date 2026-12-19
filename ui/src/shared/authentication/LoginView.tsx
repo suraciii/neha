@@ -7,8 +7,8 @@ import {
   isLocalDeployment,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { getPasskey, passkeySupported } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
-import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";

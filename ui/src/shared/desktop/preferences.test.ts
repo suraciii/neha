@@ -9,7 +9,7 @@ import {
   setTimeZonePreference,
   TIME_ZONE_STORAGE_KEY,
   timeZonePreference,
-} from "@/shared/lib/timeZone";
+} from "@/shared/lib/format";
 import { hydrateDesktopPreferences } from "./preferences";
 import type { DesktopPreferences } from "./spaces";
 

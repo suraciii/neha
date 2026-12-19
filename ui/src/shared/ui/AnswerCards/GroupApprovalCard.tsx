@@ -8,9 +8,9 @@ import {
   outgoingDraftSourceLabel,
   readApprovalExpandDetails,
   rememberApprovalExpandDetails,
-} from "@/shared/lib/approvals";
+} from "@/shared/lib/chat";
 import { escapeControls } from "@/shared/lib/format";
-import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
+import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";

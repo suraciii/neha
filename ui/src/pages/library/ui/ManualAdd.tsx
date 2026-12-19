@@ -1,7 +1,7 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName } from "@/shared/lib/computers";
 import Button from "@/shared/ui/Button";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import PasswordInput from "@/shared/ui/PasswordInput";

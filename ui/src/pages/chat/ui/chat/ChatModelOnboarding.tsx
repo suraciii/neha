@@ -1,7 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
+import type { BotModelReadiness } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import ProviderConnectForm, {

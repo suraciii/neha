@@ -17,7 +17,7 @@ import {
   modelUsable,
   providerEnabled,
   providerSourceName,
-} from "@/shared/lib/modelPresentation";
+} from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Computer, Group, User } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { closeShortcutLayer } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
 import GroupMembers from "./GroupMembers";
 

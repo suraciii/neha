@@ -6,7 +6,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Bot, Commands, StandingWorkView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
-import { compareSeq } from "@/shared/lib/seq";
+import { compareSeq } from "@/shared/lib/primitives";
 import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";

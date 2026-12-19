@@ -22,28 +22,27 @@ import type {
 import { unpackMessagePage } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
-import type { ActionTarget } from "@/shared/lib/actionTarget";
 import {
   isAudienceApproval,
   mergeApprovals,
   mergeGroupApprovals,
+  messageFiles,
   normalizeOutgoingDraftValues,
-} from "@/shared/lib/approvals";
-import { computerCanControl } from "@/shared/lib/computerControl";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+} from "@/shared/lib/chat";
+import { botDisplayName, computerCanControl } from "@/shared/lib/computers";
 import {
   canManageBoard,
   canManageBoardTask,
   canPostBoard,
+  isSoloOwnerBoard,
   taskExecutor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
-import { messageFiles } from "@/shared/lib/messageFiles";
-import { compareSeq } from "@/shared/lib/seq";
-import { isSoloOwnerBoard } from "@/shared/lib/soloContainer";
+import { createNarrowViewport } from "@/shared/lib/interaction";
+import type { ActionTarget } from "@/shared/lib/navigation";
+import { compareSeq } from "@/shared/lib/primitives";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
-import { createNarrowViewport } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
   ACTION_CARD_KIND,

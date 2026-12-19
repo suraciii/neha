@@ -19,12 +19,11 @@ import type {
 } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { isAudienceApproval, outgoingDraftSourceLabel } from "@/shared/lib/approvals";
-import { computerCanControl } from "@/shared/lib/computerControl";
-import { attentionId } from "@/shared/lib/domain";
+import { isAudienceApproval, outgoingDraftSourceLabel } from "@/shared/lib/chat";
+import { computerCanControl } from "@/shared/lib/computers";
+import { attentionId, isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
-import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
 import {
   ApprovalCard,

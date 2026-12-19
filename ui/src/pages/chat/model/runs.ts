@@ -9,7 +9,7 @@ import type {
   ToolAction,
   Usage,
 } from "@/shared/api";
-import { toolDisplayName } from "@/shared/lib/toolNames";
+import { toolDisplayName } from "@/shared/lib/tools";
 
 // Where the followed Run is: in the queue, working, or waiting for an approval.
 export type RunStep = "queued" | "running" | "waiting";

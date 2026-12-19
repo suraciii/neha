@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { detectBrowserTimeZone, setTimeZonePreference } from "@/shared/lib/timeZone";
+import { detectBrowserTimeZone, setTimeZonePreference } from "@/shared/lib/format";
 import { PROTOCOL_VERSION } from "../wire";
 import { Commands, type SubscriptionHandlers } from "./ws";
 

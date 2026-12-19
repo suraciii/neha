@@ -2,7 +2,7 @@
 
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
+import { createCopyFeedback } from "@/shared/lib/interaction";
 import { call } from "./hostApi";
 import type { CreatedInvitation, Invitation, InvitationsResponse } from "./hostTypes";
 

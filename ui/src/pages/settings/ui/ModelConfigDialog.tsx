@@ -20,7 +20,7 @@ import {
   THINKING_LEVELS,
   type ThinkingRows,
   thinkingOverrideFromRows,
-} from "@/shared/lib/modelThinking";
+} from "@/shared/lib/models";
 import { microUsdToInput, parseUsdInputToMicroUsd, pricingIsFree } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";

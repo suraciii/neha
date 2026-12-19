@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import MessageFiles from "./MessageFiles";
 
 function fileOf(id: string, name: string, mediaType: string, size = 2048): FileSummary {

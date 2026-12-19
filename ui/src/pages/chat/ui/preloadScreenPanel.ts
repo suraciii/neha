@@ -2,7 +2,7 @@
 // picture is needed only once a viewer opens a screen. One cached load serves
 // the reader's press and the silent warm-up that makes that press instant.
 import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
-import { holdSpeculativePreload } from "@/shared/lib/pwa";
+import { holdSpeculativePreload } from "@/shared/lib/browser";
 import { localComputerCanWatch } from "../model/computer";
 
 type ScreenPanelModule = typeof import("./ScreenPanel");

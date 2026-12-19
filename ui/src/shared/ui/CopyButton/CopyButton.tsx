@@ -1,6 +1,6 @@
 import { createEffect, untrack } from "solid-js";
 
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
+import { createCopyFeedback } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import "./CopyButton.css";
 

@@ -10,9 +10,8 @@ import {
 } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import { closeShortcutLayer, watchSystemTheme } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
-import { closeShortcutLayer } from "@/shared/lib/shortcuts";
-import { watchSystemTheme } from "@/shared/lib/theme";
 import { TerminalApprovalPage } from "@/shared/terminal";
 import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";

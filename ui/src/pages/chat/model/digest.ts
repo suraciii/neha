@@ -11,7 +11,7 @@
 import type { Commands, Conversation, DigestSnapshotResult } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { locale } from "@/shared/i18n";
-import { compareSeq } from "@/shared/lib/seq";
+import { compareSeq } from "@/shared/lib/primitives";
 import type { ChatState, DigestCardState, DigestTrigger } from "./store";
 
 // How long the User must be away before returning opens the digest window.

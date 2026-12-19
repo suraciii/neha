@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
 import type { Card } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { ActionTarget } from "@/shared/lib/actionTarget";
+import type { ActionTarget } from "@/shared/lib/navigation";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { CardPlaceholder } from "@/shared/ui/PageViewer";

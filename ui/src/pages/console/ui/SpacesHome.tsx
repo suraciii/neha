@@ -4,7 +4,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { createResendCooldown } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";

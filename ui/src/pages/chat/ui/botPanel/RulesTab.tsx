@@ -11,13 +11,13 @@ import type {
 } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { computerDisplayName } from "@/shared/lib/computerIdentity";
+import { computerDisplayName } from "@/shared/lib/computers";
 import {
   type DisplayedRuleItem,
   groupRulesForDisplay,
   presentRuleItem,
-} from "@/shared/lib/rulePresentation";
-import { toolDisplayName } from "@/shared/lib/toolNames";
+  toolDisplayName,
+} from "@/shared/lib/tools";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input, Select } from "@/shared/ui/Field";

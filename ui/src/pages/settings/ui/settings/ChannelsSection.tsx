@@ -8,7 +8,7 @@ import {
   type ChannelSyncMode,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";

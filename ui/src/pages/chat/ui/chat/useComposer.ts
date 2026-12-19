@@ -2,7 +2,7 @@ import { createEffect, createSignal, createUniqueId, onCleanup, untrack } from "
 import type { Bot, Message, MessageRoute } from "@/shared/api";
 import { localComputerId, resolveDroppedFolderPath, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 

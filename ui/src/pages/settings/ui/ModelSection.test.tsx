@@ -9,7 +9,7 @@ import type {
   SpaceCreditSummary,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
 import type { SettingsSectionHead } from "./SettingsDialog";
 import { createModelSectionState } from "./settings/sectionState";

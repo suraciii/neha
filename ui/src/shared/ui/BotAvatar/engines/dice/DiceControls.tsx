@@ -1,5 +1,5 @@
 import { t } from "@/shared/i18n";
-import { rollNextD20 } from "@/shared/lib/d20";
+import { rollNextD20 } from "@/shared/lib/bots";
 import Button from "@/shared/ui/Button";
 import ColourPicker from "../../ColourPicker";
 import type { AvatarControlsProps } from "../../engine";

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApprovalAudienceView } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/approvals";
+import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
 import GroupApprovalCard from "./GroupApprovalCard";
 
 afterEach(() => {

@@ -17,15 +17,14 @@ import type {
   ToolAction,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { computerNameOf } from "@/shared/lib/computerIdentity";
-import { hostedWorkerState } from "@/shared/lib/computerState";
+import { computerNameOf, hostedWorkerState } from "@/shared/lib/computers";
 import {
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   offlineFailureBelongsToComputer,
-} from "@/shared/lib/runFailure";
-import { toolDisplayName } from "@/shared/lib/toolNames";
-import { createNarrowViewport } from "@/shared/lib/viewport";
+} from "@/shared/lib/errors";
+import { createNarrowViewport } from "@/shared/lib/interaction";
+import { toolDisplayName } from "@/shared/lib/tools";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import FileCard from "@/shared/ui/FileCard";

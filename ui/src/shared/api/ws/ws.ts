@@ -1,8 +1,8 @@
 import { createSignal } from "solid-js";
 
-import { pageRelease } from "@/shared/lib/pwa";
-import { effectiveSessionTimeZone, subscribeEffectiveTimeZone } from "@/shared/lib/timeZone";
-import { uuidv7 } from "@/shared/lib/uuid";
+import { pageRelease } from "@/shared/lib/browser";
+import { effectiveSessionTimeZone, subscribeEffectiveTimeZone } from "@/shared/lib/format";
+import { uuidv7 } from "@/shared/lib/primitives";
 import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
 

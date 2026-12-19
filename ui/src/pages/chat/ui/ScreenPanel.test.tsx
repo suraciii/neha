@@ -14,7 +14,7 @@ import type {
   VaultEntry,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import type { ControlEvent, InputOptions } from "../model/input";
 import type { ScreenCallbacks, ScreenCapabilities, ScreenOptions } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";

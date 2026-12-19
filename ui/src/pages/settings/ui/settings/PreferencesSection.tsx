@@ -11,7 +11,7 @@ import {
   systemLocale,
   t,
 } from "@/shared/i18n";
-import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
+import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import DetailRow from "@/shared/ui/DetailRow";
 import { Select } from "@/shared/ui/Field";

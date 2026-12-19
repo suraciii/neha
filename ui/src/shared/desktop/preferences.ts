@@ -8,7 +8,7 @@
 // to the foreground. A browser, or an older shell with no getPreferences,
 // simply keeps the origin storage and device detection.
 import { applyDesktopLocale } from "@/shared/i18n";
-import { applyDesktopTimeZone, refreshSystemTimeZone } from "@/shared/lib/timeZone";
+import { applyDesktopTimeZone, refreshSystemTimeZone } from "@/shared/lib/format";
 import type { DesktopBridge, DesktopPreferences } from "./spaces";
 
 // A shell that does not answer must never hold the first paint: this bound is

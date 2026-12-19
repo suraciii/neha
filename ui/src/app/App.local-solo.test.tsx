@@ -6,7 +6,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api, type BoardView, type HostMe } from "@/shared/api";
-import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
+import { createPasskey, passkeySupported } from "@/shared/lib/browser";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
 import {
   button,
@@ -30,8 +30,8 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
-vi.mock("@/shared/lib/webauthn", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/lib/webauthn")>();
+vi.mock("@/shared/lib/browser", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/browser")>();
   return { ...actual, passkeySupported: vi.fn(() => true), createPasskey: vi.fn() };
 });
 

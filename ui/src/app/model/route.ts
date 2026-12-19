@@ -31,9 +31,9 @@ import {
   type ShortcutMatch,
   shortcutFor,
   shortcutLayerCount,
-} from "@/shared/lib/shortcuts";
-import { watchSystemTheme } from "@/shared/lib/theme";
-import { watchViewportHeight } from "@/shared/lib/viewport";
+  watchSystemTheme,
+  watchViewportHeight,
+} from "@/shared/lib/interaction";
 
 // What one step of a phone's history says the screen showed. A phone shows one
 // surface at a time, so its system Back walks the same steps the page's own Back

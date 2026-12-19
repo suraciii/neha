@@ -12,7 +12,7 @@ import type {
 import { ProtocolError } from "@/shared/api";
 import { type Locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
-import { effectiveTimeZone } from "@/shared/lib/timeZone";
+import { effectiveTimeZone } from "@/shared/lib/format";
 
 export interface StandingWorkState {
   supported: boolean;

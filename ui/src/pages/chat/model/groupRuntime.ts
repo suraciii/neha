@@ -21,7 +21,7 @@ import {
   isAudienceApproval,
   isWaitingApproval,
   mergeGroupApprovals,
-} from "@/shared/lib/approvals";
+} from "@/shared/lib/chat";
 import { messageFor } from "@/shared/lib/errors";
 import type { ChatState } from "./store";
 

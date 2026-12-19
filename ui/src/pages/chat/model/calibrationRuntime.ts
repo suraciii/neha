@@ -21,7 +21,7 @@ import {
   isAudienceApproval,
   isWaitingApproval,
   mergeGroupApprovals,
-} from "@/shared/lib/approvals";
+} from "@/shared/lib/chat";
 import { isRequestAnswered } from "./credentials";
 import { mergeQuestions } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";

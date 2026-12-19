@@ -20,6 +20,7 @@ import type {
   ThinkingLevel,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import {
   modelEnabled,
   modelLabel,
@@ -27,8 +28,7 @@ import {
   providerEnabled,
   providerSourceName,
   safeProviderName,
-} from "@/shared/lib/modelPresentation";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+} from "@/shared/lib/models";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";

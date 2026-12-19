@@ -11,10 +11,10 @@ import type {
 } from "@/shared/api";
 import { api } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
+import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computers";
 import { canManageBoard, taskTags } from "@/shared/lib/domain";
-import { freshRequestId } from "@/shared/lib/uuid";
+import { createCopyFeedback } from "@/shared/lib/interaction";
+import { freshRequestId } from "@/shared/lib/primitives";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";

@@ -3,7 +3,7 @@ import { api, type ConnectPairResponse, type DeploymentConfig } from "@/shared/a
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { connectRateLimited, connectRequestGone } from "@/shared/lib/connect";
+import { connectRateLimited, connectRequestGone } from "@/shared/lib/browser";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";

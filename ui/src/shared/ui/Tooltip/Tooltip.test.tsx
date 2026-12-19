@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { forgetShortcutLayers, shortcutLayerCount } from "@/shared/lib/shortcuts";
+import { forgetShortcutLayers, shortcutLayerCount } from "@/shared/lib/interaction";
 import Tooltip from "./Tooltip";
 
 afterEach(() => {

@@ -16,7 +16,6 @@ import type {
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { ActionTarget } from "@/shared/lib/actionTarget";
 import {
   attentionId,
   type BoardFocusRequest,
@@ -30,8 +29,9 @@ import {
   taskFilterActive,
 } from "@/shared/lib/domain";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
+import { createMediaQuery, createNarrowViewport } from "@/shared/lib/interaction";
+import type { ActionTarget } from "@/shared/lib/navigation";
 import { createHistoryDialog } from "@/shared/lib/navigation";
-import { createMediaQuery, createNarrowViewport } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import Badge from "@/shared/ui/Badge";

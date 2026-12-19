@@ -20,8 +20,8 @@ const environment = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@/shared/lib/push", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/lib/push")>();
+vi.mock("@/shared/lib/browser", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/browser")>();
   return { ...actual, currentPushEnvironment: () => environment.current };
 });
 

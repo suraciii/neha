@@ -10,7 +10,7 @@ import type {
   Usage,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import { toolDisplayName } from "@/shared/lib/toolNames";
+import { toolDisplayName } from "@/shared/lib/tools";
 import ActivityCard, { visibleActionCount } from "./ActivityCard";
 
 function useLocale(locale: "en-US" | "zh-CN") {

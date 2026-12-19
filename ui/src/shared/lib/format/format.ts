@@ -1,5 +1,5 @@
 import { type Locale, locale, t } from "@/shared/i18n";
-import { effectiveTimeZone } from "@/shared/lib/timeZone";
+import { effectiveTimeZone } from "./timeZone";
 
 export function tokenCount(value: number, language: Locale = locale()): string {
   const count = value.toLocaleString(language);

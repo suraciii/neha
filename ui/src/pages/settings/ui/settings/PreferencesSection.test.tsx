@@ -2,8 +2,8 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
-import { setTheme } from "@/shared/lib/theme";
-import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/timeZone";
+import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/format";
+import { setTheme } from "@/shared/lib/interaction";
 import PreferencesSection from "./PreferencesSection";
 
 function renderSection(extra: Partial<Parameters<typeof PreferencesSection>[0]> = {}) {

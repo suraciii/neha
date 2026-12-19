@@ -1,0 +1,402 @@
+//! The Space/User/Quota slice of the fake Space: state, reset, and commands.
+
+import type {
+  CommandResultMap,
+  RunStatus,
+  Session,
+  SpaceInvitation,
+  UsagePeriod,
+  User,
+} from "@/shared/api";
+import type { FakeContext } from "./context";
+import { defaultSessions, defaultUsers } from "./fixtures";
+import type { FakeSpace } from "./state";
+
+export function workspaceState() {
+  return {
+    /// The Subagent rows `subagent_list` answers in a test.
+    subagentRows: [] as Array<{
+      subagent: string;
+      title: string;
+      status: RunStatus;
+      runs: number;
+      can_stop?: boolean;
+    }>,
+    // The Users the Space lists, and the invitations that still admit one User
+    // each. A create adds a pending invitation; its secret appears only in that
+    // answer.
+    users: defaultUsers() as User[],
+    invitations: [] as SpaceInvitation[],
+    invitationSeq: 0,
+    invitationReads: 0,
+    invitationCreates: [] as { label: string; secret: string; recipient?: string }[],
+    // Whether a User receives the initial Bot, like `space_settings` answers.
+    welcomeBot: true,
+    allowPersonalProviders: true,
+    defaultMonthlyLimitMicroUsd: null as number | null,
+    memberQuotaOverrides: {} as Record<
+      string,
+      { mode: "default" | "unlimited" | "custom"; limit?: number | null }
+    >,
+    deploymentCredit: null as import("@/shared/api").SpaceCreditSummary | null,
+    // The clients signed in as the account, and the one the caller reads through.
+    // The session commands answer from the list, and only that id reads current.
+    sessions: defaultSessions() as Session[],
+    sessionId: "s2" as string | null,
+    sessionRevokes: [] as string[],
+    passwordChanges: [] as { current: string; next: string }[],
+    // Which clients the sign-out route ended, from its request body, so a test
+    // reads what the page asked the Space to do. A test may refuse the route.
+    loggedOut: null as "current" | "all" | null,
+    logoutFails: false,
+    // A create answered from the record keeps no secret; a test may ask for it.
+    redactInvitation: false,
+    // The People writes the Space was asked for: the roles it changed, the
+    // Spaces it transferred, and the invitations it revoked.
+    roleChanges: [] as { user: string; role: "admin" | "member" }[],
+    transfers: [] as string[],
+    invitationRevokes: [] as string[],
+    deviceApprovals: [] as string[],
+    deviceDenials: [] as string[],
+    deviceClient: "pluto · pts-2",
+    hosted: false,
+    yourSpacesUrl: null as string | null,
+    // The name the hosting directory gives this Space, like `space_settings`
+    // answers; null on a Local Space and while the directory has no record.
+    spaceName: null as string | null,
+  };
+}
+
+export function resetWorkspace(space: FakeSpace): void {
+  space.deviceApprovals = [];
+  space.deviceDenials = [];
+  space.deviceClient = "pluto · pts-2";
+  space.hosted = false;
+  space.yourSpacesUrl = null;
+  space.account.is_admin = true;
+  space.account.role = "owner";
+  space.hosted = false;
+  space.yourSpacesUrl = null;
+  space.spaceName = null;
+  space.users = defaultUsers();
+  space.invitations = [];
+  space.invitationSeq = 0;
+  space.invitationReads = 0;
+  space.invitationCreates = [];
+  space.welcomeBot = true;
+  space.allowPersonalProviders = true;
+  space.defaultMonthlyLimitMicroUsd = null;
+  space.memberQuotaOverrides = {};
+  space.deploymentCredit = null;
+  space.sessions = defaultSessions();
+  space.sessionId = "s2";
+  space.sessionRevokes = [];
+  space.passwordChanges = [];
+  space.loggedOut = null;
+  space.logoutFails = false;
+  space.redactInvitation = false;
+  space.roleChanges = [];
+  space.transfers = [];
+  space.invitationRevokes = [];
+}
+
+export function workspaceCommand(ctx: FakeContext, name: string, args: unknown): unknown {
+  const { space, account, emit, refuseCommand, botFor, command } = ctx;
+  switch (name) {
+    case "user_list":
+      // Like the Space's answer, each row is its own copy, in join order.
+      return space.users.map((known) => ({ ...known })) satisfies CommandResultMap["user_list"];
+    case "space_settings":
+      return {
+        your_spaces_url: space.yourSpacesUrl,
+        space_name: space.spaceName,
+        welcome_bot: space.welcomeBot,
+        standing_work_paused: space.standingWorkPaused,
+        allow_personal_providers: space.allowPersonalProviders,
+        default_thinking: space.defaultThinking,
+        default_thinking_preference: space.defaultThinking,
+        hosted: true,
+      } satisfies CommandResultMap["space_settings"];
+    case "space_update": {
+      if (!space.account.is_admin) {
+        throw refuseCommand(
+          "forbidden",
+          "only the Space Owner or an Admin changes the Space's settings",
+        );
+      }
+      const asked = args as {
+        welcome_bot: boolean;
+        standing_work_paused?: boolean;
+        allow_personal_providers?: boolean | null;
+      };
+      space.welcomeBot = asked.welcome_bot;
+      space.standingWorkPaused = asked.standing_work_paused ?? false;
+      if (typeof asked.allow_personal_providers === "boolean") {
+        space.allowPersonalProviders = asked.allow_personal_providers;
+      }
+      emit("neha.space.updated", {
+        welcome_bot: space.welcomeBot,
+        standing_work_paused: space.standingWorkPaused,
+        allow_personal_providers: space.allowPersonalProviders,
+      });
+      return {
+        welcome_bot: space.welcomeBot,
+        standing_work_paused: space.standingWorkPaused,
+        allow_personal_providers: space.allowPersonalProviders,
+        user: account.id,
+      } satisfies CommandResultMap["space_update"];
+    }
+    case "quota_status": {
+      const override = space.memberQuotaOverrides[space.account.id];
+      const mode = override?.mode ?? "default";
+      const limit =
+        mode === "unlimited"
+          ? undefined
+          : mode === "custom"
+            ? (override?.limit ?? undefined)
+            : (space.defaultMonthlyLimitMicroUsd ?? undefined);
+      return {
+        member: {
+          month_key: "2026-12",
+          spent_micro_usd: 0,
+          limit_micro_usd: limit,
+          mode,
+          resets_at: "2027-01-01T00:00:00Z",
+          low_quota: false,
+          exhausted: limit === 0,
+        },
+        deployment_credit: space.deploymentCredit ?? undefined,
+        allow_personal_providers: space.allowPersonalProviders,
+        hosted_compute_paused: false,
+      } satisfies CommandResultMap["quota_status"];
+    }
+    case "usage_summary": {
+      const asked = (args ?? {}) as { scope?: "me" | "space"; period?: UsagePeriod };
+      const scope = asked.scope ?? "me";
+      if (scope === "space" && !space.account.is_admin) {
+        throw refuseCommand("forbidden", "only the Space Owner or an Admin views Space usage");
+      }
+      return {
+        scope,
+        period: asked.period ?? "month",
+        total_cost_micro_usd: 0,
+        model_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+        compute_rate_micro_usd_per_hour: 0,
+        hosted_compute_paused: false,
+        cache_savings_micro_usd: 0,
+        usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+        run_count: 0,
+        call_count: 0,
+        unpriced_calls: 0,
+        space_provided_cost_micro_usd: 0,
+        space_owned_cost_micro_usd: 0,
+        deployment_cost_micro_usd: 0,
+        personal_cost_micro_usd: 0,
+        daily: [],
+        by_model: [],
+        by_bot: [],
+        by_origin: [],
+        by_member:
+          scope === "space"
+            ? space.users.map((u) => {
+                const ov = space.memberQuotaOverrides[u.id];
+                const mode = ov?.mode ?? "default";
+                const lim =
+                  mode === "unlimited"
+                    ? undefined
+                    : mode === "custom"
+                      ? (ov?.limit ?? undefined)
+                      : (space.defaultMonthlyLimitMicroUsd ?? undefined);
+                return {
+                  user_id: u.id,
+                  display_name: u.display_name,
+                  role: u.role,
+                  month_spent_micro_usd: 0,
+                  period_spent_micro_usd: 0,
+                  space_cost_micro_usd: 0,
+                  deployment_cost_micro_usd: 0,
+                  usage: {
+                    uncached_input: 0,
+                    cache_read: 0,
+                    cache_write: 0,
+                    output: 0,
+                    reasoning: 0,
+                  },
+                  calls: 0,
+                  compute_cost_micro_usd: 0,
+                  compute_seconds: 0,
+                  compute_sessions: 0,
+                  unpriced_calls: 0,
+                  mode,
+                  effective_limit_micro_usd: lim,
+                  exhausted: lim === 0,
+                };
+              })
+            : [],
+        unpriced_space_models: [],
+        my_quota:
+          scope === "me"
+            ? {
+                month_key: "2026-12",
+                spent_micro_usd: 0,
+                limit_micro_usd: space.defaultMonthlyLimitMicroUsd ?? undefined,
+                mode: "default",
+                resets_at: "2027-01-01T00:00:00Z",
+                low_quota: false,
+                exhausted: space.defaultMonthlyLimitMicroUsd === 0,
+              }
+            : undefined,
+        deployment_credit: space.deploymentCredit ?? undefined,
+      } satisfies CommandResultMap["usage_summary"];
+    }
+    case "space_quota_get": {
+      if (!space.account.is_admin) {
+        throw refuseCommand("forbidden", "only the Space Owner or an Admin views Space quotas");
+      }
+      return {
+        month_key: "2026-12",
+        resets_at: "2027-01-01T00:00:00Z",
+        default_monthly_limit_micro_usd: space.defaultMonthlyLimitMicroUsd ?? undefined,
+        members: space.users.map((u) => {
+          const ov = space.memberQuotaOverrides[u.id];
+          const mode = ov?.mode ?? "default";
+          const lim =
+            mode === "unlimited"
+              ? undefined
+              : mode === "custom"
+                ? (ov?.limit ?? undefined)
+                : (space.defaultMonthlyLimitMicroUsd ?? undefined);
+          return {
+            user_id: u.id,
+            display_name: u.display_name,
+            role: u.role,
+            month_spent_micro_usd: 0,
+            period_spent_micro_usd: 0,
+            space_cost_micro_usd: 0,
+            deployment_cost_micro_usd: 0,
+            usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+            calls: 0,
+            compute_cost_micro_usd: 0,
+            compute_seconds: 0,
+            compute_sessions: 0,
+            unpriced_calls: 0,
+            mode,
+            effective_limit_micro_usd: lim,
+            exhausted: lim === 0,
+          };
+        }),
+        unpriced_space_models: [],
+        deployment_credit: space.deploymentCredit ?? undefined,
+      } satisfies CommandResultMap["space_quota_get"];
+    }
+    case "space_quota_default_set": {
+      if (space.account.role !== "owner") {
+        throw refuseCommand("forbidden", "only the Space Owner sets the default limit");
+      }
+      const asked = (args ?? {}) as { monthly_limit_micro_usd?: number | null };
+      space.defaultMonthlyLimitMicroUsd = asked.monthly_limit_micro_usd ?? null;
+      return ctx.command("space_quota_get");
+    }
+    case "space_quota_member_set": {
+      if (!space.account.is_admin) {
+        throw refuseCommand("forbidden", "only the Space Owner or an Admin sets Member limits");
+      }
+      const asked = args as {
+        user: string;
+        mode: "default" | "unlimited" | "custom";
+        monthly_limit_micro_usd?: number | null;
+      };
+      if (asked.mode === "default") {
+        delete space.memberQuotaOverrides[asked.user];
+      } else {
+        space.memberQuotaOverrides[asked.user] = {
+          mode: asked.mode,
+          limit: asked.monthly_limit_micro_usd ?? null,
+        };
+      }
+      return ctx.command("space_quota_get");
+    }
+    case "space_quotas_update": {
+      if (!space.account.is_admin) {
+        throw refuseCommand(
+          "forbidden",
+          "only the Space Owner or an Admin changes the Space's settings",
+        );
+      }
+      const asked = args as {
+        desktops_per_user: number;
+        desktops_per_space: number;
+      };
+      if (asked.desktops_per_user < 1 || asked.desktops_per_space < 1) {
+        throw refuseCommand("invalid_argument", "Desktop quotas must be at least 1");
+      }
+      if (asked.desktops_per_user > asked.desktops_per_space) {
+        throw refuseCommand(
+          "invalid_argument",
+          "the per-User Desktop quota cannot exceed the per-Space quota",
+        );
+      }
+      space.spaceQuotasUpdates.push(asked);
+      space.computersCapability.limit = asked.desktops_per_user;
+      space.computersCapability.space_limit = asked.desktops_per_space;
+      return { ...asked, user: account.id } satisfies CommandResultMap["space_quotas_update"];
+    }
+    case "user_set_role": {
+      if (space.account.role !== "owner") {
+        throw refuseCommand("forbidden", "only the Space Owner changes a role");
+      }
+      const asked = args as { user: string; role: "admin" | "member" };
+      space.roleChanges.push(asked);
+      // Like the Space's answer, the list moves with the role it changed.
+      space.users = space.users.map((known) =>
+        known.id === asked.user ? { ...known, role: asked.role } : { ...known },
+      );
+      return {
+        user: space.account.id,
+        users: space.users.map((known) => ({ ...known })),
+      } satisfies CommandResultMap["user_set_role"];
+    }
+    case "user_transfer": {
+      if (space.account.role !== "owner") {
+        throw refuseCommand("forbidden", "only the Space Owner transfers the Space");
+      }
+      const asked = args as { user: string };
+      space.transfers.push(asked.user);
+      // The Space's new Owner takes the Space, and the outgoing Owner becomes
+      // an Admin.
+      const outgoing = space.account.id;
+      space.account.role = "admin";
+      space.account.is_admin = true;
+      space.users = space.users.map((known) => ({
+        ...known,
+        role: known.id === asked.user ? "owner" : known.id === outgoing ? "admin" : known.role,
+      }));
+      return {
+        user: outgoing,
+        users: space.users.map((known) => ({ ...known })),
+      } satisfies CommandResultMap["user_transfer"];
+    }
+    case "user_primary_bot_set": {
+      const asked = args as { bot: string | null };
+      if (asked.bot !== null) {
+        const known = botFor(asked.bot);
+        if (known.id !== asked.bot || known.owner !== account.id) {
+          throw refuseCommand("not_found", "no such Bot");
+        }
+      }
+      space.primaryBot = asked.bot;
+      emit("neha.user.primary_bot_set", { user: account.id, bot: asked.bot });
+      return {
+        user: account.id,
+        primary_bot: asked.bot,
+      } satisfies CommandResultMap["user_primary_bot_set"];
+    }
+    case "subagent_list": {
+      return { subagents: space.subagentRows } satisfies CommandResultMap["subagent_list"];
+    }
+  }
+  throw new Error(`the fake Space cannot answer ${name}`);
+}

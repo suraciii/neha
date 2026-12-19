@@ -12,9 +12,9 @@ import {
   oneLine,
   SCREEN_ACTION_KINDS,
   screenKindChain,
-} from "@/shared/lib/approvals";
+} from "@/shared/lib/chat";
 
-export { clippedText, isFreeIntentSummary, normalizeFreeIntent } from "@/shared/lib/approvals";
+export { clippedText, isFreeIntentSummary, normalizeFreeIntent } from "@/shared/lib/chat";
 
 // The longest general summary.
 const MAX_SUMMARY_CHARS = 180;

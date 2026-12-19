@@ -1,7 +1,7 @@
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import type { RecordEvent, StandingWorkView } from "@/shared/api";
-import { setTimeZonePreference } from "@/shared/lib/timeZone";
+import { setTimeZonePreference } from "@/shared/lib/format";
 import {
   applyStandingWorkEvent,
   standingNext,

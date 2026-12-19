@@ -17,7 +17,7 @@ import type {
   VaultList,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
-import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
+import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
 import { prependEarlierMessages, unpackMessagePage } from "./messages";
 import type { RunStep } from "./runs";
 import type { ChatRouteScreen, ChatView, WrittenScreen } from "./runtime";

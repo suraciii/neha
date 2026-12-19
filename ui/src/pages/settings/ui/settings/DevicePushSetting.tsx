@@ -7,7 +7,7 @@ import {
   serviceWorkerReady,
   subscriptionBody,
   urlBase64ToUint8Array,
-} from "@/shared/lib/push";
+} from "@/shared/lib/browser";
 import Button from "@/shared/ui/Button";
 import Switch from "@/shared/ui/Switch";
 

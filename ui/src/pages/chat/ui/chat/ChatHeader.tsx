@@ -9,9 +9,9 @@ import {
 } from "solid-js";
 import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botStateOf } from "@/shared/lib/botState";
+import { botStateOf } from "@/shared/lib/bots";
+import { createProcessList } from "@/shared/lib/computers";
 import { dateTimeLabel } from "@/shared/lib/format";
-import { createProcessList } from "@/shared/lib/processes";
 import { BackgroundProcessPill } from "@/shared/ui/BackgroundProcesses";
 import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";

@@ -1,8 +1,7 @@
 import type { Component } from "solid-js";
 import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { holdFocusIn, openShortcutLayer } from "@/shared/lib/interaction";
 import IconButton from "@/shared/ui/IconButton";
 import { computerCanControl } from "../../model/computer";
 import {

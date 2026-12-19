@@ -13,8 +13,8 @@
 
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { type PrintDocument, pagePrintUrl } from "@/shared/lib/pageExport";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openShortcutLayer } from "@/shared/lib/interaction";
+import { type PrintDocument, pagePrintUrl } from "@/shared/lib/navigation";
 import IconButton from "@/shared/ui/IconButton";
 
 // How long the print document may take to load before the viewer says

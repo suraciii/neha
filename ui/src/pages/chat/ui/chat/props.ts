@@ -33,7 +33,7 @@ import type {
   VaultEntry,
   VaultRequest,
 } from "@/shared/api";
-import type { ActionTarget } from "@/shared/lib/actionTarget";
+import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import type {
   CustomProviderInput,

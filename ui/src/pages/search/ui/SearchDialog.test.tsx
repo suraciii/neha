@@ -11,7 +11,7 @@ import type {
   SearchResults,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import SearchDialog, { type RecentSearchVisit, type SearchFilters } from "./SearchDialog";
 
 const match: SearchResults = {

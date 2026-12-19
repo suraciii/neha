@@ -1,6 +1,6 @@
 import type { Model } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { modelThinks } from "@/shared/lib/modelPresentation";
+import { modelThinks } from "@/shared/lib/models";
 import { formatModelRate } from "@/shared/lib/usage";
 import Icon from "@/shared/ui/Icon";
 import Tooltip from "@/shared/ui/Tooltip";

@@ -4,8 +4,12 @@ import "./styles.css";
 import { render } from "@solidjs/web";
 import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { useCatalogs } from "@/shared/i18n";
-import { redeemBrowserHandoff } from "@/shared/lib/browserHandoff";
-import { installPreloadReload, registerServiceWorker, restoreShellRoute } from "@/shared/lib/pwa";
+import {
+  installPreloadReload,
+  redeemBrowserHandoff,
+  registerServiceWorker,
+  restoreShellRoute,
+} from "@/shared/lib/browser";
 import App from "./App";
 
 installPreloadReload();

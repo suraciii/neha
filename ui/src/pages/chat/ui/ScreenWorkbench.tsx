@@ -1,7 +1,7 @@
 import { createEffect, onCleanup, Show } from "solid-js";
 import type { Commands, FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { createProcessList, type ProcessSessionItem } from "@/shared/lib/processes";
+import { createProcessList, type ProcessSessionItem } from "@/shared/lib/computers";
 import { BackgroundProcessSection } from "@/shared/ui/BackgroundProcesses";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import ComputerFiles from "./ComputerFiles";

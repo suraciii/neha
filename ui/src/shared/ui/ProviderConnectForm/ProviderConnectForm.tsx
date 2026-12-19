@@ -32,7 +32,7 @@ import {
   vendorMatchesQuery,
 } from "@/shared/lib/domain/cnProviders";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import { providerTestMessage } from "@/shared/lib/providerTest";
+import { providerTestMessage } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";

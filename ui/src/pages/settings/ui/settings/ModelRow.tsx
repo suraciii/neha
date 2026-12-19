@@ -2,7 +2,7 @@ import { createEffect, createSignal, Show } from "solid-js";
 import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
-import { modelEnabled } from "@/shared/lib/modelPresentation";
+import { modelEnabled } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";

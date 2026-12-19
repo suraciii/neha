@@ -16,7 +16,7 @@ import type {
 } from "@/shared/api";
 import { ApiError, api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
+import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "./fakeSpace";
 import { chooseWorkspace } from "./workspace";
 

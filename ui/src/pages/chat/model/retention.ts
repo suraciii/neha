@@ -4,7 +4,7 @@
 // are kept: no read of another Chat is on its way, and a Message the page can
 // never show again must not hold memory.
 import type { Card, Message } from "@/shared/api";
-import { compareSeq } from "@/shared/lib/seq";
+import { compareSeq } from "@/shared/lib/primitives";
 import { LIVE_CARD_LIMIT, LIVE_CHAT_LIMIT, LIVE_MESSAGE_LIMIT, liveRetained } from "./reads";
 
 const NUMERIC_SEQ = /^\d+$/;
