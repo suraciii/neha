@@ -137,6 +137,8 @@ function mockLifecycle(options: {
   inbox?: (account: HostAccount) => ReceivedSpaceInvitation[];
   /** Delays the nth inbox read, or resolves at once when it returns undefined. */
   inboxGate?: (read: number) => Promise<void> | undefined;
+  /** The answer the Host sign-out route gives; 204 by default. */
+  logoutStatus?: number;
 }) {
   let current = options.current;
   let initialized = options.initialized ?? true;
@@ -181,6 +183,12 @@ function mockLifecycle(options: {
       return jsonAnswer(current);
     }
     if (path === "/api/host/logout" && method === "POST") {
+      if (options.logoutStatus !== undefined && options.logoutStatus !== 204) {
+        return jsonAnswer(
+          { code: "unauthorized", message: "the session ended" },
+          options.logoutStatus,
+        );
+      }
       current = null;
       return new Response(null, { status: 204 });
     }
@@ -334,6 +342,32 @@ describe("ConsoleApp account lifecycle", () => {
     expect(view.baseElement.querySelector('nav a[href^="/console/admin"]')).toBeNull();
     expect(view.queryByRole("link", { name: /^Invitations/ })).toBeNull();
     expect(view.baseElement.textContent).not.toContain("Administration");
+  });
+
+  it("clears the Console when its Session already ended before sign-out", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    mockLifecycle({ current: operator, logoutStatus: 401 });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Sign out" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out" })));
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    expect(view.queryByRole("navigation", { name: "Console" })).toBeNull();
+  });
+
+  it("leaves the Account page when its Session already ended before sign-out", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    mockLifecycle({ current: operator, logoutStatus: 401 });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out this client" })));
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
   });
 
   it("refreshes the pending badge after the Account verifies its email", async () => {

@@ -426,7 +426,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ all }),
     }),
-  logoutSpace: () => apiRequestVoid("/api/logout/space", { method: "POST" }),
+  logoutSpace: () =>
+    // The Space requires a JSON body on this POST; an empty object keeps the
+    // request valid while ending only this Space Session.
+    apiRequestVoid("/api/logout/space", { method: "POST", body: "{}" }),
   setup: (body: { token: string; username?: string; email?: string; password: string }) =>
     apiRequest<HostAccount | LoginChallenge>("/api/host/setup", {
       method: "POST",

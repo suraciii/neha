@@ -5,10 +5,10 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api, type RecordEvent } from "@/shared/api";
+import { ApiError, api, type RecordEvent } from "@/shared/api";
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
-import { element, openChat, renderApp, useView } from "@/test/view";
+import { element, openChat, renderApp, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -213,6 +213,15 @@ describe("the Hosted Space chip", () => {
   });
 });
 
+function openSignOut(view: View) {
+  flush(() => fireEvent.click(element(view, ".roster__account")));
+  const signOut = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
+    (known) => known.textContent?.trim() === "Sign out",
+  );
+  if (!signOut) throw new Error("no Sign out menu item");
+  flush(() => fireEvent.click(signOut));
+}
+
 describe("Subdomain Space sign-out", () => {
   it("revokes the Space credential before returning to the Deployment root", async () => {
     space.hosted = true;
@@ -221,15 +230,87 @@ describe("Subdomain Space sign-out", () => {
     const view = await openChat();
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
 
-    flush(() => fireEvent.click(element(view, ".roster__account")));
-    const signOut = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
-      (known) => known.textContent?.trim() === "Sign out",
-    );
-    expect(signOut).toBeTruthy();
-    flush(() => fireEvent.click(signOut!));
+    openSignOut(view);
 
     await waitFor(() => expect(logoutSpace).toHaveBeenCalledOnce());
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/spaces"));
+  });
+
+  it("posts an empty JSON body and leaves the Space after the Space signs out", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    const view = await openChat();
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const requests: {
+      url: string;
+      method?: string;
+      contentType: string | null;
+      body: BodyInit | null;
+    }[] = [];
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requests.push({
+        url,
+        method: init?.method,
+        contentType: new Headers(init?.headers).get("content-type"),
+        body: init?.body ?? null,
+      });
+      if (url === "/api/logout/space") {
+        return new Response(JSON.stringify({ signed_out: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`unexpected sign-out request ${url}`);
+    });
+
+    openSignOut(view);
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toEqual({
+      url: "/api/logout/space",
+      method: "POST",
+      contentType: "application/json",
+      body: "{}",
+    });
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/spaces"));
+    await waitFor(() => expect(view.container.querySelector(".roster")).toBeNull());
+  });
+
+  it("finishes the local sign-out when the Space Session is already gone", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    vi.spyOn(api, "logoutSpace").mockRejectedValueOnce(
+      new ApiError(401, "unauthorized", "the session ended"),
+    );
+    const view = await openChat();
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+
+    openSignOut(view);
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/spaces"));
+    await waitFor(() => expect(view.container.querySelector(".roster")).toBeNull());
+    expect(view.baseElement.querySelector(".roster > .banner")).toBeNull();
+  });
+
+  it("shows a sign-out failure in the roster and keeps the Space open", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    vi.spyOn(api, "logoutSpace").mockRejectedValueOnce(
+      new ApiError(500, "http_error", "the Space failed"),
+    );
+    const view = await openChat();
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+
+    openSignOut(view);
+
+    await waitFor(() =>
+      expect(element(view, ".roster > .banner").textContent).toBe(
+        "Could not sign out. The Space cannot complete this request.",
+      ),
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(view.baseElement.querySelector(".roster")).toBeTruthy();
   });
 });
 
@@ -241,14 +322,26 @@ describe("SingleOrigin Space sign-out", () => {
     const logoutSpace = vi.spyOn(api, "logoutSpace");
     const view = await openChat();
 
-    flush(() => fireEvent.click(element(view, ".roster__account")));
-    const signOut = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
-      (known) => known.textContent?.trim() === "Sign out",
-    );
-    expect(signOut).toBeTruthy();
-    flush(() => fireEvent.click(signOut!));
+    openSignOut(view);
 
     await waitFor(() => expect(logout).toHaveBeenCalledWith(false));
     expect(logoutSpace).not.toHaveBeenCalled();
+  });
+
+  it("shows a sign-out failure in the roster and keeps the Space open", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = location.origin;
+    space.logoutFails = true;
+    const view = await openChat();
+
+    openSignOut(view);
+
+    await waitFor(() =>
+      expect(element(view, ".roster > .banner").textContent).toBe(
+        "Could not sign out. The client cannot reach this Space. Is it still running?",
+      ),
+    );
+    expect(view.baseElement.querySelector(".roster")).toBeTruthy();
+    expect(view.baseElement.querySelector(".auth")).toBeNull();
   });
 });

@@ -916,7 +916,13 @@ export default function ConsoleApp() {
   function logout() {
     void withBusy(async () => {
       invalidateConfigRefresh();
-      await call("POST", "/api/host/logout", {});
+      try {
+        await call("POST", "/api/host/logout", {});
+      } catch (reason) {
+        // The Session already ended: clear this client's Account view as a
+        // successful sign-out would instead of leaving an error it cannot fix.
+        if (!(reason instanceof HostError) || reason.status !== 401) throw reason;
+      }
       beginConfigSession(null);
       clearConfigAccount();
       clearConsoleData();
