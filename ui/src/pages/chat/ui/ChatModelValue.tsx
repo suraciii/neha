@@ -44,6 +44,10 @@ export default function ChatModelValue(props: {
   // The composer shows a refused save above its pill instead of inside the
   // capsule; a standalone mount keeps the quiet inline alert.
   onError?: (message: string | null) => void;
+  // Opens Settings → Models from an empty Model chooser.
+  onOpenModelsSettings?: () => void;
+  // Opens Settings → Personal Models from an empty Model chooser.
+  onOpenPersonalModelsSettings?: () => void;
 }) {
   const owner = () => props.bot.owner === props.account.id;
   const [saving, setSaving] = createSignal(false);
@@ -119,7 +123,7 @@ export default function ChatModelValue(props: {
   // A read-only reader still needs the reason the value cannot run. The Space
   // may withhold its Model list from them, in which case there is nothing to
   // name; when the list is there, state the pause.
-  const currentAvailability = (): "paused" | "disabled" | null => {
+  const currentAvailability = (): "paused" | "disabled" | "personalDisabled" | null => {
     const model =
       current().model === ""
         ? props.models.find((known) => known.is_default)
@@ -127,7 +131,10 @@ export default function ChatModelValue(props: {
     if (model === undefined) return null;
     const provider = props.providers.find((known) => known.id === model.provider);
     if (provider !== undefined && provider.enabled === false) return "paused";
-    return model.overrides?.enabled === false ? "disabled" : null;
+    if (model.overrides?.enabled === false) return "disabled";
+    return (model.scope ?? "space") === "personal" && props.allowPersonalProviders === false
+      ? "personalDisabled"
+      : null;
   };
 
   // A Bot that follows the default Model runs at the Space's resolved level. A
@@ -154,7 +161,9 @@ export default function ChatModelValue(props: {
       ? t("bot.model.paused.hint")
       : currentAvailability() === "disabled"
         ? t("bot.model.disabled.hint")
-        : t("bot.model.ownerOnly");
+        : currentAvailability() === "personalDisabled"
+          ? t("bot.model.personalDisabled.empty")
+          : t("bot.model.ownerOnly");
 
   // The value names the Provider only when another Provider offers a Model with
   // the same label, so a same-named Model never looks like this one.
@@ -266,6 +275,9 @@ export default function ChatModelValue(props: {
           onModel={pickModel}
           onThinking={pickThinking}
           handle={props.modelPicker}
+          isAdmin={props.account.is_admin}
+          onOpenModelsSettings={props.onOpenModelsSettings}
+          onOpenPersonalModelsSettings={props.onOpenPersonalModelsSettings}
         />
       </Show>
       <Show when={refused() && props.onError === undefined}>

@@ -1064,6 +1064,30 @@
     line-height: 1.45;
   }
 
+  /* An empty chooser has nothing to search or choose; it names the state and
+     the one exit that fits the reader. */
+
+  .bot-model__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: start;
+    gap: var(--gap-cluster);
+    padding: var(--sp-4);
+  }
+
+  .bot-model__empty-text {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .bot-model__empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gap-cluster);
+  }
+
   /* The value the Bot holds names a paused Provider or a disabled Model: say
      so at the top of the chooser, where the reader looks before searching. */
 

@@ -273,6 +273,8 @@ export interface ChatViewProps {
   // Opens Settings → Models. A Run that failed on a Model or Provider offers
   // this shortcut beside its reason.
   onOpenModelsSettings?: () => void;
+  // Opens Settings → Personal Models from an empty Model chooser.
+  onOpenPersonalModelsSettings?: () => void;
   // Opens Settings → Approvals from a waiting Approval Card without answering
   // it, so the Run keeps waiting.
   onOpenApprovalsSettings?: () => void;

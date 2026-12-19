@@ -75,7 +75,9 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             <p class="chat-onboarding__greeting">
               {props.readiness === "model_unavailable"
                 ? props.personalModelDisabled
-                  ? t("chat.onboarding.personalDisabled")
+                  ? props.canSwitchModel
+                    ? t("chat.onboarding.personalDisabled")
+                    : t("chat.onboarding.personalDisabledNoSpace")
                   : t("chat.onboarding.unavailable", { name: props.bot.name })
                 : props.account.is_admin
                   ? t("chat.onboarding.admin", { name: props.bot.name })

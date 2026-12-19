@@ -36,11 +36,15 @@ const hostedDefault = computerOf({
   space: true,
 });
 
-function renderForm(computers: Computer[] | (() => Computer[])) {
+function renderForm(
+  computers: Computer[] | (() => Computer[]),
+  options: { defaultPersonalModelLabel?: string } = {},
+) {
   const list = typeof computers === "function" ? computers : () => computers;
   return render(() => (
     <NewBotForm
       computers={list()}
+      defaultPersonalModelLabel={options.defaultPersonalModelLabel}
       onCreate={async () => null}
       onCancel={() => {}}
       onCreated={() => {}}
@@ -119,5 +123,21 @@ describe("NewBotForm offline Computer hint", () => {
     expect(onlineSelect.hasAttribute("aria-describedby")).toBe(false);
     expect(onlineSelect.closest(".field")?.querySelector(".field__hint")).toBeNull();
     expect(document.getElementById(hintId)).toBeNull();
+  });
+});
+
+describe("NewBotForm Personal Model note", () => {
+  it("names the Personal Model a new Bot binds to when the Space has no default", () => {
+    renderForm([hostedDefault], { defaultPersonalModelLabel: "Nova · Personal" });
+    const note = document.querySelector<HTMLElement>(".create-bot__model-note");
+    expect(note?.textContent).toBe(
+      "Uses your Personal Model Nova · Personal (no Space default; you can change it later)",
+    );
+    expect(note?.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-cpu");
+  });
+
+  it("leaves the form unchanged when the Space has a default Model", () => {
+    renderForm([hostedDefault]);
+    expect(document.querySelector(".create-bot__model-note")).toBeNull();
   });
 });

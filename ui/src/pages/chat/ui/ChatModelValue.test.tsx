@@ -308,6 +308,25 @@ describe("the Chat's Model value", () => {
     );
   });
 
+  it("marks a read-only Bot's Personal Model stopped by Space policy as disabled", () => {
+    const personal: Model = { ...model("m-personal", "Personal Model"), scope: "personal" };
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={{ ...bot("u1"), model: "m-personal" } as Bot}
+        models={[...models, personal]}
+        providers={providers}
+        vendors={vendors}
+        allowPersonalProviders={false}
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    const value = view.container.querySelector(".chat-model__value--readonly");
+    expect(value?.textContent).toContain("Personal Model · Medium · disabled");
+    expect(value?.getAttribute("title")).toBe("This Space turned off Personal Models.");
+  });
+
   it("keeps a following Bot's Model and level accessible while the capsule stays compact", () => {
     const following = { ...bot("u1"), model: null, thinking: null } as Bot;
     const view = render(() => (
