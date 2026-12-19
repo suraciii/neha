@@ -3979,26 +3979,31 @@ async fn an_older_undelivered_result_does_not_starve_the_new_claim_delivery() {
     // The first claim's child ends while its parent still runs; the parent then
     // fails the Task, so the child's result stays unread. The reopened claim
     // must still deliver its own child.
-    let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
-        hold_tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "First", "prompt": "Find first"}),
-        ),
-        hold_tool(
-            neha_loop::tools::TASK_FAIL,
-            json!({"task": Id::new(), "reason": "stale"}),
-        ),
-        hold("first child finished"),
-        text(neha_loop::silent::NO_REPLY),
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Second", "prompt": "Find second"}),
-        ),
-        text("second parent turn"),
-        text(neha_loop::silent::NO_REPLY),
-        text(neha_loop::silent::NO_REPLY),
-    ])
-    .await;
+    let (base, provider_task, parent_gates, child_gates, _recorded, script) =
+        subagent_gated_provider_with_script(
+            vec![
+                hold_tool(
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "First", "prompt": "Find first"}),
+                ),
+                hold_tool(
+                    neha_loop::tools::TASK_FAIL,
+                    json!({"task": Id::new(), "reason": "stale"}),
+                ),
+                text(neha_loop::silent::NO_REPLY),
+                tool(
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "Second", "prompt": "Find second"}),
+                ),
+                text("second parent turn"),
+                text(neha_loop::silent::NO_REPLY),
+            ],
+            vec![
+                hold("first child finished"),
+                text(neha_loop::silent::NO_REPLY),
+            ],
+        )
+        .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
     let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
@@ -4009,17 +4014,16 @@ async fn an_older_undelivered_result_does_not_starve_the_new_claim_delivery() {
         json!({"task": task, "reason": "stale"}),
     );
 
-    // The child start waits until the parent's failing tool call is scripted;
-    // the child then finishes before the parent fails the Task.
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
-    gates[0].open();
-    reach_start_pause(&reached).await;
-    child_release.notify_one();
-    gates[2].open();
+    // Let the parent spawn its child and pause before failing the Task so the
+    // child finishes first and its result remains unread when the Task fails.
+    parent_gates[0].open();
     let first = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, first, "running").await;
+    child_gates[0].open();
     wait_status(&mut socket, first, "succeeded").await;
-    gates[1].open();
+    parent_gates[1].open();
     wait_task_state(&mut socket, task, "failed").await;
+    wait_status(&mut socket, run, "succeeded").await;
 
     // Reopen: the Board claims the Task again with a new Run whose child must
     // reach its own delivery despite the stale result ahead of it.
@@ -4145,21 +4149,25 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
     let (_dir, running, _invite) =
         running_with_config("[limits]\nmax_concurrent_subagents = 1\n").await;
     let (mut socket, _owner) = admin(&running, "").await;
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        hold_tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Ordinary", "prompt": "Find ordinary"}),
-        ),
-        text("the ordinary parent finished"),
-        hold("the ordinary child finished"),
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Claimed", "prompt": "Find claimed"}),
-        ),
-        text("the claimed parent finished"),
-        hold("the claimed child finished"),
-        text(neha_loop::silent::NO_REPLY),
-    ])
+    let (base, provider_task, parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            hold_tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Ordinary", "prompt": "Find ordinary"}),
+            ),
+            text("the ordinary parent finished"),
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Claimed", "prompt": "Find claimed"}),
+            ),
+            text("the claimed parent finished"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![
+            hold("the ordinary child finished"),
+            hold("the claimed child finished"),
+        ],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -4187,11 +4195,8 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
     let ordinary = run_of(&sent);
     let root = id_of(&sent["message"]);
     wait_status(&mut socket, ordinary, "running").await;
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
-    gates[0].open();
-    reach_start_pause(&reached).await;
-    // The parent has taken its own next reply while the child start waits.
-    child_release.notify_one();
+    parent_gates[0].open();
+    wait_status(&mut socket, ordinary, "succeeded").await;
     let ordinary_child = wait_for_subagents(&running, group, 1).await[0];
     wait_status(&mut socket, ordinary_child, "running").await;
 
@@ -4211,12 +4216,14 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
     let claimed = wait_task_state(&mut socket, task, "claimed").await;
     let claim_run = id_of(&claimed["active_run"]);
     assert_ne!(claim_run, ordinary, "the Task claims a fresh Run");
+    wait_status(&mut socket, claim_run, "succeeded").await;
+    let claimed_child = wait_for_subagents(&running, group, 2).await[1];
 
     // The claim's own child is queued behind the ordinary child (one Subagent
     // lane) and ends after it. Releasing the ordinary child first wakes an
     // ordinary delivery: it names no predecessor, so it cannot continue the
     // Task's claim, and the Task keeps its binding.
-    gates[1].open();
+    child_gates[0].open();
     wait_status(&mut socket, ordinary_child, "succeeded").await;
     let ordinary_delivery = wait_for_delivery(&running, group, None).await;
     assert_ne!(
@@ -4234,9 +4241,8 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
 
     // The claim's child then finishes, and a delivery whose predecessor is the
     // binding continues it and settles the Task.
-    let claimed_child = wait_for_subagents(&running, group, 2).await[1];
     wait_status(&mut socket, claimed_child, "running").await;
-    gates[2].open();
+    child_gates[1].open();
     let claim_delivery = wait_for_delivery(&running, group, Some(claim_run)).await;
     assert_eq!(
         wait_for_consumer(&running, claimed_child).await,

@@ -584,13 +584,13 @@ test("opening the working directory reads the saved Workspace and refuses every 
   const local = localSpace(main);
   activate(main, "local");
   assert.deepEqual(plain(await open(eventOf(local))), { ok: true });
-  assert.equal(main.openPaths.at(-1), path.join(base, "local"));
+  assert.equal(main.openPaths.at(-1), fs.realpathSync(path.join(base, "local")));
   assert.equal(fs.statSync(path.join(base, "local")).isDirectory(), true);
 
   const oldWorkspace = path.join(main.home, "workspace");
   desktopPairing(main, LOCAL_KEY, oldWorkspace);
   assert.deepEqual(plain(await open(eventOf(local))), { ok: true });
-  assert.equal(main.openPaths.at(-1), oldWorkspace);
+  assert.equal(main.openPaths.at(-1), fs.realpathSync(oldWorkspace));
   assert.equal(fs.statSync(oldWorkspace).isDirectory(), true);
 
   // A Hosted Space must be paired to this machine; its saved path is opened.
@@ -602,7 +602,7 @@ test("opening the working directory reads the saved Workspace and refuses every 
   const acme = spaceSender(main, ACME, ACME);
   activate(main, ACME);
   assert.deepEqual(plain(await open(eventOf(acme))), { ok: true });
-  assert.equal(main.openPaths.at(-1), acmeWorkspace);
+  assert.equal(main.openPaths.at(-1), fs.realpathSync(acmeWorkspace));
 
   // A Space paired through the CLI's own table opens the path saved there.
   const cliFile = path.join(main.home, "cli-config", "neha", "computer.json");
@@ -611,7 +611,7 @@ test("opening the working directory reads the saved Workspace and refuses every 
   const cli = spaceSender(main, CLI_SPACE, CLI_SPACE);
   activate(main, CLI_SPACE);
   assert.deepEqual(plain(await open(eventOf(cli))), { ok: true });
-  assert.equal(main.openPaths.at(-1), path.join(main.home, "cli-workspace"));
+  assert.equal(main.openPaths.at(-1), fs.realpathSync(path.join(main.home, "cli-workspace")));
 
   // A background Space, a subframe, a destroyed frame, a navigated frame, a
   // hidden window, and pages that are not Spaces open nothing.
@@ -643,7 +643,7 @@ test("opening the working directory reads the saved Workspace and refuses every 
   assert.equal(main.openPaths.length, openedBefore, "denied requests open nothing");
   visible = true;
   assert.deepEqual(plain(await open(eventOf(acme))), { ok: true });
-  assert.equal(main.openPaths.at(-1), acmeWorkspace);
+  assert.equal(main.openPaths.at(-1), fs.realpathSync(acmeWorkspace));
 });
 
 test("a bot folder stays one safe segment inside the working directory", async (t) => {
@@ -654,7 +654,7 @@ test("a bot folder stays one safe segment inside the working directory", async (
   const workspace = path.join(main.home, "workspaces", "local");
 
   assert.deepEqual(plain(await open(eventOf(local), "Neha")), { ok: true });
-  assert.equal(main.openPaths.at(-1), path.join(workspace, "Neha"));
+  assert.equal(main.openPaths.at(-1), fs.realpathSync(path.join(workspace, "Neha")));
   assert.equal(fs.statSync(path.join(workspace, "Neha")).isDirectory(), true);
 
   const openedBefore = main.openPaths.length;

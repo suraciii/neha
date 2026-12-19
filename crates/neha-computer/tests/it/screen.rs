@@ -193,6 +193,24 @@ fn desktop_programs(root: &Path) -> Option<(String, String, String)> {
     })
 }
 
+/// Programs for a Local X11 test: uses a small corner `xterm` as the desktop's
+/// own window so it stays clear of the external test windows on the 640x480
+/// display even on machines that also have Chromium installed.
+fn local_test_programs(root: &Path) -> Option<(String, String, String)> {
+    if !present("Xvnc") || !present("openbox") || !present("xterm") {
+        return None;
+    }
+    let wrapper = script(
+        &root.join("own-browser.sh"),
+        "#!/bin/sh\nexec xterm -geometry 20x8+0+250 -bg white -fg black -e sleep 600\n",
+    );
+    Some((
+        "Xvnc".to_owned(),
+        "openbox".to_owned(),
+        wrapper.to_string_lossy().into_owned(),
+    ))
+}
+
 fn settings(displays: &TestDisplays, programs: &(String, String, String)) -> DesktopSettings {
     DesktopSettings {
         server: programs.0.clone(),
@@ -364,18 +382,19 @@ async fn local_control_verifies_the_receiving_x11_application() {
     };
 
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let Some(programs) = desktop_programs(root.path()) else {
-        eprintln!("skipped: this machine has no Xvnc and window manager");
+    let Some(programs) = local_test_programs(root.path()) else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, and xterm");
         return;
     };
-    if !present("xterm") {
-        eprintln!("skipped: this machine has no xterm");
-        return;
-    }
     let displays = TestDisplays::new(2);
     let desktops = Desktops::new(root.path(), settings(&displays, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
     let display = format!(":{}", address.display);
+    // Wait for Neha's own browser window to map before launching external
+    // clients so it cannot appear late, steal focus, or stack over them.
+    neha_computer::screen_driver::wait_for_window(&display, Duration::from_secs(20))
+        .await
+        .expect("the desktop's own window maps before external clients launch");
     let local = LocalScreen::new(Some(display.clone()));
     assert!(
         !local.control_available(),
@@ -973,18 +992,17 @@ async fn local_control_verifies_the_receiving_x11_application() {
 #[tokio::test]
 async fn local_linux_text_and_keys_never_rewrite_the_keyboard_map() {
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let Some(programs) = desktop_programs(root.path()) else {
-        eprintln!("skipped: this machine has no Xvnc and window manager");
+    let Some(programs) = local_test_programs(root.path()) else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, and xterm");
         return;
     };
-    if !present("xterm") {
-        eprintln!("skipped: this machine has no xterm");
-        return;
-    }
     let displays = TestDisplays::new(4);
     let desktops = Desktops::new(root.path(), settings(&displays, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
     let display = format!(":{}", address.display);
+    neha_computer::screen_driver::wait_for_window(&display, Duration::from_secs(20))
+        .await
+        .expect("the desktop's own window maps before external clients launch");
     let local = LocalScreen::new(Some(display.clone()));
 
     // Launch a receiver outside this test's process tree, so the Local route

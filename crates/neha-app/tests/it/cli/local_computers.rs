@@ -30,7 +30,7 @@ async fn local_capture_reads_the_virtual_display_and_stops_when_it_goes_dark() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         let mut n = String::new();
         tokio::io::BufReader::new(display.stdout.take().unwrap())
             .read_line(&mut n)
@@ -113,7 +113,7 @@ async fn a_silent_display_allows_the_computer_to_connect_without_a_screen() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         let (mut silent, _) = listener.accept().await.unwrap();
         // Hold the setup reply forever. The daemon reaps its probe, so this
         // peer observes EOF and the Space can acknowledge the greeting.

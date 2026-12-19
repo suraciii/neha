@@ -200,7 +200,7 @@ jobs:
           Remove-Item -Recurse -Force $localHome -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $localHome | Out-Null
           Set-Content -Path (Join-Path $localHome "desktop-space.json") `
-            -Value '{"version":1,"mode":"local","localComputer":false}' -Encoding ascii
+            -Value '{"version":1,"mode":"local"}' -Encoding ascii
           $env:NEHA_DESKTOP_HOME = $localHome
           $env:NEHA_DESKTOP_CAPTURE = Join-Path $env:RUNNER_TEMP "neha-desktop-local-login.png"
           $stderr = Join-Path $env:RUNNER_TEMP "neha-desktop-local.err.log"
@@ -216,17 +216,16 @@ jobs:
           if (Test-Path $stdout) { Get-Content $stdout | Write-Host }
           if ($process.ExitCode -ne 0) { throw "the local desktop launch exited $($process.ExitCode)" }
           if (-not (Test-Path $env:NEHA_DESKTOP_CAPTURE)) { throw "the local launch did not write a screenshot" }
-          # A fresh local home has no Account, so the bundled CLI prints
-          # `Setup: <url>` (crates/neha-app/src/cli/space.rs) and the desktop
-          # opens it; the screenshot above proves that setup page rendered.
+          # A fresh local home initializes its passwordless single-User desktop
+          # account and opens the Local Space directly (specs/client/desktop.md).
           if (-not (Select-String -Path $stdout -Pattern "Setup: http://" -Quiet)) {
             throw "the local Space did not print its setup URL"
           }
+          if (-not (Select-String -Path $stderr -Pattern "the Local Space desktop account is ready" -Quiet)) {
+            throw "the local Space did not finish passwordless desktop setup"
+          }
           if (Select-String -Path $stderr -Pattern "loading the Space chooser" -Quiet) {
             throw "the local Space page did not stay open; the shell fell back to the chooser"
-          }
-          if (Select-String -Path $stderr -Pattern "started the Local Computer" -Quiet) {
-            throw "the local Computer must wait for the in-launcher checkbox and a signed-in session"
           }
           Write-Host "local login screenshot: $env:NEHA_DESKTOP_CAPTURE"
 
@@ -525,16 +524,14 @@ jobs:
           local_home="$RUNNER_TEMP/neha-desktop-local"
           rm -rf "$local_home"
           mkdir -p "$local_home"
-          printf '%s\n' '{"version":1,"mode":"local","localComputer":false}' \
+          printf '%s\n' '{"version":1,"mode":"local"}' \
             > "$local_home/desktop-space.json"
-          # A fresh local home has no Account, so the bundled CLI prints
-          # `Setup: <url>` (crates/neha-app/src/cli/space.rs) and the desktop
-          # loads it; the screenshot proves that setup page rendered. #654
-          # removed the Local invite page this used to assert. A failed load
-          # falls back to the chooser after the Setup line was printed, so
-          # that fallback is rejected as well.
-          run_smoke local "$local_home" "Setup: http://" "" \
-            "started the Local Computer" "loading the Space chooser"
+          # A fresh local home initializes its passwordless single-User desktop
+          # account and opens the Local Space directly (specs/client/desktop.md).
+          # A failed load falls back to the chooser after the Setup line was
+          # printed, so that fallback is rejected as well.
+          run_smoke local "$local_home" "Setup: http://" \
+            "the Local Space desktop account is ready" "loading the Space chooser"
 
           remote_home="$RUNNER_TEMP/neha-remote-space"
           desktop_home="$RUNNER_TEMP/neha-desktop-remote"
