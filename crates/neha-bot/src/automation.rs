@@ -1054,33 +1054,13 @@ impl<'a> StandingOps<'a> {
             .state
             .read()
             .map_err(|_| BotError::internal("state lock"))?;
-        let mut fired_occurrences = std::collections::HashSet::new();
         let mut count = 0_usize;
-        for (work_id, history) in &state.standing_firings {
-            for firing in history {
-                fired_occurrences.insert((*work_id, firing.scheduled_at));
-                let run_id = match firing.outcome {
-                    StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => {
-                        Some(run)
-                    }
-                    StandingOutcome::Skipped { .. } => None,
-                };
-                if let Some(run_id) = run_id
-                    && Some(run_id) != excluded
-                    && firing.fired_at > since
-                    && firing.fired_at <= now
-                {
-                    count += 1;
-                }
-            }
-        }
         for run in state.runs.values() {
             if run.origin == RunOrigin::StandingWork
                 && run.quiet
                 && Some(run.id) != excluded
-                && let (Some(work_id), Some(scheduled_at)) =
-                    (run.standing_work, run.standing_scheduled_at)
-                && !fired_occurrences.contains(&(work_id, scheduled_at))
+                && run.standing_work.is_some()
+                && run.standing_scheduled_at.is_some()
             {
                 count += 1;
             }
@@ -1153,12 +1133,7 @@ impl<'a> StandingOps<'a> {
             .state
             .read()
             .map_err(|_| BotError::internal("state lock"))?;
-        let firing = state.standing_firings.get(&work).and_then(|history| {
-            history
-                .iter()
-                .find(|firing| firing.scheduled_at == scheduled_at)
-                .cloned()
-        });
+        let firing = None;
         let check_run = state
             .runs
             .values()
@@ -1237,7 +1212,7 @@ impl<'a> StandingOps<'a> {
             return Ok(());
         }
         // Terminal history can leave Hot state. Legacy rows without Watcher
-        // identity return None and keep the existing Hot comparison below.
+        // identity return None and fall back to a resident terminal check.
         let projected = if current.is_some() {
             self.store
                 .standing_baseline(baseline_request)
@@ -1264,7 +1239,6 @@ impl<'a> StandingOps<'a> {
                         && other.status.is_terminal()
                         && other.status != RunStatus::Cancelled
                         && state.standing_run_shell(other.id).is_some()
-                        && state.standing_check_is_baseline(work_id, other.id)
                 })
                 .filter(|other| {
                     other.standing_scheduled_at < Some(scheduled_at)

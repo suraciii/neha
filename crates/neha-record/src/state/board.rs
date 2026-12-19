@@ -599,10 +599,10 @@ where
         state.remove_group_threads(data.board);
         state.remove_chat_runs(&data.board);
         state.retain_tasks(|_, task| task.group != data.board);
-        state.retain_approvals(|approval| approval.chat != data.board);
+        cold.retain_approvals(|_, approval| approval.chat != data.board);
         state.retain_questions(|_, question| question.chat != data.board);
         cold.retain_vault_requests(|_, request| request.chat != data.board);
-        state.retain_compactions(|(chat, _, _), _| *chat != data.board);
+        cold.retain_compactions(|(chat, _, _), _| *chat != data.board);
     }
     state.retain_notification_mutes(|(_, scope), _| {
         *scope != (NotificationScope::Board { board: data.board })

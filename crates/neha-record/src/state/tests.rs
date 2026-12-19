@@ -109,9 +109,9 @@ fn chat_created(chat: Id, owner: Id, bot: Id) -> serde_json::Value {
     serde_json::json!({"chat": chat, "owner": owner, "bot": bot})
 }
 
-pub(super) fn a_user(state: &mut State, id: Id, seq: i64) {
+pub(super) fn a_user(state: &mut impl ApplyEventTest, id: Id, seq: i64) {
     state
-        .apply(&event(
+        .apply_event_test(&event(
             EventKind::UserJoined,
             Author::User(id),
             serde_json::json!({"display_name": id.to_string(), "is_admin": false}),
@@ -121,11 +121,11 @@ pub(super) fn a_user(state: &mut State, id: Id, seq: i64) {
 }
 
 /// Adds a Computer and a Bot its owner may use, and returns the Bot.
-pub(super) fn a_bot(state: &mut State, owner: Id, seq: i64) -> Id {
+pub(super) fn a_bot(state: &mut impl ApplyEventTest, owner: Id, seq: i64) -> Id {
     let computer = Id::new();
     let bot = Id::new();
     state
-        .apply(&event(
+        .apply_event_test(&event(
             EventKind::ComputerCreated,
             Author::User(owner),
             serde_json::json!({
@@ -138,7 +138,7 @@ pub(super) fn a_bot(state: &mut State, owner: Id, seq: i64) -> Id {
         ))
         .unwrap();
     state
-        .apply(&event(
+        .apply_event_test(&event(
             EventKind::BotCreated,
             Author::User(owner),
             serde_json::json!({
@@ -179,10 +179,16 @@ fn compaction(chat: Id, bot: Id, up_to_seq: i64, summary: &str) -> serde_json::V
 }
 
 /// Builds a Bot and its Chat so a run has a place to be queued.
-pub(super) fn bot_chat(state: &mut State, owner: Id, bot: Id, chat: Id, computer: Id) {
+pub(super) fn bot_chat(
+    state: &mut impl ApplyEventTest,
+    owner: Id,
+    bot: Id,
+    chat: Id,
+    computer: Id,
+) {
     let user = Author::User(owner);
     state
-        .apply(&event(
+        .apply_event_test(&event(
             EventKind::ComputerCreated,
             user,
             serde_json::json!({
@@ -195,7 +201,7 @@ pub(super) fn bot_chat(state: &mut State, owner: Id, bot: Id, chat: Id, computer
         ))
         .unwrap();
     state
-        .apply(&event(
+        .apply_event_test(&event(
             EventKind::BotCreated,
             user,
             serde_json::json!({
@@ -209,7 +215,7 @@ pub(super) fn bot_chat(state: &mut State, owner: Id, bot: Id, chat: Id, computer
         ))
         .unwrap();
     state
-        .apply(&event(
+        .apply_event_test(&event(
             EventKind::ChatCreated,
             user,
             serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
@@ -257,9 +263,9 @@ fn apply_run(
 }
 
 /// Applies the answer its acting User gives an approval.
-fn apply_decision(state: &mut State, owner: Id, data: serde_json::Value, seq: i64) {
+fn apply_decision(state: &mut impl ApplyEventTest, owner: Id, data: serde_json::Value, seq: i64) {
     state
-        .apply(&acted_event(
+        .apply_event_test(&acted_event(
             EventKind::ApprovalDecided,
             Author::User(owner),
             owner,
@@ -281,7 +287,7 @@ pub(super) fn run_data(chat: Id, bot: Id, run: Id) -> serde_json::Value {
 }
 
 /// The data of an approval one run asks for.
-fn approval_requested(
+pub(super) fn approval_requested(
     chat: Id,
     bot: Id,
     computer: Id,
@@ -311,7 +317,7 @@ fn approval_requested(
 }
 
 /// The data of an answer to an approval.
-fn approval_decided(run: Id, approval: Id, allow: bool, user: Id) -> serde_json::Value {
+pub(super) fn approval_decided(run: Id, approval: Id, allow: bool, user: Id) -> serde_json::Value {
     serde_json::json!({
         "approval": approval,
         "run": run,
@@ -327,8 +333,8 @@ fn run_finished(run: Id, status: &str) -> serde_json::Value {
 }
 
 /// Applies one event and keeps it, so a test can replay the record later.
-fn apply_recorded(state: &mut State, record: &mut Vec<Event>, event: Event) {
-    state.apply(&event).unwrap();
+fn apply_recorded(state: &mut impl ApplyEventTest, record: &mut Vec<Event>, event: Event) {
+    state.apply_event_test(&event).unwrap();
     record.push(event);
 }
 
@@ -889,10 +895,28 @@ pub(super) fn vault_state() -> (State, Id, Id, Id) {
     (state, owner, bot, chat)
 }
 
+/// The same Space, with its complete cold projection ready for cold events.
+pub(super) fn replay_vault_state() -> (ReplayState, Id, Id, Id) {
+    let (state, owner, bot, chat) = vault_state();
+    (
+        ReplayState::from_snapshot(state, ColdSnapshot::default()),
+        owner,
+        bot,
+        chat,
+    )
+}
+
 /// Queues one run of a known Bot and Chat.
-pub(super) fn queue_run(state: &mut State, owner: Id, bot: Id, chat: Id, run: Id, seq: i64) {
+pub(super) fn queue_run(
+    state: &mut impl ApplyEventTest,
+    owner: Id,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    seq: i64,
+) {
     state
-        .apply(&acted_event(
+        .apply_event_test(&acted_event(
             EventKind::RunQueued,
             Author::Bot(bot),
             owner,
@@ -1178,7 +1202,14 @@ fn vault_updated(
 }
 
 /// Queues and starts one run of an existing Bot, returning the next seq.
-fn start_run(state: &mut State, bot: Id, owner: Id, chat: Id, run: Id, seq: i64) -> i64 {
+fn start_run(
+    state: &mut impl ApplyEventTest,
+    bot: Id,
+    owner: Id,
+    chat: Id,
+    run: Id,
+    seq: i64,
+) -> i64 {
     apply_run(
         state,
         EventKind::RunQueued,
@@ -1200,7 +1231,7 @@ fn start_run(state: &mut State, bot: Id, owner: Id, chat: Id, run: Id, seq: i64)
 
 /// Applies the Computer, Bot, and Chat a run needs, and records them.
 fn bot_chat_recorded(
-    state: &mut State,
+    state: &mut impl ApplyEventTest,
     record: &mut Vec<Event>,
     owner: Id,
     bot: Id,
@@ -1256,7 +1287,7 @@ fn a_resumed_run_takes_a_later_approval_and_a_later_wait_when_it_replays() {
     let owner = Id::new();
     let (computer, bot, chat, run) = (Id::new(), Id::new(), Id::new(), Id::new());
     let mut record = Vec::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat_recorded(&mut state, &mut record, owner, bot, chat, computer);
     apply_recorded(
         &mut state,
@@ -1349,7 +1380,7 @@ fn a_resumed_run_takes_a_later_approval_and_a_later_wait_when_it_replays() {
     );
     assert_eq!(state.runs[&run].status, RunStatus::Waiting);
 
-    let mut replayed = State::default();
+    let mut replayed = ReplayState::default();
     for stored in &record {
         replayed.apply(stored).expect("the resumed run replays");
     }
@@ -1827,7 +1858,7 @@ fn a_skipped_approval_call_is_no_longer_resumable() {
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
     let run = Id::new();
     let approval = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot, chat, computer);
     for (seq, kind, author, data) in [
         (

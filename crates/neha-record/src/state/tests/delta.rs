@@ -1909,7 +1909,14 @@ fn state_delta_covers_every_non_ephemeral_state_field() {
         })
         .collect::<std::collections::BTreeSet<_>>();
     delta_fields.insert("group_threads");
-    for cold in ["memories", "vault_requests", "vault_uses"] {
+    for cold in [
+        "memories",
+        "vault_requests",
+        "vault_uses",
+        "approvals",
+        "compactions",
+        "standing_firings",
+    ] {
         assert!(
             !state_fields.contains(cold),
             "cold collection `{cold}` must stay out of State"

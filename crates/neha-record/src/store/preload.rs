@@ -37,9 +37,8 @@ use neha::time::Timestamp;
 
 use crate::projection::{RunScope, manifest_version_compatible};
 use crate::state::{
-    ApprovalView, ColdSnapshot, CompactionView, FileView, HistoryCollection, MessageView, PageAcl,
-    PageRecord, QuestionView, ReadSet, RunView, StandingWorkFireView, State, StateAccess, TaskView,
-    ThreadView,
+    ColdSnapshot, FileView, HistoryCollection, MessageView, PageAcl, PageRecord, QuestionView,
+    ReadSet, RunView, State, StateAccess, TaskView, ThreadView,
 };
 
 use super::StoreError;
@@ -739,10 +738,9 @@ impl PreloadRequest {
         self.sql_tasks_by_active_run.insert(run);
     }
 
-    fn approval(&mut self, base: &State, batch_approvals: &HashSet<Id>, approval: Id) {
-        if !base.approvals.iter().any(|view| view.approval == approval)
-            && !batch_approvals.contains(&approval)
-        {
+    fn approval(&mut self, _base: &State, batch_approvals: &HashSet<Id>, approval: Id) {
+        self.read_set.insert_approval(approval);
+        if !batch_approvals.contains(&approval) {
             self.sql_approvals.insert(approval);
         }
     }
@@ -807,18 +805,12 @@ pub struct PreloadBatch {
     pub page_acls: HashMap<Id, PageAcl>,
     /// The projected Tasks not resident in Hot `State::tasks`.
     pub tasks: BTreeMap<Id, TaskView>,
-    /// The projected Approvals not resident in Hot `State::approvals`.
-    pub approvals: HashMap<Id, ApprovalView>,
     /// The projected cold collections loaded for this batch.
     pub cold: ColdSnapshot,
     /// The projected terminal Runs not resident in Hot `State::runs`.
     pub runs: HashMap<Id, RunView>,
     /// The projected historical Questions not resident in Hot `State::questions`.
     pub questions: HashMap<Id, QuestionView>,
-    /// The projected Standing Work firing histories.
-    pub standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
-    /// The projected Compaction boundaries.
-    pub compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
     /// The projected Group Threads.
     pub group_threads: HashMap<(Id, Id), ThreadView>,
     /// The Conversations whose whole File scope is resident.
@@ -855,12 +847,9 @@ impl PreloadBatch {
             pages: HashMap::new(),
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
-            approvals: HashMap::new(),
             cold: ColdSnapshot::new(watermark),
             runs: HashMap::new(),
             questions: HashMap::new(),
-            standing_firings: HashMap::new(),
-            compactions: HashMap::new(),
             group_threads: HashMap::new(),
             complete_file_scopes,
             read_set,
@@ -896,12 +885,9 @@ impl PreloadBatch {
             pages: HashMap::new(),
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
-            approvals: HashMap::new(),
             cold: ColdSnapshot::new(watermark),
             runs: HashMap::new(),
             questions: HashMap::new(),
-            standing_firings: HashMap::new(),
-            compactions: HashMap::new(),
             group_threads: HashMap::new(),
             complete_file_scopes,
             read_set: request.read_set,
@@ -974,13 +960,6 @@ impl PreloadBatch {
         self
     }
 
-    /// Attaches preloaded Approvals.
-    #[must_use]
-    pub fn with_approvals(mut self, approvals: HashMap<Id, ApprovalView>) -> Self {
-        self.approvals = approvals;
-        self
-    }
-
     /// Attaches the projected cold snapshot.
     #[must_use]
     pub fn with_cold(mut self, cold: ColdSnapshot) -> Self {
@@ -999,26 +978,6 @@ impl PreloadBatch {
     #[must_use]
     pub fn with_questions(mut self, questions: HashMap<Id, QuestionView>) -> Self {
         self.questions = questions;
-        self
-    }
-
-    /// Attaches preloaded Standing Work firing histories.
-    #[must_use]
-    pub fn with_standing_firings(
-        mut self,
-        standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
-    ) -> Self {
-        self.standing_firings = standing_firings;
-        self
-    }
-
-    /// Attaches preloaded Compaction boundaries.
-    #[must_use]
-    pub fn with_compactions(
-        mut self,
-        compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
-    ) -> Self {
-        self.compactions = compactions;
         self
     }
 
@@ -1057,12 +1016,9 @@ impl PreloadBatch {
             pages: HashMap::new(),
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
-            approvals: HashMap::new(),
             cold: ColdSnapshot::new(watermark),
             runs: HashMap::new(),
             questions: HashMap::new(),
-            standing_firings: HashMap::new(),
-            compactions: HashMap::new(),
             group_threads: HashMap::new(),
             complete_file_scopes: HashSet::new(),
             read_set,

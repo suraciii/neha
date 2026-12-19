@@ -285,6 +285,27 @@ fn apply_both_cold(
                 event.kind.as_str(),
                 event.seq
             );
+            assert_eq!(
+                planned_cold.approvals,
+                direct_cold.approvals,
+                "CommitPlan Approvals delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_cold.compactions,
+                direct_cold.compactions,
+                "CommitPlan Compactions delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
+            assert_eq!(
+                planned_cold.standing_firings,
+                direct_cold.standing_firings,
+                "CommitPlan StandingFirings delta differs after {} at {}",
+                event.kind.as_str(),
+                event.seq
+            );
             let mut planned = direct_before.hot().clone();
             let mut planned_wakeup = wakeup;
             plan.apply(base_seq, &mut planned, &mut planned_wakeup)
@@ -372,6 +393,27 @@ fn apply_both_cold(
             overlay_cold.vault_uses,
             direct_cold.vault_uses,
             "ColdDelta vault uses differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.approvals,
+            direct_cold.approvals,
+            "ColdDelta Approvals differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.compactions,
+            direct_cold.compactions,
+            "ColdDelta Compactions differs after {} at {}",
+            event.kind.as_str(),
+            event.seq
+        );
+        assert_eq!(
+            overlay_cold.standing_firings,
+            direct_cold.standing_firings,
+            "ColdDelta StandingFirings differs after {} at {}",
             event.kind.as_str(),
             event.seq
         );
@@ -645,7 +687,8 @@ fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
 
 #[test]
 fn representative_success_prefixes_match_including_cascades() {
-    let (mut base, owner, bot, chat) = vault_state();
+    let (base, owner, bot, chat) = vault_state();
+    let mut base = ReplayState::from_snapshot(base, ColdSnapshot::default());
     let member = Id::new();
     a_user(&mut base, member, 1);
     let group = Id::new();
@@ -809,8 +852,11 @@ fn representative_success_prefixes_match_including_cascades() {
     );
     base.runs.get_mut(&run).unwrap().question = Some(question);
 
-    let mut direct = base.clone();
-    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let mut snapshot = base.cold_snapshot();
+    snapshot.watermark = Seq::from_i64(13).unwrap();
+    let mut direct = ReplayState::from_snapshot(base.hot().clone(), snapshot.clone());
+    let mut overlay = OverlayState::new(base.hot(), ReadSet::all());
+    let mut cold = ColdStore::from_snapshot(snapshot, ReadSet::all());
     let mut seq = 14;
     let mut events = Vec::new();
     events.push(acted_event(
@@ -889,7 +935,7 @@ fn representative_success_prefixes_match_including_cascades() {
         seq,
     ));
     for event in events {
-        apply_both_ok(&mut direct, &mut overlay, &event);
+        apply_both_cold_ok(&mut direct, &mut overlay, &mut cold, &event);
         if event.kind == EventKind::RunFinished {
             assert_eq!(direct.standing_work[&work].failures, 1);
         }
@@ -1949,7 +1995,8 @@ fn nested_group_remove_is_idempotent() {
 
 #[test]
 fn approval_requested_rejection_order_matches_for_state_and_overlay() {
-    let (mut base, owner, bot, chat) = vault_state();
+    let (base, owner, bot, chat) = vault_state();
+    let mut base = ReplayState::from_snapshot(base, ColdSnapshot::default());
     let run = Id::new();
     start_run(&mut base, bot, owner, chat, run, 4);
     let approval = Id::new();
@@ -1994,27 +2041,21 @@ fn approval_requested_rejection_order_matches_for_state_and_overlay() {
             7,
         );
         let mut direct = case_base.clone();
-        let mut overlay = OverlayState::new(&case_base, ReadSet::all());
-        let direct_result = apply_event::<State, crate::state::ColdStore>(
-            &mut direct,
-            &mut crate::state::ColdStore::complete(),
-            &event,
-        );
-        let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &event,
-        );
+        let mut overlay = OverlayState::new(case_base.hot(), ReadSet::all());
+        let mut cold = ColdStore::from_snapshot(case_base.cold_snapshot(), ReadSet::all());
+        let direct_result = direct.apply(&event);
+        let overlay_result = apply_event(&mut overlay, &mut cold, &event);
         assert_eq!(direct_result, Err(expected.to_owned()));
         assert_eq!(overlay_result, Err(expected.to_owned()));
         assert_eq!(direct, case_base);
-        assert_eq!(overlay.materialize(), case_base);
+        assert_eq!(&overlay.materialize(), case_base.hot());
     }
 }
 
 #[test]
 fn approval_decided_preserves_legacy_partial_mutation_order() {
-    let (mut base, owner, bot, chat) = vault_state();
+    let (base, owner, bot, chat) = vault_state();
+    let mut base = ReplayState::from_snapshot(base, ColdSnapshot::default());
     let run = Id::new();
     start_run(&mut base, bot, owner, chat, run, 4);
     let approval = Id::new();
@@ -2060,28 +2101,17 @@ fn approval_decided_preserves_legacy_partial_mutation_order() {
             _ => unreachable!(),
         }
         let mut direct = case_base.clone();
-        let mut overlay = OverlayState::new(&case_base, ReadSet::all());
-        let direct_result = apply_event::<State, crate::state::ColdStore>(
-            &mut direct,
-            &mut crate::state::ColdStore::complete(),
-            &event,
-        );
-        let overlay_result = apply_event::<OverlayState<'_>, crate::state::ColdStore>(
-            &mut overlay,
-            &mut crate::state::ColdStore::complete(),
-            &event,
-        );
+        let mut overlay = OverlayState::new(case_base.hot(), ReadSet::all());
+        let mut cold = ColdStore::from_snapshot(case_base.cold_snapshot(), ReadSet::all());
+        let direct_result = direct.apply(&event);
+        let overlay_result = apply_event(&mut overlay, &mut cold, &event);
         assert_eq!(direct_result, overlay_result);
-        assert_eq!(
-            direct
-                .approvals
-                .iter()
-                .find(|view| view.approval == approval)
-                .unwrap()
-                .decided,
-            Some(true)
-        );
         if case == "missing-run" {
+            assert_eq!(
+                direct.approval(approval).unwrap().decided,
+                None,
+                "a rejected decision rolls its cold Approval back"
+            );
             assert_eq!(
                 direct_result,
                 Err("a decided approval must belong to a started run".to_owned())
@@ -2089,16 +2119,18 @@ fn approval_decided_preserves_legacy_partial_mutation_order() {
             assert!(direct.first_use_allowed.is_empty());
             assert!(direct.app_control_runs.is_empty());
             assert!(direct.screen_runs.is_empty());
-            assert_eq!(overlay.materialize(), case_base);
+            assert_eq!(&overlay.materialize(), case_base.hot());
         } else {
             assert!(direct_result.is_ok());
+            assert_eq!(direct.approval(approval).unwrap().decided, Some(true));
             assert_eq!(direct.runs[&run].status, RunStatus::Running);
             assert!(
                 direct
                     .first_use_allowed
                     .contains(&(bot, owner, base.bots[&bot].computer))
             );
-            assert_eq!(&direct, &overlay.materialize());
+            assert_eq!(direct.hot(), &overlay.materialize());
+            assert_eq!(cold.snapshot().approvals, direct.cold_snapshot().approvals);
         }
     }
 }

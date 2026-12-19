@@ -628,12 +628,17 @@ impl RunQueue {
         }
     }
 
-    /// Reseeds in-flight `FirstUseLocal` claims from pending Approval cards in
-    /// `state` when a Space wakes from passivation or restarts, preventing a
-    /// concurrent lane from raising a duplicate first-use card.
+    /// Reseeds in-flight `FirstUseLocal` claims from pending Approval cards a
+    /// caller loaded for `state` when a Space wakes from passivation or
+    /// restarts, preventing a concurrent lane from raising a duplicate
+    /// first-use card.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn reseed_first_use(&self, state: &neha_record::state::State) {
-        self.reseed_first_use_with(state, &state.approvals);
+    pub fn reseed_first_use(
+        &self,
+        state: &neha_record::state::State,
+        pending_approvals: &[neha_record::state::ApprovalView],
+    ) {
+        self.reseed_first_use_with(state, pending_approvals);
     }
 
     /// Reclaims a deleted Bot's main pump, any Subagent pumps, and any
@@ -3137,17 +3142,12 @@ fn resumable_can_start(
     state: &neha_record::state::State,
     links: &dyn BotLinksPort,
     run: &RunView,
+    latest_approval: Option<&neha_record::state::ApprovalView>,
 ) -> bool {
     // Hot State keeps no Vault requests; production passes SQL-loaded rows to
     // `resumable_can_start_with`.
     let vault_requests: Vec<neha_record::state::VaultRequestView> = Vec::new();
-    resumable_can_start_with(
-        state,
-        links,
-        run,
-        state.latest_approval(run.id),
-        &vault_requests,
-    )
+    resumable_can_start_with(state, links, run, latest_approval, &vault_requests)
 }
 
 fn resumable_can_start_with(
@@ -4161,10 +4161,9 @@ mod tests {
             handoff: false,
             seq: neha::seq::Seq::from_i64(2).unwrap(),
         };
-        state.approvals.push(approval_view.clone());
         let links = FakeLinks::new();
         assert!(
-            !resumable_can_start(&state, &links, &run),
+            !resumable_can_start(&state, &links, &run, Some(&approval_view)),
             "a granted Local target is offline even though Home is online"
         );
         for skip in [
@@ -4185,9 +4184,8 @@ mod tests {
                 ..approval_view.clone()
             },
         ] {
-            state.approvals[0] = skip;
             assert!(
-                resumable_can_start(&state, &links, &run),
+                resumable_can_start(&state, &links, &run, Some(&skip)),
                 "a skipped card or an MCP call never waits for a Computer"
             );
         }
@@ -4252,7 +4250,7 @@ mod tests {
                 seq: neha::seq::Seq::from_i64(2).unwrap(),
             },
         );
-        state.approvals.push(neha_record::state::ApprovalView {
+        let approval_view = neha_record::state::ApprovalView {
             approval: neha::id::Id::new(),
             run: run.id,
             bot: bot_id,
@@ -4294,17 +4292,17 @@ mod tests {
             expired: false,
             handoff: false,
             seq: neha::seq::Seq::from_i64(3).unwrap(),
-        });
+        };
 
         let links = FakeLinks::new();
         assert!(
-            !resumable_can_start(&state, &links, &run),
+            !resumable_can_start(&state, &links, &run, Some(&approval_view)),
             "an approved shell call after an answered Question still waits for its offline Local Computer"
         );
 
         links.connect(computer);
         assert!(
-            resumable_can_start(&state, &links, &run),
+            resumable_can_start(&state, &links, &run, Some(&approval_view)),
             "once the Local Computer is online the mixed step may resume"
         );
     }
@@ -4426,7 +4424,7 @@ mod tests {
         let remote = neha::id::Id::new();
         let beta = neha::id::Id::new();
         let laptop = neha::id::Id::new();
-        let (mut state, run, approval, bot) = transfer_gate_state(
+        let (state, run, approval, bot) = transfer_gate_state(
             &[
                 (remote, "ssh", "Remote", true),
                 (beta, "ssh", "Beta", true),
@@ -4438,30 +4436,30 @@ mod tests {
         // The source is renamed away, so the name the card was planned with
         // no longer resolves. The destination is offline, and the Run must
         // still wait for it rather than resume into a dead channel.
-        state.approvals.push(transfer_card(
+        let card = transfer_card(
             approval,
             &run,
             bot,
             laptop,
             Some(remote),
             "Remote (old name)",
-        ));
+        );
         let links = FakeLinks::new();
         assert!(
-            !resumable_can_start(&state, &links, &run),
+            !resumable_can_start(&state, &links, &run, Some(&card)),
             "an offline destination waits even when the source name is gone"
         );
 
         // A card written before the source was recorded keeps the legacy
         // answer: an unresolvable name is left to the resume path.
-        state.approvals[0] = transfer_card(approval, &run, bot, beta, None, "Remote (old name)");
+        let card = transfer_card(approval, &run, bot, beta, None, "Remote (old name)");
         assert!(
-            resumable_can_start(&state, &links, &run),
+            resumable_can_start(&state, &links, &run, Some(&card)),
             "a legacy card leaves an unknown source to the resume path"
         );
 
         // A source the record no longer names is answered there too.
-        state.approvals[0] = transfer_card(
+        let card = transfer_card(
             approval,
             &run,
             bot,
@@ -4470,7 +4468,7 @@ mod tests {
             "Remote",
         );
         assert!(
-            resumable_can_start(&state, &links, &run),
+            resumable_can_start(&state, &links, &run, Some(&card)),
             "a vanished source is answered, not waited for"
         );
     }
@@ -4480,7 +4478,7 @@ mod tests {
         let remote = neha::id::Id::new();
         let beta = neha::id::Id::new();
         let laptop = neha::id::Id::new();
-        let (mut state, run, approval, bot) = transfer_gate_state(
+        let (state, run, approval, bot) = transfer_gate_state(
             &[
                 // The SSH source was renamed; the old name now belongs to a
                 // granted Local Computer that is offline.
@@ -4504,17 +4502,10 @@ mod tests {
             "the fixture makes the name point at another Computer"
         );
 
-        state.approvals.push(transfer_card(
-            approval,
-            &run,
-            bot,
-            beta,
-            Some(remote),
-            "Alpha",
-        ));
+        let card = transfer_card(approval, &run, bot, beta, Some(remote), "Alpha");
         let links = FakeLinks::new();
         assert!(
-            resumable_can_start(&state, &links, &run),
+            resumable_can_start(&state, &links, &run, Some(&card)),
             "an offline Computer that took the old name must not stall the copy"
         );
     }
@@ -4533,17 +4524,10 @@ mod tests {
             remote,
             &[beta, laptop],
         );
-        state.approvals.push(transfer_card(
-            approval,
-            &run,
-            bot,
-            beta,
-            Some(laptop),
-            "Laptop",
-        ));
+        let card = transfer_card(approval, &run, bot, beta, Some(laptop), "Laptop");
         let links = FakeLinks::new();
         assert!(
-            !resumable_can_start(&state, &links, &run),
+            !resumable_can_start(&state, &links, &run, Some(&card)),
             "a granted Local source waits for its channel"
         );
 
@@ -4552,7 +4536,7 @@ mod tests {
         // that will never come back.
         state.computer_grants.remove(&(laptop, bot));
         assert!(
-            resumable_can_start(&state, &links, &run),
+            resumable_can_start(&state, &links, &run, Some(&card)),
             "a revoked source is answered by the resume path"
         );
     }
@@ -5070,13 +5054,14 @@ mod tests {
         };
 
         let mut state = neha_record::state::State::default();
+        let mut approvals = Vec::new();
         let live_run = Id::new();
         let live_approval = Id::new();
         state.runs.insert(
             live_run,
             make_run(live_run, RunStatus::Waiting, Some(live_approval)),
         );
-        state.approvals.push(make_approval(
+        approvals.push(make_approval(
             live_approval,
             live_run,
             live_computer,
@@ -5092,7 +5077,7 @@ mod tests {
             decided_run,
             make_run(decided_run, RunStatus::Waiting, Some(decided_approval)),
         );
-        state.approvals.push(make_approval(
+        approvals.push(make_approval(
             decided_approval,
             decided_run,
             decided_computer,
@@ -5107,7 +5092,7 @@ mod tests {
             expired_run,
             make_run(expired_run, RunStatus::Waiting, Some(expired_approval)),
         );
-        state.approvals.push(make_approval(
+        approvals.push(make_approval(
             expired_approval,
             expired_run,
             expired_computer,
@@ -5122,7 +5107,7 @@ mod tests {
             rule_run,
             make_run(rule_run, RunStatus::Waiting, Some(rule_approval)),
         );
-        state.approvals.push(make_approval(
+        approvals.push(make_approval(
             rule_approval,
             rule_run,
             rule_computer,
@@ -5137,7 +5122,7 @@ mod tests {
             finished_run,
             make_run(finished_run, RunStatus::Succeeded, Some(finished_approval)),
         );
-        state.approvals.push(make_approval(
+        approvals.push(make_approval(
             finished_approval,
             finished_run,
             finished_computer,
@@ -5146,7 +5131,7 @@ mod tests {
             false,
         ));
 
-        queue.reseed_first_use(&state);
+        queue.reseed_first_use(&state, &approvals);
 
         // Non-pending / non-FirstUseLocal keys acquire immediately.
         let shared = neha_record::state::SharedState::from_state(state);

@@ -7,7 +7,7 @@ fn a_compaction_marks_the_message_its_span_ends_at() {
     let owner = Id::new();
     let bot = Id::new();
     let (computer, chat) = (Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot, chat, computer);
     for (seq, (author, text)) in [
         (4, (Author::User(owner), "first")),
@@ -92,7 +92,7 @@ fn a_compaction_marks_the_message_its_span_ends_at() {
     );
 
     // A replay of the same events projects the same state.
-    let mut replayed = State::default();
+    let mut replayed = ReplayState::default();
     bot_chat(&mut replayed, owner, bot, chat, computer);
     for (seq, (author, text)) in [
         (4, (Author::User(owner), "first")),
@@ -140,7 +140,7 @@ fn a_compaction_must_advance_the_chat_boundary() {
     let owner = Id::new();
     let bot = Id::new();
     let (computer, chat) = (Id::new(), Id::new());
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     bot_chat(&mut state, owner, bot, chat, computer);
     for (seq, text) in [(4, "first"), (5, "second")] {
         state
@@ -153,7 +153,7 @@ fn a_compaction_must_advance_the_chat_boundary() {
             ))
             .unwrap();
     }
-    let applied = |state: &mut State, data: serde_json::Value| {
+    let applied = |state: &mut ReplayState, data: serde_json::Value| {
         state
             .apply(&acted_event(
                 EventKind::ChatCompacted,
@@ -203,7 +203,7 @@ fn a_compaction_must_advance_the_chat_boundary() {
 #[test]
 fn a_group_compaction_belongs_to_its_thread() {
     let owner = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, owner, 1);
     let bot = a_bot(&mut state, owner, 2);
     let group = Id::new();

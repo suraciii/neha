@@ -875,33 +875,6 @@ pub(crate) fn recovery_input<'a>(
     recovery_input_from_snapshot(snapshot, state, run, mcp, &HashMap::new())
 }
 
-#[cfg(test)]
-pub(crate) fn prepare_resume_for_test(
-    state: crate::state::StateRef<'_>,
-    run: &crate::state::RunView,
-    mcp: &McpCatalog,
-    pictures: &HashMap<String, Picture>,
-) -> Result<
-    (
-        Vec<neha_loop::Message>,
-        Vec<neha_bot::run::HistoryCursor>,
-        Resume,
-        neha::usage::Usage,
-    ),
-    neha_bot::error::BotError,
-> {
-    let state = state
-        .read()
-        .map_err(|_| neha_bot::error::BotError::internal("state lock"))?;
-    let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
-    let input = recovery_input_from_snapshot(snapshot, &state, run, mcp, &HashMap::new());
-    let replay = neha_record::state::ReplayState::from_snapshot(
-        (*state).clone(),
-        neha_record::state::ColdSnapshot::default(),
-    );
-    plan_resume(&replay, run, input, pictures)
-}
-
 /// Rebuilds the Messages and the [`Resume`] one waiting run continues from,
 /// with a complete replay oracle for cold Vault request rows.
 #[cfg(test)]
@@ -935,7 +908,25 @@ pub(crate) fn prepare_recovery_for_test(
     let state = state.read().map_err(|_| "the state is locked".to_owned())?;
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
     let input = recovery_input_from_snapshot(snapshot, &state, run, mcp, &HashMap::new());
-    plan_recovery(&state, run, input, pictures)
+    let replay = neha_record::state::ReplayState::from_snapshot(
+        (*state).clone(),
+        neha_record::state::ColdSnapshot::default(),
+    );
+    plan_recovery(&replay, run, input, pictures)
+}
+
+/// Rebuilds the recovery plan from a complete replay projection.
+#[cfg(test)]
+pub(crate) fn prepare_recovery_replay_for_test(
+    state: &neha_record::state::ReplayState,
+    run: &crate::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+) -> Result<RecoveryPlan, String> {
+    let snapshot =
+        HistorySnapshot::from_state(HistoryRequest::for_run(run, state.hot()), state.hot());
+    let input = recovery_input_from_snapshot(snapshot, state.hot(), run, mcp, &HashMap::new());
+    plan_recovery(state, run, input, pictures)
 }
 
 /// Records a recovered action with the command-side runtime's scrubber.

@@ -40,7 +40,7 @@ pub(crate) use self::recovery::prepare_recovery_for_test as prepare_recovery;
 pub(crate) use self::recovery::resume_run;
 #[cfg(test)]
 pub(crate) use self::recovery::{
-    prepare_resume_for_test as prepare_resume,
+    prepare_recovery_replay_for_test as prepare_recovery_replay,
     prepare_resume_replay_for_test as prepare_resume_replay, record_recovered_action,
 };
 #[cfg(feature = "test-support")]

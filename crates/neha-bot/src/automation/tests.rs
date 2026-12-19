@@ -4,8 +4,10 @@ use neha::record::{
     StandingDaily, StandingMonthly, StandingSchedule, StandingWeekday, StandingWeekly,
 };
 use neha::seq::Seq;
-use neha_record::state::schedule::{next_unhandled, next_wakeup_at};
-use neha_record::state::{StandingWorkFireView, State};
+use neha_record::state::schedule::{
+    latest_due, latest_due_with_cold, next_unhandled_with_cold, next_wakeup_at_with_cold,
+};
+use neha_record::state::{ColdSnapshot, ReplayState, StandingWorkFireView, State};
 use std::time::Duration;
 
 fn at(text: &str) -> Timestamp {
@@ -530,13 +532,6 @@ async fn complete_check_propagates_projection_read_errors_without_writing() {
     };
 
     assert!(ops.complete_check(current.id).await.is_err());
-    assert!(
-        state
-            .read()
-            .unwrap()
-            .standing_history(work.work, 20)
-            .is_empty()
-    );
 }
 
 #[test]
@@ -569,11 +564,8 @@ fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
     let second = at("2025-01-01T00:05:00Z");
     let third = at("2025-01-01T00:10:00Z");
     let mut view = work(trigger, Some(first));
-    let mut state = State::default();
-    state.standing_work.insert(view.work, view.clone());
-    assert_eq!(latest_due(&state, &view, third), Some(third));
-
-    state.standing_firings.insert(
+    let mut cold = ColdSnapshot::default();
+    cold.standing_firings.insert(
         view.work,
         vec![
             StandingWorkFireView {
@@ -598,22 +590,33 @@ fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
             },
         ],
     );
+    let mut state = ReplayState::from_snapshot(State::default(), cold);
+    state.standing_work.insert(view.work, view.clone());
+    assert_eq!(
+        latest_due_with_cold(state.hot(), state.cold(), &view, third),
+        Some(third)
+    );
     view.next_due = Some(first);
-    assert_eq!(latest_due(&state, &view, third), Some(third));
-    assert_eq!(next_unhandled(&state, &view), Some(third));
+    assert_eq!(
+        latest_due_with_cold(state.hot(), state.cold(), &view, third),
+        Some(third)
+    );
+    assert_eq!(
+        next_unhandled_with_cold(state.hot(), state.cold(), &view),
+        Some(third)
+    );
 }
 
 #[test]
 fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
     let (state, user, bot, chat) = base_state();
-    let mut state = state.into_inner().unwrap();
+    let hot = state.into_inner().unwrap();
     let due = at("2025-01-01T00:05:00Z");
     let approval_id = Id::new();
     let mut run = run_view(Id::new(), bot, chat, user, RunStatus::Waiting);
     run.approval = Some(approval_id);
     let run_id = run.id;
-    state.runs.insert(run.id, run);
-    state.approvals.push(neha_record::state::ApprovalView {
+    let approval = neha_record::state::ApprovalView {
         approval: approval_id,
         run: run_id,
         bot,
@@ -655,9 +658,13 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         handoff: false,
         seq: Seq::from_i64(1).unwrap(),
         subagent_title: None,
-    });
+    };
+    let mut cold = ColdSnapshot::default();
+    cold.approvals.insert(approval_id, approval);
+    let mut state = ReplayState::from_snapshot(hot, cold);
+    state.runs.insert(run.id, run);
     assert_eq!(
-        next_wakeup_at(&state, at("2025-01-01T00:00:00Z")),
+        next_wakeup_at_with_cold(state.hot(), state.cold(), at("2025-01-01T00:00:00Z")),
         Some(due)
     );
 }

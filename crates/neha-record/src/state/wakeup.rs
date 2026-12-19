@@ -214,7 +214,7 @@ impl WakeupState {
                         record_firing(scheduled_at)?;
                     }
                 }
-            } else if let Some(history) = state.standing_firings.get(id) {
+            } else if let Some(history) = cold.standing_firing_history(id) {
                 for firing in history {
                     record_firing(firing.scheduled_at)?;
                 }
@@ -271,7 +271,7 @@ impl WakeupState {
                 }
             }
         } else {
-            for approval in &state.approvals {
+            for approval in cold.approvals() {
                 if approval.decided.is_none()
                     && !approval.expired
                     && let Some(expires_at) = approval.expires_at
@@ -309,7 +309,7 @@ impl WakeupState {
             for run in state.runs.values() {
                 if run.status == RunStatus::Waiting
                     && let Some(waiting) = run.approval
-                    && state.latest_approval(run.id).is_some_and(|approval| {
+                    && cold.latest_approval(run.id).is_some_and(|approval| {
                         approval.approval == waiting && approval.decided == Some(false)
                     })
                 {
@@ -994,7 +994,7 @@ mod tests {
         has_passivation_blocking_runs_with_cold, has_unfinished_work,
     };
     use crate::state::tests::{a_user, bot_chat, event};
-    use crate::state::{RunStatus, State};
+    use crate::state::{ColdAccess as _, ReplayState, RunStatus, State};
 
     fn at(text: &str) -> Timestamp {
         text.parse().expect("a test instant")
@@ -1052,14 +1052,19 @@ mod tests {
         fired
     }
 
-    fn workday_state() -> (State, Id, Id, Id) {
+    fn workday_state() -> (ReplayState, Id, Id, Id) {
         let mut state = State::default();
         let owner = Id::new();
         a_user(&mut state, owner, 0);
         let bot = Id::new();
         let chat = Id::new();
         bot_chat(&mut state, owner, bot, chat, Id::new());
-        (state, owner, bot, chat)
+        (
+            ReplayState::from_snapshot(state, crate::state::ColdSnapshot::default()),
+            owner,
+            bot,
+            chat,
+        )
     }
 
     #[test]
@@ -1076,15 +1081,14 @@ mod tests {
             4,
         );
         state.apply(&added).unwrap();
-        let mut wakeup =
-            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+        let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
 
         // 2026-02-13 08:00 in Asia/Shanghai: the next workday local 07:30 is
         // the adjusted Saturday 2026-02-14.
         let first = at("2026-02-13T23:30:00Z");
         assert_eq!(state.standing_work[&work].next_due, Some(first));
         assert_eq!(
-            wakeup.next_wakeup_at(&state, at("2026-02-13T00:00:00Z")),
+            wakeup.next_wakeup_at(state.hot(), at("2026-02-13T00:00:00Z")),
             Some(first)
         );
 
@@ -1094,19 +1098,22 @@ mod tests {
         let fired = throttled_firing(work, owner, bot, first, 5);
         state.apply(&fired).unwrap();
         wakeup
-            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .apply_event(&fired, state.hot(), state.cold())
             .unwrap();
         let after_holiday = at("2026-02-23T23:30:00Z");
         assert_eq!(state.standing_work[&work].next_due, Some(first));
         assert_eq!(wakeup.occurrence_count(work), 1);
-        assert_eq!(wakeup.next_wakeup_at(&state, first), Some(after_holiday));
         assert_eq!(
-            crate::state::schedule::next_wakeup_at(&state, first),
+            wakeup.next_wakeup_at(state.hot(), first),
+            Some(after_holiday)
+        );
+        assert_eq!(
+            crate::state::schedule::next_wakeup_at_with_cold(state.hot(), state.cold(), first),
             Some(after_holiday)
         );
         // No wakeup falls inside the holiday break.
         assert_eq!(
-            wakeup.next_wakeup_at(&state, at("2026-02-20T00:00:00Z")),
+            wakeup.next_wakeup_at(state.hot(), at("2026-02-20T00:00:00Z")),
             Some(after_holiday)
         );
 
@@ -1115,14 +1122,21 @@ mod tests {
         let fired = throttled_firing(work, owner, bot, after_holiday, 6);
         state.apply(&fired).unwrap();
         wakeup
-            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .apply_event(&fired, state.hot(), state.cold())
             .unwrap();
         let next_day = at("2026-02-24T23:30:00Z");
         assert_eq!(state.standing_work[&work].next_due, Some(first));
         assert_eq!(wakeup.occurrence_count(work), 1);
-        assert_eq!(wakeup.next_wakeup_at(&state, after_holiday), Some(next_day));
         assert_eq!(
-            crate::state::schedule::next_wakeup_at(&state, after_holiday),
+            wakeup.next_wakeup_at(state.hot(), after_holiday),
+            Some(next_day)
+        );
+        assert_eq!(
+            crate::state::schedule::next_wakeup_at_with_cold(
+                state.hot(),
+                state.cold(),
+                after_holiday
+            ),
             Some(next_day)
         );
     }
@@ -1141,25 +1155,24 @@ mod tests {
             4,
         );
         state.apply(&added).unwrap();
-        let mut wakeup =
-            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap();
+        let mut wakeup = WakeupState::from_state(state.hot(), state.cold()).unwrap();
 
         // 2026-10-01..07 are holidays; Thursday 2026-10-08 is the next workday.
         let thursday = at("2026-10-07T23:30:00Z");
         assert_eq!(state.standing_work[&work].next_due, Some(thursday));
         assert_eq!(
-            wakeup.next_wakeup_at(&state, at("2026-10-01T00:00:00Z")),
+            wakeup.next_wakeup_at(state.hot(), at("2026-10-01T00:00:00Z")),
             Some(thursday)
         );
         let fired = throttled_firing(work, owner, bot, thursday, 5);
         state.apply(&fired).unwrap();
         wakeup
-            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .apply_event(&fired, state.hot(), state.cold())
             .unwrap();
         let friday = at("2026-10-08T23:30:00Z");
-        assert_eq!(wakeup.next_wakeup_at(&state, thursday), Some(friday));
+        assert_eq!(wakeup.next_wakeup_at(state.hot(), thursday), Some(friday));
         assert_eq!(
-            crate::state::schedule::next_wakeup_at(&state, thursday),
+            crate::state::schedule::next_wakeup_at_with_cold(state.hot(), state.cold(), thursday),
             Some(friday)
         );
 
@@ -1168,23 +1181,23 @@ mod tests {
         let fired = throttled_firing(work, owner, bot, friday, 6);
         state.apply(&fired).unwrap();
         wakeup
-            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .apply_event(&fired, state.hot(), state.cold())
             .unwrap();
         let saturday = at("2026-10-09T23:30:00Z");
-        assert_eq!(wakeup.next_wakeup_at(&state, friday), Some(saturday));
+        assert_eq!(wakeup.next_wakeup_at(state.hot(), friday), Some(saturday));
         assert_eq!(
-            crate::state::schedule::next_wakeup_at(&state, friday),
+            crate::state::schedule::next_wakeup_at_with_cold(state.hot(), state.cold(), friday),
             Some(saturday)
         );
         let fired = throttled_firing(work, owner, bot, saturday, 7);
         state.apply(&fired).unwrap();
         wakeup
-            .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+            .apply_event(&fired, state.hot(), state.cold())
             .unwrap();
         let monday = at("2026-10-11T23:30:00Z");
-        assert_eq!(wakeup.next_wakeup_at(&state, saturday), Some(monday));
+        assert_eq!(wakeup.next_wakeup_at(state.hot(), saturday), Some(monday));
         assert_eq!(
-            crate::state::schedule::next_wakeup_at(&state, saturday),
+            crate::state::schedule::next_wakeup_at_with_cold(state.hot(), state.cold(), saturday),
             Some(monday)
         );
         // Consecutive workdays compress into one handled interval.
@@ -1232,11 +1245,10 @@ mod tests {
         });
 
         let node_a = with_workday_overrides(overrides, || {
-            WakeupState::from_state(&state, &crate::state::ColdStore::complete())
-                .expect("the override node replays")
+            WakeupState::from_state(state.hot(), state.cold()).expect("the override node replays")
         });
         let node_b = with_workday_overrides(CalendarOverrides::default(), || {
-            WakeupState::from_state(&state, &crate::state::ColdStore::complete())
+            WakeupState::from_state(state.hot(), state.cold())
                 .expect("the node without the override replays")
         });
         assert_eq!(
@@ -1248,8 +1260,8 @@ mod tests {
         assert!(node_b.occurrences[&work].contains(at("2028-01-14T23:30:00Z")));
         let now = at("2028-01-16T00:00:00Z");
         assert_eq!(
-            node_a.next_wakeup_at(&state, now),
-            node_b.next_wakeup_at(&state, now)
+            node_a.next_wakeup_at(state.hot(), now),
+            node_b.next_wakeup_at(state.hot(), now)
         );
     }
 
@@ -1282,18 +1294,18 @@ mod tests {
         // the override node but a Saturday fallback on this node.
         let fired = throttled_firing(work, owner, bot, at("2028-01-07T23:30:00Z"), 5);
         let mut wakeup = with_workday_overrides(CalendarOverrides::default(), || {
-            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap()
+            WakeupState::from_state(state.hot(), state.cold()).unwrap()
         });
         state.apply(&fired).unwrap();
         with_workday_overrides(CalendarOverrides::default(), || {
             wakeup
-                .apply_event(&fired, &state, &crate::state::ColdStore::complete())
+                .apply_event(&fired, state.hot(), state.cold())
                 .unwrap();
         });
         assert_eq!(wakeup.occurrence_count(work), 1);
         assert!(wakeup.occurrences[&work].contains(at("2028-01-07T23:30:00Z")));
         let rebuilt = with_workday_overrides(CalendarOverrides::default(), || {
-            WakeupState::from_state(&state, &crate::state::ColdStore::complete()).unwrap()
+            WakeupState::from_state(state.hot(), state.cold()).unwrap()
         });
         assert_eq!(wakeup, rebuilt);
     }
@@ -1440,59 +1452,60 @@ mod tests {
 
         // A denied-Approval half-state (`status == Waiting`, latest approval denied)
         // needs the new Owner to finish failing the Run.
-        let mut denied_state = State::default();
+        let mut denied_state = ReplayState::default();
         let denied_run = Id::new();
         let approval_id = Id::new();
         let mut denied = run_view(denied_run, RunStatus::Waiting, None, false);
         denied.approval = Some(approval_id);
         denied_state.runs.insert(denied_run, denied);
-        denied_state.approvals.push(crate::state::ApprovalView {
-            approval: approval_id,
-            run: denied_run,
-            chat: Id::new(),
-            thread: None,
-            subagent_title: None,
-            bot: Id::new(),
-            acting: Id::new(),
-            computer: Id::new(),
-            transfer_from: None,
-            action: Id::new(),
-            step: 1,
-            index: 0,
-            call: "call-1".to_owned(),
-            tool: "run_shell".to_owned(),
-            arguments: json!({}),
-            summary: "Run command".to_owned(),
-            reason: neha::record::ApprovalReason::Rule,
-            ambiguous: false,
-            rule: None,
-            lasting_scope: None,
-            lasting_scope_display: None,
-            server: None,
-            skill: None,
-            script: None,
-            script_sha256: None,
-            grant_folder: None,
-            read_grant_folder: None,
-            cwd: None,
-            path_style: None,
-            ssh_settings: None,
-            transfer_from_settings: None,
-            ssh_host_key_fingerprint: None,
-            cautions: Vec::new(),
-            decided: Some(false),
-            expires_at: None,
-            review_reason: None,
-            outgoing_draft: None,
-            decided_outgoing_draft: None,
-            expired: false,
-            handoff: false,
-            seq: neha::seq::Seq::ZERO,
-        });
+        denied_state
+            .cold_mut()
+            .push_approval(crate::state::ApprovalView {
+                approval: approval_id,
+                run: denied_run,
+                chat: Id::new(),
+                thread: None,
+                subagent_title: None,
+                bot: Id::new(),
+                acting: Id::new(),
+                computer: Id::new(),
+                transfer_from: None,
+                action: Id::new(),
+                step: 1,
+                index: 0,
+                call: "call-1".to_owned(),
+                tool: "run_shell".to_owned(),
+                arguments: json!({}),
+                summary: "Run command".to_owned(),
+                reason: neha::record::ApprovalReason::Rule,
+                ambiguous: false,
+                rule: None,
+                lasting_scope: None,
+                lasting_scope_display: None,
+                server: None,
+                skill: None,
+                script: None,
+                script_sha256: None,
+                grant_folder: None,
+                read_grant_folder: None,
+                cwd: None,
+                path_style: None,
+                ssh_settings: None,
+                transfer_from_settings: None,
+                ssh_host_key_fingerprint: None,
+                cautions: Vec::new(),
+                decided: Some(false),
+                expires_at: None,
+                review_reason: None,
+                outgoing_draft: None,
+                decided_outgoing_draft: None,
+                expired: false,
+                handoff: false,
+                seq: neha::seq::Seq::ZERO,
+            });
         let denied_wakeup =
-            WakeupState::from_state(&denied_state, &crate::state::ColdStore::complete()).unwrap();
-        assert!(has_unfinished_work(&denied_state));
-        assert!(denied_wakeup.has_unfinished_work(&denied_state));
+            WakeupState::from_state(denied_state.hot(), denied_state.cold()).unwrap();
+        assert!(denied_wakeup.has_unfinished_work(denied_state.hot()));
         assert_eq!(
             denied_wakeup.next_wakeup_at_for_drain(&denied_state, now),
             Some(now)
@@ -1563,14 +1576,20 @@ mod tests {
 
         // 2. Attended Approval/Question/Credential waits (no expires_at) allow passivation.
         {
-            let mut state = State::default();
+            let mut state = ReplayState::default();
             let run = Id::new();
             let approval = Id::new();
             let mut view = run_view(run, RunStatus::Waiting, None, false);
             view.approval = Some(approval);
             state.runs.insert(run, view);
-            state.approvals.push(make_approval(approval, run, None));
-            assert!(!has_passivation_blocking_runs(&state, now));
+            state
+                .cold_mut()
+                .push_approval(make_approval(approval, run, None));
+            assert!(!has_passivation_blocking_runs_with_cold(
+                &state,
+                state.cold(),
+                now
+            ));
         }
 
         // 3. Future unattended waits allow passivation; due (expires_at <= now) waits block it.
@@ -1578,17 +1597,17 @@ mod tests {
             let expected_block = expires_at.is_some_and(|at| at <= now);
 
             // Approval
-            let mut state = State::default();
+            let mut state = ReplayState::default();
             let run = Id::new();
             let approval = Id::new();
             let mut view = run_view(run, RunStatus::Waiting, None, false);
             view.approval = Some(approval);
             state.runs.insert(run, view);
             state
-                .approvals
-                .push(make_approval(approval, run, expires_at));
+                .cold_mut()
+                .push_approval(make_approval(approval, run, expires_at));
             assert_eq!(
-                has_passivation_blocking_runs(&state, now),
+                has_passivation_blocking_runs_with_cold(&state, state.cold(), now),
                 expected_block,
                 "approval expires_at={expires_at:?}"
             );
@@ -1632,13 +1651,12 @@ mod tests {
             );
 
             // Credential (VaultRequest)
-            let mut v_state = crate::state::ReplayState::default();
+            let mut v_state = ReplayState::default();
             let v_run = Id::new();
             let v_id = Id::new();
             let mut v_view = run_view(v_run, RunStatus::Waiting, None, false);
             v_view.vault_request = Some(v_id);
             v_state.runs.insert(v_run, v_view);
-            use crate::state::ColdAccess as _;
             v_state.cold_mut().insert_vault_request(
                 v_id,
                 crate::state::VaultRequestView {

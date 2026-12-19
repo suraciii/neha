@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::seq::Seq;
+use neha::time::Timestamp;
 
 use super::access::{EntityKey, EntityKind, Lookup, ReadEntity, ReadSet};
+use super::history::HistoryError;
 use super::overlay::{Change, MapDelta, SetDelta, Touch};
 use super::{
     ApprovalView, CompactionView, FileView, HistoryCollection, MemoryView, MessageView, PageAcl,
@@ -50,12 +52,56 @@ impl EntityKind for VaultRequests {
     }
 }
 
+/// A typed key in the Approval collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Approvals;
+
+impl EntityKind for Approvals {
+    type Key = Id;
+    const NAME: &'static str = "Approvals";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::Approval(*key))
+    }
+}
+
+/// A typed key in the Compaction collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compactions;
+
+impl EntityKind for Compactions {
+    type Key = (Id, Option<Id>, Id);
+    const NAME: &'static str = "Compactions";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::Compaction(*key))
+    }
+}
+
+/// A typed key in the Standing Work firing-history collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandingFirings;
+
+impl EntityKind for StandingFirings {
+    type Key = Id;
+    const NAME: &'static str = "StandingFirings";
+    const HISTORY: bool = true;
+
+    fn read_key(key: &Self::Key) -> Option<ReadEntity> {
+        Some(ReadEntity::StandingFirings(*key))
+    }
+}
+
 /// The cold snapshot one commit batch reads from the projection.
 ///
-/// M1.2a populates and consumes `memories`, `vault_requests`, and
-/// `vault_uses`. The remaining fields are reserved for the later cold-family
-/// slices of M1.2; they stay empty and unread here so a later slice can move
-/// one family without reshaping this type or the plan surface.
+/// M1.2a populates `memories`, `vault_requests`, and `vault_uses`; M1.2b adds
+/// `approvals`, `compactions`, and `standing_firings`, plus the preloaded
+/// Message cursor rows `message_at` reads while Messages remain in Hot state.
+/// The remaining fields are reserved for the later cold-family slices of M1.2;
+/// they stay empty and unread here so a later slice can move one family
+/// without reshaping this type or the plan surface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColdSnapshot {
     /// The projection cursor this snapshot was read at.
@@ -66,18 +112,21 @@ pub struct ColdSnapshot {
     pub vault_requests: HashMap<Id, VaultRequestView>,
     /// Vault (entry, Computer) uses loaded for a complete replay oracle.
     pub vault_uses: HashSet<(Id, Id)>,
+    /// Approvals loaded for this batch.
+    pub approvals: HashMap<Id, ApprovalView>,
+    /// Compaction boundaries loaded for this batch.
+    pub compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
+    /// Standing Work firing histories loaded for this batch.
+    pub standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
     // Reserved for the remaining cold families (M1.2b–e).
     pub messages: HistoryCollection<MessageView>,
     pub files: HashMap<(Id, Id), FileView>,
     pub pages: HashMap<Id, PageRecord>,
     pub page_acls: HashMap<Id, PageAcl>,
     pub tasks: BTreeMap<Id, TaskView>,
-    pub approvals: HashMap<Id, ApprovalView>,
     pub terminal_runs: HashMap<Id, RunView>,
     pub questions: HashMap<Id, QuestionView>,
-    pub compactions: HashMap<(Id, Option<Id>, Id), CompactionView>,
     pub group_threads: HashMap<(Id, Id), ThreadView>,
-    pub standing_firings: HashMap<Id, Vec<StandingWorkFireView>>,
     pub run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     pub active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
 }
@@ -89,17 +138,17 @@ impl Default for ColdSnapshot {
             memories: HashMap::new(),
             vault_requests: HashMap::new(),
             vault_uses: HashSet::new(),
+            approvals: HashMap::new(),
+            compactions: HashMap::new(),
+            standing_firings: HashMap::new(),
             messages: HistoryCollection::default(),
             files: HashMap::new(),
             pages: HashMap::new(),
             page_acls: HashMap::new(),
             tasks: BTreeMap::new(),
-            approvals: HashMap::new(),
             terminal_runs: HashMap::new(),
             questions: HashMap::new(),
-            compactions: HashMap::new(),
             group_threads: HashMap::new(),
-            standing_firings: HashMap::new(),
             run_ids: BTreeMap::new(),
             active_run_ids: BTreeMap::new(),
         }
@@ -126,6 +175,12 @@ pub struct ColdDelta {
     pub vault_requests: MapDelta<Id, VaultRequestView>,
     /// Final membership changes to Vault uses.
     pub vault_uses: SetDelta<(Id, Id)>,
+    /// Final changes to Approval cards.
+    pub approvals: MapDelta<Id, ApprovalView>,
+    /// Final changes to Compaction boundaries.
+    pub compactions: MapDelta<(Id, Option<Id>, Id), CompactionView>,
+    /// Final changes to Standing Work firing histories.
+    pub standing_firings: MapDelta<Id, Vec<StandingWorkFireView>>,
 }
 
 impl ColdDelta {
@@ -135,6 +190,9 @@ impl ColdDelta {
         self.memories.changes.is_empty()
             && self.vault_requests.changes.is_empty()
             && self.vault_uses.changes.is_empty()
+            && self.approvals.changes.is_empty()
+            && self.compactions.changes.is_empty()
+            && self.standing_firings.changes.is_empty()
     }
 
     /// Applies this delta to a materialized cold snapshot.
@@ -164,6 +222,36 @@ impl ColdDelta {
                 snapshot.vault_uses.insert(*key);
             } else {
                 snapshot.vault_uses.remove(key);
+            }
+        }
+        for (id, change) in &self.approvals.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    snapshot.approvals.insert(*id, touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    snapshot.approvals.remove(id);
+                }
+            }
+        }
+        for (key, change) in &self.compactions.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    snapshot.compactions.insert(*key, touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    snapshot.compactions.remove(key);
+                }
+            }
+        }
+        for (id, change) in &self.standing_firings.changes {
+            match change {
+                Change::Upsert(touch) => {
+                    snapshot.standing_firings.insert(*id, touch.value.clone());
+                }
+                Change::Delete { .. } => {
+                    snapshot.standing_firings.remove(id);
+                }
             }
         }
     }
@@ -212,6 +300,86 @@ pub trait ColdAccess: Sized {
     fn insert_vault_use(&mut self, entry: Id, computer: Id);
     /// Returns whether one Computer was recorded as receiving one Vault entry.
     fn vault_use_seen(&self, entry: Id, computer: Id) -> bool;
+
+    /// Reads one Approval after applying the batch read set.
+    fn approval(&self, id: &Id) -> Lookup<&ApprovalView, Approvals>;
+    /// Reads one Approval for a point write or in-place update.
+    fn approval_mut(&mut self, id: &Id) -> Lookup<&mut ApprovalView, Approvals>;
+    /// Records one Approval card.
+    fn push_approval(&mut self, value: ApprovalView);
+    /// Removes one Approval card.
+    fn remove_approval(&mut self, id: &Id) -> Option<ApprovalView>;
+    /// Removes Approval cards a cascade no longer keeps.
+    fn retain_approvals(&mut self, keep: impl FnMut(&Id, &ApprovalView) -> bool);
+    /// Iterates the loaded Approval cards and current in-batch writes.
+    fn approvals(&self) -> impl Iterator<Item = &ApprovalView>;
+    /// Returns the latest Approval of one Run.
+    fn latest_approval(&self, run: Id) -> Option<&ApprovalView> {
+        self.approvals()
+            .filter(|view| view.run == run)
+            .max_by_key(|view| view.seq)
+    }
+    /// Reads one Approval without read-set gating.
+    fn approval_value(&self, id: &Id) -> Option<&ApprovalView> {
+        match self.approval(id) {
+            Lookup::Loaded(view) => Some(view),
+            Lookup::Absent | Lookup::NotLoaded(_) => None,
+        }
+    }
+
+    /// Reads one Compaction boundary after applying the batch read set.
+    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Lookup<&CompactionView, Compactions>;
+    /// Inserts or replaces one Compaction boundary.
+    fn insert_compaction(
+        &mut self,
+        key: (Id, Option<Id>, Id),
+        value: CompactionView,
+    ) -> Option<CompactionView>;
+    /// Removes Compaction boundaries a cascade no longer keeps.
+    fn retain_compactions(
+        &mut self,
+        keep: impl FnMut(&(Id, Option<Id>, Id), &CompactionView) -> bool,
+    );
+    /// Iterates the loaded Compaction boundaries and current in-batch writes.
+    fn compactions(&self) -> impl Iterator<Item = (&(Id, Option<Id>, Id), &CompactionView)>;
+    /// Reads one Compaction boundary without read-set gating.
+    fn compaction_value(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
+        match self.compaction(key) {
+            Lookup::Loaded(view) => Some(view),
+            Lookup::Absent | Lookup::NotLoaded(_) => None,
+        }
+    }
+
+    /// Reads one Standing Work's firing history after the batch read set.
+    fn standing_firing(&self, work: &Id) -> Lookup<&Vec<StandingWorkFireView>, StandingFirings>;
+    /// Reads one firing history for an in-place update.
+    fn standing_firing_mut(
+        &mut self,
+        work: &Id,
+    ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings>;
+    /// Reads or creates one firing history for an append.
+    fn standing_firing_entry(
+        &mut self,
+        work: &Id,
+    ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings>;
+    /// Iterates the loaded firing histories and current in-batch writes.
+    fn standing_firings(&self) -> impl Iterator<Item = (&Id, &Vec<StandingWorkFireView>)>;
+    /// Reads one firing history without read-set gating.
+    fn standing_firing_history(&self, work: &Id) -> Option<&Vec<StandingWorkFireView>>;
+    /// Returns whether one occurrence already has a firing.
+    fn standing_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
+        self.standing_firing_history(&work).is_some_and(|history| {
+            history
+                .iter()
+                .any(|firing| firing.scheduled_at == scheduled_at)
+        })
+    }
+
+    /// Reads the Message at one Conversation cursor from the loaded snapshot.
+    ///
+    /// Messages still live in Hot State during M1.2b; this cold point read
+    /// serves the projection snapshot preloaded for `ChatCompacted`.
+    fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError>;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -219,6 +387,9 @@ struct ColdWrites {
     memories: HashMap<Id, Change<MemoryView>>,
     vault_requests: HashMap<Id, Change<VaultRequestView>>,
     vault_uses: HashMap<(Id, Id), (bool, Seq)>,
+    approvals: HashMap<Id, Change<ApprovalView>>,
+    compactions: HashMap<(Id, Option<Id>, Id), Change<CompactionView>>,
+    standing_firings: HashMap<Id, Change<Vec<StandingWorkFireView>>>,
 }
 
 /// One batch's cold overlay over an immutable projection snapshot.
@@ -303,6 +474,39 @@ impl ColdStore {
         }
     }
 
+    /// Returns an Approval from the base snapshot or pending writes without
+    /// read-set gating.
+    #[must_use]
+    pub fn approval_value(&self, id: &Id) -> Option<&ApprovalView> {
+        match self.writes.approvals.get(id) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.approvals.get(id),
+        }
+    }
+
+    /// Returns a Compaction boundary from the base snapshot or pending writes
+    /// without read-set gating.
+    #[must_use]
+    pub fn compaction_value(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
+        match self.writes.compactions.get(key) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.compactions.get(key),
+        }
+    }
+
+    /// Returns a Standing Work firing history from the base snapshot or pending
+    /// writes without read-set gating.
+    #[must_use]
+    pub fn standing_firing_history(&self, work: &Id) -> Option<&Vec<StandingWorkFireView>> {
+        match self.writes.standing_firings.get(work) {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.standing_firings.get(work),
+        }
+    }
+
     /// Iterates the loaded Memory entries and current in-batch writes.
     pub fn memories_iter(&self) -> impl Iterator<Item = &MemoryView> {
         let writes = &self.writes.memories;
@@ -327,6 +531,48 @@ impl ColdStore {
             .map(|(_, value)| value)
             .chain(writes.values().filter_map(|change| match change {
                 Change::Upsert(touch) => Some(&touch.value),
+                Change::Delete { .. } => None,
+            }))
+    }
+
+    /// Iterates the loaded Approval cards and current in-batch writes.
+    pub fn approvals_iter(&self) -> impl Iterator<Item = &ApprovalView> {
+        let writes = &self.writes.approvals;
+        self.base
+            .approvals
+            .iter()
+            .filter(move |(id, _)| !writes.contains_key(*id))
+            .map(|(_, value)| value)
+            .chain(writes.values().filter_map(|change| match change {
+                Change::Upsert(touch) => Some(&touch.value),
+                Change::Delete { .. } => None,
+            }))
+    }
+
+    /// Iterates the loaded Compaction boundaries and current in-batch writes.
+    pub fn compactions_iter(
+        &self,
+    ) -> impl Iterator<Item = (&(Id, Option<Id>, Id), &CompactionView)> {
+        let writes = &self.writes.compactions;
+        self.base
+            .compactions
+            .iter()
+            .filter(move |(key, _)| !writes.contains_key(*key))
+            .chain(writes.iter().filter_map(|(key, change)| match change {
+                Change::Upsert(touch) => Some((key, &touch.value)),
+                Change::Delete { .. } => None,
+            }))
+    }
+
+    /// Iterates the loaded firing histories and current in-batch writes.
+    pub fn standing_firings_iter(&self) -> impl Iterator<Item = (&Id, &Vec<StandingWorkFireView>)> {
+        let writes = &self.writes.standing_firings;
+        self.base
+            .standing_firings
+            .iter()
+            .filter(move |(work, _)| !writes.contains_key(*work))
+            .chain(writes.iter().filter_map(|(work, change)| match change {
+                Change::Upsert(touch) => Some((work, &touch.value)),
                 Change::Delete { .. } => None,
             }))
     }
@@ -356,6 +602,9 @@ impl ColdStore {
         ColdDelta {
             memories: map_delta(&self.writes.memories),
             vault_requests: map_delta(&self.writes.vault_requests),
+            approvals: map_delta(&self.writes.approvals),
+            compactions: map_delta(&self.writes.compactions),
+            standing_firings: map_delta(&self.writes.standing_firings),
             vault_uses: SetDelta {
                 changes: {
                     let mut changes: Vec<((Id, Id), bool, Seq)> = self
@@ -379,6 +628,9 @@ impl ColdStore {
         if self.writes.memories.is_empty()
             && self.writes.vault_requests.is_empty()
             && self.writes.vault_uses.is_empty()
+            && self.writes.approvals.is_empty()
+            && self.writes.compactions.is_empty()
+            && self.writes.standing_firings.is_empty()
         {
             return;
         }
@@ -386,6 +638,9 @@ impl ColdStore {
         let delta = ColdDelta {
             memories: map_delta(&writes.memories),
             vault_requests: map_delta(&writes.vault_requests),
+            approvals: map_delta(&writes.approvals),
+            compactions: map_delta(&writes.compactions),
+            standing_firings: map_delta(&writes.standing_firings),
             vault_uses: SetDelta {
                 changes: writes
                     .vault_uses
@@ -614,6 +869,258 @@ impl ColdAccess for ColdStore {
             None => self.base.vault_uses.contains(&(entry, computer)),
         }
     }
+
+    fn approval(&self, id: &Id) -> Lookup<&ApprovalView, Approvals> {
+        if let Some(change) = self.writes.approvals.get(id) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } => Lookup::Absent,
+            };
+        }
+        if !self.read_set.contains::<Approvals>(id) {
+            return Lookup::NotLoaded(EntityKey { key: *id });
+        }
+        self.base
+            .approvals
+            .get(id)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn approval_mut(&mut self, id: &Id) -> Lookup<&mut ApprovalView, Approvals> {
+        if !self.writes.approvals.contains_key(id) {
+            if !self.read_set.contains::<Approvals>(id) {
+                return Lookup::NotLoaded(EntityKey { key: *id });
+            }
+            if let Some(value) = self.base.approvals.get(id).cloned() {
+                self.writes.approvals.insert(
+                    *id,
+                    Change::Upsert(Touch {
+                        value,
+                        seq: self.current_seq,
+                    }),
+                );
+            }
+        }
+        match self.writes.approvals.get_mut(id) {
+            Some(Change::Upsert(touch)) => {
+                touch.seq = self.current_seq;
+                Lookup::Loaded(&mut touch.value)
+            }
+            Some(Change::Delete { .. }) | None => Lookup::Absent,
+        }
+    }
+
+    fn push_approval(&mut self, value: ApprovalView) {
+        self.writes.approvals.insert(
+            value.approval,
+            Change::Upsert(Touch {
+                value,
+                seq: self.current_seq,
+            }),
+        );
+    }
+
+    fn remove_approval(&mut self, id: &Id) -> Option<ApprovalView> {
+        let previous = match self.writes.approvals.get(id) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.approvals.get(id).cloned(),
+        };
+        if self.base.approvals.contains_key(id) {
+            self.writes.approvals.insert(
+                *id,
+                Change::Delete {
+                    seq: self.current_seq,
+                },
+            );
+        } else {
+            self.writes.approvals.remove(id);
+        }
+        previous
+    }
+
+    fn retain_approvals(&mut self, mut keep: impl FnMut(&Id, &ApprovalView) -> bool) {
+        let removed: Vec<Id> = self
+            .approvals_iter()
+            .filter(|view| !keep(&view.approval, view))
+            .map(|view| view.approval)
+            .collect();
+        for id in removed {
+            self.remove_approval(&id);
+        }
+    }
+
+    fn approvals(&self) -> impl Iterator<Item = &ApprovalView> {
+        self.approvals_iter()
+    }
+
+    fn approval_value(&self, id: &Id) -> Option<&ApprovalView> {
+        ColdStore::approval_value(self, id)
+    }
+
+    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Lookup<&CompactionView, Compactions> {
+        if let Some(change) = self.writes.compactions.get(key) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } => Lookup::Absent,
+            };
+        }
+        if !self.read_set.contains::<Compactions>(key) {
+            return Lookup::NotLoaded(EntityKey { key: *key });
+        }
+        self.base
+            .compactions
+            .get(key)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn insert_compaction(
+        &mut self,
+        key: (Id, Option<Id>, Id),
+        value: CompactionView,
+    ) -> Option<CompactionView> {
+        let previous = match self.writes.compactions.get(&key) {
+            Some(Change::Upsert(touch)) => Some(touch.value.clone()),
+            Some(Change::Delete { .. }) => None,
+            None => self.base.compactions.get(&key).cloned(),
+        };
+        self.writes.compactions.insert(
+            key,
+            Change::Upsert(Touch {
+                value,
+                seq: self.current_seq,
+            }),
+        );
+        previous
+    }
+
+    fn retain_compactions(
+        &mut self,
+        mut keep: impl FnMut(&(Id, Option<Id>, Id), &CompactionView) -> bool,
+    ) {
+        let removed: Vec<(Id, Option<Id>, Id)> = self
+            .compactions_iter()
+            .filter(|(key, view)| !keep(key, view))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in removed {
+            if self.base.compactions.contains_key(&key) {
+                self.writes.compactions.insert(
+                    key,
+                    Change::Delete {
+                        seq: self.current_seq,
+                    },
+                );
+            } else {
+                self.writes.compactions.remove(&key);
+            }
+        }
+    }
+
+    fn compactions(&self) -> impl Iterator<Item = (&(Id, Option<Id>, Id), &CompactionView)> {
+        self.compactions_iter()
+    }
+
+    fn compaction_value(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
+        ColdStore::compaction_value(self, key)
+    }
+
+    fn standing_firing(&self, work: &Id) -> Lookup<&Vec<StandingWorkFireView>, StandingFirings> {
+        if let Some(change) = self.writes.standing_firings.get(work) {
+            return match change {
+                Change::Upsert(touch) => Lookup::Loaded(&touch.value),
+                Change::Delete { .. } => Lookup::Absent,
+            };
+        }
+        if !self.read_set.contains::<StandingFirings>(work) {
+            return Lookup::NotLoaded(EntityKey { key: *work });
+        }
+        self.base
+            .standing_firings
+            .get(work)
+            .map_or(Lookup::Absent, Lookup::Loaded)
+    }
+
+    fn standing_firing_mut(
+        &mut self,
+        work: &Id,
+    ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings> {
+        if !self.writes.standing_firings.contains_key(work) {
+            if !self.read_set.contains::<StandingFirings>(work) {
+                return Lookup::NotLoaded(EntityKey { key: *work });
+            }
+            if let Some(value) = self.base.standing_firings.get(work).cloned() {
+                self.writes.standing_firings.insert(
+                    *work,
+                    Change::Upsert(Touch {
+                        value,
+                        seq: self.current_seq,
+                    }),
+                );
+            }
+        }
+        match self.writes.standing_firings.get_mut(work) {
+            Some(Change::Upsert(touch)) => {
+                touch.seq = self.current_seq;
+                Lookup::Loaded(&mut touch.value)
+            }
+            Some(Change::Delete { .. }) | None => Lookup::Absent,
+        }
+    }
+
+    fn standing_firing_entry(
+        &mut self,
+        work: &Id,
+    ) -> Lookup<&mut Vec<StandingWorkFireView>, StandingFirings> {
+        if matches!(
+            self.writes.standing_firings.get(work),
+            Some(Change::Delete { .. })
+        ) {
+            self.writes.standing_firings.insert(
+                *work,
+                Change::Upsert(Touch {
+                    value: Vec::new(),
+                    seq: self.current_seq,
+                }),
+            );
+        }
+        if !self.writes.standing_firings.contains_key(work) {
+            if !self.read_set.contains::<StandingFirings>(work) {
+                return Lookup::NotLoaded(EntityKey { key: *work });
+            }
+            let value = self
+                .base
+                .standing_firings
+                .get(work)
+                .cloned()
+                .unwrap_or_default();
+            self.writes.standing_firings.insert(
+                *work,
+                Change::Upsert(Touch {
+                    value,
+                    seq: self.current_seq,
+                }),
+            );
+        } else if let Some(Change::Upsert(touch)) = self.writes.standing_firings.get_mut(work) {
+            touch.seq = self.current_seq;
+        }
+        match self.writes.standing_firings.get_mut(work) {
+            Some(Change::Upsert(touch)) => Lookup::Loaded(&mut touch.value),
+            Some(Change::Delete { .. }) | None => Lookup::Absent,
+        }
+    }
+
+    fn standing_firings(&self) -> impl Iterator<Item = (&Id, &Vec<StandingWorkFireView>)> {
+        self.standing_firings_iter()
+    }
+
+    fn standing_firing_history(&self, work: &Id) -> Option<&Vec<StandingWorkFireView>> {
+        ColdStore::standing_firing_history(self, work)
+    }
+
+    fn message_at(&self, chat: Id, seq: Seq) -> Result<Option<&MessageView>, HistoryError> {
+        self.base.messages.get_at(chat, seq)
+    }
 }
 
 /// A complete replay projection: Hot [`State`] plus every cold projection row.
@@ -822,6 +1329,117 @@ impl ReplayState {
             .collect();
         entries.sort_unstable();
         entries
+    }
+
+    /// Returns one recorded Approval card.
+    #[must_use]
+    pub fn approval(&self, approval: Id) -> Option<&ApprovalView> {
+        self.cold.approval_value(&approval)
+    }
+
+    /// Iterates every recorded Approval card.
+    pub fn approvals(&self) -> impl Iterator<Item = &ApprovalView> {
+        self.cold.approvals_iter()
+    }
+
+    /// Returns the approvals that still wait for their acting User.
+    #[must_use]
+    pub fn approvals_for(&self, acting: Id, chat: Option<Id>) -> Vec<&ApprovalView> {
+        self.cold
+            .approvals_iter()
+            .filter(|view| view.acting == acting && view.decided.is_none())
+            .filter(|view| chat.is_none_or(|chat| view.chat == chat))
+            .filter(|view| {
+                self.hot.runs.get(&view.run).is_some_and(|run| {
+                    run.status == super::RunStatus::Waiting && run.approval == Some(view.approval)
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the Approval projections visible in a Conversation.
+    #[must_use]
+    pub fn approvals_visible_in(
+        &self,
+        conversation: Id,
+        account: Id,
+    ) -> Vec<super::ApprovalAudienceView> {
+        if !self.hot.reads_conversation(conversation, account) {
+            return Vec::new();
+        }
+        self.cold
+            .approvals_iter()
+            .filter(|view| view.chat == conversation)
+            .filter_map(|view| self.hot.approval_audience(view, account))
+            .collect()
+    }
+
+    /// Returns the latest approval of one Run.
+    #[must_use]
+    pub fn latest_approval(&self, run: Id) -> Option<&ApprovalView> {
+        self.cold.latest_approval(run)
+    }
+
+    /// Returns a Chat's current compaction boundary, when it has one.
+    #[must_use]
+    pub fn compaction(&self, chat: Id) -> Option<&CompactionView> {
+        self.cold
+            .compactions_iter()
+            .find_map(|((entry_chat, thread, _), view)| {
+                (*entry_chat == chat && thread.is_none()).then_some(view)
+            })
+    }
+
+    /// Returns a Group Thread's current compaction boundary for one Bot.
+    #[must_use]
+    pub fn thread_compaction(&self, chat: Id, thread: Id, bot: Id) -> Option<&CompactionView> {
+        self.cold.compaction_value(&(chat, Some(thread), bot))
+    }
+
+    /// Returns a Chat's Messages after a cursor.
+    #[must_use]
+    pub fn messages_of(&self, chat: Id, from: Option<Seq>) -> Vec<MessageView> {
+        let compaction = if super::StateAccess::is_threaded_container(&self.hot, chat) {
+            None
+        } else {
+            self.compaction(chat)
+        };
+        self.hot.messages_of_with_boundary(chat, from, compaction)
+    }
+
+    /// Returns recent firings, newest first.
+    #[must_use]
+    pub fn standing_history(&self, work: Id, limit: usize) -> Vec<StandingWorkFireView> {
+        let mut history = self
+            .cold
+            .standing_firing_history(&work)
+            .cloned()
+            .unwrap_or_default();
+        history.reverse();
+        history.truncate(limit);
+        history
+    }
+
+    /// Returns whether an occurrence already has a firing.
+    #[must_use]
+    pub fn standing_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
+        self.cold.standing_fired(work, scheduled_at)
+    }
+
+    /// Returns whether a quiet check established a recorded fingerprint baseline.
+    #[must_use]
+    pub fn standing_check_is_baseline(&self, work: Id, check_run: Id) -> bool {
+        self.cold
+            .standing_firing_history(&work)
+            .is_some_and(|history| {
+                history.iter().any(|firing| match firing.outcome {
+                    neha::record::StandingOutcome::Checked { run } => run == check_run,
+                    neha::record::StandingOutcome::Started {
+                        check: Some(check), ..
+                    } => check == check_run,
+                    _ => false,
+                })
+            })
     }
 
     /// Classifies how a Run is ready to continue on its Bot's pump.

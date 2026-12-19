@@ -2252,6 +2252,7 @@ async fn read_preload_rows(
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
             let view = decode_approval_card(&row.col_str(0)?)?;
+            request.read_set.insert_approval(view.approval);
             approvals.insert(view.approval, view);
         }
     }
@@ -2484,8 +2485,14 @@ async fn read_preload_rows(
     let mut compactions: HashMap<(Id, Option<Id>, Id), CompactionView> = HashMap::new();
     for (chat, thread, bot) in &request.sql_compactions {
         if let Some(view) = read_compaction(exec, *chat, *thread, *bot).await? {
+            request
+                .read_set
+                .insert_compaction(view.chat, view.thread, view.bot);
             compactions.insert((view.chat, view.thread, view.bot), view);
         }
+    }
+    for work in standing_firings.keys() {
+        request.read_set.insert_standing_firings(*work);
     }
 
     // Load requested Group Threads.
@@ -2516,6 +2523,10 @@ async fn read_preload_rows(
         watermark,
         memories,
         vault_requests,
+        approvals,
+        compactions,
+        standing_firings,
+        messages: messages_collection.clone(),
         ..ColdSnapshot::default()
     };
     Ok(PreloadBatch::from_projection(
@@ -2529,12 +2540,9 @@ async fn read_preload_rows(
     .with_pages(pages)
     .with_page_acls(page_acls)
     .with_tasks(tasks)
-    .with_approvals(approvals)
     .with_cold(cold)
     .with_runs(runs)
     .with_questions(questions)
-    .with_standing_firings(standing_firings)
-    .with_compactions(compactions)
     .with_group_threads(group_threads))
 }
 

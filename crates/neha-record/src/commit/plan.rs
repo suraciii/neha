@@ -20,8 +20,8 @@ use neha::time::Timestamp;
 
 use crate::projection::{ProjectionBase, ProjectionMutation, ProjectionPlanner};
 use crate::state::{
-    Change, ColdDelta, ColdSnapshot, ColdStore, CompactionView, OverlayState, ReadSet, RunView,
-    State, StateDelta, ThreadView, WakeupState, apply_event,
+    Change, ColdDelta, ColdSnapshot, ColdStore, OverlayState, ReadSet, RunView, State, StateDelta,
+    ThreadView, WakeupState, apply_event,
 };
 use crate::store::preload::PreloadBatch;
 
@@ -134,13 +134,6 @@ impl ProjectionBase for PlanProjectionBase<'_> {
 
     fn screenshot_generation(&self, id: &Id) -> Option<&u64> {
         self.state.screenshot_generations.get(id)
-    }
-
-    fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView> {
-        self.state
-            .compactions
-            .get(key)
-            .or_else(|| self.preload.and_then(|batch| batch.compactions.get(key)))
     }
 
     fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>> {
@@ -372,11 +365,8 @@ impl CommitPlan {
             overlay.use_preloaded_pages(&batch.pages);
             overlay.use_preloaded_page_acls(&batch.page_acls);
             overlay.use_preloaded_tasks(&batch.tasks);
-            overlay.use_preloaded_approvals(&batch.approvals);
             overlay.use_preloaded_runs(&batch.runs);
             overlay.use_preloaded_questions(&batch.questions);
-            overlay.use_preloaded_standing_firings(&batch.standing_firings);
-            overlay.use_preloaded_compactions(&batch.compactions);
             overlay.use_preloaded_group_threads(&batch.group_threads);
             overlay.use_preloaded_run_ids(&batch.run_ids);
             overlay.use_preloaded_active_run_ids(&batch.active_run_ids);
@@ -450,6 +440,7 @@ impl CommitPlan {
         let mut projection_mutations = ProjectionPlanner::mutations(
             &projection_base,
             &state_delta,
+            &cold_base,
             &cold_delta,
             &events,
             &run_scopes,
@@ -599,11 +590,11 @@ fn capture_routing_meta(
             }
         }
     }
-    for change in &delta.approvals.base {
-        match &change.change {
+    for (id, change) in &cold_delta.approvals.changes {
+        match change {
             Change::Upsert(touch) => {
                 meta.approvals.insert(
-                    change.id,
+                    *id,
                     ApprovalRoutingMeta {
                         chat: touch.value.chat,
                         run: touch.value.run,
@@ -612,9 +603,9 @@ fn capture_routing_meta(
                 );
             }
             Change::Delete { .. } => {
-                if let Some(approval) = base.approvals.get(change.index) {
+                if let Some(approval) = cold_base.and_then(|cold| cold.approvals.get(id)) {
                     meta.approvals.insert(
-                        approval.approval,
+                        *id,
                         ApprovalRoutingMeta {
                             chat: approval.chat,
                             run: approval.run,
@@ -624,17 +615,6 @@ fn capture_routing_meta(
                 }
             }
         }
-    }
-    for append in &delta.approvals.appended {
-        let approval = &append.touch.value;
-        meta.approvals.insert(
-            approval.approval,
-            ApprovalRoutingMeta {
-                chat: approval.chat,
-                run: approval.run,
-                acting: approval.acting,
-            },
-        );
     }
     for (id, change) in &delta.questions.changes {
         match change {
@@ -797,11 +777,7 @@ fn capture_routing_meta(
             .and_then(serde_json::Value::as_str)
             .and_then(|value| value.parse::<Id>().ok())
             && !meta.approvals.contains_key(&approval_id)
-            && let Some(approval) = base
-                .approvals
-                .iter()
-                .find(|view| view.approval == approval_id)
-                .or_else(|| preload.and_then(|batch| batch.approvals.get(&approval_id)))
+            && let Some(approval) = cold_base.and_then(|cold| cold.approvals.get(&approval_id))
         {
             meta.approvals.insert(
                 approval_id,

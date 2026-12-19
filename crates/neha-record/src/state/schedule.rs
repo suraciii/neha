@@ -8,7 +8,7 @@ use neha::record::{RunOrigin, RunStatus, StandingSchedule, StandingTrigger, pars
 use neha::time::{Timestamp, time_zone};
 
 use crate::state::waits::ExpirableWait;
-use crate::state::{ColdAccess, State};
+use crate::state::{ColdAccess, ColdStore, State};
 use crate::state::{RunView, StandingWorkView};
 
 /// A queued Standing Work Run older than 24 hours is treated as stale.
@@ -207,8 +207,19 @@ pub fn next_due(
 
 /// The latest unhandled due instant at or before `now`.
 pub fn latest_due(state: &State, work: &StandingWorkView, now: Timestamp) -> Option<Timestamp> {
+    latest_due_with_cold(state, &ColdStore::complete(), work, now)
+}
+
+/// The latest unhandled due instant at or before `now`, consulting a cold
+/// snapshot for recorded firings.
+pub fn latest_due_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    work: &StandingWorkView,
+    now: Timestamp,
+) -> Option<Timestamp> {
     latest_due_with(work, now, |cursor| {
-        state.standing_fired(work.work, cursor) || state.standing_check_exists(work.work, cursor)
+        cold.standing_fired(work.work, cursor) || state.standing_check_exists(work.work, cursor)
     })
 }
 
@@ -238,9 +249,19 @@ pub fn latest_due_with(
 
 /// The next unhandled due instant, used to re-arm after a throttled occurrence.
 pub fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<Timestamp> {
+    next_unhandled_with_cold(state, &ColdStore::complete(), work)
+}
+
+/// The next unhandled due instant, consulting a cold snapshot for recorded
+/// firings.
+pub fn next_unhandled_with_cold<C: ColdAccess>(
+    state: &State,
+    cold: &C,
+    work: &StandingWorkView,
+) -> Option<Timestamp> {
     let mut cursor = work.next_due?;
     for _ in 0..200_000 {
-        if !state.standing_fired(work.work, cursor)
+        if !cold.standing_fired(work.work, cursor)
             && !state.standing_check_exists(work.work, cursor)
         {
             return Some(cursor);
@@ -268,7 +289,7 @@ pub fn queued_stale_deadline(run: &RunView) -> Option<Timestamp> {
 
 /// Returns the earliest durable wakeup represented by one projection.
 pub fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
-    next_wakeup_at_with_pending(state, now, ExpirableWait::all_pending(state))
+    next_wakeup_at_with_cold(state, &ColdStore::complete(), now)
 }
 
 /// Returns the earliest durable wakeup represented by one projection plus a
@@ -280,13 +301,15 @@ pub fn next_wakeup_at_with_cold<C: ColdAccess>(
 ) -> Option<Timestamp> {
     next_wakeup_at_with_pending(
         state,
+        cold,
         now,
         ExpirableWait::all_pending_with_cold(state, cold),
     )
 }
 
-fn next_wakeup_at_with_pending(
+fn next_wakeup_at_with_pending<C: ColdAccess>(
     state: &State,
+    cold: &C,
     now: Timestamp,
     pending: impl IntoIterator<Item = (Timestamp, crate::state::waits::ExpirableWaitMeta)>,
 ) -> Option<Timestamp> {
@@ -294,7 +317,7 @@ fn next_wakeup_at_with_pending(
         .standing_work
         .values()
         .filter(|work| !work.paused && !work.done)
-        .filter_map(|work| next_unhandled(state, work))
+        .filter_map(|work| next_unhandled_with_cold(state, cold, work))
         .min();
     for run in state.runs.values() {
         if let Some(stale) = queued_stale_deadline(run)
@@ -315,7 +338,7 @@ fn next_wakeup_at_with_pending(
 /// migration has no live scanner, so an already-stale queued Standing Run must
 /// become due immediately instead of disappearing from the wakeup table.
 pub fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
-    next_wakeup_at_including_overdue_with_pending(state, now, next_wakeup_at(state, now))
+    next_wakeup_at_including_overdue_with_cold(state, &ColdStore::complete(), now)
 }
 
 /// Returns the cold-migration wakeup, including stale queued Standing Runs,

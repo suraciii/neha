@@ -14,7 +14,7 @@ use neha::time::Timestamp;
 
 pub use super::view::{StandingWorkFireView, StandingWorkView};
 
-use super::{RunStatus, State, StateAccess, optional, required};
+use super::{ColdAccess, RunStatus, State, StateAccess, optional, required};
 
 /// Returns the deterministic quiet-check Run id for one scheduled firing.
 ///
@@ -191,13 +191,15 @@ where
 }
 
 /// Projects one occurrence and advances the schedule exactly once.
-pub(super) fn apply_fired<S>(
+pub(super) fn apply_fired<S, C>(
     state: &mut S,
+    cold: &mut C,
     event: &Event,
     data: StandingWorkFired,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let work = state
         .standing_work_item(&data.work)
@@ -214,7 +216,7 @@ where
         StandingOutcome::Skipped { .. } => (None, None),
     };
     let history = required(
-        state.standing_firing_entry(data.work),
+        cold.standing_firing_entry(&data.work),
         "a Standing Work firing names existing work",
     )?;
     if history
@@ -310,14 +312,16 @@ where
 }
 
 /// Carries a run's terminal state into history and counts only Started runs.
-pub(super) fn apply_run_finished<S>(
+pub(super) fn apply_run_finished<S, C>(
     state: &mut S,
+    cold: &mut C,
     run: Id,
     status: RunStatus,
     error: Option<&str>,
 ) -> Result<(), String>
 where
     S: StateAccess,
+    C: ColdAccess,
 {
     let Some(record) = optional(state.run(&run))? else {
         return Ok(());
@@ -325,12 +329,12 @@ where
     let Some(work_id) = record.standing_work else {
         return Ok(());
     };
-    let started = optional(state.standing_firing(&work_id))?.is_some_and(|history| {
+    let started = optional(cold.standing_firing(&work_id))?.is_some_and(|history| {
         history.iter().any(|firing| {
             matches!(firing.outcome, StandingOutcome::Started { run: started, .. } if started == run)
         })
     });
-    if let Some(history) = optional(state.standing_firing_mut(&work_id))? {
+    if let Some(history) = optional(cold.standing_firing_mut(&work_id))? {
         for firing in history {
             let matches = match firing.outcome {
                 StandingOutcome::Started { run: started, .. } => started == run,
@@ -418,29 +422,6 @@ impl State {
         self.runs.get(&run)?.actions.last()?.shell.as_deref()
     }
 
-    /// Returns recent firings, newest first.
-    #[must_use]
-    pub fn standing_history(&self, work: Id, limit: usize) -> Vec<StandingWorkFireView> {
-        let mut history = self
-            .standing_firings
-            .get(&work)
-            .cloned()
-            .unwrap_or_default();
-        history.reverse();
-        history.truncate(limit);
-        history
-    }
-
-    /// Returns whether an occurrence already has a firing.
-    #[must_use]
-    pub fn standing_fired(&self, work: Id, scheduled_at: Timestamp) -> bool {
-        self.standing_firings.get(&work).is_some_and(|history| {
-            history
-                .iter()
-                .any(|firing| firing.scheduled_at == scheduled_at)
-        })
-    }
-
     /// Returns whether a quiet check already owns an occurrence.
     #[must_use]
     pub fn standing_check_exists(&self, work: Id, scheduled_at: Timestamp) -> bool {
@@ -448,20 +429,6 @@ impl State {
             run.quiet
                 && run.standing_work == Some(work)
                 && run.standing_scheduled_at == Some(scheduled_at)
-        })
-    }
-
-    /// Returns whether a quiet check established a recorded fingerprint baseline.
-    #[must_use]
-    pub fn standing_check_is_baseline(&self, work: Id, check_run: Id) -> bool {
-        self.standing_firings.get(&work).is_some_and(|history| {
-            history.iter().any(|firing| match firing.outcome {
-                StandingOutcome::Checked { run } => run == check_run,
-                StandingOutcome::Started {
-                    check: Some(check), ..
-                } => check == check_run,
-                _ => false,
-            })
         })
     }
 

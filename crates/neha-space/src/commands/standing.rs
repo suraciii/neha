@@ -204,7 +204,9 @@ pub(crate) async fn history(
         .map_err(store_error)?;
     read(context.state, |state| {
         readable(state, account, work)?;
-        let mut history = projected.unwrap_or_else(|| state.standing_history(work, limit));
+        // Hot State retains no firing history; legacy rows without a firing
+        // cursor read as an empty history here.
+        let mut history = projected.unwrap_or_default();
         let view = state.standing_work.get(&work).expect("readable above");
         if account != view.creator
             && state

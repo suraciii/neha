@@ -1456,6 +1456,19 @@ fn snapshot_for_test(
     cutoff: Seq,
     run_message: Option<Id>,
 ) -> HistorySnapshot {
+    snapshot_for_test_with_compactions(state, Vec::new(), chat, bot, acting, cutoff, run_message)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn snapshot_for_test_with_compactions(
+    state: &State,
+    compactions: Vec<neha_record::state::CompactionView>,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    cutoff: Seq,
+    run_message: Option<Id>,
+) -> HistorySnapshot {
     let group = neha_record::state::StateAccess::is_threaded_container(state, chat);
     let thread = run_message.and_then(|run_message| {
         state
@@ -1464,7 +1477,7 @@ fn snapshot_for_test(
             .find(|message| message.id == run_message)
             .and_then(|message| message.thread_id)
     });
-    HistorySnapshot::from_state(
+    HistorySnapshot::from_state_with_compactions(
         HistoryRequest {
             run: Id::new(),
             chat,
@@ -1481,6 +1494,7 @@ fn snapshot_for_test(
             include_subagent_catalog: false,
         },
         state,
+        compactions,
     )
 }
 
@@ -1951,13 +1965,21 @@ pub fn compaction_span_from_snapshot(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn compaction_span(
-    state: &State,
+    state: &neha_record::state::ReplayState,
     chat: Id,
     bot: Id,
     cutoff: Seq,
     run_message: Option<Id>,
 ) -> Option<CompactionSpan> {
-    let snapshot = snapshot_for_test(state, chat, bot, bot, cutoff, run_message);
+    let snapshot = snapshot_for_test_with_compactions(
+        state.hot(),
+        state.cold_snapshot().compactions.into_values().collect(),
+        chat,
+        bot,
+        bot,
+        cutoff,
+        run_message,
+    );
     let thread = run_message
         .and_then(|run_message| snapshot.message(run_message))
         .and_then(|message| message.thread_id);
@@ -1968,7 +1990,7 @@ pub fn compaction_span(
         .is_none_or(|prior| {
             snapshot_bot_replied_since(&snapshot, snapshot.chat, thread, prior.seq, cutoff)
         });
-    compaction_span_from_snapshot(&snapshot, state, run_message, bot_replied)
+    compaction_span_from_snapshot(&snapshot, state.hot(), run_message, bot_replied)
 }
 
 /// Builds the private history a Subagent Run reads.

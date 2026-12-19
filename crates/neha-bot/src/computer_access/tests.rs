@@ -1,7 +1,7 @@
 //! Tests for the single Computer-use authority.
 
 use neha::id::Id;
-use neha::record::{ApprovalReason, ComputerSharing, RunOrigin};
+use neha::record::{ComputerSharing, RunOrigin};
 use neha::seq::Seq;
 use serde_json::json;
 
@@ -472,20 +472,24 @@ fn external_taint_tracks_ssh_mcp_web_and_transfer_sources() {
         "to_path": "/home/b",
     });
     run = only_action(&mut state, &run, approved);
-    state
-        .approvals
-        .push(transfer_approval(&run, copy, home, Some(remote)));
-    assert!(tainted_outside_computer(&state, &run));
-    state.approvals.clear();
-    state
-        .approvals
-        .push(transfer_approval(&run, copy, home, Some(home)));
-    assert!(!tainted_outside_computer(&state, &run));
-    state.approvals.clear();
-    state
-        .approvals
-        .push(transfer_approval(&run, copy, home, None));
-    assert!(tainted_outside_computer(&state, &run));
+    let resolved = resolved_transfer(copy, Some(remote));
+    assert!(tainted_outside_computer_with_cold(
+        &state,
+        &run,
+        Some(&resolved)
+    ));
+    let resolved = resolved_transfer(copy, Some(home));
+    assert!(!tainted_outside_computer_with_cold(
+        &state,
+        &run,
+        Some(&resolved)
+    ));
+    let resolved = resolved_transfer(copy, None);
+    assert!(tainted_outside_computer_with_cold(
+        &state,
+        &run,
+        Some(&resolved)
+    ));
 }
 
 #[test]
@@ -623,9 +627,7 @@ fn external_taint_follows_a_transfers_recorded_source_kind_not_its_name() {
     let copy = transfer.id;
     state.runs.get_mut(&run.id).unwrap().actions.push(transfer);
     let mut run = state.runs[&run.id].clone();
-    state
-        .approvals
-        .push(transfer_approval(&run, copy, build, Some(home)));
+    let resolved = resolved_transfer(copy, Some(home));
 
     // Rename the Computers after the copy: the name the call carried now names
     // the SSH destination, but the recorded Local source stays non-external.
@@ -637,13 +639,12 @@ fn external_taint_follows_a_transfers_recorded_source_kind_not_its_name() {
         "the renamed destination answers to the source's old name"
     );
     assert!(
-        !tainted_outside_computer(&state, &run),
+        !tainted_outside_computer_with_cold(&state, &run, Some(&resolved)),
         "the recorded Local source is not external"
     );
 
     // Without that card the name now resolves to the SSH destination, so the
     // transfer source is external.
-    state.approvals.clear();
     assert!(tainted_outside_computer(&state, &run));
 
     // An approval that names an SSH source is external even with a Local name.
@@ -653,18 +654,21 @@ fn external_taint_follows_a_transfers_recorded_source_kind_not_its_name() {
         "to_path": "/tmp/b",
     });
     run = state.runs[&run.id].clone();
-    state
-        .approvals
-        .push(transfer_approval(&run, copy, build, Some(build)));
-    assert!(tainted_outside_computer(&state, &run));
+    let resolved = resolved_transfer(copy, Some(build));
+    assert!(tainted_outside_computer_with_cold(
+        &state,
+        &run,
+        Some(&resolved)
+    ));
 
     // A card that recorded no source cannot be trusted: the copy fails closed
     // to external.
-    state.approvals.clear();
-    state
-        .approvals
-        .push(transfer_approval(&run, copy, build, None));
-    assert!(tainted_outside_computer(&state, &run));
+    let resolved = resolved_transfer(copy, None);
+    assert!(tainted_outside_computer_with_cold(
+        &state,
+        &run,
+        Some(&resolved)
+    ));
 }
 
 #[test]
@@ -963,53 +967,9 @@ fn only_action(
     view.clone()
 }
 
-fn transfer_approval(
-    run: &RunView,
-    action: Id,
-    computer: Id,
-    transfer_from: Option<Id>,
-) -> neha_record::state::ApprovalView {
-    neha_record::state::ApprovalView {
-        approval: Id::new(),
-        run: run.id,
-        bot: run.bot,
-        computer,
-        transfer_from,
-        chat: run.chat,
-        thread: None,
-        subagent_title: None,
-        acting: run.acting,
-        action,
-        index: 0,
-        step: 1,
-        call: "transfer".to_owned(),
-        tool: "transfer_file".to_owned(),
-        arguments: json!({}),
-        summary: String::new(),
-        reason: ApprovalReason::CrossComputerPivot,
-        ambiguous: false,
-        rule: None,
-        lasting_scope: None,
-        lasting_scope_display: None,
-        server: None,
-        skill: None,
-        script: None,
-        script_sha256: None,
-        grant_folder: None,
-        read_grant_folder: None,
-        cwd: None,
-        path_style: None,
-        ssh_settings: None,
-        transfer_from_settings: None,
-        ssh_host_key_fingerprint: None,
-        cautions: Vec::new(),
-        decided: Some(true),
-        expires_at: None,
-        review_reason: None,
-        outgoing_draft: None,
-        decided_outgoing_draft: None,
-        expired: false,
-        handoff: false,
-        seq: Seq::ZERO,
+fn resolved_transfer(action: Id, transfer_from: Option<Id>) -> ResolvedOutsideTaint {
+    ResolvedOutsideTaint {
+        transfer_approvals: std::collections::HashMap::from([(action, transfer_from)]),
+        ..ResolvedOutsideTaint::default()
     }
 }

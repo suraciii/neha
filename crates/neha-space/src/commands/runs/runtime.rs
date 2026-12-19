@@ -7131,8 +7131,15 @@ mod tests {
             )
             .await;
         assert!(
-            space.plane.state.read().unwrap().compactions.is_empty(),
-            "#1056 evicted the Hot compaction; the durable row is the authority"
+            space
+                .plane
+                .store
+                .reader()
+                .compaction(chat, None, bot)
+                .await
+                .unwrap()
+                .is_some(),
+            "the durable compaction row is the authority"
         );
         let screenshot_tail = || neha_loop::ScreenBatch {
             commands: vec![neha_loop::ScreenStep::Command(

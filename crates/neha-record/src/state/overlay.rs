@@ -1946,12 +1946,6 @@ impl IdOf<super::access::Messages> for MessageView {
     }
 }
 
-impl IdOf<super::access::Approvals> for super::ApprovalView {
-    fn id(&self) -> Id {
-        self.approval
-    }
-}
-
 impl IdOf<super::access::Rules> for super::RuleView {
     fn id(&self) -> Id {
         self.rule

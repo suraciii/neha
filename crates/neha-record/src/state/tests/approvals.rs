@@ -2,9 +2,20 @@
 
 use super::*;
 
+/// A ReplayState over the Hot fixture, with a complete cold projection.
+fn replay_bot_state(seq: i64) -> (ReplayState, Id, Id, Id) {
+    let (state, owner, bot, chat) = bot_state(seq);
+    (
+        ReplayState::from_snapshot(state, ColdSnapshot::default()),
+        owner,
+        bot,
+        chat,
+    )
+}
+
 #[test]
 fn an_older_space_management_lasting_answer_still_replays() {
-    let (state, owner, bot, chat) = bot_state(1);
+    let (state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     let run = Id::new();
     let approval = Id::new();
@@ -125,7 +136,7 @@ fn an_older_space_management_lasting_answer_still_replays() {
     assert_eq!(state.approval(approval).unwrap().decided, Some(true));
 
     // The whole record rebuilds to the same state on a cold start.
-    let mut replayed = State::default();
+    let mut replayed = ReplayState::default();
     for event in &record {
         replayed.apply(event).unwrap();
     }
@@ -135,7 +146,7 @@ fn an_older_space_management_lasting_answer_still_replays() {
 
 #[test]
 fn an_ssh_create_card_projects_its_pinned_host_key_fingerprint() {
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     let run = Id::new();
     let approval = Id::new();
@@ -186,7 +197,7 @@ fn an_ssh_create_card_projects_its_pinned_host_key_fingerprint() {
 
 #[test]
 fn a_hosted_script_run_grants_no_local_first_run() {
-    let (mut state, owner, hosted_bot, hosted_chat) = bot_state(1);
+    let (mut state, owner, hosted_bot, hosted_chat) = replay_bot_state(1);
     let skill = Id::new();
     let hosted_run = Id::new();
     let mut seq = start_run(&mut state, hosted_bot, owner, hosted_chat, hosted_run, 10);
@@ -277,7 +288,7 @@ fn a_hosted_script_run_grants_no_local_first_run() {
 
 #[test]
 fn removing_a_rule_twice_replays_as_a_noop() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let rule = Id::new();
     state
         .apply(&acted_event(
@@ -323,7 +334,7 @@ fn an_older_rule_shape_projects_and_grants_no_script_authority() {
     let computer = Id::new();
     let bot = Id::new();
     let chat = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let created = |kind, data, seq| event(kind, Author::User(owner), data, seq);
     state
         .apply(&created(
@@ -451,7 +462,7 @@ fn a_screen_consent_is_rebuilt_from_its_decision() {
     let run = Id::new();
     let approval = Id::new();
     let mut record = Vec::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     apply_recorded(
         &mut state,
         &mut record,
@@ -602,7 +613,7 @@ fn a_screen_consent_is_rebuilt_from_its_decision() {
     );
 
     // A restart replays the same events into the same decisions.
-    let mut rebuilt = State::default();
+    let mut rebuilt = ReplayState::default();
     for event in &record {
         rebuilt.apply(event).unwrap();
     }
@@ -628,7 +639,7 @@ fn an_approval_must_name_its_runs_bot_and_chat() {
     let bot = Id::new();
     let chat = Id::new();
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let created = |kind, data, seq| event(kind, Author::User(owner), data, seq);
     state
         .apply(&created(
@@ -823,7 +834,7 @@ fn an_approval_carries_the_directory_its_run_works_in() {
     let computer = Id::new();
     let bot = Id::new();
     let chat = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let created = |kind, data, seq| event(kind, Author::User(owner), data, seq);
     state
         .apply(&created(
@@ -861,7 +872,8 @@ fn an_approval_carries_the_directory_its_run_works_in() {
     let bot_author = Author::Bot(bot);
     // Queues one run, records the directory it works in when the run named
     // one, starts it, and asks for an approval inside it.
-    let ask = |state: &mut State, run: Id, working_dir: Option<&str>, seq: i64| {
+    let ask = |state: &mut ReplayState, run: Id, working_dir: Option<&str>, seq: i64| -> Id {
+        let approval = Id::new();
         let run_data = serde_json::json!({
             "run": run,
             "chat": chat,
@@ -908,7 +920,7 @@ fn an_approval_carries_the_directory_its_run_works_in() {
                 bot_author,
                 owner,
                 serde_json::json!({
-                    "approval": Id::new(),
+                    "approval": approval,
                     "run": run,
                     "bot": bot,
                     "computer": computer,
@@ -930,17 +942,18 @@ fn an_approval_carries_the_directory_its_run_works_in() {
                 seq + 3,
             ))
             .unwrap();
+        approval
     };
 
     // A record from before runs named a directory records none to project.
-    ask(&mut state, Id::new(), None, 4);
-    assert_eq!(state.approvals[0].cwd, None);
+    let legacy = ask(&mut state, Id::new(), None, 4);
+    assert_eq!(state.approval(legacy).unwrap().cwd, None);
 
     // The card carries the directory it recorded, which for a non-SSH target
     // is the one the run named.
-    ask(&mut state, Id::new(), Some("/work/logs"), 8);
+    let recorded = ask(&mut state, Id::new(), Some("/work/logs"), 8);
     assert_eq!(
-        state.approvals[1].cwd.as_deref(),
+        state.approval(recorded).unwrap().cwd.as_deref(),
         Some("/work/logs"),
         "the card names where the run works"
     );
@@ -954,7 +967,7 @@ fn a_rule_can_be_removed_by_its_bots_owner() {
     let bot = Id::new();
     let chat = Id::new();
     let rule = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::ComputerCreated,
@@ -1021,7 +1034,7 @@ fn a_rule_can_be_removed_by_its_bots_owner() {
 
 #[test]
 fn a_solo_group_first_use_answer_lasts_like_a_chat() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
     let group = Id::new();
@@ -1087,7 +1100,7 @@ fn a_solo_group_first_use_answer_lasts_like_a_chat() {
 fn a_first_use_answer_with_no_range_keeps_its_consent_inside_the_run() {
     // An unattended Run's card offers no lasting range, so its allow covers
     // this Run only even in a Chat where an attended answer would last.
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
     let run = Id::new();
@@ -1124,7 +1137,7 @@ fn a_quiet_watcher_first_use_with_no_range_retires_the_bots_first_use() {
     // A Watcher check fires repeatedly with nobody watching. Its first-use
     // card offers no lasting whole-machine scope, but the owner's one-time
     // answer still retires the Bot's first-use question for later checks.
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
     let run = Id::new();
@@ -1166,7 +1179,7 @@ fn a_quiet_watcher_first_use_with_no_range_retires_the_bots_first_use() {
 
 #[test]
 fn a_shared_group_answer_keeps_its_consent_inside_the_run() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
     let group = Id::new();
@@ -1210,7 +1223,7 @@ fn a_shared_group_answer_keeps_its_consent_inside_the_run() {
     let run = Id::new();
     let mut seq = start_run(&mut state, bot, owner, group, run, 24);
     fn ask(
-        state: &mut State,
+        state: &mut ReplayState,
         seq: i64,
         reason: &str,
         tool: &str,
@@ -1293,7 +1306,7 @@ fn a_shared_group_answer_keeps_its_consent_inside_the_run() {
 
 #[test]
 fn a_lasting_first_use_replay_sets_allow_and_a_later_ask_first_forgets_it() {
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     state
         .computers
@@ -1365,7 +1378,7 @@ fn a_lasting_first_use_replay_sets_allow_and_a_later_ask_first_forgets_it() {
 
 #[test]
 fn a_local_computers_approval_is_answered_by_its_owner() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     state
         .computers
@@ -1483,7 +1496,7 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
     // Removing the Local Computer leaves the waiting card with an unknown
     // Computer: its historical directory fails closed for everyone but the
     // Bot's owner, matching RunContext.
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     state
         .computers
@@ -1669,7 +1682,7 @@ fn an_audience_approval_states_the_card_s_ambiguity_flag() {
     // A Group reader applies the Acting User's forced-open rule, so the
     // audience projection states the flag exactly as the card does, and a
     // projection written before the field existed reads none.
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     let mut seq = 20;
     for ambiguous in [true, false] {
@@ -1712,7 +1725,7 @@ fn an_audience_approval_states_the_card_s_ambiguity_flag() {
 
 #[test]
 fn an_old_denied_record_replays_to_its_failed_end() {
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     let run = Id::new();
     let approval = Id::new();
@@ -1779,7 +1792,7 @@ fn an_old_denied_record_replays_to_its_failed_end() {
 
 #[test]
 fn a_group_space_management_decision_ignores_the_post_rule() {
-    let (mut state, owner, bot, _chat) = bot_state(1);
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     let acting = Id::new();
     let writer = Id::new();
@@ -1841,7 +1854,7 @@ fn a_group_space_management_decision_ignores_the_post_rule() {
             17,
         ))
         .unwrap();
-    let request = |state: &mut State, seq: i64| {
+    let request = |state: &mut ReplayState, seq: i64| {
         let approval = Id::new();
         let mut requested = approval_requested(group, bot, computer, acting, run, approval);
         requested["reason"] = serde_json::json!("space_management");
@@ -1911,7 +1924,7 @@ fn a_standalone_board_action_grants_no_private_first_run_consent() {
     let skill = Id::new();
     let server = Id::new();
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -2018,7 +2031,7 @@ fn a_standalone_board_action_grants_no_private_first_run_consent() {
 
 #[test]
 fn a_denied_builtin_call_ignores_a_changed_display_summary() {
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.bots[&bot].computer;
     let run = Id::new();
     let approval = Id::new();
@@ -2076,7 +2089,7 @@ fn a_denied_builtin_call_ignores_a_changed_display_summary() {
 
 #[test]
 fn a_denied_mcp_call_keeps_its_complete_arguments() {
-    let (mut state, owner, bot, chat) = bot_state(1);
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
     let server = Id::new();
     state
         .apply(&event(

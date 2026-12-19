@@ -275,6 +275,17 @@ impl HistorySnapshot {
     /// Builds the same bundle from Hot state for synchronous unit-test fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_state(request: HistoryRequest, state: &State) -> Self {
+        Self::from_state_with_compactions(request, state, Vec::new())
+    }
+
+    /// Builds the same bundle from Hot state and cold Compact boundaries for
+    /// synchronous unit-test fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_state_with_compactions(
+        request: HistoryRequest,
+        state: &State,
+        compactions: Vec<CompactionView>,
+    ) -> Self {
         let message_matches = |message: &MessageView| {
             message.chat == request.chat
                 && (!request.group || message.thread_id == request.thread)
@@ -294,16 +305,14 @@ impl HistorySnapshot {
             .filter_map(|file| state.files.get_keyed(&(file, request.chat)))
             .map(|file| ((file.id, file.chat), file.clone()))
             .collect();
-        let compactions = state
-            .compactions
-            .values()
+        let compactions = compactions
+            .into_iter()
             .filter(|view| {
                 view.chat == request.chat
                     && view.bot == request.bot
                     && view.thread == request.thread
                     && view.up_to_seq < request.cutoff
             })
-            .cloned()
             .collect();
         let mut runs = HashMap::new();
         if let Some(run) = state.runs.get(&request.run) {

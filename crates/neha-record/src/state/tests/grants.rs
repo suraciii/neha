@@ -342,7 +342,7 @@ fn a_run_access_event_scopes_each_computer() {
 #[test]
 fn an_approval_may_name_a_granted_computer() {
     let owner = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     let home = create_computer(&mut state, owner, "local", 1);
     let laptop = create_computer(&mut state, owner, "local", 2);
     let bot = create_bot(&mut state, owner, home, 3);
@@ -400,8 +400,7 @@ fn an_approval_may_name_a_granted_computer() {
         .unwrap();
     assert!(
         state
-            .approvals
-            .iter()
-            .any(|view| view.approval == approval && view.computer == laptop)
+            .approval(approval)
+            .is_some_and(|view| view.computer == laptop)
     );
 }

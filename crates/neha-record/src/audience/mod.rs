@@ -38,7 +38,7 @@ use neha::vault::VaultTemplate;
 use serde_json::Value;
 
 use crate::commit::CommitRoutingMeta;
-use crate::state::{HasGrants, ReplayState, State, VaultRequestView};
+use crate::state::{ApprovalView, HasGrants, ReplayState, State, VaultRequestView};
 use crate::store::{Routing, RoutingIds};
 
 /// Where Hot State no longer has the facts an event names.
@@ -74,6 +74,10 @@ pub enum AudienceContext<'a> {
 pub trait AudienceState {
     /// Returns the Hot control state.
     fn hot_state(&self) -> &State;
+    /// Returns a cold Approval card, when the oracle has one loaded.
+    fn cold_approval(&self, _approval: Id) -> Option<&ApprovalView> {
+        None
+    }
     /// Returns a cold Vault request, when the oracle has one loaded.
     fn cold_vault_request(&self, _request: Id) -> Option<&VaultRequestView> {
         None
@@ -91,6 +95,10 @@ impl AudienceState for ReplayState {
         self.hot()
     }
 
+    fn cold_approval(&self, approval: Id) -> Option<&ApprovalView> {
+        self.cold().approval_value(&approval)
+    }
+
     fn cold_vault_request(&self, request: Id) -> Option<&VaultRequestView> {
         self.cold().vault_request_value(&request)
     }
@@ -100,7 +108,6 @@ impl AudienceState for ReplayState {
 #[derive(Default)]
 pub struct HotPresence {
     runs: HashSet<Id>,
-    approvals: HashSet<Id>,
     tasks: HashSet<Id>,
     pages: HashSet<Id>,
 }
@@ -108,7 +115,6 @@ pub struct HotPresence {
 impl HotPresence {
     /// Records which requested resources Hot State held at one observation.
     pub fn observe(state: &State, ids: &RoutingIds) -> Self {
-        let requested_approvals = ids.approvals.iter().copied().collect::<HashSet<_>>();
         Self {
             runs: ids
                 .runs
@@ -116,16 +122,6 @@ impl HotPresence {
                 .filter(|run| state.runs.contains_key(run))
                 .copied()
                 .collect(),
-            approvals: if requested_approvals.is_empty() {
-                HashSet::new()
-            } else {
-                state
-                    .approvals
-                    .iter()
-                    .filter(|approval| requested_approvals.contains(&approval.approval))
-                    .map(|approval| approval.approval)
-                    .collect()
-            },
             tasks: ids
                 .tasks
                 .iter()
@@ -161,9 +157,6 @@ impl RoutingAuthority {
         self.routing
             .runs
             .retain(|run, _| !before.runs.contains(run) || self.hot.runs.contains(run));
-        self.routing.approvals.retain(|approval, _| {
-            !before.approvals.contains(approval) || self.hot.approvals.contains(approval)
-        });
         self.routing
             .tasks
             .retain(|task, _| !before.tasks.contains(task) || self.hot.tasks.contains(task));
@@ -585,6 +578,14 @@ impl AudienceContext<'_> {
         }
     }
 
+    /// Returns a cold Approval card when this context is a complete oracle.
+    fn cold_approval(&self, approval: Id) -> Option<&ApprovalView> {
+        match self {
+            Self::FullState(state) => state.cold_approval(approval),
+            Self::Live { .. } | Self::CatchUp { .. } => None,
+        }
+    }
+
     /// Resolves one Run's placement and Subagent facts.
     ///
     /// Hot State wins when it still holds the Run. Otherwise Live uses the
@@ -644,12 +645,7 @@ impl AudienceContext<'_> {
 
     /// Resolves one Approval's Conversation and Run.
     fn approval(&self, approval: Id) -> Option<ApprovalFacts> {
-        let state = self.state();
-        if let Some(view) = state
-            .approvals
-            .iter()
-            .find(|view| view.approval == approval)
-        {
+        if let Some(view) = self.cold_approval(approval) {
             return Some(ApprovalFacts {
                 chat: view.chat,
                 acting: Some(view.acting),
@@ -665,19 +661,14 @@ impl AudienceContext<'_> {
             Self::CatchUp {
                 authority: Some(authority),
                 ..
-            } => {
-                if authority.hot.approvals.contains(&approval) {
-                    return None;
-                }
-                authority
-                    .routing
-                    .approvals
-                    .get(&approval)
-                    .map(|route| ApprovalFacts {
-                        chat: route.chat,
-                        acting: None,
-                    })
-            }
+            } => authority
+                .routing
+                .approvals
+                .get(&approval)
+                .map(|route| ApprovalFacts {
+                    chat: route.chat,
+                    acting: None,
+                }),
             Self::CatchUp { .. } | Self::FullState(_) => None,
         }
     }
@@ -972,12 +963,11 @@ impl Visibility {
     }
 }
 
-/// Resolves every Approval a record page names in one pass over Hot State.
+/// Resolves every Approval a record page names in one pass.
 ///
-/// A page may name up to 256 distinct Approvals, so resolving each one by
-/// scanning `state.approvals` would be quadratic while the shared read guard is
-/// held. The routing lookup runs only for requested Approvals Hot no longer
-/// holds, and CatchUp respects the two-phase Hot-presence fence.
+/// A page may name up to 256 distinct Approvals. A complete oracle reads the
+/// cold snapshot, and the routing lookup fills the Approvals a live commit or
+/// catch-up page does not hold.
 fn approval_page(context: &AudienceContext<'_>, events: &[Event]) -> ApprovalPage {
     let requested = routing_ids(events)
         .approvals
@@ -990,13 +980,11 @@ fn approval_page(context: &AudienceContext<'_>, events: &[Event]) -> ApprovalPag
     if requested.is_empty() {
         return page;
     }
-    note_approval_hot_scan();
-    for approval in &context.state().approvals {
-        if !requested.contains(&approval.approval) {
-            continue;
+    for approval in &requested {
+        if let Some(view) = context.cold_approval(*approval) {
+            page.conversations.insert(*approval, view.chat);
+            page.runs.insert(*approval, view.run);
         }
-        page.conversations.insert(approval.approval, approval.chat);
-        page.runs.insert(approval.approval, approval.run);
     }
     match context {
         AudienceContext::Live {
@@ -1018,9 +1006,7 @@ fn approval_page(context: &AudienceContext<'_>, events: &[Event]) -> ApprovalPag
             ..
         } => {
             for approval in &requested {
-                if page.conversations.contains_key(approval)
-                    || authority.hot.approvals.contains(approval)
-                {
+                if page.conversations.contains_key(approval) {
                     continue;
                 }
                 if let Some(route) = authority.routing.approvals.get(approval) {
@@ -1037,30 +1023,6 @@ fn approval_page(context: &AudienceContext<'_>, events: &[Event]) -> ApprovalPag
     }
     page
 }
-
-#[cfg(any(test, feature = "test-support"))]
-std::thread_local! {
-    /// How many times this thread scanned Hot State for an Approval page.
-    static APPROVAL_HOT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn note_approval_hot_scan() {
-    APPROVAL_HOT_SCANS.with(|scans| scans.set(scans.get() + 1));
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn reset_approval_hot_scans() {
-    APPROVAL_HOT_SCANS.with(|scans| scans.set(0));
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn approval_hot_scans() -> usize {
-    APPROVAL_HOT_SCANS.with(std::cell::Cell::get)
-}
-
-#[cfg(all(not(test), not(feature = "test-support")))]
-fn note_approval_hot_scan() {}
 
 /// Returns the accounts whose live queue may admit an event.
 ///

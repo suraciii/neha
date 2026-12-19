@@ -9,7 +9,7 @@ fn a_bot_unavailable_skip_keeps_the_due_time() {
     let chat = Id::new();
     let computer = Id::new();
     let work = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, user, 1);
     bot_chat(&mut state, user, bot, chat, computer);
     let due = Timestamp::from_microseconds(300_000_000).unwrap();
@@ -65,7 +65,7 @@ fn cold_wakeup_uses_the_database_clock_for_a_nearly_stale_run() {
     let computer = Id::new();
     let work = Id::new();
     let run = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, user, 1);
     bot_chat(&mut state, user, bot, chat, computer);
     let process_now = Timestamp::now();
@@ -143,7 +143,7 @@ fn a_standing_prompt_remembers_the_user_who_last_wrote_it() {
     let chat = Id::new();
     let computer = Id::new();
     let work = Id::new();
-    let mut state = State::default();
+    let mut state = ReplayState::default();
     a_user(&mut state, creator, 1);
     a_user(&mut state, owner, 2);
     bot_chat(&mut state, creator, bot, chat, computer);

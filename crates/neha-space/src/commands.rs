@@ -172,7 +172,7 @@ pub(crate) use crate::commands::runs::hot_is_newer;
 use crate::commands::runs::may_stop_run;
 pub(crate) use crate::commands::runs::prepare_recovery;
 #[cfg(test)]
-use crate::commands::runs::prepare_resume;
+use crate::commands::runs::prepare_recovery_replay;
 #[cfg(test)]
 use crate::commands::runs::prepare_resume_replay;
 #[cfg(test)]

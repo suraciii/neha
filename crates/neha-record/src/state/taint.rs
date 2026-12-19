@@ -264,16 +264,11 @@ pub fn transfer_source_external_with_recorded(
 #[must_use]
 pub fn transfer_source_external(
     state: &crate::state::State,
-    action: Id,
+    _action: Id,
     named: Option<&str>,
     home: Option<Id>,
 ) -> bool {
-    let recorded = state
-        .approvals
-        .iter()
-        .find(|approval| approval.action == action)
-        .map(|approval| approval.transfer_from);
-    transfer_source_external_with_recorded(state, recorded, named, home)
+    transfer_source_external_with_recorded(state, None, named, home)
 }
 
 /// Encodes both taint levels into the one integer a projected Run row keeps.
@@ -701,36 +696,19 @@ fn scan_hot_taint_inner(
                 .arguments
                 .get("from_computer")
                 .and_then(Value::as_str);
-            if let Some(approval) = state
-                .approvals
-                .iter()
-                .find(|approval| approval.action == action.id)
-            {
-                if transfer_source_external_with_recorded(
-                    state,
-                    Some(approval.transfer_from),
-                    named,
-                    home,
-                ) {
-                    tainted = true;
-                }
-            } else {
-                if cold.space_computers.is_empty() {
-                    cold.space_computers = state
-                        .computers
-                        .values()
-                        .filter(|computer| matches!(computer.kind.as_str(), "hosted" | "local"))
-                        .map(|computer| computer.id)
-                        .collect();
-                }
-                cold.transfers.push(ColdTransferCheck {
-                    run: run.id,
-                    action: action.id,
-                    fallback_outside: transfer_source_external_with_recorded(
-                        state, None, named, home,
-                    ),
-                });
+            if cold.space_computers.is_empty() {
+                cold.space_computers = state
+                    .computers
+                    .values()
+                    .filter(|computer| matches!(computer.kind.as_str(), "hosted" | "local"))
+                    .map(|computer| computer.id)
+                    .collect();
             }
+            cold.transfers.push(ColdTransferCheck {
+                run: run.id,
+                action: action.id,
+                fallback_outside: transfer_source_external_with_recorded(state, None, named, home),
+            });
         }
     }
     for reply in state.run_replies(run.id) {

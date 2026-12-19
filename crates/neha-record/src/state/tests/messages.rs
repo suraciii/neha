@@ -63,11 +63,12 @@ fn a_repeated_message_id_keeps_every_cursor_and_reads_the_oldest() {
 
 #[test]
 fn a_compaction_accepts_an_earlier_cursor_of_a_repeated_message() {
-    let (mut state, owner, bot, chat) = vault_state();
+    let (state, owner, bot, chat) = vault_state();
+    let mut state = ReplayState::from_snapshot(state, ColdSnapshot::default());
     let message = Id::new();
     add_message(&mut state, owner, message, chat, "first", 4);
 
-    let base = state.clone();
+    let base = state.hot().clone();
     state
         .apply(&event(
             EventKind::MessageAdded,
@@ -106,10 +107,13 @@ fn a_compaction_accepts_an_earlier_cursor_of_a_repeated_message() {
         &compacted,
     )
     .unwrap();
-    assert_eq!(overlay.materialize(), state);
+    assert_eq!(&overlay.materialize(), state.hot());
 
     let encoded = serde_json::to_vec(&base).unwrap();
-    let mut replayed: State = serde_json::from_slice(&encoded).unwrap();
+    let mut replayed: ReplayState = ReplayState::from_snapshot(
+        serde_json::from_slice(&encoded).unwrap(),
+        ColdSnapshot::default(),
+    );
     replayed
         .apply(&event(
             EventKind::MessageAdded,
