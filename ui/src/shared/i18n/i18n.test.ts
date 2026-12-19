@@ -24,6 +24,17 @@ function placeholders(value: string): string[] {
     .sort();
 }
 
+// Strip data rather than copy: interpolation names, inline code, URLs, and
+// example paths. A placeholder such as `{computer}` is data, not an English
+// product term, and must not trip the terminology gate.
+function withoutData(value: string): string {
+  return value
+    .replace(/\{[^}]*\}/g, " ")
+    .replace(/`[^`]*`/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/~\/[\w./~-]+/g, " ");
+}
+
 afterEach(() => {
   flush(() => applyDesktopLocale(null, "en-US"));
   localStorage.clear();
@@ -323,9 +334,12 @@ describe("i18n", () => {
 
   it("uses the product's Chinese terms and never says 计算机", () => {
     const chinese = catalogs["zh-CN"] as Record<string, string>;
+    // Cover plurals and letter case: a half-translated "Vaults" or
+    // "workspace" is the same missed translation as its singular form.
+    const forbidden = /\b(?:Workspaces?|Canvase?s?|Vaults?|Primary|Subagents?|Computers?)\b/i;
     for (const [key, value] of Object.entries(chinese)) {
       expect(value, key).not.toContain("计算机");
-      expect(value, key).not.toMatch(/\b(?:Workspace|Canvas|Vault|Primary|Subagent|Computer)\b/);
+      expect(withoutData(value), key).not.toMatch(forbidden);
     }
     expect(chinese["bot.computer.workspace"]).toBe("工作目录");
     expect(chinese["canvas.title"]).toBe("画布");

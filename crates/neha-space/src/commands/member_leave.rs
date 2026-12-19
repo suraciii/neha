@@ -289,82 +289,81 @@ async fn remove_account_inner(
         .await?;
     }
     {
-        // Page sharing takes this same lock. The access is re-read under it
-        // and carried by the event, so a Page made private before the append
-        // can never be transferred to the Space Owner.
+        // Page sharing takes this same lock. Re-read every Page the departing
+        // Member owns under it: a Page that became private (or was archived
+        // read-only by another Member's Bot deletion) after the snapshot above
+        // still closes its anonymous public snapshot and leaves no link row
+        // behind. A transferable shared Page also records its transfer here.
         #[cfg(feature = "test-support")]
         pause_page_transfer(account.id).await;
         let _library = context.locks.library().await;
-        for page in shared_pages(&context, account.id, &solo_boards).await? {
-            let view = context
+        for page in departure_pages(&context, account.id, &solo_boards).await? {
+            let link = context
                 .store
                 .reader()
-                .page_by_id(page)
+                .page_public_link(page.id)
                 .await
-                .map_err(store_error)?
-                .ok_or_else(|| ApiError::internal("a Page vanished during leave"))?;
-            let (access, private) = {
-                let state = context
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                (
-                    view.access.clone(),
-                    is_private_page_for_departure(
-                        &state,
-                        view.owner,
-                        &view.access,
-                        view.chat,
-                        account.id,
-                        &solo_boards,
-                    ),
-                )
-            };
-            if private {
-                continue;
+                .map_err(store_error)?;
+            if let Some(link) = &link {
+                // Close the anonymous assets before recording the revocation
+                // or transfer. The library lock is already held, so this
+                // helper performs no recursive command or lock acquisition.
+                super::page::delete_public_link_assets(&context, page.id, &link.token_hash).await?;
             }
-            let mut drafts = Vec::new();
-            if let Some(link) = context
-                .store
-                .reader()
-                .page_public_link(page)
-                .await
-                .map_err(store_error)?
-            {
-                // Close the anonymous assets before recording the transfer.
-                // The library lock is already held, so this helper performs
-                // no recursive command or lock acquisition.
-                super::page::delete_public_link_assets(&context, page, &link.token_hash).await?;
-                drafts.push(EventDraft::new(
-                    EventKind::PagePublicLinkRevoked,
-                    Author::User(account.id),
+            let revoked = link
+                .map(|link| {
                     serde_json::to_value(PagePublicLinkRevoked {
-                        page,
+                        page: page.id,
                         token_hash: link.token_hash,
+                    })
+                    .map(|data| {
+                        EventDraft::new(
+                            EventKind::PagePublicLinkRevoked,
+                            Author::User(account.id),
+                            data,
+                        )
+                    })
+                    .map_err(super::json_error)
+                })
+                .transpose()?;
+            if page.transfer {
+                let mut drafts = Vec::new();
+                if let Some(revoked) = revoked {
+                    drafts.push(revoked);
+                }
+                drafts.push(EventDraft::new(
+                    EventKind::PageTransferred,
+                    Author::User(account.id),
+                    serde_json::to_value(PageTransferred {
+                        page: page.id,
+                        from: account.id,
+                        to: owner,
+                        access: page.access,
                     })
                     .map_err(super::json_error)?,
                 ));
+                append(
+                    context.store,
+                    command("page-transfer", account.id, page.id, generation),
+                    fingerprint("page-transfer", account.id, page.id, generation),
+                    drafts,
+                    Some(json!({"page": page.id, "from": account.id, "to": owner})),
+                    None,
+                )
+                .await?;
+            } else if let Some(revoked) = revoked {
+                // A private or read-only archive transfers through `UserRemoved`
+                // (or disappears with it), but its public link ends first.
+                append(
+                    context.store,
+                    command("public-link-revoke", account.id, page.id, generation),
+                    fingerprint("public-link-revoke", account.id, page.id, generation),
+                    vec![revoked],
+                    Some(json!({"page": page.id, "user": account.id, "revoked": true})),
+                    None,
+                )
+                .await?;
             }
-            drafts.push(EventDraft::new(
-                EventKind::PageTransferred,
-                Author::User(account.id),
-                serde_json::to_value(PageTransferred {
-                    page,
-                    from: account.id,
-                    to: owner,
-                    access,
-                })
-                .map_err(super::json_error)?,
-            ));
-            append(
-                context.store,
-                command("page-transfer", account.id, page, generation),
-                fingerprint("page-transfer", account.id, page, generation),
-                drafts,
-                Some(json!({"page": page, "from": account.id, "to": owner})),
-                None,
-            )
-            .await?;
         }
     }
 
@@ -687,11 +686,24 @@ async fn private_pages(
     Ok(pages)
 }
 
-async fn shared_pages(
+/// One Page the departing Member still owns when the transfer lock is held.
+struct DeparturePage {
+    id: Id,
+    access: PageAccess,
+    /// Whether the Page is still an editable shared Page that transfers
+    /// explicitly. A read-only archive or a private Page only revokes its
+    /// public link before `UserRemoved` settles its ownership.
+    transfer: bool,
+}
+
+/// Reads every Page owned by `account` under the library lock, with the
+/// current access and read-only state splitting explicit transfers from
+/// Pages that only need their public link closed.
+async fn departure_pages(
     context: &CommandContext<'_>,
     account: Id,
     deleted_solo_boards: &std::collections::BTreeSet<Id>,
-) -> Result<Vec<Id>, ApiError> {
+) -> Result<Vec<DeparturePage>, ApiError> {
     let owned = context
         .store
         .reader()
@@ -702,20 +714,23 @@ async fn shared_pages(
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    let pages: Vec<Id> = owned
+    let pages = owned
         .into_iter()
-        .filter_map(|page| {
-            (page.owner == account
-                && !is_private_page_for_departure(
-                    &state,
-                    page.owner,
-                    &page.access,
-                    page.chat,
-                    account,
-                    deleted_solo_boards,
-                )
-                && !page.read_only)
-                .then_some(page.id)
+        .filter(|page| page.owner == account)
+        .map(|page| {
+            let private = is_private_page_for_departure(
+                &state,
+                page.owner,
+                &page.access,
+                page.chat,
+                account,
+                deleted_solo_boards,
+            );
+            DeparturePage {
+                id: page.id,
+                access: page.access,
+                transfer: !private && !page.read_only,
+            }
         })
         .collect::<Vec<_>>();
     Ok(pages)

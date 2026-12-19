@@ -838,6 +838,12 @@ describe("ProviderConnectForm", () => {
         "Found 8 Models · Default: doubao-seed-2-1-pro-260915",
       ),
     );
+    // The expanded list leads with the curated default instead of the
+    // endpoint's suggested Kimi Model.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Show all 8 models" })));
+    const rows = [...view.container.querySelectorAll<HTMLInputElement>('input[name^="discover_"]')];
+    expect(rows[0]?.name).toBe("discover_doubao-seed-2-1-pro-260915");
+    expect(rows.findIndex((box) => box.name === "discover_kimi-k3-1-pro")).toBeGreaterThan(0);
     expect(view.container.textContent).toContain("Connect & enable 3 Models");
     submit(view.container);
     await waitFor(() => expect(view.onConnect).toHaveBeenCalled());
@@ -892,6 +898,98 @@ describe("ProviderConnectForm", () => {
     expect(sent?.vendor).toBe("zhipuai");
     expect(sent?.defaultModel).toBe("glm-5.3");
     expect([...(sent?.enabledModels ?? [])].sort()).toEqual(["glm-5.1", "glm-5.2", "glm-5.3"]);
+  });
+
+  it("keeps the curated default after Select all enables every discovered Model", async () => {
+    const preview = providerPreview(
+      "acme",
+      [
+        previewModel("acme-legal", { release_date: "2026-12-01" }),
+        previewModel("acme-pro", { release_date: "2026-10-01" }),
+        previewModel("acme-flash", { release_date: "2026-09-01" }),
+        previewModel("acme-max", { release_date: "2026-08-01" }),
+        previewModel("acme-mini", { release_date: "2026-07-01" }),
+        previewModel("acme-lite", { release_date: "2026-06-01" }),
+        previewModel("acme-old", { release_date: "2026-05-01" }),
+        previewModel("acme-older", { release_date: "2026-04-01" }),
+      ],
+      "acme-legal",
+    );
+    const view = form({
+      initialVendor: "acme",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Found 8 Models · Default: acme-pro"),
+    );
+    expect(view.getByRole("button", { name: "Connect & enable 3 Models" })).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Show all 8 models" })));
+    const rows = () => [
+      ...view.container.querySelectorAll<HTMLInputElement>('input[name^="discover_"]'),
+    ];
+    expect(rows()[0]?.name).toBe("discover_acme-pro");
+    expect(rows().findIndex((box) => box.name === "discover_acme-legal")).toBeGreaterThan(0);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Select all" })));
+    expect(rows().every((box) => box.checked)).toBe(true);
+    expect(view.container.textContent).toContain("8 selected");
+    expect(view.getByRole("button", { name: "Connect Provider" })).toBeTruthy();
+    submit(view.container);
+    await waitFor(() => expect(view.onConnect).toHaveBeenCalled());
+    const sent = view.onConnect.mock.calls[0]?.[0];
+    if (!sent) throw new Error("no connect input");
+    expect(sent.vendor).toBe("acme");
+    expect(sent.defaultModel).toBe("acme-pro");
+    expect(sent.enabledModels).toBeUndefined();
+    const args = vendorConnectArguments(sent);
+    expect(args.default_model).toBe("acme-pro");
+    expect(args.enabled_models).toBeUndefined();
+  });
+
+  it("keeps the curated default for a custom endpoint after Select all", async () => {
+    const preview = providerPreview(
+      "acme",
+      [
+        previewModel("acme-legal", { release_date: "2026-12-01" }),
+        previewModel("acme-pro", { release_date: "2026-10-01" }),
+        previewModel("acme-flash", { release_date: "2026-09-01" }),
+        previewModel("acme-max", { release_date: "2026-08-01" }),
+        previewModel("acme-mini", { release_date: "2026-07-01" }),
+        previewModel("acme-lite", { release_date: "2026-06-01" }),
+        previewModel("acme-old", { release_date: "2026-05-01" }),
+        previewModel("acme-older", { release_date: "2026-04-01" }),
+      ],
+      "acme-legal",
+    );
+    const view = form({
+      initialMode: "custom",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Found 8 Models · Default: acme-pro"),
+    );
+    // A manual fetch in the custom form opens the choices straight away.
+    const rows = () => [
+      ...view.container.querySelectorAll<HTMLInputElement>('input[name^="discover_"]'),
+    ];
+    expect(rows()[0]?.name).toBe("discover_acme-pro");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Select all" })));
+    expect(rows()).toHaveLength(8);
+    expect(rows().every((box) => box.checked)).toBe(true);
+    expect(view.container.textContent).toContain("8 selected");
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalled());
+    const sent = view.submitted();
+    expect(sent?.discover).toBe(true);
+    expect(sent?.defaultModel).toBe("acme-pro");
+    expect(sent?.enabledModels).toBeUndefined();
+    expect(sent?.model).toBe("acme-pro");
   });
 
   it("blocks submit when only non-tool Models remain enabled and discloses catalog fallback", async () => {

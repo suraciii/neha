@@ -644,6 +644,7 @@ impl ControlPlane {
                 &space.address,
                 local_name,
                 &invitation,
+                invitation.landing_kind.is_some(),
             )
             .await?;
         let role = self.store.space_role(space.id, account.id).await?;
@@ -858,17 +859,20 @@ impl ControlPlane {
             .await?
             .filter(|space| space.status == "active")
             .ok_or(HostingError::NotFound("no such Space"))?;
-        let (invitation, _) = self
+        let accepted = self
             .store
-            .accept_space_invitation(token, account.id)
+            .accept_space_invitation_outcome(token, account.id)
             .await?;
+        let space_id = accepted.invitation.space_id;
+        let apply_landing = accepted.apply_landing;
         self.finish_space_invitation_acceptance(
             account,
             session,
-            invitation.space_id,
+            space_id,
             &space.address,
             local_name,
-            &invitation,
+            &accepted.invitation,
+            apply_landing,
         )
         .await
     }
@@ -900,17 +904,20 @@ impl ControlPlane {
             .await?
             .filter(|space| space.status == "active")
             .ok_or(HostingError::NotFound("no such Space"))?;
-        let (invitation, _) = self
+        let accepted = self
             .store
-            .accept_space_invitation_by_id(invitation_id, account.id)
+            .accept_space_invitation_by_id_outcome(invitation_id, account.id)
             .await?;
+        let space_id = accepted.invitation.space_id;
+        let apply_landing = accepted.apply_landing;
         self.finish_space_invitation_acceptance(
             account,
             session,
-            invitation.space_id,
+            space_id,
             &space.address,
             None,
-            &invitation,
+            &accepted.invitation,
+            apply_landing,
         )
         .await
     }
@@ -926,8 +933,20 @@ impl ControlPlane {
         address: &str,
         local_name: Option<&str>,
         invitation: &HostSpaceInvitation,
+        apply_landing: bool,
     ) -> Result<String, HostingError> {
-        let inviter_subject = self.subject(space_id, invitation.created_by);
+        // The entry path applies the landing grant only when these facts are
+        // present, so omit them when the acceptance is owed no landing.
+        let (invitation_id, landing_kind, landing_id, inviter_subject) = if apply_landing {
+            (
+                Some(invitation.id),
+                invitation.landing_kind.as_deref(),
+                invitation.landing_id,
+                Some(self.subject(space_id, invitation.created_by)),
+            )
+        } else {
+            (None, None, None, None)
+        };
         self.withdraw_desktop_session_tickets().await?;
         let result = async {
             let control = self.space_control()?;
@@ -938,10 +957,10 @@ impl ControlPlane {
                     session,
                     space_id,
                     local_name,
-                    Some(invitation.id),
-                    invitation.landing_kind.as_deref(),
-                    invitation.landing_id,
-                    Some(&inviter_subject),
+                    invitation_id,
+                    landing_kind,
+                    landing_id,
+                    inviter_subject.as_deref(),
                 )
                 .await
         }

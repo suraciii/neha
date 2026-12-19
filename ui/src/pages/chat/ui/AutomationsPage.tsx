@@ -209,6 +209,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                                   work.next_due,
                                   work.time_zone,
                                   locale(),
+                                  work.workday_calendar_known,
                                 )}
                               >
                                 {(hint) => <span class="automations-page__hint">{hint()}</span>}

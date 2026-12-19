@@ -8,14 +8,17 @@
 //! all keep the programs a coding agent needs below one of them. The Desktop's
 //! managed `uv` lives in `.neha/runtime/bin`; the isolated office Python under
 //! `.neha/runtime/office` is deliberately not searched here so it can never
-//! shadow the machine user's own `python`/`uv`. Discovery is best effort and
-//! read-only; it never changes what a file tool may reach.
+//! shadow the machine user's own `python`/`uv`. That `uv` joins only while the
+//! office runtime is enabled, so `NEHA_OFFICE_RUNTIME=0` keeps the whole
+//! runtime out of reach here as well. Discovery is best effort and read-only;
+//! it never changes what a file tool may reach.
 
 use std::path::{Path, PathBuf};
 
 use neha::folder::{PathStyle, parent_for, path_is_within};
 
 use super::fs::normalize_dos_path;
+use super::office_runtime::office_runtime_enabled;
 
 /// The machine user's home directory, from the environment the daemon runs in.
 pub fn machine_home() -> Option<PathBuf> {
@@ -54,11 +57,6 @@ const TOOLCHAIN_ROOTS: &[&str] = &[
     "go/bin",
     ".asdf/installs",
     ".mise/installs",
-    // Desktop-managed `uv`, appended after the inherited PATH so a user's own
-    // `uv` still wins. The isolated office environment under
-    // `.neha/runtime/office` never joins PATH; the daemon reports its verified
-    // interpreter path in `DeviceFrame::Hello` instead.
-    ".neha/runtime/bin",
     ".deno/bin",
     ".bun/bin",
     ".pi/agent/bin",
@@ -69,6 +67,12 @@ const TOOLCHAIN_ROOTS: &[&str] = &[
 /// a tool runtime installed elsewhere under the same home.
 const TOOLCHAIN_BIN_ROOTS: &[&str] = &[".local/bin", ".cargo/bin", ".pi/agent/bin"];
 
+/// The Desktop-managed `uv`, appended after the inherited PATH so a user's own
+/// `uv` still wins. The isolated office environment under
+/// `.neha/runtime/office` never joins PATH; the daemon reports its verified
+/// interpreter path in `DeviceFrame::Hello` instead.
+const MANAGED_RUNTIME_BIN_DIR: &str = ".neha/runtime/bin";
+
 /// The `bin` directories installed under `home`, deduplicated.
 ///
 /// `rustup` and `pyenv` keep a `bin` two levels down; `nvm`, `mise`, and
@@ -77,12 +81,21 @@ const TOOLCHAIN_BIN_ROOTS: &[&str] = &[".local/bin", ".cargo/bin", ".pi/agent/bi
 /// shell build into a walk of the home directory. A tool installed outside a
 /// toolchain root and named by a symlink in one of the allowed `bin`
 /// directories contributes the directory the link resolves into, so a runtime
-/// manager that keeps its versions elsewhere is still found.
+/// manager that keeps its versions elsewhere is still found. The Desktop's
+/// managed `uv` joins only while the office runtime is enabled.
 #[must_use]
 pub fn toolchain_bin_dirs(home: &Path) -> Vec<PathBuf> {
+    toolchain_bin_dirs_with(home, office_runtime_enabled())
+}
+
+/// The same discovery for an explicit office runtime switch.
+fn toolchain_bin_dirs_with(home: &Path, office_runtime: bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for root in TOOLCHAIN_ROOTS {
         collect_bin_dirs(&home.join(root), 0, 3, &mut found);
+    }
+    if office_runtime {
+        collect_bin_dirs(&home.join(MANAGED_RUNTIME_BIN_DIR), 0, 3, &mut found);
     }
     for root in TOOLCHAIN_BIN_ROOTS {
         collect_symlinked_bin_dirs(home, &home.join(root), &mut found);
@@ -201,7 +214,7 @@ mod tests {
 
     use neha::folder::PathStyle;
 
-    use super::{symlinked_bin_parent, toolchain_bin_dirs};
+    use super::{symlinked_bin_parent, toolchain_bin_dirs, toolchain_bin_dirs_with};
 
     #[test]
     fn windows_symlink_targets_match_the_home_after_folding_verbatim_prefix_and_case() {
@@ -333,6 +346,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let home = fixture.path().join("home");
         for relative in [
+            ".cargo/bin",
             ".neha/runtime/bin",
             ".neha/runtime/office/bin",
             ".neha/runtime/office/Scripts",
@@ -356,6 +370,18 @@ mod tests {
         assert!(
             !directories.iter().any(|path| path.starts_with(&office)),
             "nothing under the office environment may join PATH: {directories:?}"
+        );
+
+        // The office runtime switch that stops the Desktop's installation
+        // also keeps its `uv` out of PATH; every other tool stays reachable.
+        let disabled = toolchain_bin_dirs_with(&home, false);
+        assert!(
+            !disabled.contains(&home.join(".neha/runtime/bin")),
+            "a disabled office runtime must not join PATH: {disabled:?}"
+        );
+        assert!(
+            disabled.contains(&home.join(".cargo/bin")),
+            "the user's own toolchains are unaffected: {disabled:?}"
         );
     }
 }

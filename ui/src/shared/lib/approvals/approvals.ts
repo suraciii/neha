@@ -266,6 +266,10 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   if (typeof reason === "string" && APPROVAL_REASONS.has(reason as ApprovalReason)) {
     view.reason = reason as ApprovalReason;
   }
+  // An ambiguous command forced the ask without a rule matching, so the Group
+  // card keeps its real command open as the Acting User's card does. Only a
+  // stated `true` counts: an older Space sends no flag, which is not ambiguous.
+  if (data.ambiguous === true) view.ambiguous = true;
   const thread = text("thread");
   if (thread) view.thread = thread;
   const cwd = text("cwd");
@@ -327,41 +331,52 @@ export function cautionsOf(approval: Approval): Caution[] {
   return knownCautions(approval.cautions);
 }
 
-// The reasons whose card shows the real command regardless of the reader's
-// fold preference: a cross-computer pivot, an SSH or first-use boundary, an
-// app-control or Space-management change, or an outgoing draft.
-const HIGH_RISK_REASONS: ReadonlySet<string> = new Set([
-  "cross_computer_pivot",
-  "ssh_action",
-  "first_use_local",
-  "first_app_control",
-  "space_management",
-  "outgoing_draft",
-]);
+// The only reasons whose card may still fold its real command. Every other
+// reason — review, first-screen use, first-app control, a cross-computer
+// pivot, an SSH action, Space management, or a reason a later build adds —
+// keeps the real command open regardless of the reader's fold preference.
+const LOW_RISK_REASONS: ReadonlySet<string> = new Set(["policy", "rule"]);
+
+// A shell command that reads a secret, a credential store, or the environment
+// stays open even under a policy or rule reason: a friendly Bot note must not
+// hide it behind the fold preference.
+const SENSITIVE_SHELL_COMMAND =
+  /\b(?:printenv|env|set|credentials|secrets)\b|(?:^|[^A-Za-z0-9_])(?:\.ssh|\.env|\.aws|\.gnupg|\.npmrc|\.pypirc|\.netrc|id_rsa|id_ed25519)(?:[^A-Za-z0-9_]|$)|\/etc\/shadow\b/i;
 
 // The card facts that decide whether a real command stays open.
 export interface ApprovalRiskFacts {
   tool: string;
   server?: string | null;
   arguments?: Record<string, unknown> | null;
-  reason?: ApprovalReason;
+  reason?: string | null;
+  ambiguous?: boolean | null;
   cautions?: Caution[] | null;
   outgoing_draft?: unknown;
 }
 
+function sensitiveShellCommand(arguments_: ApprovalRiskFacts["arguments"]): boolean {
+  const command = arguments_?.command;
+  return typeof command === "string" && SENSITIVE_SHELL_COMMAND.test(command);
+}
+
 /**
  * Whether an Approval Card must show the real command regardless of the
- * reader's fold preference. A card with any caution, a cross-boundary or
- * first-use reason, an outgoing draft, or no trustworthy model intent is
- * high risk.
+ * reader's fold preference. Only a non-ambiguous "policy" or "rule" action
+ * with no caution, no screen action, no outgoing draft, no sensitive shell
+ * command, and a trustworthy model intent may fold.
  */
 export function isHighRiskApproval(
   approval: ApprovalRiskFacts,
   intent: string | null = approvalIntent(approval),
 ): boolean {
   if (approval.outgoing_draft !== undefined && approval.outgoing_draft !== null) return true;
-  if (knownCautions(approval.cautions).length > 0) return true;
-  if (typeof approval.reason === "string" && HIGH_RISK_REASONS.has(approval.reason)) return true;
+  // Check the raw list before filtering: a caution this client does not know
+  // is still the Space saying the action is risky.
+  if (Array.isArray(approval.cautions) && approval.cautions.length > 0) return true;
+  if (typeof approval.reason !== "string" || !LOW_RISK_REASONS.has(approval.reason)) return true;
+  if (approval.ambiguous === true) return true;
+  if (approval.tool === "screen_act") return true;
+  if (approval.tool === "shell" && sensitiveShellCommand(approval.arguments)) return true;
   return intent === null;
 }
 

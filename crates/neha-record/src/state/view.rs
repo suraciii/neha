@@ -1598,6 +1598,12 @@ pub struct ApprovalAudienceView {
     #[ts(as = "Option<ApprovalReason>")]
     #[ts(optional)]
     pub reason: ApprovalReason,
+    /// Whether a command form defeated the rules and forced the ask, so a
+    /// reader keeps the real command open as the Acting User's card does.
+    /// Absent only in a projection written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ambiguous: Option<bool>,
     /// The reviewer's one-sentence reason, when Auto review asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1841,6 +1847,13 @@ pub struct StandingWorkView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub can_manage: Option<bool>,
+    /// Whether the active workday calendar knows the local year of `next_due`.
+    ///
+    /// It is filled per read, so the stored entity never carries it. Absent
+    /// when the work is not on a workday calendar or has no next due instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workday_calendar_known: Option<bool>,
 }
 
 /// One Standing Work occurrence in history.

@@ -3,14 +3,15 @@
 //! `search_history` finds earlier Messages and `read_history` reads them back
 //! or replays one pruned tool result. `group_read` lists a Group's recent
 //! Threads or reads one Thread, and `group_search` searches the whole Group.
-//! `library_search` finds the Bot's own Files and Pages by name or title.
+//! `library_search` finds the Files and Pages of the Run's current
+//! Conversation or Board by name or title.
 //! All of them are Record operations: they reach no Computer, ask no approval,
 //! and read only what the acting User and the Bot may both read. The history
 //! tools read the Run's own Conversation at or before the Run's start cursor,
 //! so a concurrent Message never changes what a replay sees; the Group tools
 //! read the latest cursor, because a Bot pulls a prerequisite's work log
-//! after it started. The Library tool reads the Bot's Library across every
-//! Conversation the acting User reads and the Bot takes part in.
+//! after it started. The Library tool reads only the Run's own Conversation
+//! or Board, with private Page access narrowed in a shared container.
 //!
 //! The answers are formatted here, but the events are recorded by the
 //! Recorder: a resumed Run reads the answer it recorded instead of the record
@@ -19,7 +20,7 @@
 use std::collections::HashMap;
 
 use neha::id::Id;
-use neha::record::{Author, PageCardReference, TaskState};
+use neha::record::{Author, PageAccess, PageCardReference, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_loop::LoopError;
@@ -774,47 +775,76 @@ async fn live_seq(store: &dyn neha_record::store::RecordBackend) -> Result<Seq, 
         .map_err(|error| LoopError::Record(format!("Group history cursor: {error}")))
 }
 
-/// Finds the Bot's own Files and Pages by name or title.
+/// Finds the Files and Pages of the Run's own Conversation or Board by name or
+/// title.
 ///
-/// The rows are the Bot's Library, the selection `neha library list` reads:
-/// the Pages this Bot authored and the Files it delivered. Each item must
-/// also sit in a Conversation the acting User still reads and the Bot still
-/// takes part in, and a Page must stay readable by the acting User. A row
-/// that fails any of these is dropped before its title is matched, so a
-/// query never reveals it. An empty query lists the newest items.
+/// The rows are the Library `GET /api/bot/library` reads in the same
+/// Conversation: the Pages this Bot authored there, the Files it delivered,
+/// and in a standalone Board its reference Files too. Each item must sit in
+/// the Run's own Conversation, which the acting User still reads and the Bot
+/// still takes part in, and a Page must stay readable by the acting User. In a
+/// shared container (a Group or a Board another User reads) only container-wide
+/// Page access is offered, so a narrowed `OwnerOnly` or `People` Page never
+/// enters the shared Run's answer. A row that fails any of these is dropped
+/// before its title is matched, so a query never reveals it. An empty query
+/// lists the newest items.
 async fn library_search(
     store: &dyn neha_record::store::RecordBackend,
     state: neha_record::state::StateRef<'_>,
     scope: &HistoryScope,
     call: &LibrarySearchCall,
 ) -> Result<String, LoopError> {
+    let board_scope = {
+        let state = state
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        neha_record::state::StateAccess::container_kind(&*state, scope.chat)
+            == Some(neha_record::state::ContainerKind::Board)
+    };
     let library = store
         .reader()
         .page_library(scope.bot)
         .await
         .map_err(|error| LoopError::Record(format!("library search: {error}")))?;
+    // A Board's Library holds the reference Files uploaded there too, not only
+    // the Files this Bot delivered: `bot_library` and `bot_file_download` let
+    // the run token read every File in its Board's scope. Other Conversations
+    // search only the Files the Bot delivered.
+    let board_files = if board_scope {
+        Some(
+            store
+                .reader()
+                .files_page(scope.chat, None, neha::surface::MAX_LIBRARY_ITEMS)
+                .await
+                .map_err(|error| LoopError::Record(format!("library search: {error}")))?,
+        )
+    } else {
+        None
+    };
+    let files = board_files.as_deref().unwrap_or(&library.files);
     let state = state
         .read()
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-    let entries = library_entries(&state, scope, call, &library.pages, &library.files);
+    let entries = library_entries(&state, scope, call, &library.pages, files);
 
     serialize(&entries)
 }
 
-/// Whether the acting User still reads `chat` and the Bot still takes part.
+/// Whether the acting User still reads the Run's Conversation and the Bot
+/// still takes part.
 ///
 /// This is the rule the Bot's own Library reads apply to a Run token: a
 /// one-to-one Chat is the acting User's Chat with this Bot, and a Group or
 /// Board keeps both the acting User's and the Bot's live Grants. A deleted
 /// Container has no row, so it fails closed.
-fn library_reads_conversation(state: &State, scope: &HistoryScope, chat: Id) -> bool {
-    if neha_record::state::StateAccess::is_threaded_container(state, chat) {
-        neha_record::state::StateAccess::reads_container(state, chat, scope.acting)
-            && neha_record::state::StateAccess::bot_container_role(state, chat, scope.bot)
+fn library_reads_conversation(state: &State, scope: &HistoryScope) -> bool {
+    if neha_record::state::StateAccess::is_threaded_container(state, scope.chat) {
+        neha_record::state::StateAccess::reads_container(state, scope.chat, scope.acting)
+            && neha_record::state::StateAccess::bot_container_role(state, scope.chat, scope.bot)
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
     } else {
         state
-            .reads_chat(chat, scope.acting)
+            .reads_chat(scope.chat, scope.acting)
             .is_some_and(|chat| chat.bot == scope.bot)
     }
 }
@@ -830,14 +860,16 @@ fn library_entries(
     pages: &[PageView],
     files: &[FileView],
 ) -> Vec<LibraryEntry> {
+    if !library_reads_conversation(state, scope) {
+        return Vec::new();
+    }
     let needle = neha::search::fold_search_text(&call.query);
-    // Library items cluster by Conversation, so each boundary is judged once.
-    let mut boundaries: HashMap<Id, bool> = HashMap::new();
-    let mut reads = |chat: Id| {
-        *boundaries
-            .entry(chat)
-            .or_insert_with(|| library_reads_conversation(state, scope, chat))
-    };
+    let shared =
+        !neha_record::state::StateAccess::is_solo_owner_container(state, scope.chat, scope.acting);
+    let board_scope = neha_record::state::StateAccess::container_kind(state, scope.chat)
+        == Some(neha_record::state::ContainerKind::Board);
+    let page_is_container_wide =
+        |access: &PageAccess| !matches!(access, PageAccess::OwnerOnly | PageAccess::People { .. });
     let matches =
         |title: &str| needle.is_empty() || neha::search::fold_search_text(title).contains(&needle);
     let mut entries: Vec<LibraryEntry> = Vec::new();
@@ -846,8 +878,9 @@ fn library_entries(
             pages
                 .iter()
                 .filter(|page| {
-                    page.bot == scope.bot
-                        && reads(page.chat)
+                    page.chat == scope.chat
+                        && page.bot == scope.bot
+                        && (!shared || page_is_container_wide(&page.access))
                         && state.can_read_page(&page.access, page.owner, page.chat, scope.acting)
                         && matches(&page.title)
                 })
@@ -859,7 +892,9 @@ fn library_entries(
             files
                 .iter()
                 .filter(|file| {
-                    file.author == Author::Bot(scope.bot) && reads(file.chat) && matches(&file.name)
+                    file.chat == scope.chat
+                        && (board_scope || file.author == Author::Bot(scope.bot))
+                        && matches(&file.name)
                 })
                 .map(LibraryEntry::file),
         );
@@ -2351,7 +2386,7 @@ mod library_tests {
     use neha::record::{Author, BotAccess, PageAccess};
     use neha::time::Timestamp;
     use neha_loop::tools::{LibraryKind, LibrarySearchCall};
-    use neha_record::state::{BotView, ChatView, FileView, GroupView, PageView};
+    use neha_record::state::{BoardView, BotView, ChatView, FileView, GroupView, PageView};
     use serde_json::json;
 
     use super::*;
@@ -2418,6 +2453,7 @@ mod library_tests {
         state: State,
         scout: Id,
         group: Id,
+        board: Id,
         scout_chat: Id,
         owner: Id,
         member: Id,
@@ -2429,12 +2465,26 @@ mod library_tests {
         private: Id,
         /// The Group Page only Mallory may read.
         memo: Id,
+        /// The Group Page narrowed to Mallory, not the whole Group.
+        group_people: Id,
         /// The Page in Ada's own Chat.
         chat_page: Id,
         /// The File Scout delivered to the Group.
         notes: Id,
         /// The File Scout delivered to Ada's Chat.
         harbor: Id,
+        /// The Board Page only Ada may read.
+        board_private: Id,
+        /// The Board Page shared with Mallory only.
+        board_people: Id,
+        /// The Board Page every Board reader may read.
+        board_shared: Id,
+        /// The Board Page every Space member may read.
+        board_space: Id,
+        /// The reference File Mallory uploaded to the Board.
+        board_reference: Id,
+        /// The File Scout delivered to the Board.
+        board_delivered: Id,
     }
 
     fn library() -> Library {
@@ -2446,6 +2496,7 @@ mod library_tests {
         let scout_chat = Id::new();
         let rover_chat = Id::new();
         let group = Id::new();
+        let board = Id::new();
         let deleted_group = Id::new();
         let mut state = State::default();
         for (bot, bot_owner, chat) in [(scout, owner, scout_chat), (rover, stranger, rover_chat)] {
@@ -2475,13 +2526,35 @@ mod library_tests {
         }))
         .unwrap();
         state.groups.insert(group, view);
+        let view: BoardView = serde_json::from_value(json!({
+            "board": board,
+            "owner": owner,
+            "name": "Launch Board",
+            "claimants": [scout],
+            "tags": [],
+            "created": at(1),
+            "standalone": true,
+            "members": [
+                {"member": {"kind": "user", "id": member}, "role": "post"},
+                {"member": {"kind": "bot", "id": scout}, "role": "post"},
+            ],
+        }))
+        .unwrap();
+        state.boards.insert(board, view);
 
         let shared = Id::new();
         let private = Id::new();
         let memo = Id::new();
+        let group_people = Id::new();
         let chat_page = Id::new();
         let notes = Id::new();
         let harbor = Id::new();
+        let board_private = Id::new();
+        let board_people = Id::new();
+        let board_shared = Id::new();
+        let board_space = Id::new();
+        let board_reference = Id::new();
+        let board_delivered = Id::new();
         let pages = vec![
             page(
                 shared,
@@ -2509,6 +2582,17 @@ mod library_tests {
                 "Mallory Memo",
                 PageAccess::OwnerOnly,
                 20,
+            ),
+            page(
+                group_people,
+                group,
+                owner,
+                scout,
+                "Group People",
+                PageAccess::People {
+                    users: vec![member],
+                },
+                35,
             ),
             page(
                 chat_page,
@@ -2539,6 +2623,44 @@ mod library_tests {
                 PageAccess::Space,
                 70,
             ),
+            page(
+                board_private,
+                board,
+                owner,
+                scout,
+                "Board Secret",
+                PageAccess::OwnerOnly,
+                48,
+            ),
+            page(
+                board_people,
+                board,
+                owner,
+                scout,
+                "Board People",
+                PageAccess::People {
+                    users: vec![member],
+                },
+                47,
+            ),
+            page(
+                board_shared,
+                board,
+                owner,
+                scout,
+                "Board Plan",
+                PageAccess::Board,
+                46,
+            ),
+            page(
+                board_space,
+                board,
+                owner,
+                scout,
+                "Board Space Notes",
+                PageAccess::Space,
+                45,
+            ),
         ];
         let files = vec![
             file(notes, group, "Notes.md", Author::Bot(scout), 25),
@@ -2555,12 +2677,28 @@ mod library_tests {
                 Author::Bot(scout),
                 45,
             ),
+            file(
+                board_delivered,
+                board,
+                "Delivered.csv",
+                Author::Bot(scout),
+                44,
+            ),
+            // A member's Board reference File is part of the Board Library.
+            file(
+                board_reference,
+                board,
+                "Reference.txt",
+                Author::User(member),
+                43,
+            ),
         ];
 
         Library {
             state,
             scout,
             group,
+            board,
             scout_chat,
             owner,
             member,
@@ -2569,24 +2707,33 @@ mod library_tests {
             shared,
             private,
             memo,
+            group_people,
             chat_page,
             notes,
             harbor,
+            board_private,
+            board_people,
+            board_shared,
+            board_space,
+            board_reference,
+            board_delivered,
         }
     }
 
-    /// The scope of a Run working in the Group for Mallory, or in Ada's Chat.
-    fn scope(space: &Library, member: bool) -> HistoryScope {
+    /// The scope of a Run working in `chat` for `acting`.
+    fn scope_in(space: &Library, chat: Id, acting: Id) -> HistoryScope {
         HistoryScope {
             run: Id::new(),
-            chat: if member {
-                space.group
-            } else {
-                space.scout_chat
-            },
+            chat,
             bot: space.scout,
-            acting: if member { space.member } else { space.owner },
-            group: member,
+            acting,
+            group: matches!(
+                neha_record::state::StateAccess::container_kind(&space.state, chat),
+                Some(
+                    neha_record::state::ContainerKind::Group
+                        | neha_record::state::ContainerKind::Board
+                )
+            ),
             cutoff: Seq::from_i64(100).unwrap(),
         }
     }
@@ -2603,59 +2750,127 @@ mod library_tests {
         let space = library();
         let list = call("", LibraryKind::All, 20);
 
-        // Mallory reads the Group: its shared Page, her own private Page, and
-        // Scout's File there, newest first.
+        // A shared Group shows both members its container-wide Group Page and
+        // Scout's File there. Narrowed OwnerOnly/People Pages never enter the
+        // shared Run's answer, even when the acting User owns or reads them.
+        let mallory_group = ids(&space, &scope_in(&space, space.group, space.member), &list);
         assert_eq!(
-            ids(&space, &scope(&space, true), &list),
-            vec![space.shared, space.notes, space.memo],
-            "nothing from another Bot, another User's Chat, a deleted Group, or an unreadable Page"
+            mallory_group,
+            vec![space.shared, space.notes],
+            "Mallory's shared Group hides her own private Page and every other Conversation"
         );
-        // Ada reads the Group and her own Chat, but not Mallory's private Page.
+        assert!(
+            !mallory_group.contains(&space.memo),
+            "her own OwnerOnly Page never enters the shared Group's answer"
+        );
+        let ada_group = ids(&space, &scope_in(&space, space.group, space.owner), &list);
         assert_eq!(
-            ids(&space, &scope(&space, false), &list),
-            vec![
-                space.private,
-                space.shared,
-                space.notes,
-                space.harbor,
-                space.chat_page
-            ],
+            ada_group,
+            vec![space.shared, space.notes],
+            "Ada's shared Group hides her own and Mallory's narrowed Pages"
         );
+        assert!(
+            !ada_group.contains(&space.private) && !ada_group.contains(&space.group_people),
+            "Ada's OwnerOnly and People Pages never enter the shared Group's answer"
+        );
+        // Ada's private Chat keeps its OwnerOnly Page and Scout's File; nothing
+        // from the shared Group or Board crosses in.
+        assert_eq!(
+            ids(
+                &space,
+                &scope_in(&space, space.scout_chat, space.owner),
+                &list
+            ),
+            vec![space.harbor, space.chat_page],
+            "a 1:1 Chat keeps its OwnerOnly Page and hides every other Conversation"
+        );
+        // Another User cannot read Ada's Chat at all.
+        assert!(
+            ids(
+                &space,
+                &scope_in(&space, space.scout_chat, space.member),
+                &list
+            )
+            .is_empty()
+        );
+        // A shared Board shows its container-wide Pages and every File in its
+        // scope, including a reference File another member uploaded. Its
+        // narrowed OwnerOnly/People Pages stay hidden from both members.
+        for acting in [space.owner, space.member] {
+            assert_eq!(
+                ids(&space, &scope_in(&space, space.board, acting), &list),
+                vec![
+                    space.board_shared,
+                    space.board_space,
+                    space.board_delivered,
+                    space.board_reference,
+                ],
+                "a shared Board hides narrowed Pages and includes reference Files"
+            );
+        }
     }
 
     #[test]
     fn a_library_search_filters_by_name_kind_and_limit() {
         let space = library();
-        let scope = scope(&space, false);
+        let group = scope_in(&space, space.group, space.owner);
+        let board = scope_in(&space, space.board, space.owner);
+        let chat = scope_in(&space, space.scout_chat, space.owner);
 
         assert_eq!(
             ids(
                 &space,
-                &scope,
+                &group,
                 &call("quarterly report", LibraryKind::All, 10)
             ),
             vec![space.shared],
             "the folded query matches a title across case"
         );
         assert_eq!(
-            ids(&space, &scope, &call("NOTES", LibraryKind::All, 10)),
-            vec![space.notes, space.chat_page],
+            ids(&space, &chat, &call("HARBOR", LibraryKind::All, 10)),
+            vec![space.harbor, space.chat_page],
             "a File name and a Page title both match, newest first"
         );
         assert_eq!(
-            ids(&space, &scope, &call("", LibraryKind::File, 10)),
-            vec![space.notes, space.harbor]
+            ids(&space, &group, &call("HARBOR", LibraryKind::All, 10)),
+            Vec::<Id>::new(),
+            "a private Chat's Page and File never match in a shared Group"
         );
         assert_eq!(
-            ids(&space, &scope, &call("", LibraryKind::Page, 10)),
-            vec![space.private, space.shared, space.chat_page]
+            ids(&space, &group, &call("", LibraryKind::File, 10)),
+            vec![space.notes]
         );
         assert_eq!(
-            ids(&space, &scope, &call("", LibraryKind::All, 2)),
-            vec![space.private, space.shared],
+            ids(&space, &group, &call("", LibraryKind::Page, 10)),
+            vec![space.shared]
+        );
+        assert_eq!(
+            ids(&space, &group, &call("", LibraryKind::All, 1)),
+            vec![space.shared],
             "the limit keeps the newest items"
         );
-        assert!(ids(&space, &scope, &call("rover", LibraryKind::All, 10)).is_empty());
+        assert_eq!(
+            ids(&space, &board, &call("", LibraryKind::File, 10)),
+            vec![space.board_delivered, space.board_reference],
+            "a Board searches its reference Files too"
+        );
+        assert_eq!(
+            ids(&space, &board, &call("", LibraryKind::Page, 10)),
+            vec![space.board_shared, space.board_space]
+        );
+        assert_eq!(
+            ids(&space, &board, &call("reference", LibraryKind::All, 10)),
+            vec![space.board_reference]
+        );
+        assert!(
+            ids(&space, &board, &call("secret", LibraryKind::All, 10)).is_empty(),
+            "a Board's OwnerOnly Page never matches"
+        );
+        assert_eq!(
+            ids(&space, &chat, &call("", LibraryKind::Page, 10)),
+            vec![space.chat_page]
+        );
+        assert!(ids(&space, &board, &call("rover", LibraryKind::All, 10)).is_empty());
     }
 
     #[test]
@@ -2663,7 +2878,7 @@ mod library_tests {
         let space = library();
         let entries = library_entries(
             &space.state,
-            &scope(&space, false),
+            &scope_in(&space, space.group, space.owner),
             &call("", LibraryKind::All, 20),
             &space.pages,
             &space.files,
@@ -2677,7 +2892,7 @@ mod library_tests {
         };
 
         assert_eq!(
-            sorted_keys(&rows[1]),
+            sorted_keys(&rows[0]),
             vec![
                 "at",
                 "chat_id",
@@ -2690,19 +2905,131 @@ mod library_tests {
             ],
             "a Page row carries its version"
         );
-        assert_eq!(rows[1]["kind"], "page");
-        assert_eq!(rows[1]["title"], "Quarterly Report");
-        assert_eq!(rows[1]["version"], 2);
-        assert_eq!(rows[1]["chat_id"], json!(space.group));
-        assert_eq!(rows[1]["media_type"], "text/html");
+        assert_eq!(rows[0]["kind"], "page");
+        assert_eq!(rows[0]["title"], "Quarterly Report");
+        assert_eq!(rows[0]["version"], 2);
+        assert_eq!(rows[0]["chat_id"], json!(space.group));
+        assert_eq!(rows[0]["media_type"], "text/html");
         assert_eq!(
-            sorted_keys(&rows[2]),
+            sorted_keys(&rows[1]),
             vec!["at", "chat_id", "id", "kind", "media_type", "size", "title"],
             "a File row carries no version"
         );
-        assert_eq!(rows[2]["kind"], "file");
-        assert_eq!(rows[2]["title"], "Notes.md");
-        assert_eq!(rows[2]["at"], json!(at(25)));
+        assert_eq!(rows[1]["kind"], "file");
+        assert_eq!(rows[1]["title"], "Notes.md");
+        assert_eq!(rows[1]["at"], json!(at(25)));
+    }
+
+    #[test]
+    fn a_library_search_keeps_a_solo_owners_private_pages_in_their_own_container() {
+        let mut space = library();
+        let list = call("", LibraryKind::All, 20);
+
+        // Removing Mallory leaves the Group as Ada's solo container: no other
+        // human reads it, so the owner's narrowed Pages remain in her answer.
+        space
+            .state
+            .groups
+            .get_mut(&space.group)
+            .unwrap()
+            .members
+            .retain(|entry| {
+                entry.member != neha::record::GroupMemberRef::User { id: space.member }
+            });
+        assert_eq!(
+            ids(&space, &scope_in(&space, space.group, space.owner), &list),
+            vec![space.private, space.group_people, space.shared, space.notes],
+            "a solo Group keeps the owner's narrowed Pages"
+        );
+        assert!(
+            ids(&space, &scope_in(&space, space.group, space.member), &list).is_empty(),
+            "the removed member fails closed"
+        );
+
+        // A solo standalone Board is the owner's private container too.
+        space
+            .state
+            .boards
+            .get_mut(&space.board)
+            .unwrap()
+            .members
+            .retain(|entry| {
+                entry.member != neha::record::GroupMemberRef::User { id: space.member }
+            });
+        assert_eq!(
+            ids(&space, &scope_in(&space, space.board, space.owner), &list),
+            vec![
+                space.board_private,
+                space.board_people,
+                space.board_shared,
+                space.board_space,
+                space.board_delivered,
+                space.board_reference,
+            ],
+            "a solo Board keeps the owner's narrowed Pages and all its Files"
+        );
+    }
+
+    #[test]
+    fn a_library_search_subagent_inherits_the_runs_conversation_boundary() {
+        let mut space = library();
+        let run = Id::new();
+        let mut view: neha_record::state::RunView = serde_json::from_value(json!({
+            "id": run,
+            "chat": space.group,
+            "bot": space.scout,
+            "acting": space.member,
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": neha_record::state::RunStatus::Running,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        view.subagent = Some(Id::new());
+        view.origin = neha::record::RunOrigin::Subagent;
+        space.state.runs.insert(run, view.clone());
+
+        let scope = HistoryScope::for_run(&space.state, run).unwrap();
+        assert!(scope.group);
+        assert_eq!(scope.chat, space.group);
+        assert_eq!(scope.acting, space.member);
+        assert_eq!(
+            ids(&space, &scope, &call("", LibraryKind::All, 20)),
+            vec![space.shared, space.notes],
+            "a Subagent in the shared Group stays inside the container boundary"
+        );
+
+        let board_run = Id::new();
+        view.id = board_run;
+        view.chat = space.board;
+        view.acting = space.owner;
+        view.subagent = Some(Id::new());
+        space.state.runs.insert(board_run, view);
+        let board_scope = HistoryScope::for_run(&space.state, board_run).unwrap();
+        assert!(board_scope.group);
+        assert_eq!(board_scope.chat, space.board);
+        assert_eq!(
+            ids(&space, &board_scope, &call("", LibraryKind::All, 20)),
+            vec![
+                space.board_shared,
+                space.board_space,
+                space.board_delivered,
+                space.board_reference,
+            ],
+            "a Subagent in the shared Board sees its reference Files and no narrowed Page"
+        );
     }
 
     #[test]
@@ -2716,11 +3043,15 @@ mod library_tests {
             .members
             .retain(|entry| entry.member != neha::record::GroupMemberRef::Bot { id: space.scout });
         assert!(
-            ids(&space, &scope(&space, true), &list).is_empty(),
+            ids(&space, &scope_in(&space, space.group, space.member), &list).is_empty(),
             "a removed Bot reads nothing"
         );
         assert_eq!(
-            ids(&space, &scope(&space, false), &list),
+            ids(
+                &space,
+                &scope_in(&space, space.scout_chat, space.owner),
+                &list
+            ),
             vec![space.harbor, space.chat_page],
             "Ada's own Chat stays readable without the Group"
         );
@@ -2729,9 +3060,13 @@ mod library_tests {
         // Bot's private Page and the Page is shared with the whole Space.
         let mut space = library();
         space.state.groups.remove(&space.group);
-        assert!(ids(&space, &scope(&space, true), &list).is_empty());
+        assert!(ids(&space, &scope_in(&space, space.group, space.member), &list).is_empty());
         assert_eq!(
-            ids(&space, &scope(&space, false), &list),
+            ids(
+                &space,
+                &scope_in(&space, space.scout_chat, space.owner),
+                &list
+            ),
             vec![space.harbor, space.chat_page]
         );
     }

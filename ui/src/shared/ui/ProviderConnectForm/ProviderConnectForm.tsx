@@ -362,8 +362,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const isOnboardingQuick = () =>
     props.onboarding === true && mode() === "catalog" && known() === undefined && !browseAll();
   const showSubmit = () => mode() === "custom" || known() !== undefined;
-  const discoveredModels = createMemo(() =>
-    sortDiscoveredModels(discovery()?.models ?? [], discovery()?.default_model),
+  // The endpoint's own default may be a Model the curated starter set leaves
+  // out, so the list keeps its natural recency order until the UI names the
+  // active default below.
+  const baseDiscoveredModels = createMemo(() =>
+    sortDiscoveredModels(discovery()?.models ?? [], null),
   );
   const pickedNames = createMemo(() =>
     (discovery()?.models ?? []).map((entry) => entry.name).filter((name) => picked().has(name)),
@@ -396,7 +399,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       vendorId,
     );
     if (ranked.length > 0) return ranked[0]?.name ?? null;
-    const ordered = discoveredModels();
+    const ordered = baseDiscoveredModels();
     return (
       ordered.find((entry) => picked().has(entry.name) && entry.tools && !deprecated(entry))
         ?.name ??
@@ -404,6 +407,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       null
     );
   });
+  // The expanded list leads with whichever Model the form would submit as the
+  // default, not necessarily the endpoint's suggested one.
+  const discoveredModels = createMemo(() =>
+    sortDiscoveredModels(discovery()?.models ?? [], activeDefaultModel()),
+  );
   const missingToolModel = () =>
     discovery() !== null && pickedNames().length > 0 && activeDefaultModel() === null;
   const defaultCandidate = createMemo(() => {
@@ -419,9 +427,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
     const ranked = rankPreviewModels(preview.models, vendorId);
     if (ranked.length > 0) return ranked[0]?.name ?? null;
     return (
-      discoveredModels().find((entry) => entry.tools && !deprecated(entry))?.name ??
-      discoveredModels().find((entry) => entry.tools)?.name ??
-      discoveredModels()[0]?.name ??
+      baseDiscoveredModels().find((entry) => entry.tools && !deprecated(entry))?.name ??
+      baseDiscoveredModels().find((entry) => entry.tools)?.name ??
+      baseDiscoveredModels()[0]?.name ??
       null
     );
   });
@@ -1027,7 +1035,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             thinking: thinking() !== "" ? (thinking() as ThinkingLevel) : null,
             name: providerName().trim() === "" ? undefined : providerName().trim(),
             discover: true,
-            ...(curated ? { enabledModels: chosenModels, defaultModel: defaultChoice } : {}),
+            ...(curated ? { enabledModels: chosenModels } : {}),
+            ...(defaultChoice !== null ? { defaultModel: defaultChoice } : {}),
           })
         : await props.onProvider({
             baseUrl: customBaseUrl().trim(),
@@ -1040,7 +1049,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             ...(chosenModels.length > 0
               ? {
                   discover: true,
-                  ...(curated ? { enabledModels: chosenModels, defaultModel: defaultChoice } : {}),
+                  ...(curated ? { enabledModels: chosenModels } : {}),
+                  ...(defaultChoice !== null ? { defaultModel: defaultChoice } : {}),
                 }
               : manualNames().length > 1
                 ? { models: manualNames() }

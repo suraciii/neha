@@ -7,10 +7,12 @@
 use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
+use neha::record::{Author, BotAccess, PageAccess};
 use neha::seq::Seq;
+use neha::surface::LibraryPinKind;
 use neha::time::Timestamp;
 
-use crate::db::{DbExec, DbVal, Sql, batch_chunks};
+use crate::db::{DbExec, DbRow, DbVal, Sql, batch_chunks};
 
 use super::sql_error::SqlError as StoreError;
 use super::{
@@ -862,15 +864,15 @@ pub async fn set_library_pin(
         .bind(item_id)
         .push(")");
     if !exec.fetch_bool(present).await? {
-        let mut count = exec.sql();
-        count
-            .push("SELECT COUNT(*) FROM library_pins WHERE ")
-            .where_space()
-            .push("user_id = ")
-            .bind(user)
-            .push(" AND scope_id = ")
-            .bind(scope);
-        let pinned_count: i64 = exec.fetch_one(count).await?.col_i64(0)?;
+        let mut pinned_count = library_pin_count(exec, user, scope).await?;
+        if pinned_count >= neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE as i64 {
+            // Pins left behind before revocation cleanup must not hold the
+            // fixed budget forever. Rows naming absent items stay with the
+            // projection-independent store contract: item cascades delete
+            // those themselves.
+            prune_dead_library_pins_for_scope(exec, user, scope).await?;
+            pinned_count = library_pin_count(exec, user, scope).await?;
+        }
         if pinned_count >= neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE as i64 {
             return Ok(false);
         }
@@ -887,6 +889,517 @@ pub async fn set_library_pin(
         .push(" DO UPDATE SET pinned_at = excluded.pinned_at");
     exec.execute(q).await?;
     Ok(true)
+}
+
+async fn library_pin_count(exec: &mut DbExec<'_>, user: Id, scope: Id) -> Result<i64, StoreError> {
+    let mut count = exec.sql();
+    count
+        .push("SELECT COUNT(*) FROM library_pins WHERE ")
+        .where_space()
+        .push("user_id = ")
+        .bind(user)
+        .push(" AND scope_id = ")
+        .bind(scope);
+    Ok(exec.fetch_one(count).await?.col_i64(0)?)
+}
+
+/// One stored `library_pins` row a cleanup pass evaluates.
+struct LibraryPinRow {
+    user: Id,
+    scope: Id,
+    kind: LibraryPinKind,
+    item: Id,
+}
+
+fn pin_id(value: &str) -> Result<Id, StoreError> {
+    value
+        .parse()
+        .map_err(|_| corrupt("a library pin holds an invalid identifier"))
+}
+
+fn pin_kind(value: &str) -> Result<LibraryPinKind, StoreError> {
+    match value {
+        "file" => Ok(LibraryPinKind::File),
+        "page" => Ok(LibraryPinKind::Page),
+        _ => Err(corrupt("a library pin holds an unknown item kind")),
+    }
+}
+
+async fn fetch_pin_rows(
+    exec: &mut DbExec<'_>,
+    query: Sql<'_>,
+) -> Result<Vec<LibraryPinRow>, StoreError> {
+    let rows = exec.fetch_all(query).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(LibraryPinRow {
+                user: pin_id(&row.get_str("user_id")?)?,
+                scope: pin_id(&row.get_str("scope_id")?)?,
+                kind: pin_kind(&row.get_str("item_kind")?)?,
+                item: pin_id(&row.get_str("item_id")?)?,
+            })
+        })
+        .collect()
+}
+
+/// Whether a Group exists and gives `user` its read role.
+async fn group_reads(exec: &mut DbExec<'_>, group: Id, user: Id) -> Result<bool, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT group_id, owner_id, everyone_role FROM groups WHERE ")
+        .where_space()
+        .push("group_id = ")
+        .bind(group);
+    let Some(row) = exec.fetch_optional(query).await? else {
+        return Ok(false);
+    };
+    group_row_reads(exec, &row, user).await
+}
+
+async fn group_row_reads(exec: &mut DbExec<'_>, row: &DbRow, user: Id) -> Result<bool, StoreError> {
+    if row.get_id("owner_id")? == user || row.get_opt_str("everyone_role")?.is_some() {
+        return Ok(true);
+    }
+    let group = row.get_id("group_id")?;
+    let mut query = exec.sql();
+    query
+        .push("SELECT EXISTS(SELECT 1 FROM group_members WHERE ")
+        .where_space()
+        .push("group_id = ")
+        .bind(group)
+        .push(" AND member_kind = 'user' AND member_id = ")
+        .bind(user)
+        .push(" AND role IN ('read', 'post', 'manage'))");
+    Ok(exec.fetch_bool(query).await?)
+}
+
+/// Whether a standalone Board exists and gives `user` its read role.
+async fn board_reads(exec: &mut DbExec<'_>, board: Id, user: Id) -> Result<bool, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT board_id, owner_id, standalone, everyone_role FROM boards WHERE ")
+        .where_space()
+        .push("board_id = ")
+        .bind(board);
+    let Some(row) = exec.fetch_optional(query).await? else {
+        return Ok(false);
+    };
+    board_row_reads(exec, &row, user).await
+}
+
+async fn board_row_reads(exec: &mut DbExec<'_>, row: &DbRow, user: Id) -> Result<bool, StoreError> {
+    if row.get_int("standalone")? == 0 {
+        return Ok(false);
+    }
+    if row.get_id("owner_id")? == user || row.get_opt_str("everyone_role")?.is_some() {
+        return Ok(true);
+    }
+    let board = row.get_id("board_id")?;
+    let mut query = exec.sql();
+    query
+        .push("SELECT EXISTS(SELECT 1 FROM board_grants WHERE ")
+        .where_space()
+        .push("board_id = ")
+        .bind(board)
+        .push(" AND principal_kind = 'user' AND principal_id = ")
+        .bind(user)
+        .push(" AND role IN ('read', 'post', 'manage'))");
+    Ok(exec.fetch_bool(query).await?)
+}
+
+/// Matches `State::reads_container`: a Chat, a Group, then a standalone Board.
+async fn container_reads(exec: &mut DbExec<'_>, chat: Id, user: Id) -> Result<bool, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT owner_id FROM chats WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(chat);
+    if let Some(row) = exec.fetch_optional(query).await? {
+        return Ok(row.get_id("owner_id")? == user);
+    }
+    let mut query = exec.sql();
+    query
+        .push("SELECT group_id, owner_id, everyone_role FROM groups WHERE ")
+        .where_space()
+        .push("group_id = ")
+        .bind(chat);
+    if let Some(row) = exec.fetch_optional(query).await? {
+        return group_row_reads(exec, &row, user).await;
+    }
+    let mut query = exec.sql();
+    query
+        .push("SELECT board_id, owner_id, standalone, everyone_role FROM boards WHERE ")
+        .where_space()
+        .push("board_id = ")
+        .bind(chat);
+    if let Some(row) = exec.fetch_optional(query).await? {
+        return board_row_reads(exec, &row, user).await;
+    }
+    Ok(false)
+}
+
+/// Matches `bot_library_usable`: the Bot's own access, a standalone Board that
+/// grants it to the User, or a Group the User reads holding the Bot.
+async fn bot_library_usable(exec: &mut DbExec<'_>, bot: Id, user: Id) -> Result<bool, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT owner_id, access_json FROM bots WHERE ")
+        .where_space()
+        .push("bot_id = ")
+        .bind(bot);
+    let Some(row) = exec.fetch_optional(query).await? else {
+        return Ok(false);
+    };
+    let access: BotAccess = serde_json::from_str(&row.get_str("access_json")?)
+        .map_err(|_| corrupt("a Bot's access is not valid JSON"))?;
+    if access.allows(row.get_id("owner_id")?, user) {
+        return Ok(true);
+    }
+    let mut query = exec.sql();
+    query
+        .push("SELECT EXISTS(SELECT 1 FROM boards b WHERE ")
+        .where_space_of("b")
+        .push("b.standalone <> 0 AND (b.owner_id = ")
+        .bind(user)
+        .push(" OR b.everyone_role IS NOT NULL OR EXISTS (SELECT 1 FROM board_grants g WHERE ")
+        .where_space_of("g")
+        .push("g.board_id = b.board_id AND g.principal_kind = 'user' AND g.principal_id = ")
+        .bind(user)
+        .push(" AND g.role IN ('read', 'post', 'manage'))) AND EXISTS (SELECT 1 FROM board_grants bg WHERE ")
+        .where_space_of("bg")
+        .push("bg.board_id = b.board_id AND bg.principal_kind = 'bot' AND bg.principal_id = ")
+        .bind(bot)
+        .push("))");
+    if exec.fetch_bool(query).await? {
+        return Ok(true);
+    }
+    let mut query = exec.sql();
+    query
+        .push("SELECT EXISTS(SELECT 1 FROM groups gr WHERE ")
+        .where_space_of("gr")
+        .push("(gr.owner_id = ")
+        .bind(user)
+        .push(" OR gr.everyone_role IS NOT NULL OR EXISTS (SELECT 1 FROM group_members gu WHERE ")
+        .where_space_of("gu")
+        .push("gu.group_id = gr.group_id AND gu.member_kind = 'user' AND gu.member_id = ")
+        .bind(user)
+        .push(" AND gu.role IN ('read', 'post', 'manage'))) AND EXISTS (SELECT 1 FROM group_members gb WHERE ")
+        .where_space_of("gb")
+        .push("gb.group_id = gr.group_id AND gb.member_kind = 'bot' AND gb.member_id = ")
+        .bind(bot)
+        .push("))");
+    Ok(exec.fetch_bool(query).await?)
+}
+
+struct PageLibraryItem {
+    chat: Id,
+    owner: Id,
+    bot: Id,
+    access: PageAccess,
+}
+
+async fn page_item(exec: &mut DbExec<'_>, page: Id) -> Result<Option<PageLibraryItem>, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT chat_id, owner_id, bot_id, access FROM pages WHERE ")
+        .where_space()
+        .push("page_id = ")
+        .bind(page);
+    let Some(row) = exec.fetch_optional(query).await? else {
+        return Ok(None);
+    };
+    let access: PageAccess = serde_json::from_str(&row.get_str("access")?)
+        .map_err(|_| corrupt("a Page's access is not valid JSON"))?;
+    Ok(Some(PageLibraryItem {
+        chat: row.get_id("chat_id")?,
+        owner: row.get_id("owner_id")?,
+        bot: row.get_id("bot_id")?,
+        access,
+    }))
+}
+
+async fn page_readable(
+    exec: &mut DbExec<'_>,
+    page: &PageLibraryItem,
+    user: Id,
+) -> Result<bool, StoreError> {
+    if page.owner == user {
+        return Ok(true);
+    }
+    match &page.access {
+        PageAccess::OwnerOnly => Ok(false),
+        PageAccess::People { users } => Ok(users.contains(&user)),
+        PageAccess::Space => Ok(true),
+        PageAccess::Group => group_reads(exec, page.chat, user).await,
+        PageAccess::Board => board_reads(exec, page.chat, user).await,
+    }
+}
+
+struct FileLibraryItem {
+    chat: Id,
+    author: Author,
+}
+
+async fn file_item(exec: &mut DbExec<'_>, file: Id) -> Result<Option<FileLibraryItem>, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT chat_id, author FROM files WHERE ")
+        .where_space()
+        .push("file_id = ")
+        .bind(file);
+    let Some(row) = exec.fetch_optional(query).await? else {
+        return Ok(None);
+    };
+    let author: Author = serde_json::from_str(&row.get_str("author")?)
+        .map_err(|_| corrupt("a File's author is not valid JSON"))?;
+    Ok(Some(FileLibraryItem {
+        chat: row.get_id("chat_id")?,
+        author,
+    }))
+}
+
+#[derive(Clone, Copy)]
+enum PinScope {
+    Board,
+    Bot,
+}
+
+/// Resolves a Library scope the way `check_pinnable` and the two Library
+/// commands do: a Board row names the Board's Library, any other scope is a
+/// Bot's.
+async fn pin_scope(
+    exec: &mut DbExec<'_>,
+    scope: Id,
+    user: Id,
+) -> Result<Option<PinScope>, StoreError> {
+    let mut board_query = exec.sql();
+    board_query
+        .push("SELECT board_id, owner_id, standalone, everyone_role FROM boards WHERE ")
+        .where_space()
+        .push("board_id = ")
+        .bind(scope);
+    if let Some(board) = exec.fetch_optional(board_query).await? {
+        if !board_row_reads(exec, &board, user).await? {
+            return Ok(None);
+        }
+        return Ok(Some(PinScope::Board));
+    }
+    if !bot_library_usable(exec, scope, user).await? {
+        return Ok(None);
+    }
+    Ok(Some(PinScope::Bot))
+}
+
+/// Whether one stored pin is still among the items its User sees in `scope`.
+///
+/// Mirrors `page_library`, `board_library`, and `pins_among`: the item must
+/// still live in the scope and remain readable through its own ACL.
+async fn library_pin_visible_in(
+    exec: &mut DbExec<'_>,
+    pin: &LibraryPinRow,
+    scope: PinScope,
+) -> Result<bool, StoreError> {
+    match scope {
+        PinScope::Board => match pin.kind {
+            LibraryPinKind::Page => {
+                let Some(page) = page_item(exec, pin.item).await? else {
+                    return Ok(false);
+                };
+                if page.chat != pin.scope {
+                    return Ok(false);
+                }
+                page_readable(exec, &page, pin.user).await
+            }
+            LibraryPinKind::File => {
+                let Some(file) = file_item(exec, pin.item).await? else {
+                    return Ok(false);
+                };
+                if file.chat != pin.scope {
+                    return Ok(false);
+                }
+                container_reads(exec, file.chat, pin.user).await
+            }
+        },
+        PinScope::Bot => match pin.kind {
+            LibraryPinKind::Page => {
+                let Some(page) = page_item(exec, pin.item).await? else {
+                    return Ok(false);
+                };
+                if page.bot != pin.scope {
+                    return Ok(false);
+                }
+                page_readable(exec, &page, pin.user).await
+            }
+            LibraryPinKind::File => {
+                let Some(file) = file_item(exec, pin.item).await? else {
+                    return Ok(false);
+                };
+                if file.author != Author::Bot(pin.scope) {
+                    return Ok(false);
+                }
+                container_reads(exec, file.chat, pin.user).await
+            }
+        },
+    }
+}
+
+async fn library_pin_visible(
+    exec: &mut DbExec<'_>,
+    pin: &LibraryPinRow,
+) -> Result<bool, StoreError> {
+    let Some(scope) = pin_scope(exec, pin.scope, pin.user).await? else {
+        return Ok(false);
+    };
+    library_pin_visible_in(exec, pin, scope).await
+}
+
+async fn delete_pin_row(exec: &mut DbExec<'_>, pin: &LibraryPinRow) -> Result<(), StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("DELETE FROM library_pins WHERE ")
+        .where_space()
+        .push("user_id = ")
+        .bind(pin.user)
+        .push(" AND scope_id = ")
+        .bind(pin.scope)
+        .push(" AND item_kind = ")
+        .bind(pin.kind.as_str())
+        .push(" AND item_id = ")
+        .bind(pin.item);
+    exec.execute(query).await?;
+    Ok(())
+}
+
+/// Deletes the stored pins whose item or scope is no longer visible.
+async fn prune_pin_rows(
+    exec: &mut DbExec<'_>,
+    rows: Vec<LibraryPinRow>,
+) -> Result<u64, StoreError> {
+    let mut deleted = 0;
+    for pin in rows {
+        if library_pin_visible(exec, &pin).await? {
+            continue;
+        }
+        delete_pin_row(exec, &pin).await?;
+        deleted += 1;
+    }
+    Ok(deleted)
+}
+
+/// Releases a User's pins in one Library scope whose item still exists but is
+/// no longer visible to them. This is the cap-time backstop for pins written
+/// before the revocation cleanup existed.
+async fn prune_dead_library_pins_for_scope(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    scope: Id,
+) -> Result<u64, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT p.user_id, p.scope_id, p.item_kind, p.item_id FROM library_pins p WHERE ")
+        .where_space_of("p")
+        .push("p.user_id = ")
+        .bind(user)
+        .push(" AND p.scope_id = ")
+        .bind(scope)
+        .push(" AND ((p.item_kind = 'page' AND EXISTS (SELECT 1 FROM pages pg WHERE ")
+        .where_space_of("pg")
+        .push("pg.page_id = p.item_id)) OR (p.item_kind = 'file' AND EXISTS (SELECT 1 FROM files f WHERE ")
+        .where_space_of("f")
+        .push("f.file_id = p.item_id)))");
+    let rows = fetch_pin_rows(exec, query).await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let scope = pin_scope(exec, scope, user).await?;
+    let mut deleted = 0;
+    for pin in rows {
+        let visible = match scope {
+            Some(scope) => library_pin_visible_in(exec, &pin, scope).await?,
+            None => false,
+        };
+        if !visible {
+            delete_pin_row(exec, &pin).await?;
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Cleans pins referencing a Page after its ACL moved away from someone.
+pub(crate) async fn prune_invisible_library_pins_for_page(
+    exec: &mut DbExec<'_>,
+    page: Id,
+) -> Result<u64, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT user_id, scope_id, item_kind, item_id FROM library_pins WHERE ")
+        .where_space()
+        .push("item_kind = 'page' AND item_id = ")
+        .bind(page);
+    let rows = fetch_pin_rows(exec, query).await?;
+    prune_pin_rows(exec, rows).await
+}
+
+/// Cleans pins whose item lived in a deleted or changed Group, and pins in the
+/// scopes of Bots that belonged to it (`bot_scopes`).
+pub(crate) async fn prune_invisible_library_pins_for_group(
+    exec: &mut DbExec<'_>,
+    group: Id,
+    bot_scopes: &[Id],
+) -> Result<u64, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT user_id, scope_id, item_kind, item_id FROM library_pins WHERE ")
+        .where_space()
+        .push("((item_kind = 'page' AND item_id IN (SELECT page_id FROM pages WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(group)
+        .push(")) OR (item_kind = 'file' AND item_id IN (SELECT file_id FROM files WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(group)
+        .push("))");
+    if !bot_scopes.is_empty() {
+        let scopes: Vec<String> = bot_scopes.iter().map(Id::to_string).collect();
+        query.push(" OR scope_id ").in_strings(&scopes);
+    }
+    query.push(")");
+    let rows = fetch_pin_rows(exec, query).await?;
+    prune_pin_rows(exec, rows).await
+}
+
+/// Cleans pins in a Board's scope or items, and pins in the scopes of Bots that
+/// Board granted (`bot_scopes`), after its Grants or existence changed.
+pub(crate) async fn prune_invisible_library_pins_for_board(
+    exec: &mut DbExec<'_>,
+    board: Id,
+    bot_scopes: &[Id],
+) -> Result<u64, StoreError> {
+    let mut query = exec.sql();
+    query
+        .push("SELECT user_id, scope_id, item_kind, item_id FROM library_pins WHERE ")
+        .where_space()
+        .push("(scope_id = ")
+        .bind(board)
+        .push(" OR (item_kind = 'page' AND item_id IN (SELECT page_id FROM pages WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(board)
+        .push(")) OR (item_kind = 'file' AND item_id IN (SELECT file_id FROM files WHERE ")
+        .where_space()
+        .push("chat_id = ")
+        .bind(board)
+        .push("))");
+    if !bot_scopes.is_empty() {
+        let scopes: Vec<String> = bot_scopes.iter().map(Id::to_string).collect();
+        query.push(" OR scope_id ").in_strings(&scopes);
+    }
+    query.push(")");
+    let rows = fetch_pin_rows(exec, query).await?;
+    prune_pin_rows(exec, rows).await
 }
 
 /// Claims a command identifier before an idempotent effect runs.

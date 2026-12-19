@@ -3,7 +3,16 @@
 // Space last reported them. A pin is the reader's own choice, and the Space
 // keeps it, so it follows the reader to every device.
 
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import type {
   Account,
   BoardView,
@@ -132,11 +141,20 @@ export default function BotLibrary(props: BotLibraryProps) {
   // browser pins over to the Space.
   let shownBot: string | null = null;
   // Pin writes in flight. While one is, a read that lands keeps the optimistic
-  // pins rather than answering about the state before the write.
-  let pinWrites = 0;
+  // pins rather than answering about the state before the write. Each write
+  // belongs to the Bot it names: a switch to another Bot reads its own pins
+  // while the previous Bot's write is still on its way.
+  const pinWrites = new Map<string, number>();
+  let disposed = false;
   // Where the row's pin control lives after a pin moves its row to another
   // group, so a keyboard's focus follows the same item.
   let root: HTMLDivElement | undefined;
+
+  onCleanup(() => {
+    disposed = true;
+    generation += 1;
+    actionGeneration += 1;
+  });
 
   createEffect(
     () => ({
@@ -162,7 +180,7 @@ export default function BotLibrary(props: BotLibraryProps) {
         // as ever; a read that answered before the Space received the pins is
         // repeated, and then names them.
         void carryOverLegacyPins(bot, commands, account).then((carried) => {
-          if (carried && shownBot === bot) void load(bot, commands);
+          if (carried && shownBot === bot && !disposed) void load(bot, commands);
         });
       }
       void load(bot, commands);
@@ -184,6 +202,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     if (legacy === null) return false;
     let complete = true;
     for (const entry of legacy) {
+      if (disposed) return false;
       const pin = pinOfKey(entry);
       if (pin === null) continue;
       try {
@@ -202,6 +221,7 @@ export default function BotLibrary(props: BotLibraryProps) {
   }
 
   async function load(bot = props.bot.id, commands = props.commands) {
+    if (disposed) return;
     const gen = ++generation;
     // A refresh keeps the rows it shows; only the first read has nothing to
     // draw while it waits. This read is the effect's own decision, not a
@@ -211,15 +231,15 @@ export default function BotLibrary(props: BotLibraryProps) {
     setError(null);
     try {
       const next = await commands.command("page_library", { bot });
-      if (gen !== generation || next.bot !== bot) return;
+      if (disposed || gen !== generation || next.bot !== bot) return;
       setAnswer(next);
       // An answer from before pins existed names none.
-      if (pinWrites === 0) {
+      if ((pinWrites.get(bot) ?? 0) === 0) {
         setPins(new Set((Array.isArray(next.pins) ? next.pins : []).map(pinKey)));
       }
       setStatus("ready");
     } catch (reason) {
-      if (gen !== generation) return;
+      if (disposed || gen !== generation) return;
       setError(messageFor(reason));
       if (first) setStatus("failed");
     }
@@ -248,6 +268,7 @@ export default function BotLibrary(props: BotLibraryProps) {
   };
 
   async function togglePin(item: LibraryItem, target: HTMLElement) {
+    if (disposed) return;
     const key = itemKey(item);
     const hadFocus = document.activeElement === target;
     const before = pins();
@@ -267,7 +288,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     setPins(next);
     setPinError(null);
     followPin();
-    pinWrites += 1;
+    pinWrites.set(bot, (pinWrites.get(bot) ?? 0) + 1);
     try {
       await props.commands.command("library_pin_set", {
         scope: bot,
@@ -277,7 +298,7 @@ export default function BotLibrary(props: BotLibraryProps) {
       });
     } catch (reason) {
       // The Space keeps the pin, so its refusal puts the row back where it was.
-      if (props.bot.id === bot) {
+      if (!disposed && props.bot.id === bot) {
         setPins((current) => {
           const next = new Set(current);
           if (next.has(key) === !wasPinned) {
@@ -290,7 +311,9 @@ export default function BotLibrary(props: BotLibraryProps) {
         followPin();
       }
     } finally {
-      pinWrites -= 1;
+      const remaining = (pinWrites.get(bot) ?? 1) - 1;
+      if (remaining <= 0) pinWrites.delete(bot);
+      else pinWrites.set(bot, remaining);
     }
   }
 
@@ -380,13 +403,13 @@ export default function BotLibrary(props: BotLibraryProps) {
   // says what went wrong in the shell's own words; a dismissed save dialog
   // leaves the Library as it was.
   async function openFile(file: FileSummary) {
-    if (!desktopFiles() || busyFile() !== null) return;
+    if (disposed || !desktopFiles() || busyFile() !== null) return;
     const generation = ++actionGeneration;
     setBusyFile(file.id);
     setFileNotice(null);
     try {
       const answer = await openSpaceFileInDesktop(file.id, file.name);
-      if (generation !== actionGeneration) return;
+      if (disposed || generation !== actionGeneration) return;
       if (answer.ok === false) {
         setFileNotice(
           answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
@@ -395,25 +418,25 @@ export default function BotLibrary(props: BotLibraryProps) {
         setFileNotice(t("file.revealed"));
       }
     } finally {
-      if (generation === actionGeneration) setBusyFile(null);
+      if (!disposed && generation === actionGeneration) setBusyFile(null);
     }
   }
 
   async function saveFileAs(file: FileSummary) {
-    if (!desktopFiles() || busyFile() !== null) return;
+    if (disposed || !desktopFiles() || busyFile() !== null) return;
     const generation = ++actionGeneration;
     setBusyFile(file.id);
     setFileNotice(null);
     try {
       const answer = await saveSpaceFileAsInDesktop(file.id, file.name);
-      if (generation !== actionGeneration) return;
+      if (disposed || generation !== actionGeneration) return;
       if (answer.ok === false && !answer.canceled) {
         setFileNotice(
           answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
         );
       }
     } finally {
-      if (generation === actionGeneration) setBusyFile(null);
+      if (!disposed && generation === actionGeneration) setBusyFile(null);
     }
   }
 

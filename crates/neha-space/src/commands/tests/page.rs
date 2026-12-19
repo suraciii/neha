@@ -983,66 +983,78 @@ fn saved_page_drafts(page: Id, bot: Id, chat: Id, owner: Id) -> Vec<EventDraft> 
 async fn pin_fixture(space: &TestSpace) -> PinFixture {
     let (owner, member, bot, other_bot) = (Id::new(), Id::new(), Id::new(), Id::new());
     let (computer, other_computer, chat, other_chat) = (Id::new(), Id::new(), Id::new(), Id::new());
-    {
-        let mut state = space.plane.state.write().unwrap();
-        for (seq, user, admin) in [(1, owner, true), (2, member, false)] {
-            state
-                .apply(&event(
+    // Each Bot needs its own Computer: an exclusive Computer holds one.
+    space
+        .record_events(
+            Id::new(),
+            "pin-fixture",
+            vec![
+                EventDraft::new(
                     EventKind::UserJoined,
-                    Author::User(user),
-                    None,
-                    json!({"display_name": user.to_string(), "is_admin": admin}),
-                    seq,
-                ))
-                .unwrap();
-        }
-        for (seq, the_computer) in [(3, computer), (5, other_computer)] {
-            state
-                .apply(&event(
+                    Author::User(owner),
+                    json!({"display_name": owner.to_string(), "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": member.to_string(), "is_admin": false}),
+                ),
+                EventDraft::new(
                     EventKind::ComputerCreated,
                     Author::User(owner),
-                    None,
                     json!({
-                        "computer": the_computer,
+                        "computer": computer,
                         "owner": owner,
                         "kind": "hosted",
                         "workspace": "/tmp/workspace",
                     }),
-                    seq,
-                ))
-                .unwrap();
-        }
-        // Each Bot needs its own Computer: an exclusive Computer holds one.
-        for (seq, the_bot, the_chat, the_computer, name) in [
-            (4, bot, chat, computer, "Scout"),
-            (6, other_bot, other_chat, other_computer, "Other"),
-        ] {
-            state
-                .apply(&event(
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": other_computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
                     EventKind::BotCreated,
                     Author::User(owner),
-                    None,
                     json!({
-                        "bot": the_bot,
+                        "bot": bot,
                         "owner": owner,
-                        "name": name,
-                        "computer": the_computer,
-                        "chat": the_chat,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
                     }),
-                    seq,
-                ))
-                .unwrap();
-            state
-                .apply(&event(
+                ),
+                EventDraft::new(
                     EventKind::ChatCreated,
                     Author::User(owner),
-                    None,
-                    json!({"chat": the_chat, "owner": owner, "bot": the_bot}),
-                    seq + 1,
-                ))
-                .unwrap();
-        }
-    }
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": other_bot,
+                        "owner": owner,
+                        "name": "Other",
+                        "computer": other_computer,
+                        "chat": other_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": other_chat, "owner": owner, "bot": other_bot}),
+                ),
+            ],
+            json!(null),
+        )
+        .await;
     let run = space.queue_run_for_test(bot, chat, owner);
     let token = crate::state::BotToken {
         subagent: None,
@@ -1114,6 +1126,56 @@ async fn pin_fixture(space: &TestSpace) -> PinFixture {
     }
 }
 
+/// The pin fixture plus a Group the Member and the Bot belong to, with one
+/// Page and one File the Bot produced inside it.
+struct GroupPinFixture {
+    pins: PinFixture,
+    group: Id,
+    group_page: Id,
+    group_file: Id,
+}
+
+async fn group_pin_fixture(space: &TestSpace) -> GroupPinFixture {
+    let pins = pin_fixture(space).await;
+    let group: Id = serde_json::from_value(
+        run_as(
+            space,
+            pins.owner,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Project".to_owned(),
+                description: None,
+                users: vec![pins.member],
+                bots: vec![pins.bot],
+                public: false,
+            }),
+        )
+        .await
+        .unwrap()
+        .result["group"]
+            .clone(),
+    )
+    .unwrap();
+    let run = space.queue_run_for_test(pins.bot, group, pins.owner);
+    let token = crate::state::BotToken {
+        subagent: None,
+        bot: pins.bot,
+        chat: group,
+        run,
+        acting: pins.owner,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    };
+    space.issue_bot_token_for_test(token.clone());
+    let group_page = save_page(space, &token, "Group report").await;
+    let group_file = deliver_file(space, &token, group).await;
+    GroupPinFixture {
+        pins,
+        group,
+        group_page,
+        group_file,
+    }
+}
+
 async fn run_as(
     space: &TestSpace,
     who: Id,
@@ -1132,6 +1194,16 @@ async fn run_as(
 
 async fn pins_of(space: &TestSpace, who: Id, call: CommandCall) -> Value {
     run_as(space, who, Id::new(), call).await.unwrap().result["pins"].clone()
+}
+
+async fn pins_for(space: &TestSpace, who: Id, scope: Id) -> Vec<neha::surface::LibraryPinKey> {
+    space
+        .plane
+        .store
+        .reader()
+        .library_pins(who, scope)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -2076,6 +2148,338 @@ async fn deleting_pages_files_boards_bots_and_users_cleans_up_library_pins() {
             .unwrap()
             .is_empty(),
         "BoardDelete clears all library_pins scoped to the deleted Board"
+    );
+}
+
+#[tokio::test]
+async fn revoking_library_visibility_removes_only_invisible_pins() {
+    use neha::record::GroupMemberRef;
+    use neha::surface::LibraryPinKind;
+
+    let space = TestSpace::open().await;
+    let f = group_pin_fixture(&space).await;
+    let pins = &f.pins;
+    let pin = |scope, item_kind, item_id, pinned| CommandCall::LibraryPinSet {
+        scope,
+        item_kind,
+        item_id,
+        pinned,
+    };
+
+    // A Page whose sharing is narrowed leaves only the owner's pin visible.
+    run_as(
+        &space,
+        pins.owner,
+        Id::new(),
+        pin(pins.bot, LibraryPinKind::Page, pins.shared_page, true),
+    )
+    .await
+    .unwrap();
+    run_as(
+        &space,
+        pins.member,
+        Id::new(),
+        pin(pins.bot, LibraryPinKind::Page, pins.shared_page, true),
+    )
+    .await
+    .unwrap();
+    run_as(
+        &space,
+        pins.owner,
+        Id::new(),
+        CommandCall::PageSharing {
+            page: pins.shared_page,
+            access: neha::record::PageAccess::OwnerOnly,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !pins_for(&space, pins.member, pins.bot)
+            .await
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::Page && key.item_id == pins.shared_page),
+        "PageAccessChanged removes the pin of a User who can no longer read the Page"
+    );
+    assert!(
+        pins_for(&space, pins.owner, pins.bot)
+            .await
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::Page && key.item_id == pins.shared_page),
+        "the owner still reads the narrowed Page and keeps the pin"
+    );
+
+    // Revoking a Board Grant removes the revoked User's Board-scope pins and
+    // their Bot-scope pin to a Board Page, while the owner keeps both.
+    for (who, scope, item_kind, item_id) in [
+        (
+            pins.owner,
+            pins.board,
+            LibraryPinKind::Page,
+            pins.board_page,
+        ),
+        (
+            pins.member,
+            pins.board,
+            LibraryPinKind::Page,
+            pins.board_page,
+        ),
+        (
+            pins.member,
+            pins.board,
+            LibraryPinKind::File,
+            pins.board_file,
+        ),
+        (pins.member, pins.bot, LibraryPinKind::Page, pins.board_page),
+    ] {
+        run_as(&space, who, Id::new(), pin(scope, item_kind, item_id, true))
+            .await
+            .unwrap();
+    }
+    run_as(
+        &space,
+        pins.owner,
+        Id::new(),
+        CommandCall::BoardGrantRevoke {
+            board: pins.board,
+            principal: neha::record::GroupPrincipal::User { id: pins.member },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        pins_for(&space, pins.member, pins.board).await.is_empty(),
+        "BoardGrantRevoked clears the revoked User's Board-scope pins"
+    );
+    assert!(
+        !pins_for(&space, pins.member, pins.bot)
+            .await
+            .iter()
+            .any(|key| key.item_id == pins.board_page),
+        "a Board Page pinned in a Bot Library is cleaned once its Board Grant is gone"
+    );
+    assert!(
+        pins_for(&space, pins.owner, pins.board)
+            .await
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::Page && key.item_id == pins.board_page),
+        "the Board Owner keeps a still-visible pin"
+    );
+
+    // Removing a Member drops their pins to the Group's Page and File; the
+    // owner's pins to the same items stay because the Group still reads.
+    for (who, item_kind, item_id) in [
+        (pins.owner, LibraryPinKind::Page, f.group_page),
+        (pins.owner, LibraryPinKind::File, f.group_file),
+        (pins.member, LibraryPinKind::Page, f.group_page),
+        (pins.member, LibraryPinKind::File, f.group_file),
+    ] {
+        run_as(
+            &space,
+            who,
+            Id::new(),
+            pin(pins.bot, item_kind, item_id, true),
+        )
+        .await
+        .unwrap();
+    }
+    run_as(
+        &space,
+        pins.owner,
+        Id::new(),
+        CommandCall::GroupMemberRemove {
+            group: f.group,
+            member: GroupMemberRef::User { id: pins.member },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        pins_for(&space, pins.member, pins.bot).await.is_empty(),
+        "GroupMemberRemoved drops the removed Member's Group Page and File pins"
+    );
+    let owner_pins = pins_for(&space, pins.owner, pins.bot).await;
+    assert!(
+        owner_pins
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::Page && key.item_id == f.group_page),
+        "the Group Owner keeps the pin to their own Group Page"
+    );
+    assert!(
+        owner_pins
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::File && key.item_id == f.group_file),
+        "the Group Owner still reads the Group's File and keeps the pin"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_group_cleans_invisible_pins_and_frees_the_pin_cap() {
+    use neha::surface::LibraryPinKind;
+    use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
+
+    let space = TestSpace::open().await;
+    let f = group_pin_fixture(&space).await;
+    let pins = &f.pins;
+    let extra: Vec<Id> = (0..MAX_LIBRARY_PINS_PER_SCOPE - 2)
+        .map(|_| Id::new())
+        .collect();
+    let drafts = extra
+        .iter()
+        .flat_map(|page| saved_page_drafts(*page, pins.bot, f.group, pins.owner))
+        .collect();
+    space
+        .record_events(Id::new(), "group-pin-pages", drafts, json!(null))
+        .await;
+    let pin = |item_kind, item_id| CommandCall::LibraryPinSet {
+        scope: pins.bot,
+        item_kind,
+        item_id,
+        pinned: true,
+    };
+    for page in std::iter::once(f.group_page).chain(extra.iter().copied()) {
+        run_as(
+            &space,
+            pins.member,
+            Id::new(),
+            pin(LibraryPinKind::Page, page),
+        )
+        .await
+        .unwrap();
+    }
+    run_as(
+        &space,
+        pins.member,
+        Id::new(),
+        pin(LibraryPinKind::File, f.group_file),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pins_for(&space, pins.member, pins.bot).await.len(),
+        MAX_LIBRARY_PINS_PER_SCOPE
+    );
+    let error = refused(
+        run_as(
+            &space,
+            pins.member,
+            Id::new(),
+            pin(LibraryPinKind::Page, pins.shared_page),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+
+    // The owner pins the Group's Page and File too; only the Page survives
+    // the deletion, and the Member's fifty dead pins stop blocking the cap.
+    for (item_kind, item_id) in [
+        (LibraryPinKind::Page, f.group_page),
+        (LibraryPinKind::File, f.group_file),
+    ] {
+        run_as(&space, pins.owner, Id::new(), pin(item_kind, item_id))
+            .await
+            .unwrap();
+    }
+    run_as(
+        &space,
+        pins.owner,
+        Id::new(),
+        CommandCall::GroupDelete { group: f.group },
+    )
+    .await
+    .unwrap();
+    assert!(
+        pins_for(&space, pins.member, pins.bot).await.is_empty(),
+        "GroupDeleted drops every pin to the dead Group's unreadable Pages and Files"
+    );
+    let owner_pins = pins_for(&space, pins.owner, pins.bot).await;
+    assert!(
+        owner_pins
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::Page && key.item_id == f.group_page),
+        "the owner still reads their own Group Page and keeps the pin"
+    );
+    assert!(
+        !owner_pins
+            .iter()
+            .any(|key| key.item_kind == LibraryPinKind::File && key.item_id == f.group_file),
+        "the deleted Group's File is no longer readable even by the owner"
+    );
+    run_as(
+        &space,
+        pins.member,
+        Id::new(),
+        pin(LibraryPinKind::Page, pins.shared_page),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pins_for(&space, pins.member, pins.bot).await.len(),
+        1,
+        "cleaning the dead pins freed the cap slot"
+    );
+}
+
+#[tokio::test]
+async fn dead_existing_pins_do_not_lock_the_pin_cap() {
+    use neha::surface::LibraryPinKind;
+    use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
+
+    let space = TestSpace::open().await;
+    let f = pin_fixture(&space).await;
+    // Fifty private Pages the Member cannot read, with pins a legacy record
+    // or direct store write may have left behind.
+    let private: Vec<Id> = (0..MAX_LIBRARY_PINS_PER_SCOPE).map(|_| Id::new()).collect();
+    let drafts = private
+        .iter()
+        .flat_map(|page| saved_page_drafts(*page, f.bot, f.chat, f.owner))
+        .collect();
+    space
+        .record_events(Id::new(), "dead-pin-pages", drafts, json!(null))
+        .await;
+    for page in &private {
+        assert!(
+            space
+                .plane
+                .store
+                .set_library_pin(
+                    f.member,
+                    f.bot,
+                    LibraryPinKind::Page,
+                    *page,
+                    true,
+                    neha::time::Timestamp::now(),
+                )
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        pins_for(&space, f.member, f.bot).await.len(),
+        MAX_LIBRARY_PINS_PER_SCOPE
+    );
+
+    // The Member still pins a readable item: the cap-time cleanup releases
+    // the dead rows rather than refusing forever.
+    run_as(
+        &space,
+        f.member,
+        Id::new(),
+        CommandCall::LibraryPinSet {
+            scope: f.bot,
+            item_kind: LibraryPinKind::Page,
+            item_id: f.shared_page,
+            pinned: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pins_for(&space, f.member, f.bot).await,
+        vec![neha::surface::LibraryPinKey {
+            item_kind: LibraryPinKind::Page,
+            item_id: f.shared_page,
+        }]
     );
 }
 

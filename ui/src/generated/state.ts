@@ -124,6 +124,12 @@ summary?: string,
  */
 reason?: ApprovalReason,
 /**
+ * Whether a command form defeated the rules and forced the ask, so a
+ * reader keeps the real command open as the Acting User's card does.
+ * Absent only in a projection written before the field existed.
+ */
+ambiguous?: boolean,
+/**
  * The reviewer's one-sentence reason, when Auto review asked.
  */
 review_reason?: string,
@@ -1828,7 +1834,14 @@ seq: string,
  * owner. It is filled per read, so the stored entity never carries it.
  * Absent means the reader may not manage it.
  */
-can_manage?: boolean, };
+can_manage?: boolean,
+/**
+ * Whether the active workday calendar knows the local year of `next_due`.
+ *
+ * It is filled per read, so the stored entity never carries it. Absent
+ * when the work is not on a workday calendar or has no next due instant.
+ */
+workday_calendar_known?: boolean, };
 
 /**
  * One completed step of a run.

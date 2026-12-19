@@ -33,7 +33,10 @@
 //!
 //! Unknown calendars, malformed dates, dates outside their named year, years
 //! that are already built in, duplicate days, and days named as both a holiday
-//! and a workday are rejected with an error naming the problem.
+//! and a workday are rejected with an error naming the problem. An override
+//! year may not declare more than [`MAX_CONSECUTIVE_NON_WORKDAYS`] consecutive
+//! non-workdays, counting runs across year boundaries, so a valid table always
+//! has a workday within the schedule lookahead bound.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -52,6 +55,14 @@ pub const BUILTIN_FIRST_YEAR: u16 = 2025;
 
 /// The last year in the built-in table.
 pub const BUILTIN_LAST_YEAR: u16 = 2027;
+
+/// The most consecutive non-workdays an override year may contain.
+///
+/// A workday schedule searches at most `WORKDAY_LOOKAHEAD_DAYS` (32) calendar
+/// days for its next due date. Capping any consecutive non-workday run at 28
+/// leaves headroom for a holiday run that also crosses a year boundary or a
+/// DST edge, while rejecting an override that could make `next_due` absent.
+pub const MAX_CONSECUTIVE_NON_WORKDAYS: u32 = 28;
 
 /// Inclusive built-in holiday spans `(year, start_month, start_day, end_month, end_day)`.
 ///
@@ -173,7 +184,87 @@ impl CalendarOverrides {
                     .insert(year, YearCalendar { holidays, workdays });
             }
         }
+        overrides.validate_non_workday_runs()?;
         Ok(overrides)
+    }
+
+    /// Rejects an override that leaves more than
+    /// [`MAX_CONSECUTIVE_NON_WORKDAYS`] consecutive non-workdays.
+    ///
+    /// The run is evaluated with the calendar rule that actually applies on
+    /// each date: an override year uses its override, a built-in year uses the
+    /// compiled table, and any other year uses the Monday-to-Friday fallback.
+    /// Windows extend past both ends of each override year so a holiday run
+    /// spanning New Year is checked as one run.
+    fn validate_non_workday_runs(&self) -> Result<(), String> {
+        for &year in self.years.keys() {
+            let (Some(start), Some(end)) =
+                (valid_civil_date(year, 1, 1), valid_civil_date(year, 12, 31))
+            else {
+                continue;
+            };
+            let mut run = 0u32;
+            let mut date = start;
+            let mut previous = start;
+            for _ in 0..MAX_CONSECUTIVE_NON_WORKDAYS {
+                let Ok(before) = previous.yesterday() else {
+                    break;
+                };
+                if self.is_workday_date(before) {
+                    break;
+                }
+                run += 1;
+                previous = before;
+            }
+            loop {
+                if self.is_workday_date(date) {
+                    run = 0;
+                } else {
+                    run += 1;
+                    if run > MAX_CONSECUTIVE_NON_WORKDAYS {
+                        return Err(format!(
+                            "workday calendar override for {CN_CALENDAR} year {year} has more than {MAX_CONSECUTIVE_NON_WORKDAYS} consecutive non-workdays ending {date}"
+                        ));
+                    }
+                }
+                if date == end {
+                    break;
+                }
+                let Ok(next) = date.tomorrow() else {
+                    break;
+                };
+                date = next;
+            }
+            for _ in 0..MAX_CONSECUTIVE_NON_WORKDAYS {
+                let Ok(next) = date.tomorrow() else {
+                    break;
+                };
+                date = next;
+                if self.is_workday_date(date) {
+                    break;
+                }
+                run += 1;
+                if run > MAX_CONSECUTIVE_NON_WORKDAYS {
+                    return Err(format!(
+                        "workday calendar override for {CN_CALENDAR} year {year} has more than {MAX_CONSECUTIVE_NON_WORKDAYS} consecutive non-workdays ending {date}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads one date's workday status under this override set and the active
+    /// neighboring calendar rules.
+    fn is_workday_date(&self, date: jiff::civil::Date) -> bool {
+        let (Ok(year), Ok(month), Ok(day)) = (
+            u16::try_from(date.year()),
+            u8::try_from(date.month()),
+            u8::try_from(date.day()),
+        ) else {
+            return true;
+        };
+        is_workday_in(self, CN_CALENDAR, year, month, day).0
     }
 
     /// Reads and strictly validates one override JSON file.
@@ -222,7 +313,27 @@ pub fn is_workday(calendar: &str, year: u16, month: u8, day: u8) -> (bool, bool)
 /// operator.
 #[must_use]
 pub fn override_load_error() -> Option<&'static str> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(error) = TEST_OVERRIDE_ERROR.with(std::cell::Cell::get) {
+        return Some(error);
+    }
     loaded_overrides().as_ref().err().map(String::as_str)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    /// A load failure installed for one test thread instead of the environment.
+    static TEST_OVERRIDE_ERROR: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Installs a workday override load failure for the current thread in tests.
+///
+/// `None` restores the process environment's result. The fallback calendar is
+/// unchanged (built-in years plus Monday-to-Friday beyond them).
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_test_override_load_error(error: Option<&'static str>) {
+    TEST_OVERRIDE_ERROR.with(|slot| slot.set(error));
 }
 
 fn loaded_overrides() -> &'static Result<CalendarOverrides, String> {
@@ -356,6 +467,31 @@ mod tests {
         BUILTIN_LAST_YEAR, CN_CALENDAR, CN_HOLIDAYS, CN_MAKEUP_WORKDAYS, CalendarOverrides,
         is_workday, valid_civil_date,
     };
+
+    /// Builds an override JSON document whose `holidays` are `count`
+    /// consecutive calendar days starting at `year-start_month-start_day`.
+    fn override_with_holiday_range(
+        year: u16,
+        start_month: u8,
+        start_day: u8,
+        count: u32,
+    ) -> String {
+        let mut years = std::collections::BTreeMap::<i16, Vec<String>>::new();
+        let mut date = valid_civil_date(year, start_month, start_day).expect("a real start date");
+        for _ in 0..count {
+            years
+                .entry(date.year())
+                .or_default()
+                .push(format!("\"{}\"", date.strftime("%Y-%m-%d")));
+            date = date.tomorrow().expect("the test range stays in range");
+        }
+        let years = years
+            .into_iter()
+            .map(|(year, days)| format!(r#""{year}": {{"holidays": [{}]}}"#, days.join(",")))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(r#"{{"CN": {{{years}}}}}"#)
+    }
 
     fn assert_day(year: u16, month: u8, day: u8, expected: bool) {
         let date = valid_civil_date(year, month, day).expect("a real test date");
@@ -635,5 +771,47 @@ mod tests {
             error.contains("neha-workday-calendars-missing.json"),
             "the load error names the file: {error}"
         );
+    }
+
+    #[test]
+    fn an_override_allows_28_consecutive_non_workdays_and_rejects_more() {
+        // 2028-01-10 is a Monday workday, followed by 28 holiday/non-workday
+        // dates through Monday 2028-02-07; Tuesday 2028-02-08 is a workday.
+        let passing = CalendarOverrides::parse(&override_with_holiday_range(2028, 1, 11, 28))
+            .expect("28 consecutive non-workdays stay within the lookahead bound");
+        assert_eq!(passing.is_workday(CN_CALENDAR, 2028, 1, 10), (true, true));
+        assert_eq!(passing.is_workday(CN_CALENDAR, 2028, 2, 7), (false, true));
+        assert_eq!(passing.is_workday(CN_CALENDAR, 2028, 2, 8), (true, true));
+
+        for count in [29, 32] {
+            let error = CalendarOverrides::parse(&override_with_holiday_range(2028, 1, 11, count))
+                .unwrap_err();
+            assert!(
+                error.contains("consecutive non-workdays"),
+                "{count} non-workdays must be rejected: {error}"
+            );
+            assert!(error.contains("28"), "{error}");
+        }
+    }
+
+    #[test]
+    fn consecutive_non_workdays_are_counted_across_year_boundaries() {
+        // 2028-12-25 is a Monday workday. A run starting Tuesday 2028-12-26
+        // through Monday 2029-01-22 is 28 non-workdays across New Year;
+        // extending it by one day to Tuesday 2029-01-23 exceeds the limit.
+        let passing = CalendarOverrides::parse(&override_with_holiday_range(2028, 12, 26, 28))
+            .expect("28 consecutive non-workdays across New Year are accepted");
+        assert_eq!(passing.is_workday(CN_CALENDAR, 2028, 12, 25), (true, true));
+        assert_eq!(passing.is_workday(CN_CALENDAR, 2028, 12, 26), (false, true));
+        assert_eq!(passing.is_workday(CN_CALENDAR, 2029, 1, 22), (false, true));
+        assert_eq!(passing.is_workday(CN_CALENDAR, 2029, 1, 23), (true, true));
+
+        let error =
+            CalendarOverrides::parse(&override_with_holiday_range(2028, 12, 26, 29)).unwrap_err();
+        assert!(
+            error.contains("consecutive non-workdays"),
+            "29 non-workdays across New Year must be rejected: {error}"
+        );
+        assert!(error.contains("28"), "{error}");
     }
 }

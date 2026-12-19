@@ -7,7 +7,7 @@
 
 use neha::id::Id;
 use neha::record::Author;
-use neha::surface::{Search, SearchGroup, SearchKind, SearchResult, SearchResults};
+use neha::surface::{PageView, Search, SearchGroup, SearchKind, SearchResult, SearchResults};
 
 use crate::error::ApiError;
 use crate::state::{BotView, State, StateAccess};
@@ -18,8 +18,9 @@ use super::{CommandContext, store_error};
 const SEARCH_RECENT_MATCHES: usize = 20;
 /// The matches one kind's group carries when the caller widens to older ones.
 const SEARCH_WIDENED_MATCHES: usize = 100;
-/// The most candidate Pages read from SQL before applying the Page ACL and fold.
-const MAX_SEARCH_PAGE_CANDIDATES: usize = 2_000;
+/// The matching Pages one keyset batch loads before the Page ACL and fold
+/// decide whether another batch is needed.
+const SEARCH_PAGE_BATCH: usize = 500;
 /// The longest words a search looks for.
 const MAX_SEARCH_QUERY_BYTES: usize = 256;
 /// How much of a Message a snippet shows, around the words that matched.
@@ -120,23 +121,86 @@ pub(super) async fn search(
     // list: a Space-shared or archived Page stays searchable after a reader
     // loses, or never had, access to its source Chat. A File narrowing holds
     // Messages and Files alone, so it names no Page.
-    let pages = if arguments.file || initial_scoped_bot == Some(None) {
-        Vec::new()
-    } else {
-        context
-            .store
-            .reader()
-            .search_pages(
-                &needle,
-                arguments.chat,
-                initial_scoped_bot.flatten(),
-                arguments.since,
-                arguments.until,
-                MAX_SEARCH_PAGE_CANDIDATES,
-            )
-            .await
-            .map_err(store_error)?
-    };
+    //
+    // The store returns matching Pages in keyset batches, newest first. The
+    // Page ACL and the shared fold decide what the caller may see, so the
+    // loop keeps reading older batches until it has `limit + 1` visible
+    // matches or the matching Pages run out: unreadable Pages cannot starve
+    // an older readable Page, and `more` is derived only from visible rows.
+    let mut matched_pages: Vec<PageView> = Vec::new();
+    if !arguments.file && initial_scoped_bot != Some(None) {
+        let mut after = None;
+        loop {
+            let batch = context
+                .store
+                .reader()
+                .search_pages_after(
+                    &needle,
+                    arguments.chat,
+                    initial_scoped_bot.flatten(),
+                    arguments.since,
+                    arguments.until,
+                    after,
+                    SEARCH_PAGE_BATCH,
+                )
+                .await
+                .map_err(store_error)?;
+            if batch.is_empty() {
+                break;
+            }
+            let exhausted = batch.len() < SEARCH_PAGE_BATCH;
+            let last = batch
+                .last()
+                .map(|page| (page.updated, page.id))
+                .expect("a non-empty Page batch has a last row");
+            let complete = {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                let scoped_bot = arguments
+                    .bot
+                    .map(|bot| state.can_use_bot(bot, viewer).map(|bot| bot.id));
+                let mut complete = false;
+                for page in batch {
+                    let scope_matches = match scoped_bot {
+                        Some(Some(scope)) => scope == page.bot,
+                        Some(None) => false,
+                        None => true,
+                    };
+                    // The store matches on its own collation; the shared fold
+                    // is the one rule that decides whether the words really
+                    // match.
+                    let matches_fold =
+                        crate::search::fold_search_text(&page.title).contains(&needle);
+                    if !in_range(page.updated)
+                        || arguments.chat.is_some_and(|named| named != page.chat)
+                        || !scope_matches
+                        || !state.can_read_page(&page.access, page.owner, page.chat, viewer)
+                        || !matches_fold
+                    {
+                        continue;
+                    }
+                    matched_pages.push(page);
+                    if matched_pages.len() > limit {
+                        complete = true;
+                        break;
+                    }
+                }
+                complete
+            };
+            if complete || exhausted {
+                break;
+            }
+            after = Some(last);
+        }
+        matched_pages.sort_by(|left, right| {
+            right
+                .updated
+                .cmp(&left.updated)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+    }
     let state = context
         .state
         .read()
@@ -206,38 +270,14 @@ pub(super) async fn search(
         });
     }
 
-    // The store returns up to MAX_SEARCH_PAGE_CANDIDATES matching Pages, newest
-    // first; the Page ACL, the time range, and the Bot narrowing decide what
-    // the caller sees, so the page size and `more` are derived after those
-    // filters.
     // A Bot narrowing keeps the Pages that Bot authored, which is the set
     // its Library lists for the caller, rather than the caller's Chat with
     // it: a Page's audience never follows its source Chat.
     if !arguments.file {
-        let mut matched = pages
-            .iter()
-            .filter(|page| in_range(page.updated))
-            .filter(|page| arguments.chat.is_none_or(|named| named == page.chat))
-            .filter(|page| match scoped_bot {
-                Some(Some(scope)) => scope == page.bot,
-                Some(None) => false,
-                None => true,
-            })
-            .filter(|page| state.can_read_page(&page.access, page.owner, page.chat, viewer))
-            // The store matches on its own collation; the shared fold is the
-            // one rule that decides whether the words really match.
-            .filter(|page| crate::search::fold_search_text(&page.title).contains(&needle))
-            .collect::<Vec<_>>();
-        matched.sort_by(|left, right| {
-            right
-                .updated
-                .cmp(&left.updated)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        let more = matched.len() > limit;
-        matched.truncate(limit);
-        if !matched.is_empty() {
-            let results = matched
+        let more = matched_pages.len() > limit;
+        matched_pages.truncate(limit);
+        if !matched_pages.is_empty() {
+            let results = matched_pages
                 .into_iter()
                 .map(|page| SearchResult {
                     id: page.id,

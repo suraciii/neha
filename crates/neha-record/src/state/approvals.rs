@@ -821,6 +821,7 @@ impl State {
             arguments: Some(view.arguments.clone()),
             summary: visible.summary,
             reason: view.reason,
+            ambiguous: Some(view.ambiguous),
             review_reason: view.review_reason.clone(),
             outgoing_draft: view.outgoing_draft.clone(),
             decided_outgoing_draft: view.decided_outgoing_draft.clone(),

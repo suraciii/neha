@@ -20,6 +20,110 @@ pub const STALE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 /// prevents a schedule that never matches a workday from looping forever.
 pub const WORKDAY_LOOKAHEAD_DAYS: u32 = 32;
 
+/// Whether a committed workday-calendar firing lies beyond the built-in table.
+///
+/// Built-in years derive the same occurrence grid on every node. A year after
+/// [`neha::workday_calendar::BUILTIN_LAST_YEAR`] may use a per-node override
+/// file, so replay trusts the committed firing log there instead of
+/// re-checking local calendar reachability.
+pub(crate) fn workday_occurrence_beyond_builtin(
+    trigger: &StandingTrigger,
+    scheduled_at: Timestamp,
+    time_zone: &str,
+) -> bool {
+    let StandingTrigger::Schedule(StandingSchedule {
+        workdays: Some(workdays),
+        ..
+    }) = trigger
+    else {
+        return false;
+    };
+    if workdays.calendar != neha::workday_calendar::CN_CALENDAR {
+        return false;
+    }
+    local_date(scheduled_at, time_zone)
+        .is_some_and(|(year, _, _)| year > neha::workday_calendar::BUILTIN_LAST_YEAR)
+}
+
+/// Returns the local calendar date `(year, month, day)` of `at` in the IANA
+/// time zone `time_zone_name`.
+///
+/// Returns `None` for an unknown zone or a date outside the supported range.
+fn local_date(at: Timestamp, time_zone_name: &str) -> Option<(u16, u8, u8)> {
+    let instant: jiff::Timestamp = at.to_string().parse().ok()?;
+    let zone = time_zone(time_zone_name)?;
+    let date = instant.to_zoned_datetime(zone).date();
+    Some((
+        u16::try_from(date.year()).ok()?,
+        u8::try_from(date.month()).ok()?,
+        u8::try_from(date.day()).ok()?,
+    ))
+}
+
+/// Reports whether the active workday calendar knows the local year of a
+/// Standing Work's next due instant.
+///
+/// Returns `Some(true)` when a workday schedule's next due date falls in the
+/// built-in table or a loaded override year, `Some(false)` when that date
+/// falls back to Monday through Friday, and `None` when the schedule is not a
+/// workday schedule or has no next due instant.
+#[must_use]
+pub fn workday_calendar_known(work: &StandingWorkView) -> Option<bool> {
+    let StandingTrigger::Schedule(schedule) = &work.trigger else {
+        return None;
+    };
+    let workdays = schedule.workdays.as_ref()?;
+    let next_due = work.next_due?;
+    Some(
+        local_date(next_due, &work.time_zone)
+            .is_some_and(|(year, month, day)| is_workday(&workdays.calendar, year, month, day).1),
+    )
+}
+
+/// Fills [`StandingWorkView::workday_calendar_known`] from the active calendar.
+pub fn fill_workday_calendar_known(work: &mut StandingWorkView) {
+    work.workday_calendar_known = workday_calendar_known(work);
+}
+
+/// Resolves one date through the active workday calendar, or a test override
+/// installed for the current thread.
+fn is_workday(calendar: &str, year: u16, month: u8, day: u8) -> (bool, bool) {
+    #[cfg(test)]
+    if let Some(result) = WORKDAY_OVERRIDES.with(|overrides| {
+        overrides
+            .borrow()
+            .as_ref()
+            .map(|overrides| overrides.is_workday(calendar, year, month, day))
+    }) {
+        return result;
+    }
+    neha::workday_calendar::is_workday(calendar, year, month, day)
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORKDAY_OVERRIDES: std::cell::RefCell<
+        Option<neha::workday_calendar::CalendarOverrides>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `run` with explicit workday overrides on the current test thread.
+#[cfg(test)]
+pub(crate) fn with_workday_overrides<R>(
+    overrides: neha::workday_calendar::CalendarOverrides,
+    run: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<neha::workday_calendar::CalendarOverrides>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WORKDAY_OVERRIDES.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = WORKDAY_OVERRIDES.with(|slot| slot.borrow_mut().replace(overrides));
+    let _restore = Restore(previous);
+    run()
+}
+
 /// Returns the next due instant strictly after `after`.
 ///
 /// Monthly schedules clamp a missing day to the month's last day. Local times
@@ -92,7 +196,7 @@ pub fn next_due(
                 ) else {
                     return false;
                 };
-                neha::workday_calendar::is_workday(calendar, year, month, day).0
+                is_workday(calendar, year, month, day).0
             },
         );
     } else {
@@ -206,9 +310,14 @@ pub fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option
 
 #[cfg(test)]
 mod tests {
-    use neha::record::{StandingSchedule, StandingTrigger, StandingWorkdays};
+    use neha::id::Id;
+    use neha::record::{StandingDaily, StandingSchedule, StandingTrigger, StandingWorkdays};
+    use neha::seq::Seq;
 
-    use super::next_due;
+    use super::{
+        fill_workday_calendar_known, next_due, with_workday_overrides, workday_calendar_known,
+    };
+    use crate::state::StandingWorkView;
     use neha::time::Timestamp;
 
     fn at(text: &str) -> Timestamp {
@@ -223,6 +332,30 @@ mod tests {
             }),
             ..StandingSchedule::default()
         })
+    }
+
+    fn work_view(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkView {
+        StandingWorkView {
+            work: Id::new(),
+            bot: Id::new(),
+            conversation: Id::new(),
+            creator: Id::new(),
+            name: "Workday morning".to_owned(),
+            trigger,
+            prompt: "Prepare the lesson plan.".to_owned(),
+            prompt_author: None,
+            time_zone: "Asia/Shanghai".to_owned(),
+            paused: false,
+            done: false,
+            next_due,
+            failures: 0,
+            seq: Seq::ZERO,
+            trigger_generation: 0,
+            last_failed_run: None,
+            fingerprint: None,
+            can_manage: None,
+            workday_calendar_known: None,
+        }
     }
 
     #[test]
@@ -354,5 +487,105 @@ mod tests {
             next_due(&workdays("CN", "7:30"), at("2026-02-13T00:00:00Z"), "UTC"),
             None
         );
+    }
+
+    #[test]
+    fn workday_calendar_known_tracks_the_active_table() {
+        let builtin = work_view(workdays("CN", "07:30"), Some(at("2026-02-13T00:00:00Z")));
+        assert_eq!(workday_calendar_known(&builtin), Some(true));
+
+        let beyond = work_view(workdays("CN", "07:30"), Some(at("2028-01-03T07:30:00Z")));
+        assert_eq!(workday_calendar_known(&beyond), Some(false));
+        let overrides = neha::workday_calendar::CalendarOverrides::parse(
+            r#"{"CN": {"2028": {"holidays": ["2028-01-03"]}}}"#,
+        )
+        .expect("a valid 2028 override");
+        assert_eq!(
+            with_workday_overrides(overrides, || workday_calendar_known(&beyond)),
+            Some(true)
+        );
+
+        let daily = work_view(
+            StandingTrigger::Schedule(StandingSchedule {
+                daily: Some(StandingDaily {
+                    time: "07:30".to_owned(),
+                }),
+                ..StandingSchedule::default()
+            }),
+            Some(at("2026-02-13T00:00:00Z")),
+        );
+        assert_eq!(workday_calendar_known(&daily), None);
+        assert_eq!(
+            workday_calendar_known(&work_view(workdays("CN", "07:30"), None)),
+            None
+        );
+    }
+
+    #[test]
+    fn standing_work_view_serializes_calendar_known_and_accepts_old_payloads() {
+        let mut view = work_view(workdays("CN", "07:30"), Some(at("2026-02-13T00:00:00Z")));
+        let legacy = serde_json::to_value(&view).expect("a Standing Work serializes");
+        assert!(
+            legacy.get("workday_calendar_known").is_none(),
+            "an unfilled view omits the optional field: {legacy}"
+        );
+        let old: StandingWorkView =
+            serde_json::from_value(legacy).expect("an old payload without the field decodes");
+        assert_eq!(old.workday_calendar_known, None);
+        assert_eq!(old.work, view.work);
+
+        fill_workday_calendar_known(&mut view);
+        assert_eq!(view.workday_calendar_known, Some(true));
+        let filled = serde_json::to_value(&view).expect("a filled view serializes");
+        assert_eq!(filled["workday_calendar_known"], serde_json::json!(true));
+        let decoded: StandingWorkView =
+            serde_json::from_value(filled).expect("a filled view decodes");
+        assert_eq!(decoded, view);
+
+        let mut daily = work_view(
+            StandingTrigger::Schedule(StandingSchedule {
+                daily: Some(StandingDaily {
+                    time: "07:30".to_owned(),
+                }),
+                ..StandingSchedule::default()
+            }),
+            Some(at("2026-02-13T00:00:00Z")),
+        );
+        fill_workday_calendar_known(&mut daily);
+        assert_eq!(daily.workday_calendar_known, None);
+        let daily_json = serde_json::to_value(&daily).expect("a daily view serializes");
+        assert!(daily_json.get("workday_calendar_known").is_none());
+
+        // A persisted row written before this field existed decodes with the
+        // default and keeps its legacy representation.
+        let dto: crate::entities::dto::StandingWorkDto =
+            serde_json::from_value(serde_json::json!({
+                "work": view.work,
+                "bot": view.bot,
+                "conversation": view.conversation,
+                "creator": view.creator,
+                "name": "old",
+                "trigger": {"kind": "schedule", "workdays": {"calendar": "CN", "time": "07:30"}},
+                "prompt": "old prompt",
+                "time_zone": "Asia/Shanghai",
+                "paused": false,
+                "done": false,
+                "next_due": "2026-02-13T00:00:00Z",
+                "failures": 0,
+                "seq": "1",
+            }))
+            .expect("an old DTO row without the field decodes");
+        assert_eq!(dto.workday_calendar_known, None);
+        let stored = StandingWorkView::from(dto);
+        assert_eq!(stored.workday_calendar_known, None);
+        assert_eq!(stored.work, view.work);
+    }
+
+    #[test]
+    fn local_dates_use_the_saved_zone() {
+        let at: Timestamp = "2027-12-31T23:30:00Z".parse().unwrap();
+        assert_eq!(super::local_date(at, "Asia/Shanghai"), Some((2028, 1, 1)));
+        assert_eq!(super::local_date(at, "UTC"), Some((2027, 12, 31)));
+        assert_eq!(super::local_date(at, "Not/A_Zone"), None);
     }
 }

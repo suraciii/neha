@@ -268,6 +268,7 @@ function StandingWorkRow(props: StandingWorkRowProps) {
           props.work.next_due,
           props.work.time_zone,
           locale(),
+          props.work.workday_calendar_known,
         )}
       >
         {(hint) => <p class="standing-work__hint">{hint()}</p>}

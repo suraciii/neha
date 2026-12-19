@@ -416,16 +416,12 @@ export default function App() {
     if (previous !== undefined && next === undefined) void enterWorkspace();
   };
 
-  // A Page the shell's own viewer shows: one a search result named whose
-  // Chat, Group, and Board are all gone, so no surface of its own can open it.
-  const [strayPage, setStrayPage] = createSignal<string | null>(null);
   // The route first: it owns the signals and history the chat runtime reads,
   // and the chat it asks for is the runtime created just below.
   const route = createRoute({
     chat: () => chatRuntime,
     chatState,
     boards: () => allBoards(),
-    showPage: (page) => setStrayPage(page),
     shell: shellState,
     hostedSpaceName: () =>
       hostedSpace()?.name ??
@@ -440,6 +436,8 @@ export default function App() {
     setView,
     settingsOpen,
     searchOpen,
+    strayPage,
+    setStrayPage,
     settingsSection,
     newBotRequest,
     libraryEvents,
@@ -655,6 +653,7 @@ export default function App() {
     workspace: () => shellState.workspace,
     hasDefaultModel: () => shellState.models.some((model) => model.is_default),
     view,
+    strayPage,
   });
 
   // The chat runtime: the stores, the route it records into and the shell's

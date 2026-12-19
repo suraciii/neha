@@ -84,7 +84,9 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   let generation = 0;
   let uploadGeneration = 0;
   let deleteGeneration = 0;
-  let pinWrites = 0;
+  // Pin writes in flight, by the Board they name: a switch to another Board
+  // reads its own pins while the previous Board's write is still on its way.
+  const pinWrites = new Map<string, number>();
   let dragDepth = 0;
   let scrolledFor: string | null = null;
   let openedFocus: number | null = null;
@@ -109,7 +111,9 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       const pages = Array.isArray(answer.pages) ? answer.pages : [];
       const files = Array.isArray(answer.files) ? answer.files : [];
       const listed = Array.isArray(answer.pins) ? answer.pins : [];
-      if (pinWrites === 0) setPins(new Set(listed.map((pin) => keyOf(pin.item_kind, pin.item_id))));
+      if ((pinWrites.get(targetBoard) ?? 0) === 0) {
+        setPins(new Set(listed.map((pin) => keyOf(pin.item_kind, pin.item_id))));
+      }
       setLibrary({ pages, files, pins: listed });
       const armed = untrack(armedFile);
       if (armed !== null && !files.some((known) => known.id === armed)) {
@@ -343,6 +347,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   // Pins or unpins one item. The row moves at once; the Space confirms it, and
   // a refusal puts it back with the reason.
   async function togglePin(kind: LibraryPinKey["item_kind"], id: string, _name: string) {
+    if (disposed) return;
     const before = pins();
     const wasPinned = isPinned(kind, id);
     const next = new Set(before);
@@ -351,7 +356,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
     const board = props.board.board;
     setPins(next);
     setPinError(null);
-    pinWrites += 1;
+    pinWrites.set(board, (pinWrites.get(board) ?? 0) + 1);
     try {
       await props.commands.command("library_pin_set", {
         scope: board,
@@ -372,7 +377,9 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       });
       setPinError(boardCommandError(reason));
     } finally {
-      pinWrites -= 1;
+      const remaining = (pinWrites.get(board) ?? 1) - 1;
+      if (remaining <= 0) pinWrites.delete(board);
+      else pinWrites.set(board, remaining);
     }
   }
 

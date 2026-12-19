@@ -4663,6 +4663,23 @@ async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
         vec![other_chat_page, other_bot_page],
         "limit caps matching rows newest-first"
     );
+    let first = reader
+        .search_pages_after("quarterly", None, None, None, None, None, 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.iter().map(|page| page.id).collect::<Vec<_>>(),
+        vec![other_chat_page, other_bot_page]
+    );
+    let cursor = first.last().map(|page| (page.updated, page.id));
+    assert_eq!(
+        ids(reader
+            .search_pages_after("quarterly", None, None, None, None, cursor, 2)
+            .await
+            .unwrap()),
+        vec![notes, report],
+        "a cursor continues after the previous page without gaps or duplicates"
+    );
     assert_eq!(
         ids(reader
             .search_pages("tiebreak", None, None, None, None, 100)
@@ -4670,6 +4687,23 @@ async fn search_pages_matches_titles_case_insensitively<F: ContractFixture>() {
             .unwrap()),
         vec![tie_low, tie_high],
         "equal updated timestamps break ties by page_id ASC"
+    );
+    let first = reader
+        .search_pages_after("tiebreak", None, None, None, None, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.iter().map(|page| page.id).collect::<Vec<_>>(),
+        vec![tie_low]
+    );
+    let cursor = first.last().map(|page| (page.updated, page.id));
+    assert_eq!(
+        ids(reader
+            .search_pages_after("tiebreak", None, None, None, None, cursor, 1)
+            .await
+            .unwrap()),
+        vec![tie_high],
+        "an equal-timestamp cursor still advances by page_id"
     );
     assert!(
         ids(reader

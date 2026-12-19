@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::{Author, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_loop::tools::{LibraryKind, LibrarySearchCall, MemoryCall};
@@ -32,6 +32,7 @@ struct LibrarySpace {
     member: Id,
     scout: Id,
     group: Id,
+    board: Id,
     scout_chat: Id,
     doomed: Id,
     /// The Group Page every member may read.
@@ -44,6 +45,16 @@ struct LibrarySpace {
     chat_page: Id,
     /// The File Scout delivered to the Group.
     notes: Id,
+    /// The Board Page every Board reader may read.
+    board_shared: Id,
+    /// The Board Page only Ada may read.
+    board_private: Id,
+    /// The Board Page shared with Mallory only.
+    board_people: Id,
+    /// The reference File Mallory uploaded to the Board.
+    board_reference: Id,
+    /// The File Scout delivered to the Board.
+    board_delivered: Id,
 }
 
 async fn library_space() -> LibrarySpace {
@@ -59,10 +70,13 @@ async fn library_space() -> LibrarySpace {
     let scout_chat = Id::new();
     let rover_chat = Id::new();
     let group = Id::new();
+    let board = Id::new();
     let doomed = Id::new();
     let owner_computer = Id::new();
     let stranger_computer = Id::new();
     let (shared, plan, memo, chat_page, notes) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    let (board_shared, board_private, board_people, board_reference, board_delivered) =
         (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
     let sha256 = "a".repeat(64);
     let page_created = |page: Id, chat: Id, page_owner: Id, bot: Id, title: &str| {
@@ -338,6 +352,112 @@ async fn library_space() -> LibrarySpace {
         )],
     )
     .await;
+    append(
+        "board",
+        11_000,
+        vec![
+            draft(
+                EventKind::BoardCreated,
+                Author::User(owner),
+                json!({
+                    "board": board,
+                    "owner": owner,
+                    "name": "Launch Board",
+                    "standalone": true,
+                    "claimants": [scout],
+                    "tags": [],
+                }),
+            ),
+            draft(
+                EventKind::BoardGrantSet,
+                Author::User(owner),
+                json!({
+                    "board": board,
+                    "principal": {"kind": "bot", "id": scout},
+                    "role": "post",
+                }),
+            ),
+            draft(
+                EventKind::BoardGrantSet,
+                Author::User(owner),
+                json!({
+                    "board": board,
+                    "principal": {"kind": "user", "id": member},
+                    "role": "post",
+                }),
+            ),
+        ],
+    )
+    .await;
+    append(
+        "board-shared",
+        12_000,
+        vec![
+            page_created(board_shared, board, owner, scout, "Board Plan"),
+            page_saved(board_shared, owner, scout, 1),
+        ],
+    )
+    .await;
+    append(
+        "board-delivered",
+        12_500,
+        vec![file_added(
+            board_delivered,
+            board,
+            "Delivered.csv",
+            Author::Bot(scout),
+            Some(owner),
+        )],
+    )
+    .await;
+    append(
+        "board-reference",
+        13_000,
+        vec![file_added(
+            board_reference,
+            board,
+            "Reference.txt",
+            Author::User(member),
+            None,
+        )],
+    )
+    .await;
+    append(
+        "board-private",
+        14_000,
+        vec![
+            page_created(board_private, board, owner, scout, "Board Secret"),
+            page_saved(board_private, owner, scout, 1),
+            draft(
+                EventKind::PageAccessChanged,
+                Author::User(owner),
+                json!({
+                    "page": board_private,
+                    "previous": PageAccess::Board,
+                    "access": PageAccess::OwnerOnly,
+                }),
+            ),
+        ],
+    )
+    .await;
+    append(
+        "board-people",
+        15_000,
+        vec![
+            page_created(board_people, board, owner, scout, "Board People"),
+            page_saved(board_people, owner, scout, 1),
+            draft(
+                EventKind::PageAccessChanged,
+                Author::User(owner),
+                json!({
+                    "page": board_people,
+                    "previous": PageAccess::Board,
+                    "access": PageAccess::People { users: vec![member] },
+                }),
+            ),
+        ],
+    )
+    .await;
 
     let state = projected.shared_state();
     LibrarySpace {
@@ -348,6 +468,7 @@ async fn library_space() -> LibrarySpace {
         member,
         scout,
         group,
+        board,
         scout_chat,
         doomed,
         shared,
@@ -355,6 +476,11 @@ async fn library_space() -> LibrarySpace {
         memo,
         chat_page,
         notes,
+        board_shared,
+        board_private,
+        board_people,
+        board_reference,
+        board_delivered,
     }
 }
 
@@ -416,30 +542,19 @@ async fn library_search_reads_the_bots_library_under_the_acting_users_boundary()
     let space = library_space().await;
     let everything = search("", LibraryKind::All, 20);
 
-    // Mallory reads the Group: its Pages and Scout's File there, newest
-    // first. Ada's Chat, the deleted Group, another Bot, and a member's own
-    // File never appear.
-    assert_eq!(
-        ids(&space, &scope(&space, true), &everything).await,
-        vec![space.plan, space.notes, space.shared, space.memo]
-    );
-    // Ada reads the same Group plus her own Chat.
-    let owner_rows = rows(&space, &scope(&space, false), &everything).await;
-    let owner_ids: Vec<Id> = owner_rows
+    // Mallory reads the shared Group: its Group Pages and Scout's File there,
+    // newest first. Ada's Chat, the shared Board, the deleted Group, another
+    // Bot, and a member's own Group File never appear.
+    let member_rows = rows(&space, &scope(&space, true), &everything).await;
+    let member_ids: Vec<Id> = member_rows
         .iter()
         .map(|row| row["id"].as_str().unwrap().parse().unwrap())
         .collect();
     assert_eq!(
-        owner_ids,
-        vec![
-            space.plan,
-            space.notes,
-            space.shared,
-            space.memo,
-            space.chat_page
-        ]
+        member_ids,
+        vec![space.plan, space.notes, space.shared, space.memo]
     );
-    let notes = owner_rows
+    let notes = member_rows
         .iter()
         .find(|row| row["id"] == json!(space.notes))
         .unwrap();
@@ -447,13 +562,92 @@ async fn library_search_reads_the_bots_library_under_the_acting_users_boundary()
     assert_eq!(notes["title"], "Notes.md");
     assert_eq!(notes["chat_id"], json!(space.group));
     assert!(notes.get("version").is_none(), "{notes}");
-    let shared = owner_rows
+    let shared = member_rows
         .iter()
         .find(|row| row["id"] == json!(space.shared))
         .unwrap();
     assert_eq!(shared["kind"], "page");
     assert_eq!(shared["version"], 1);
     assert_eq!(shared["media_type"], "text/html");
+
+    // Ada's private Chat reads only its own Page; the shared Group's and
+    // shared Board's items stay out of its answer.
+    let owner_rows = rows(&space, &scope(&space, false), &everything).await;
+    let owner_ids: Vec<Id> = owner_rows
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(owner_ids, vec![space.chat_page]);
+
+    // A shared Board shows both members its container-wide Pages and every
+    // File in its scope, including a reference File Mallory uploaded. Its
+    // narrowed OwnerOnly/People Pages stay hidden.
+    let board_scope = |acting: Id| HistoryScope {
+        run: Id::new(),
+        chat: space.board,
+        bot: space.scout,
+        acting,
+        group: true,
+        cutoff: Seq::from_i64(100).unwrap(),
+    };
+    for acting in [space.owner, space.member] {
+        let board = board_scope(acting);
+        let board_rows = rows(&space, &board, &everything).await;
+        let board_ids: Vec<Id> = board_rows
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(
+            board_ids,
+            vec![
+                space.board_reference,
+                space.board_delivered,
+                space.board_shared
+            ],
+            "a shared Board hides narrowed Pages and includes reference Files"
+        );
+        assert!(
+            !board_ids.contains(&space.board_private) && !board_ids.contains(&space.board_people),
+            "narrowed Board Pages stay hidden from both members: {board_rows:?}"
+        );
+        assert!(
+            board_rows
+                .iter()
+                .all(|row| row["title"] != "Board Secret" && row["title"] != "Board People"),
+            "a narrowed Board Page never enters the shared answer: {board_rows:?}"
+        );
+        let reference = board_rows
+            .iter()
+            .find(|row| row["id"] == json!(space.board_reference))
+            .unwrap();
+        assert_eq!(reference["kind"], "file");
+        assert_eq!(reference["title"], "Reference.txt");
+        assert_eq!(reference["chat_id"], json!(space.board));
+    }
+    // A narrowed Board Page's title matches nothing in the Board scope, and a
+    // Board search returns nothing from other Conversations.
+    for query in ["secret", "people", "harbor", "notes"] {
+        assert!(
+            rows(
+                &space,
+                &board_scope(space.owner),
+                &search(query, LibraryKind::All, 10)
+            )
+            .await
+            .is_empty(),
+            "{query} must not cross the Board boundary"
+        );
+    }
+    // A Group search never returns Board reference Files.
+    assert!(
+        rows(
+            &space,
+            &scope(&space, true),
+            &search("reference", LibraryKind::All, 10)
+        )
+        .await
+        .is_empty()
+    );
 }
 
 #[tokio::test]

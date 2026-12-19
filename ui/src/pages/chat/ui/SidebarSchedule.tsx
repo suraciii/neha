@@ -93,6 +93,7 @@ function ScheduleRow(props: {
             props.work.next_due,
             props.work.time_zone,
             locale(),
+            props.work.workday_calendar_known,
           )}
         >
           {(hint) => <span class="computer__schedule-hint">{hint()}</span>}

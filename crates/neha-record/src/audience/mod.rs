@@ -1963,6 +1963,44 @@ pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event 
             event.version = 1;
         }
     }
+    // The outgoing-draft feature changed the package, Skill, and MCP server
+    // events alongside the Approval. A client without the capability reads the
+    // shapes published before it: the package's MCP draft declarations, the
+    // safety metadata on Skill scripts, and the raised event versions all
+    // existed only for that feature. The recorded event keeps them, and the
+    // capability projection above keeps them for a current reader.
+    if !capabilities.contains(neha::surface::OUTGOING_DRAFT_CAPABILITY) {
+        match kind {
+            EventKind::PluginInstalled | EventKind::PluginUpdated => {
+                data.remove("mcp_outgoing_drafts");
+                data.remove("mcp_outgoing_drafts_forced");
+                if event.version > 1 {
+                    event.version = 1;
+                }
+            }
+            EventKind::SkillAdded => {
+                if event.version > 2 {
+                    strip_skill_script_safety(data);
+                    // A SkillAdded at version 1 predates references and assets;
+                    // their keys would make the downgraded event fail the v1
+                    // version check.
+                    data.remove("references");
+                    data.remove("assets");
+                    event.version = 1;
+                }
+            }
+            EventKind::SkillUpdated => {
+                if event.version > 1 {
+                    strip_skill_script_safety(data);
+                    event.version = 1;
+                }
+            }
+            EventKind::McpServerAdded | EventKind::McpServerUpdated if event.version > 1 => {
+                event.version = 1;
+            }
+            _ => {}
+        }
+    }
     // A workday schedule is a trigger shape and field an older reader's
     // schedule decoder cannot decode. Such a reader reads the same local time
     // as a daily schedule and the version written before workdays existed.
@@ -2266,6 +2304,19 @@ pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event 
     event
 }
 
+/// Removes the per-script safety metadata a Skill event gained at version 3.
+fn strip_skill_script_safety(data: &mut serde_json::Map<String, Value>) {
+    if let Some(scripts) = data.get_mut("scripts").and_then(Value::as_array_mut) {
+        for script in scripts {
+            if let Some(script) = script.as_object_mut() {
+                script.remove("external_read");
+                script.remove("always_ask");
+                script.remove("outgoing_draft");
+            }
+        }
+    }
+}
+
 /// Returns whether a caller's declared capabilities admit one event kind.
 ///
 /// A kind the protocol version already carries needs no capability; a later
@@ -2535,6 +2586,9 @@ fn approval_audience_data(
                 "arguments": field("arguments"),
                 "summary": if hide_path { hidden_event_summary(data) } else { field("summary") },
                 "reason": field("reason"),
+                // A Group reader applies the same forced-open rule as the
+                // Acting User's card, so the flag travels with the reason.
+                "ambiguous": field("ambiguous"),
                 "review_reason": field("review_reason"),
                 "cautions": field("cautions"),
                 "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },

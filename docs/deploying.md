@@ -291,6 +291,8 @@ A Local Computer shell inherits the machine user's environment, including proxy 
 
 Save the text below as `mainland-china-mirrors/SKILL.md` and add it to the Space with `neha skill add ./mainland-china-mirrors`, or to one Bot with `--bot`. [Skills](skills.md#add-a-skill) covers both paths. The recipe is a normal skill that an Admin or Bot owner adds; no binary or configuration change installs it.
 
+A Bot uses the skill only after its owner enables it: run `neha bot skill enable <bot-id> <skill-id>`, or switch it on under Plugins → Added. [Skills](skills.md#give-a-skill-to-a-bot) covers the command.
+
 ```markdown
 ---
 name: mainland-china-mirrors
@@ -308,7 +310,7 @@ Use this skill only when a direct download or install for a tool below times out
 | Hugging Face | `HF_ENDPOINT` | `https://hf-mirror.com` |
 | Playwright | `PLAYWRIGHT_DOWNLOAD_HOST` | `https://npmmirror.com/mirrors/playwright` |
 
-1. Check the tool's environment and config for an explicit proxy (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) or a private index or registry. If the User set one, do not replace it; report the timeout and that source.
+1. Check the tool's environment and config for an explicit proxy (`HTTP_PROXY` or `http_proxy`, `HTTPS_PROXY` or `https_proxy`, `NO_PROXY` or `no_proxy`) or a private index or registry. If the User set one, do not replace it; report the timeout and that source.
 2. Temporarily set the matching variable for the failed command only, then retry that command once.
 3. Do not edit shell profiles, tool configs, lockfiles, or project files, and do not keep the mirror set after the command.
 4. Use a mirror that the User names before this table. Use no mirror for a direct connection that succeeded, for general web requests, or for app updates.

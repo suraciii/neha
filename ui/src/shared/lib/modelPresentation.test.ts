@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { CatalogVendor, Model, Provider } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -82,6 +83,60 @@ describe("Provider chooser names", () => {
     };
     expect(providerDisplayName(one, vendors)).toBe("Acme");
     expect(providerSourceName(one, vendors, [one, two])).toBe("Acme · p1");
+  });
+
+  it("uses the reader's catalog vendor name and keeps unknown vendors and endpoints unchanged", () => {
+    const vendor = (id: string, name: string): CatalogVendor => ({
+      id,
+      name,
+      npm: `@${id}/ai`,
+      protocol: "chat_completions",
+      selectable: true,
+      api: null,
+      env: [],
+      doc: null,
+      model_count: 1,
+    });
+    const vendors = [
+      vendor("alibaba-cn", "Alibaba (China)"),
+      vendor("volcengine", "Volcengine Ark"),
+      vendor("zhipuai", "Zhipu AI"),
+      vendor("unknown-vendor", "Unknown Vendor"),
+    ];
+    const catalogProvider = (id: string, vendorId: string, name?: string): Provider => ({
+      ...provider(id, "https://api.example/v1", name),
+      vendor: vendorId,
+    });
+
+    flush(() => setLocale("zh-CN"));
+    expect(providerDisplayName(catalogProvider("p1", "alibaba-cn"), vendors)).toBe("阿里云百炼");
+    expect(providerDisplayName(catalogProvider("p2", "volcengine"), vendors)).toBe("火山方舟");
+    expect(providerDisplayName(catalogProvider("p3", "zhipuai"), vendors)).toBe("智谱");
+    expect(providerDisplayName(catalogProvider("p4", "unknown-vendor"), vendors)).toBe(
+      "Unknown Vendor",
+    );
+    expect(providerDisplayName(catalogProvider("p5", "alibaba-cn", "Team key"), vendors)).toBe(
+      "Team key",
+    );
+    expect(providerDisplayName(catalogProvider("p6", "missing-vendor"), vendors)).toBe(
+      "api.example",
+    );
+    expect(providerDisplayName(provider("p7", "https://gateway.example/v1"), vendors)).toBe(
+      "gateway.example",
+    );
+    expect(
+      providerSourceName(catalogProvider("p2", "volcengine"), vendors, [
+        catalogProvider("p2", "volcengine"),
+      ]),
+    ).toBe("火山方舟");
+
+    flush(() => setLocale("en-US"));
+    expect(providerDisplayName(catalogProvider("p1", "alibaba-cn"), vendors)).toBe(
+      "Alibaba (China)",
+    );
+    expect(providerDisplayName(catalogProvider("p2", "volcengine"), vendors)).toBe(
+      "Volcengine Ark",
+    );
   });
 
   it("does not use a path to distinguish two accounts at the same host", () => {

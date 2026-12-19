@@ -20,6 +20,7 @@ export {
   canReadBoard,
 } from "./boards";
 export { compareBotIds, orderBots } from "./botOrder";
+export { vendorDisplayName } from "./cnProviders";
 export { externalLink } from "./externalLink";
 export { canManageGroup, canManageTask, canPostGroup } from "./groupAuthority";
 export { type InvitationKind, type InvitationLink, readInvitationLink } from "./invitationLink";
